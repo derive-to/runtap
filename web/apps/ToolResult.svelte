@@ -21,24 +21,27 @@
 {#snippet item(entry: unknown, expand = false)}
   {#if entry === null}<span class="muted">None</span>
   {:else if entry === undefined}<span class="muted">—</span>
-  {:else if entry === ""}<span class="muted">Empty string</span>
-  {:else if expand && isRecord(entry) && Object.keys(entry).length <= 8}
-    {@render fields(entry)}
+  {:else if typeof entry === "string" && (entry.trim() !== entry || !Number.isNaN(Number(entry)) || ["true", "false", "null", "None", "—"].includes(entry))}
+    <span class="value">{JSON.stringify(entry)}</span>
   {:else if typeof entry === "object"}
     <details>
       <summary>{Array.isArray(entry) ? `${entry.length} ${entry.length === 1 ? "item" : "items"}` : "View details"}</summary>
-      <pre>{JSON.stringify(entry, null, 2)}</pre>
+      {#if expand && isRecord(entry) && Object.keys(entry).length <= 8}
+        {@render properties(entry)}
+      {:else}
+        <pre>{JSON.stringify(entry, null, 2)}</pre>
+      {/if}
     </details>
   {:else}<span class="value" dir="auto">{String(entry)}</span>{/if}
 {/snippet}
 
-{#snippet fields(record: Record<string, unknown>, expand = false)}
+{#snippet properties(record: Record<string, unknown>, expand = false)}
   {@const fields = Object.entries(record)}
   {@const labels = labelsFor(fields.slice(0, 24).map(([key]) => key))}
   {#if fields.length}
     <dl>
       {#each fields.slice(0, 24) as [key, entry], i}
-        <div><dt title={key}>{labels[i]}</dt><dd>{@render item(entry, expand)}</dd></div>
+        <div><dt title={key}>{expand ? labels[i] : key}</dt><dd>{@render item(entry, expand)}</dd></div>
       {/each}
     </dl>
   {:else}<p class="muted">No fields returned.</p>{/if}
@@ -46,34 +49,33 @@
 {/snippet}
 
 <div class="summary" id={id && id + "-summary"}>
-{#if Array.isArray(value)}
-  {#if list}<h4 title={list[0]}>{displayName(list[0])}</h4>{/if}
-  {#if !value.length}
-    <p class="muted">No records returned.</p>
-  {:else}
-    <p class="muted">
-      {#if value.length > limit}First {limit} of {value.length} records · See JSON response for all records.
-      {:else}{value.length} {value.length === 1 ? "record" : "records"}{/if}
-    </p>
-    {#if records}
-      <table>
-        <thead><tr>{#each records.columns as column, i}<th scope="col" title={column}>{records.labels[i]}</th>{/each}</tr></thead>
-        <tbody>
-          {#each records.rows as row}
-            <tr>{#each records.columns as column}<td>{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
-          {/each}
-        </tbody>
-      </table>
+  {#if Array.isArray(value)}
+    {#if list}<h4 title={list[0]}>{displayName(list[0])}</h4>{/if}
+    {#if !value.length}
+      <p class="muted">No records returned.</p>
     {:else}
-      <ol>{#each rows as entry}<li>{@render item(entry)}</li>{/each}</ol>
+      <p class="muted">
+        {#if value.length > limit}First {limit} of {value.length} records · See JSON response for all records.
+        {:else}{value.length} {value.length === 1 ? "record" : "records"}{/if}
+      </p>
+      {#if records}
+        <table>
+          <thead><tr>{#each records.columns as column, i}<th scope="col" title={column}>{records.labels[i]}</th>{/each}</tr></thead>
+          <tbody>
+            {#each records.rows as row}
+              <tr>{#each records.columns as column}<td>{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <ol>{#each rows as entry}<li>{@render item(entry)}</li>{/each}</ol>
+      {/if}
     {/if}
+  {:else if isRecord(value)}
+    {@render properties(value, true)}
+  {:else}
+    {@render item(value)}
   {/if}
-{:else if isRecord(value)}
-  {@render fields(value, true)}
-{:else}
-  {@render item(value)}
-{/if}
-
 </div>
 <details>
   <summary>JSON response</summary>

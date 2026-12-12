@@ -47,7 +47,7 @@
           <dt><bdi>{name}</bdi>{#if typeof value === "string" && !edit} <small>Text</small>{/if}</dt>
           <dd dir="auto">
             {#if edit && text !== undefined && name.trim()}
-              <textarea aria-label={name} {disabled} value={text} rows={Math.min(8, text.split("\n").length)}
+              <textarea aria-label={name} {disabled} value={text} rows={text.split("\n").length}
                 oninput={event => edit?.(name, event.currentTarget.value)}></textarea>
               {#if text.trim() !== text || text === ""}<small>Exact text: <code>{JSON.stringify(text)}</code></small>{/if}
             {:else if edit && typeof value === "boolean" && name.trim()}
@@ -76,7 +76,7 @@
   dl > div + div { border-top: 1px solid var(--color-line); }
   dt { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; }
   textarea, select { font: inherit; margin: 0; min-height: 44px; }
-  textarea { field-sizing: content; max-height: 16rem; }
+  textarea { field-sizing: content; }
   @media (pointer: coarse) { textarea, select { font-size: 16px; } }
   @media (max-width: 560px) {
     .preview dl > div { display: block; }

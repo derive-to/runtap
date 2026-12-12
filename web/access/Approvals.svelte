@@ -106,7 +106,7 @@
         <p><strong>{approval.app}.{approval.tool}</strong> · {approval.state === "waiting" ? "Needs review" : approval.state}</p>
         <p class="muted"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
         {#if approval.state === "waiting"}
-          {@const editable = isRecord(approval.input) && !needsExact(approval.input)}
+          {@const editable = isRecord(approval.input) && !needsExact(approval.input) ? approval.input : undefined}
           {@const draft = editable ? parseDraft(drafts[approval.id]) : undefined}
           {#if !editable || draft}
             <ActionPreview input={draft ?? approval.input} exact={approval.input_json} destinations={approval.destinations}
@@ -123,13 +123,13 @@
                 <button type="button" disabled={pending[approval.id]} onclick={() => drafts[approval.id] = original}>Restore original input</button>
               </div>
             {/if}
-            <details>
+            <details open={Object.values(editable).some(value => typeof value !== "string" && typeof value !== "boolean")}>
               <summary>Edit input as JSON</summary>
               <textarea rows="5" spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]}></textarea>
             </details>
           {/if}
           <div class="actions">
-            <button type="button" class="primary" disabled={(editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
+            <button type="button" class="primary" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
             <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</button>
           </div>
         {:else}
