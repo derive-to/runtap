@@ -298,7 +298,7 @@ impl ServerHandler for Mcp {
                 .enable_prompts()
                 .build(),
         )
-        .with_instructions("Use only the tools granted to this connection. For an account error, give the user the action_url and wait for them to connect. Never request credentials in chat. For approval_required, share the approval_url and check the returned status tool instead of repeating the write. A program can pause after earlier calls have committed.")
+        .with_instructions("Call listed tools directly. Use __runtap.execute for multi-tool work only if available. Stay within this connection. For an account error, give the user the action_url and wait for them to connect. Never request credentials in chat. For approval_required, share the approval_url and check the returned status tool instead of repeating the write. A program can pause after earlier calls have committed.")
         .with_server_info(
             Implementation::new("runtap", env!("CARGO_PKG_VERSION")).with_title("Runtap"),
         )

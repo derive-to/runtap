@@ -80,7 +80,7 @@ pub(super) fn definitions() -> [Tool; 2] {
     [
         Tool::new(
             EXECUTE,
-            "Run a bounded JavaScript function body over granted tools. Supply tools as an optional list of full tool names to check before running and restrict this program to those tools. Use await tools.call(name, input), await tools.search(query), or await tools.describe(name). Return the result to keep. Resume a paused program with __runtap.resume. Check call outcomes before retrying.",
+            "Combine several granted tools in bounded JavaScript. For one operation, call the listed tool directly. Do not run code just to rediscover listed tools. Supply tools as an optional list of full tool names to check before running and restrict this program to those tools. Use await tools.call(name, input), await tools.search(query), or await tools.describe(name). Return the result to keep. Resume a paused program with __runtap.resume. Check call outcomes before retrying.",
             Arc::new(json!({
                 "type":"object", "required":["code"], "additionalProperties":false,
                 "properties":{
