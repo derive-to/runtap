@@ -50,12 +50,20 @@
   let grantResult = $state<GrantResult>();
   const { action, fail, pending } = accountActions();
 
-  async function loadClients() {
+  let clientRevision = 0;
+  function added(client: Client) {
+    clientRevision++;
+    clients = [...clients.filter(entry => entry.id !== client.id), client];
+  }
+
+  async function loadClients(): Promise<void> {
+    const revision = clientRevision;
     const [list, native, remote] = await Promise.all([
       api<Client[]>("/api/oauth/clients"),
       api<{ id: string; name?: string; active: unknown }[]>("/api/apps"),
       api<{ id: string; url: string; tools: { name: string }[] }[]>("/api/remote"),
     ]);
+    if (revision !== clientRevision) return loadClients();
     clients = list;
     inventory = [
       ...native.filter(app => app.active).map((app): [string, string] => [
@@ -109,6 +117,7 @@
           : { ...appToolSelection(toolSelection(clientTools), selected), permissions: $state.snapshot(clientPermissions) }),
       });
       registrationResult = `Client ID ${registered.client_id}\n${mcpUrl}`;
+      clientRevision++;
       await loadClients();
     });
   }
@@ -171,7 +180,7 @@
   {:else}
     <div id="connection-setup" class="stack">
       <Approvals>
-        {#if inventoryLoaded && !grantResult}<AgentSetup bind:clients {hosted} url={mcpUrl} />{/if}
+        {#if inventoryLoaded && !grantResult}<AgentSetup {clients} {added} {hosted} url={mcpUrl} />{/if}
         <form class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
@@ -290,6 +299,7 @@
               <AccountPolicy path={path + "/accounts"} name={client.name} />
               <button type="button" disabled={pending[client.id]} onclick={() => action(client.id, async () => {
                 await api(path, "DELETE");
+                clientRevision++;
                 registrationResult = "Client registration and linked grants revoked.";
                 await Promise.all([loadClients(), loadGrants()]);
               })}>Revoke {client.name}</button>

@@ -194,9 +194,8 @@
     #menu {display:flex; box-shadow:none}
     #navigation {display:flex; flex-basis:100%; gap:0; padding:0 0 8px; justify-content:space-between}
     #navigation:not(.expanded) a:not([href="/apps"],[href="/catalog"],[href="/automations"],[href="/activity"]) {display:none}
-    #navigation:not(.expanded) a[aria-current] {display:flex}
     #navigation:not(.expanded) a svg {display:none}
-    #navigation:not(.expanded) a {justify-content:center; flex:1; padding-inline:4px}
+    #navigation:not(.expanded) a {justify-content:center; flex:1 0 auto; padding-inline:4px; white-space:nowrap; font-size:clamp(12px,3.55vw,14px)}
     #navigation.expanded a[href*="?view="] {width:auto; justify-content:start}
     #navigation.expanded a span {display:block}
     #navigation.expanded {display:grid; grid-template-columns:1fr 1fr}

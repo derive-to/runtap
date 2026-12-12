@@ -9,9 +9,9 @@
   type Rule = Schedule & { app_id: string; last_job?: string };
 
   function destination(rule: Rule) {
-    const target: Record<string,string> = !rule.steps && rule.last_job && rule.last_state === "awaiting_approval"
-      ? { run: rule.last_job } : { schedule: rule.id };
-    return appUrl(rule.app_id) + "&" + new URLSearchParams({ view: "runs", ...target });
+    const query = new URLSearchParams({ view: "runs", schedule: rule.id });
+    if (!rule.steps && rule.last_job && rule.last_state === "awaiting_approval") query.set("run", rule.last_job);
+    return appUrl(rule.app_id) + "&" + query;
   }
   async function loadRules() {
     const rules: Rule[] = [];
@@ -43,7 +43,7 @@
       return [{ rule, app, issue, action }];
     }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue) || Number(a.rule.paused) - Number(b.rule.paused)
       || (a.rule.next_due ?? Infinity) - (b.rule.next_due ?? Infinity));
-  }, () => 15000);
+  }, rows => document.hidden ? undefined : compact || rows.length >= 200 ? 60000 : 15000);
   let filter = $state("");
   let limit = $state(40);
   const items = $derived(schedules.loadError ? [] : schedules.data ?? []);
@@ -116,6 +116,7 @@
 <style>
   section {display:grid; gap:22px}
   button {min-width:44px}
+  .section-heading {display:grid;grid-template-columns:1fr auto;gap:12px}
   .summary,.rule {display:flex;align-items:center;gap:12px;padding:14px;border-radius:12px;font-variant-numeric:tabular-nums}
   .summary {background:#edf3ff;font-size:14px}
   .rule {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,35%) auto;color:var(--color-ink);padding:18px 12px;overflow-wrap:anywhere}

@@ -175,6 +175,7 @@ async fn automations(
             .into_iter()
             .map(|app| (app.id, app.editable))
             .collect();
+        let mut declarations = BTreeMap::new();
         let mut rows = state
             .jobs()?
             .active_schedules(actor.subject(), &query.after, query.id.as_deref(), |rule| {
@@ -186,12 +187,21 @@ async fn automations(
                     let Some(name) = &rule.declaration else {
                         return Ok(false);
                     };
+                    let active = match declarations.entry(rule.app_id.clone()) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                            state
+                                .apps
+                                .active_manifest::<Manifest>(&rule.app_id)
+                                .map_err(|_| {
+                                    JobError::Rejected(super::Failure::VersionUnavailable)
+                                })?,
+                        ),
+                    };
                     return Ok(rule.steps.is_empty()
-                        && active_target(&state, &rule.app_id).is_ok_and(
-                            |(version, manifest)| {
-                                version == rule.version && manifest.schedules.contains_key(name)
-                            },
-                        ));
+                        && active.as_ref().is_some_and(|(version, manifest)| {
+                            *version == rule.version && manifest.schedules.contains_key(name)
+                        }));
                 }
                 Ok(rule.steps.iter().all(|step| {
                     apps.get(&step.app_id)

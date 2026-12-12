@@ -12,8 +12,8 @@
   };
   type Agent = keyof typeof callbacks;
   type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
-  let { clients = $bindable(), hosted, url }: {
-    clients: Registration[]; hosted: boolean; url: string;
+  let { clients, hosted, url, added }: {
+    clients: Registration[]; added: (client: Registration) => void; hosted: boolean; url: string;
   } = $props();
 
   const { action, pending } = accountActions();
@@ -40,7 +40,7 @@
         const client = { name: agent, redirect_uri: callbacks[agent], workspace: true };
         const { client_id } = await api<{ client_id: string }>("/api/oauth/clients", "POST", client);
         selectedId = client_id;
-        clients = [...clients, { ...client, id: client_id, tools: [] }];
+        added({ ...client, id: client_id, tools: [] });
       }
       await tick();
       heading?.focus();

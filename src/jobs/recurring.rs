@@ -281,7 +281,7 @@ impl JobStore {
         subject: &str,
         after: &str,
         id: Option<&str>,
-        visible: impl Fn(&RecurringSchedule) -> Result<bool>,
+        visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
     ) -> Result<Vec<RecurringSchedule>> {
         let db = self.connect(false)?;
         let mut query = db.prepare(&format!(
@@ -297,7 +297,7 @@ impl JobStore {
         app: &str,
         viewer: Option<(&str, bool)>,
         limit: u32,
-        visible: impl Fn(&RecurringSchedule) -> Result<bool>,
+        visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
     ) -> Result<Vec<RecurringSchedule>> {
         let (subject, shared) =
             viewer.map_or((None, true), |(subject, shared)| (Some(subject), shared));
@@ -318,7 +318,7 @@ impl JobStore {
     fn collect_schedules(
         mut rows: rusqlite::Rows<'_>,
         limit: usize,
-        visible: impl Fn(&RecurringSchedule) -> Result<bool>,
+        mut visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
     ) -> Result<Vec<RecurringSchedule>> {
         let mut result = Vec::new();
         while result.len() < limit {

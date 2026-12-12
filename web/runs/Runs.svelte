@@ -84,7 +84,7 @@
 
   let focused = false;
   $effect(() => {
-    if (!selected || focused || !declared.data || !recurring.data) return;
+    if (target || !selected || focused || !declared.data || !recurring.data) return;
     const element = document.getElementById("schedule-" + selected);
     if (element) {
       focused = true;
