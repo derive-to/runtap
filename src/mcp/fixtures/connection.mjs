@@ -74,6 +74,7 @@ try {
     assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));
     const github = (await catalog("find pull requests")).find(entry => entry.id === "github");
     assert.deepEqual(github.tools, ["list_pull_requests"]);
+    assert.ok(!(await catalog("github releases jobs")).some(entry => entry.id === "github"));
     const mail = await catalog("send email");
     assert.deepEqual(mail.find(entry => entry.id === "gmail").tools, ["send_draft"]);
     assert.deepEqual(mail.find(entry => entry.id === "microsoft-365").tools, ["send_message"]);

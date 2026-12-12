@@ -284,17 +284,17 @@ impl Mcp {
                     continue;
                 }
                 let name = format!("{} {}", entry.id, entry.title);
-                if !matches(&format!(
-                    "{name} {} {}",
-                    entry.description,
-                    entry.capabilities.join(" ")
-                )) {
-                    continue;
-                }
                 let mut result = json!({"id":entry.id,"title":entry.title});
                 if !browse {
-                    let tools = select_tools(&name, entry.capabilities.clone());
-                    if qualified.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
+                    let context = format!("{name} {}", entry.description);
+                    let candidates = entry
+                        .capabilities
+                        .iter()
+                        .filter(|tool| qualified.is_some() || matches(&format!("{context} {tool}")))
+                        .cloned()
+                        .collect();
+                    let tools = select_tools(&name, candidates);
+                    if tools.is_empty() && (!entry.capabilities.is_empty() || !matches(&context)) {
                         continue;
                     }
                     result["description"] = json!(entry.description);

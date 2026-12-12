@@ -14,9 +14,9 @@
   type Review = { state: string; id: string; input: unknown; input_json: string; destinations?: Destinations };
   type Run =
     | { state: "idle" }
-    | { state: "running"; form: string }
+    | { state: "running"; form: string; retry?: () => void }
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
-    | { state: "complete"; result: unknown };
+    | { state: "complete"; result: unknown; approvedInput?: string };
 
   let { app, tools, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
     app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
@@ -88,9 +88,9 @@
     if (failure instanceof RequestError && [401, 403, 404].includes(failure.status)) onPermissionError();
   }
 
-  function finish(result: unknown) {
+  function finish(result: unknown, approvedInput?: string) {
     copied = false;
-    run = { state: "complete", result };
+    run = { state: "complete", result, approvedInput };
     announcement = "Run completed. The response is available below the tool form.";
   }
 
@@ -113,7 +113,7 @@
         const proposal = await api<Review>(approvalPath(outcome.approval_id), "GET", undefined, signal)
           .catch(() => { throw new Error("Open Connection → Tool approvals to review or decline this pending call."); });
         if (signal.aborted) return;
-        if (proposal.state !== "waiting") return await track(proposal.id, signal);
+        if (proposal.state !== "waiting") return await track(proposal.id, signal, true);
         run = { state: "review", proposal, deciding: false };
         await tick();
         reviewHeading?.focus();
@@ -125,17 +125,26 @@
     }
   }
 
-  async function track(id: string, signal: AbortSignal) {
+  async function track(id: string, signal: AbortSignal, external = false) {
     run = { state: "running", form: id };
     announcement = "Checking the outcome of this tool call.";
     try {
       const outcome = await followApproval(id, signal, 300);
       if (signal.aborted) return;
-      if (outcome.state === "succeeded") finish(outcome.result ?? "Tool call completed.");
+      if (outcome.state === "succeeded") {
+        finish(outcome.result ?? "Tool call completed.", external ? outcome.input_json : undefined);
+        if (external) announcement = "Approved elsewhere. Review the inputs used for this run below.";
+      }
       else if (outcome.state === "denied") failed(new Error("Tool call declined."), signal);
       else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
     } catch (failure) {
-      failed(failure, signal);
+      if (signal.aborted) return;
+      if (failure instanceof RequestError && [401, 403, 404].includes(failure.status)) {
+        failed(failure, signal);
+        return;
+      }
+      error = "Couldn’t confirm the outcome. Check the existing run before trying again.";
+      run = { state: "running", form: id, retry: () => track(id, begin(), external) };
     }
   }
 
@@ -157,7 +166,7 @@
     } catch (failure) {
       if (signal.aborted) return;
       if (failure instanceof RequestError && failure.reason === "approval_closed") {
-        await track(proposal.id, signal);
+        await track(proposal.id, signal, true);
       } else if (approved && failure instanceof RequestError && failure.status === 409) {
         run = { state: "review", proposal, deciding: false, blocked: true };
         error = errorMessage(failure);
@@ -195,6 +204,9 @@
       {#if tool.description}<p class="tool-description">{tool.description}</p>{/if}
       <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
       <button id="run-tool-button" class="primary" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : locked ? "Awaiting review" : "Run tool"}</button>
+      {#if run.state === "running" && run.retry}
+        <button type="button" onclick={run.retry}>Check run status</button>
+      {/if}
       <p id="tool-error" class="tool-error" role="status">{error}</p>
       {#if error}
         <div class="actions text-sm">
@@ -231,6 +243,10 @@
             {#if copied}<Check size={16}/>{:else}<Copy size={16}/>{/if}
           </button>
         </div>
+        {#if run.state === "complete" && run.approvedInput}
+          <p>Approved elsewhere. The form still shows your original inputs.</p>
+          <details open><summary>Inputs used for this run</summary><pre>{run.approvedInput}</pre></details>
+        {/if}
         <div id="tool-result-summary">
           {#if run.state === "complete"}<ToolResult result={run.result} />{/if}
         </div>

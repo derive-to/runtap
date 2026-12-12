@@ -5,7 +5,7 @@ export const approvalPath = (id: string) => "/api/mcp/approvals/" + encodeURICom
 export async function followApproval(id: string, signal: AbortSignal, attempts: number) {
   while (attempts-- > 0) {
     signal.throwIfAborted();
-    const outcome = await api<{state:string; result?:unknown}>(approvalPath(id), "GET", undefined, signal);
+    const outcome = await api<{state:string; result?:unknown; input_json?: string}>(approvalPath(id), "GET", undefined, signal);
     if (outcome.state !== "running") return outcome;
     await new Promise(resolve => setTimeout(resolve,250));
   }
