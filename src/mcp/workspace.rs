@@ -39,33 +39,33 @@ pub(super) fn definitions() -> Vec<Tool> {
         search_tool(),
         describe(
             READ,
-            "Inspect an app or tool schema, read SDK examples, get a starter for building a persistent dashboard with storage, check source without publishing, or read approved source and schedules.",
+            "Inspect a tool schema (topic app), get a dashboard starter or SDK examples, test files, or read approved source and schedules.",
             json!({
                 "topic":{"type":"string","enum":["app","starter","sdk","check","source","schedules"]},
-                "origin":{"type":"string","description":"For configurable catalog entries, supply a service origin matching configuration."},
-                "section":{"type":"string","description":"Optional SDK section title. Omit to list."},
-                "app":{"type":"string"},"tool":{"type":"string","description":"Optional bare name for topic app."},
+                "origin":{"type":"string","description":"For app with configuration, supply the service origin."},
+                "section":{"type":"string","description":"SDK title. Omit to list."},
+                "app":{"type":"string"},"tool":{"type":"string","description":"For app. Omit to list tools."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Complete text files for check."},
-                "tests":{"type":"array","maxItems":8,"items":{"type":"object","required":["tool","input"],"properties":{"tool":{"type":"string"},"input":{}}},"description":"For check, run local tools in order against one disposable database. No accounts or network."}
+                "tests":{"type":"array","maxItems":8,"items":{"type":"object","required":["tool","input"],"properties":{"tool":{"type":"string"},"input":{}}},"description":"Check in order on one disposable database. No accounts or network."}
             }),
             vec!["topic"],
             true,
         ),
         describe(
             REQUEST,
-            "Request human review to install a catalog integration or access specific tools, deploy a custom app, or start and control persistent workflows. Share approval_url. Never ask for secrets.",
+            "Request installation, access, deployment or workflow changes. Share approval_url and wait for the user.",
             json!({
                 "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
-                "app":{"type":"string","description":"App ID. For install, use catalog ID unless installing a second copy."},
-                "tools":{"type":"array","items":{"type":"string"},"description":"Bare names for interactive calls. Omit for workflow-only installs."},
-                "edit":{"type":"boolean","description":"Access only. Request maintenance rights for source and shared schedules."},
-                "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Deploy a complete app.ts and optional page.html. Use runtap_read starter and check first. Include tools you need approved."},
-                "base":{"type":"string","description":"Update only. Current source revision from runtap_read source."},
+                "app":{"type":"string","description":"App ID, usually the catalog ID."},
+                "tools":{"type":"array","items":{"type":"string"},"description":"Bare names for interactive access only."},
+                "edit":{"type":"boolean","description":"Access only. Maintain source and shared schedules."},
+                "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Deploy app.ts and optional page.html after runtap_read starter and check."},
+                "base":{"type":"string","description":"Update with base from runtap_read source."},
                 "schedule":{"type":"string","description":"Schedule ID for control."},
                 "command":{"type":"string","enum":["run","pause","resume","cancel"]},
-                "plan":{"type":"object","description":"Workflow only. Omit tools. {run_as:'personal',cron:{expression:'0 9 * * MON',timezone:'UTC'},steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]}. Use due_at (Unix ms) instead of cron for once. App must participate. The user approves this plan separately from interactive access."},
+                "plan":{"type":"object","description":"Workflow only, omit tools. {run_as:'personal',cron:{expression:'0 9 * * MON',timezone:'UTC'},steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]}. For one run replace cron with due_at (Unix ms). Include app in steps. Separate approval from interactive access."},
                 "entry":{"type":"string","description":"Catalog ID when different from app ID."},
-                "origin":{"type":"string","description":"Only for a configurable service destination."}
+                "origin":{"type":"string","description":"Configurable service origin."}
             }),
             vec!["action", "app"],
             false,
@@ -79,14 +79,14 @@ pub(super) fn definitions() -> Vec<Tool> {
         ),
         describe(
             QUERY,
-            "Read from an approved read-only app.tool. Prefer this for lookups. Writes require runtap_call.",
+            "Look up data with a granted read-only app.tool.",
             json!({"tool":{"type":"string"},"input":{"type":"object"}}),
             vec!["tool"],
             true,
         ),
         describe(
             CALL,
-            "Run a write with a JSON object. For lookups use runtap_query. Approvals and connections may need the user.",
+            "Run a granted app.tool write. For reads use runtap_query.",
             json!({"tool":{"type":"string"},"input":{"type":"object"}}),
             vec!["tool"],
             false,
@@ -107,10 +107,14 @@ const MAX_QUERY: usize = 64 + 1 + 128;
 fn search_tool() -> Tool {
     let schema = json!({
         "type":"object", "additionalProperties":false,
-        "properties":{"query":{"type":"string","maxLength":MAX_QUERY,"description":"Service, task or tool. Omit for a catalog overview."},"after":{"type":"string","maxLength":160,"description":"Continue from next_after with the same query."}}
+        "properties":{"query":{"type":"string","maxLength":MAX_QUERY,"description":"Service, keywords or app.tool. Omit to browse."},"after":{"type":"string","maxLength":160,"description":"Continue from next_after with the same query."}}
     });
-    Tool::new(SEARCH, "Find services and tools by task or app.tool, including installed apps. Check granted before requesting access.", Arc::new(schema.as_object().unwrap().clone()))
-        .annotate(ToolAnnotations::new().read_only(true))
+    Tool::new(
+        SEARCH,
+        "Find connected services, saved data sources and available integrations. Check granted before requesting access.",
+        Arc::new(schema.as_object().unwrap().clone()),
+    )
+    .annotate(ToolAnnotations::new().read_only(true))
 }
 
 impl Mcp {
@@ -131,9 +135,18 @@ impl Mcp {
         args: JsonObject,
     ) -> Result<Value, ErrorData> {
         let workspace = self.workspace(actor)?;
-        let read = serde_json::from_value(Value::Object(args)).map_err(|_| {
-            ErrorData::invalid_params("Provide a topic and only its relevant arguments.", None)
-        })?;
+        let hint = match args.get("topic").and_then(Value::as_str) {
+            Some("app") => "Provide app, optionally tool and origin.",
+            Some("check") => {
+                "Provide files as a path-to-text object and optional tests with tool and input."
+            }
+            Some("source" | "schedules") => "Provide only topic and app.",
+            Some("starter") => "Provide only topic starter.",
+            Some("sdk") => "Provide topic sdk and an optional section title.",
+            _ => "Choose topic app, starter, sdk, check, source or schedules.",
+        };
+        let read = serde_json::from_value(Value::Object(args))
+            .map_err(|_| ErrorData::invalid_params(hint, None))?;
         workspace
             .read(actor, read)
             .await
@@ -146,9 +159,24 @@ impl Mcp {
         args: JsonObject,
     ) -> Result<Value, ErrorData> {
         let workspace = self.workspace(actor)?;
-        let proposal = serde_json::from_value(Value::Object(args)).map_err(|_| {
-            ErrorData::invalid_params("Provide action, app and specific tools.", None)
-        })?;
+        let hint = match args.get("action").and_then(Value::as_str) {
+            Some("workflow") => "Provide only action, app and plan. Put tools inside plan.steps.",
+            Some("deploy") => {
+                "Provide app and files including app.ts. Include base for updates and tools for interactive access."
+            }
+            Some("control") => {
+                "Provide app, schedule ID and command (run, pause, resume or cancel)."
+            }
+            Some("install") => {
+                "Provide app and optional tools, entry and origin. Use bare tool names."
+            }
+            Some("access") => {
+                "Provide app and an array of bare tool names or edit=true for maintenance."
+            }
+            _ => "Choose action install, access, deploy, workflow or control and provide app.",
+        };
+        let proposal = serde_json::from_value(Value::Object(args))
+            .map_err(|_| ErrorData::invalid_params(hint, None))?;
         workspace
             .propose(actor, proposal)
             .await
@@ -210,12 +238,18 @@ impl Mcp {
                         .any(|index| index.entries().iter().any(|entry| entry.id == *app)))
         });
         let include = |id: &str| id > after.as_str() && qualified.is_none_or(|(app, _)| id == app);
-        let query = query.to_lowercase().replace(['_', '-', '.'], " ");
-        let browse = query.trim().is_empty();
+        let normalize = |text: &str| text.to_lowercase().replace(['_', '-', '.'], " ");
+        let keywords = normalize(query.trim());
+        let words = keywords.split_whitespace().collect::<Vec<_>>();
+        let browse = words.is_empty();
+        let find = query.trim().to_lowercase().starts_with("find ") && words.len() > 1;
+        let required = if find { &words[1..] } else { &words[..] };
         let matches = |keywords: &str| {
-            let text = keywords.to_lowercase().replace(['_', '-', '.'], " ");
-            query.split_whitespace().all(|word| text.contains(word))
+            let text = normalize(keywords);
+            required.iter().all(|word| text.contains(*word))
         };
+        let has_term =
+            |text: &str, term: &str| text.split_whitespace().any(|token| token.starts_with(term));
         let mut results = Vec::new();
         for index in catalogs {
             for entry in index.entries() {
@@ -223,23 +257,27 @@ impl Mcp {
                     continue;
                 }
                 let name = format!("{} {}", entry.id, entry.title);
-                if !matches(&format!(
-                    "{name} {} {}",
-                    entry.description,
-                    entry.capabilities.join(" ")
-                )) {
+                let capabilities = normalize(&entry.capabilities.join(" "));
+                if !matches(&format!("{name} {} {capabilities}", entry.description)) {
                     continue;
                 }
                 let mut result = json!({"id":entry.id,"title":entry.title});
                 if !browse {
+                    let name = normalize(&name);
+                    let terms = words
+                        .iter()
+                        .copied()
+                        .filter(|word| !name.contains(*word) && has_term(&capabilities, word))
+                        .collect::<Vec<_>>();
                     let tools = entry
                         .capabilities
                         .iter()
                         .filter(|tool| {
-                            qualified.map_or_else(
-                                || matches(&format!("{name} {tool}")),
-                                |(_, key)| tool.as_str() == key,
-                            )
+                            if let Some((_, key)) = qualified {
+                                return tool.as_str() == key;
+                            }
+                            let tool = normalize(tool);
+                            terms.iter().all(|term| has_term(&tool, term))
                         })
                         .collect::<Vec<_>>();
                     if qualified.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
@@ -285,6 +323,10 @@ impl Mcp {
                         }
                     }
                 }
+                let named_find = |tool: &String| has_term(&normalize(tool), "find");
+                if find && tools.iter().any(named_find) {
+                    tools.retain(named_find);
+                }
                 if tools.is_empty() && !ids.contains(&app.id) && !matches(&name) {
                     continue;
                 }
@@ -316,15 +358,15 @@ impl Mcp {
         }
         granted.retain(|tool| !needs_review.contains(&tool.app));
         let next = if browse {
-            "Use runtap_read topic app to inspect tools, starter for custom apps with dashboards and storage. Use runtap_request for installation, access, deployment or scheduled workflows. Prefer runtap_query for reads and runtap_call for writes."
+            "Search by task or app.tool. Inspect with runtap_read topic app, or use topic starter to build a dashboard with storage."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
             "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
         } else if ids.is_empty() {
             "Try fewer words or omit query to browse. For custom apps use runtap_read topic starter."
         } else if installed.is_empty() {
-            "Inspect with runtap_read topic app. Use runtap_request action install with app and tools (bare names)."
+            "Inspect via runtap_read topic app, then runtap_request install with app and bare tool names."
         } else {
-            "Use matches for installed tools. Granted reads use runtap_query, writes runtap_call. Otherwise runtap_request access if installed, install if absent."
+            "Use matches for installed tools. If not granted, runtap_request access if installed or install if absent."
         };
         let mut response = json!({
             "integrations":results,"next_after":next_after,"needs_review":needs_review,

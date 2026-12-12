@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "../api";
-  import { isRecord, type App, type Tool } from "./model";
+  import type { App, Tool } from "./model";
   import { approvalPath, followApproval } from "../approval";
   import { ArrowRight, Play, Copy, Check } from "@lucide/svelte";
   import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
+  import { displayName } from "./Field.svelte";
+  import ToolResult from "./ToolResult.svelte";
   import ToolInput from "./ToolInput.svelte";
   import ToolPrompt from "./ToolPrompt.svelte";
 
@@ -28,16 +30,19 @@
   let reviewHeading = $state<HTMLHeadingElement>();
   let operation: AbortController | undefined;
   const tool = $derived(tools.find(tool => tool.name === selected));
-  const resultRows = $derived(run.state === "complete" && isRecord(run.result)
-    ? Object.entries(run.result).filter(([, value]) => value === null || ["string", "number", "boolean"].includes(typeof value)).slice(0, 12) : []);
-  const pending = $derived(run.state === "running" || (run.state === "review" && run.deciding));
-
-  const records = $derived.by(() => {
-    if (run.state !== "complete") return;
-    const value = run.result;
-    const rows = isRecord(value) && Object.keys(value).length === 1 ? Object.values(value)[0] : value;
-    if (Array.isArray(rows) && rows.length <= 100 && rows.every(item => isRecord(item) && Object.keys(item).length <= 6 && Object.values(item).every(v => v == null || typeof v !== "object"))) return rows as Record<string,unknown>[];
+  let filter = $state("");
+  let picker = $state<HTMLDetailsElement>();
+  let selector = $state<HTMLSelectElement>();
+  const choices = $derived.by(() => {
+    const labels = tools.map(tool => displayName(tool.name));
+    const unique = new Set(labels).size === tools.length;
+    return tools.map((tool, i) => ({ ...tool, label: unique ? labels[i] : tool.name }));
   });
+  const matches = $derived(choices.filter(({name, label, description}) =>
+    `${name} ${label} ${description ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase())
+  ));
+  const pending = $derived(run.state === "running" || (run.state === "review" && run.deciding));
+  const locked = $derived(run.state === "running" || run.state === "review");
 
   async function copyResult() {
     if (run.state !== "complete") return;
@@ -47,7 +52,10 @@
     } catch { error = "Could not copy. Open the JSON response to select it."; }
   }
 
-  function readInput() { return input?.read(); }
+  function readInput() {
+    if (locked) throw new Error("Finish the current run before scheduling another.");
+    return input?.read();
+  }
 
   function cancel() {
     operation?.abort();
@@ -56,9 +64,13 @@
 
   onDestroy(cancel);
 
-  function choose(event: Event & { currentTarget: HTMLSelectElement }) {
+  function choose(name: string) {
+    if (picker) picker.open = false;
+    filter = "";
+    selector?.focus();
+    if (name === selected) return;
     cancel();
-    selected = event.currentTarget.value;
+    selected = name;
     run = { state: "idle" };
     announcement = error = "";
   }
@@ -85,7 +97,7 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!tool || pending || stale) return;
+    if (!tool || locked || stale) return;
     onTouch();
     const signal = begin();
     const name = tool.name;
@@ -146,13 +158,31 @@
   {#if tool}
     <form oninput={onTouch} id="run-tool" method="post" onsubmit={submit}>
       <div class="stack tool-request">
-      <label for="tool-name">Tool</label>
-      <select id="tool-name" required value={selected} onchange={choose}>
-        {#each tools as choice (choice.name)}<option value={choice.name}>{choice.name}</option>{/each}
+      <div class="picker">
+        <label for="tool-name">Tool</label>
+        {#if tools.length > 6 && !locked}
+          <details bind:this={picker}>
+            <summary>Browse {tools.length} tools</summary>
+            <input type="search" aria-label="Search tools" placeholder="Search names and descriptions" bind:value={filter}
+              onkeydown={event => { if (event.key === "Enter") event.preventDefault(); }}>
+            <div class="matches">
+              {#each matches as match (match.name)}
+                <button type="button" onclick={() => choose(match.name)}>
+                  {match.label}
+                  <span>{match.description || match.name}</span>
+                </button>
+              {:else}<p class="muted">No matching tools. Try a shorter search.</p>{/each}
+            </div>
+          </details>
+        {/if}
+      </div>
+      <select id="tool-name" title={selected} bind:this={selector} required disabled={locked}
+        value={selected} onchange={event => choose(event.currentTarget.value)}>
+        {#each choices as choice (choice.name)}<option value={choice.name}>{choice.label}</option>{/each}
       </select>
-      <p class="tool-description">{tool.description ?? ""}</p>
-      <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} bind:this={input} />{/key}</div>
-      <button id="run-tool-button" class="primary" disabled={pending || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : "Run tool"}</button>
+      {#if tool.description}<p class="tool-description">{tool.description}</p>{/if}
+      <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
+      <button id="run-tool-button" class="primary" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : locked ? "Awaiting review" : "Run tool"}</button>
       <p id="tool-error" class="tool-error" role="status">{error}</p>
       {#if error}
         <div class="actions text-sm">
@@ -178,8 +208,8 @@
       {:else if run.state !== "complete"}
         <div class="empty-result">
           <ArrowRight size={20}/>
-          <h3>{pending ? "Waiting for a response" : "Result"}</h3>
-          <p class="muted">{pending ? "The tool is running." : "Run the tool to see its response here."}</p>
+          <h3>{pending ? "Waiting for a response" : error ? "No result" : "Result"}</h3>
+          <p class="muted">{pending ? "The tool is running." : error ? "Your inputs are still in the form." : "Run the tool to see its response here."}</p>
         </div>
       {/if}
       <section id="tool-feedback" class="run-feedback" hidden={run.state !== "complete"}>
@@ -190,21 +220,9 @@
           </button>
         </div>
         <div id="tool-result-summary">
-          {#if run.state === "complete" && typeof run.result === "string" && run.result}
-            <p>{run.result}</p>
-          {:else if records}
-            {#each records as record}
-              <dl>{#each Object.entries(record) as [key,value]}
-                <div><dt>{key.replace(/[_-]/g," ")}</dt><dd>{value ?? "None"}</dd></div>
-              {/each}</dl>
-            {:else}<p>No records returned.</p>{/each}
-          {:else if resultRows.length}
-            <dl>{#each resultRows as [label, value] (label)}
-              <div><dt>{label.replace(/[_-]/g, " ")}</dt><dd>{value === null ? "None" : String(value)}</dd></div>
-            {/each}</dl>
-          {/if}
+          {#if run.state === "complete"}<ToolResult result={run.result} />{/if}
         </div>
-        <details open={run.state === "complete" && !resultRows.length && !records && typeof run.result !== "string"}>
+        <details>
           <summary>JSON response</summary><pre id="tool-result">{run.state === "complete" ? JSON.stringify(run.result, null, 2) : ""}</pre>
         </details>
       </section>
@@ -224,8 +242,16 @@
 <style>
   #run-tool {display:grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); gap:0; border-radius:14px; background:white; box-shadow:var(--lift)}
   #tool-name {margin-top:-8px}
+  .picker {display:grid; grid-template-columns:1fr auto; align-items:baseline}
+  .picker details {display:contents}
+  .picker details::details-content {grid-column:1 / -1}
+  .picker details > :not(summary) {grid-column:1 / -1}
+  .picker summary {color:var(--accent); font-size:13px}
+  .matches {max-height:16rem; overflow:auto; padding:4px; font-size:14px}
+  .matches button {display:block; text-align:left; width:100%; box-shadow:none; padding:10px}
+  .matches span {display:block; color:var(--color-subtle); font-weight:400}
   .tool-request {gap:14px; padding:24px}
-  .response {background:oklch(98% .004 264); border-left:1px solid var(--color-line); display:grid; border-radius:0 14px 14px 0}
+  .response {grid-template-columns:minmax(0,1fr); background:oklch(98% .004 264); border-left:1px solid var(--color-line); display:grid; border-radius:0 14px 14px 0}
   .empty-result {align-self:center; padding:40px 24px; text-align:center; font-size:14px}
   .empty-result :global(svg) {margin:0 auto 12px; color:var(--accent)}
   .empty-result h3 {margin-bottom:5px}
@@ -233,7 +259,6 @@
   #tool-feedback {padding:16px 22px; background:none}
   #tool-feedback button {padding:0; width:44px; background:none; box-shadow:none}
   #tool-result-summary {overflow:auto; max-height:420px}
-  #tool-result-summary dl {margin:0; padding:10px 0; border-bottom:1px solid var(--color-line)}
   #tool-feedback pre {padding:12px; background:white; font-size:12px}
   @media(max-width:1060px) {
     #run-tool {grid-template-columns: minmax(0,1fr)}

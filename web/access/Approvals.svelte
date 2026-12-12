@@ -89,7 +89,7 @@
 </script>
 
 {#snippet panel()}
-  <section id="agent-approvals" class="panel">
+  <section id="agent-approvals" tabindex="-1" class="panel">
     <div class="row justify-between">
       <h2>Tool approvals</h2>
       <button id="refresh-approvals" type="button" onclick={() => load().catch(report)}>Refresh approvals</button>

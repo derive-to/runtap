@@ -67,7 +67,7 @@
       <h3 tabindex="-1" bind:this={heading}>Tool needs input</h3>
       <p>{current.form.message}</p>
       {#key current.id}
-        <ToolInput schema={current.form.requestedSchema} bind:this={input} />
+        <ToolInput schema={current.form.requestedSchema} disabled={answering} bind:this={input} />
       {/key}
       <div class="actions">
         <button class="primary" disabled={answering}>Continue</button>

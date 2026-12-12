@@ -121,7 +121,15 @@ impl Workspace {
                     .0
                 };
                 if let Some(name) = tool {
-                    let tool = manifest::tool(&manifest, &name).ok_or_else(ApiError::not_found)?;
+                    let tool = manifest::tool(&manifest, &name)
+                        .or_else(|| {
+                            let bare = name.strip_prefix(&app)?.strip_prefix('.')?;
+                            manifest::tool(&manifest, bare)
+                        })
+                        .ok_or(ApiError(
+                            axum::http::StatusCode::BAD_REQUEST,
+                            "Tool not found. Omit tool to list this app's tools.",
+                        ))?;
                     Ok(json!({"app":app,"installed":installed,"tool":tool.definition}))
                 } else {
                     let tools = manifest::tools(&manifest)

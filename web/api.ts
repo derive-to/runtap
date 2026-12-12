@@ -1,6 +1,11 @@
 export class RequestError extends Error {
   constructor(public status: number, message?: string) {
-    super(message ?? `Request failed (${status}).`);
+    super(message || ({
+      401: "Sign in again to continue.",
+      403: "You don’t have access. Ask the owner to check your permissions.",
+      404: "This item is unavailable. Refresh to see what’s still accessible.",
+      429: "Too many requests. Wait a moment before trying again.",
+    }[status] ?? `The request failed (${status}). Check your connection and refresh to see what changed.`));
   }
 }
 

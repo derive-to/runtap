@@ -4,9 +4,10 @@ For setup, run `runtap guide connect` or open **Connection** in the dashboard.
 For public GitHub repository counts, request only `get_public_repository`.
 No provider login is required.
 
-Start with the tools your connected agent already lists. Call a single tool
-directly. For several calls, use `__runtap.execute` if granted. Return just
-the fields the user needs. Never ask for a provider credential in chat.
+If your connection lists `runtap_search`, start there. Otherwise call the
+listed tools directly. For several calls, use `__runtap.execute` if granted.
+Return just the fields the user needs. Never ask for a provider credential
+in chat.
 
 ## Work through MCP alone
 
@@ -16,7 +17,9 @@ to browse. For an installed app consult `matches` on a targeted search and
 inspect the active tool with `runtap_read`. Catalog tools can differ from an
 installed version. Only `granted` lists current interactive access. Continue with `after` if the result
 includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
-an optional bare tool name to inspect its schema. If configuration is
+an optional tool name to inspect its schema. For example, use
+`{"topic":"app","app":"ledger","tool":"ledger.record"}`. Omit `tool` to
+list valid names. If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.
 

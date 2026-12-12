@@ -4,6 +4,8 @@
   import { report, session } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import Automations from "../runs/Automations.svelte";
+  import type { CatalogEntry } from "../Catalog.svelte";
+  import Mark from "../catalog/Mark.svelte";
   import Starter from "./Starter.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App } from "./model";
@@ -12,6 +14,7 @@
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   let apps = $state<App[]>();
+  let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
@@ -31,6 +34,10 @@
     try {
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
       if (signal.aborted) return false;
+      if (!apps && current.some(item => item.catalog?.feed === "local")) {
+        void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
+          .then(entries => catalog = entries).catch(() => {});
+      }
       const previous = app;
       const next = current.find(item => item.id === selected);
       apps = current;
@@ -145,13 +152,9 @@
 <svelte:window onpageshow={restore} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
   <aside class:app-directory={!!app} aria-label="App directory">
-    {#if app}
-    <div class="section-heading">
-      <span class="directory-label">Apps <span>{apps?.length ?? ""}</span></span>
-    </div>
-    {:else if apps?.length === 0}
+    {#if !app && apps?.length === 0}
       <Starter/>
-    {:else if apps}
+    {:else if !app && apps}
       <Automations compact {apps}/>
     {:else if !apps}
       <p>Loading apps…</p>
@@ -161,10 +164,12 @@
     {/if}
     <ul id="app-list" aria-label="Apps">
       {#each apps?.filter(item => [item.name,item.id].some(value => value?.toLowerCase().includes(filter.toLowerCase()))) ?? [] as item (item.id)}
+          {@const entry = item.catalog?.feed === "local" && catalog.find(e => e.id === item.catalog?.entry)}
         <li><button type="button" aria-label={item.name ?? item.id} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
-          <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>
+          {#if entry}<Mark {entry} compact={!!app}/>{:else}
+          <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
           <span class="min-w-0 [overflow-wrap:anywhere]">{item.name ?? item.id}
-            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.catalog ? "Catalog integration" : "Custom app"}{item.name && item.name !== item.id ? " · " + item.id : ""}</small>{/if}
+            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.catalog ? "Catalog integration" : "Custom app"}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>{/if}
           </span>
           {#if !app}
             <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>

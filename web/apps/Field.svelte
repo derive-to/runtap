@@ -1,3 +1,12 @@
+<script module lang="ts">
+  export function displayName(name: string) {
+    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ").trim()
+      .replace(/\b(id|url|api)\b/gi, word => word.toUpperCase())
+      .replace(/^./, c => c.toUpperCase()) || name;
+  }
+</script>
+
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import FieldControl from "./Field.svelte";
@@ -8,7 +17,7 @@
   const id = $props.id();
   const start = untrack(() => initial === undefined ? field.initial : initial);
   let include = $state(start !== undefined);
-  const title = $derived(field.title || name);
+  const title = $derived(field.title || (/[_-]|[a-z][A-Z]/.test(name) ? displayName(name) : name));
   const rows = new Map<number, FieldControl>();
   const children = new Map<string, FieldControl>();
   const choiceIndex = untrack(() => field.kind === "choices"
@@ -102,7 +111,10 @@
 {:else}
   {@const hint = field.description ? id + "-hint" : undefined}
   <div class="tool-field">
-    <label class="tool-field-name" for={id}>{title}</label>
+    <div class="field-heading">
+      <label for={id}>{title}</label>
+      {#if !required}<span>Optional</span>{/if}
+    </div>
     {#if field.kind === "choices"}
       <select {id} {required} bind:value={choice} aria-describedby={hint}>
         <option value="">{required ? "Choose a value" : "Omit"}</option>
@@ -113,7 +125,7 @@
     {:else if field.kind === "number" || field.kind === "integer"}
       <input {id} {required} type="number" step="any" value={text} oninput={event => text = event.currentTarget.value} aria-describedby={hint}>
     {:else}
-      <textarea {id} rows={field.kind === "string" ? 2 : 4} spellcheck={field.kind === "string"}
+      <textarea {id} rows={field.kind === "string" ? 1 : 4} class:plain={field.kind === "string"} spellcheck={field.kind === "string"}
         required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></textarea>
     {/if}
     {#if field.description}<span id={hint} class="tool-field-hint">{field.description}</span>{/if}
@@ -121,6 +133,12 @@
 {/if}
 
 <style>
+  .field-heading {display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap}
+  .field-heading label::first-letter {text-transform:uppercase}
+  .field-heading span {font-size:12px; font-weight:400; color:var(--color-subtle)}
+  .field-heading span {margin-left:auto}
+  textarea.plain {field-sizing:content; max-height:12rem}
+  textarea:not(.plain) {font-family:monospace}
   .field-stack { display:grid; gap:14px; }
   .field-stack[hidden] { display:none; }
   .tool-field-hint { color:var(--color-subtle); font-size:13px; }

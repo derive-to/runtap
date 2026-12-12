@@ -72,9 +72,20 @@ try {
   assert.ok((await catalog("ledger")).some(entry => entry.id === "ledger"));
   if (process.env.RUNTAP_CATALOG_DIR) {
     assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));
+    assert.ok((await catalog("find pull requests")).some(entry => entry.id === "github" && entry.tools.includes("list_pull_requests")));
+    const mail = await catalog("send email");
+    assert.deepEqual(mail.find(entry => entry.id === "gmail").tools, ["send_draft"]);
+    assert.deepEqual(mail.find(entry => entry.id === "microsoft-365").tools, ["send_message"]);
   }
   await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
   const call = async (name, args) => (await workspace.callTool({ name, arguments: args })).structuredContent;
+  const inspect = tool => call("runtap_read", {topic: "app", app: "ledger", tool});
+  assert.deepEqual(await inspect("ledger.record"), await inspect("record"));
+  await assert.rejects(inspect("other.record"), /Tool not found.*Omit tool/);
+  await assert.rejects(call("runtap_query", {tool: "ledger.list"}), /outside the agent grant.*runtap_search/);
+  await assert.rejects(call("runtap_request", {action: "workflow", app: "ledger", tools: ["list"]}), /plan.steps/);
+  await assert.rejects(call("runtap_request", {action: "workflow", app: "ledger", plan: {}}), /run_as/);
+  await assert.rejects(call("runtap_request", {action: "deploy", app: "demo"}), /files including app.ts/);
   if (process.env.RUNTAP_CATALOG_DIR) {
     const lookup = {topic:"app", app:"posthog", tool:"get_feature_flag"};
     const {configuration} = await call("runtap_read", lookup);

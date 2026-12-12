@@ -102,6 +102,22 @@ try {
     assert.equal(await run.count(), 0);
     await page.goForward();
     await run.waitFor();
+    await byLink("Activity").click();
+    const filter = page.getByRole("searchbox", { name: "Filter recent runs" });
+    await filter.fill("ledger.list");
+    const rows = page.locator("#run-list > li");
+    assert.equal(await rows.count(), 1);
+    await rows.getByText("Inspect trace", { exact: true }).click();
+    await rows.getByText(/Run ID/).waitFor();
+    await filter.fill("missing-tool");
+    await byButton("Clear filter").click();
+    await rows.getByText("ledger.record", { exact: true }).waitFor();
+    await byButton("Toggle navigation").click();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#menu").getAttribute("aria-expanded"), "false");
+    await byLink("Connection").click();
+    await byButton("Manage clients").click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
   }
   assert.deepEqual(errors, []);
   console.log(baseline ? "Captured packaged baseline Ledger flow" : "PASS clean dashboard installed Ledger, ran and read back a note, and separated tools, runs, and deployments on desktop and mobile");

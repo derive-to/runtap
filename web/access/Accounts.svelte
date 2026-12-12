@@ -76,10 +76,11 @@
   </div>
   <form id="connect-account" class="panel" method="post" onsubmit={connectToken}>
     <h2>Connect with an access token</h2>
+    <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>
     <label for="provider-label">Account name</label>
-    <input id="provider-label" required maxlength="160" bind:value={label} />
+    <input id="provider-label" placeholder="Work or personal" required maxlength="160" bind:value={label} />
     <label for="provider-origin">Provider HTTPS origin</label>
-    <input id="provider-origin" type="url" required bind:value={origin} />
+    <input id="provider-origin" placeholder="https://api.example.com" type="url" required bind:value={origin} />
     <label for="provider-token">Provider access token</label>
     <input id="provider-token" type="password" autocomplete="off" required bind:value={token} />
     <details>

@@ -25,6 +25,9 @@
   let pending = $state(true);
   let unavailable = $state(false);
   let records = $state.raw<(Run | Diagnostic)[]>([]);
+  let filter = $state("");
+  const visible = $derived(records.filter(row => !filter || !("tool" in row)
+    || [row.app + "." + row.tool, row.outcome, row.source, row.id].some(value => value.toLowerCase().includes(filter.trim().toLowerCase()))));
   let traces = $state<Record<string,Trace|null>>({});
   let search = $state(new URLSearchParams());
   let generation = 0;
@@ -119,18 +122,25 @@
   {#if !instance && !diagnostics && !session.operator}
     <button id="refresh-activity" onclick={load}>Refresh activity</button>
   {/if}
+  {#if !instance && !diagnostics && records.length}
+    <input type="search" aria-label="Filter recent runs" placeholder="Filter recent runs by app, tool, outcome or run ID" bind:value={filter}/>
+  {/if}
   <p role="status" id="activity-status">{status}</p>
   {#key records}
     <ul class="panel" id="run-list" aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
-      {#each records as row}
+      {#each visible as row}
         <li>
           {#if "tool" in row}
             {@const trace = traces[row.id]}
-            <p class="run-line"><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span> · {row.duration_ms} ms · {row.source}</p>
-            <small>{new Date(row.started_at).toLocaleString()}</small>
-            {#if row.caller}<p>{callers[row.caller]}</p>{/if}
             <details ontoggle={e => inspect(row.id,e.currentTarget.open)}>
-              <summary>Inspect trace</summary>
+              <summary class="run-line">
+                <strong>{row.app}.{row.tool}</strong>
+                <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span>
+                <small>{row.source}{row.caller ? " · " + callers[row.caller] : ""}</small>
+                <small>{row.duration_ms} ms</small>
+                <small>{new Date(row.started_at).toLocaleString()}</small>
+                <span class="inspect">Inspect trace</span>
+              </summary>
               <p>Run ID · <code>{row.id}</code></p>
               {#if trace}
                 <p>Build {trace.version}</p>
@@ -161,6 +171,7 @@
       {:else}
         {#if pending}<li>Loading activity…</li>
         {:else if unavailable}<li>Activity could not load. Check the connection and try again.</li>
+        {:else if records.length}<li>No matching runs. <button onclick={() => filter = ""}>Clear filter</button></li>
         {:else}<li id="empty-activity">{diagnostics ? "No diagnostic records match these filters." : instance ? "No tool runs match these filters." : "No tool runs yet."}
           {#if !instance && !diagnostics}<p class="mt-2"><a href="/apps">Open an app</a> and run a tool to see its timing and trace here.</p>{/if}</li>{/if}
       {/each}
@@ -172,7 +183,16 @@
   #run-list > li:first-child {border-top:none;padding-top:0}
   #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
   #run-list small {color:var(--color-subtle);font-size:12px}
-  .run-line {font-size:14px}
+  #activity-status:empty {display:none}
+  #run-list > li:has(.run-line) {padding:5px 0;margin:0}
+  .run-line {width:100%;display:grid;grid-template-columns:2fr 1fr 1fr .65fr 1.6fr auto;text-align:left}
+  .run-line::before {display:none}
+  .inspect {color:var(--accent);font-size:13px}
+  details[open] .inspect {text-decoration:underline}
+  @media(max-width:800px) {
+    .run-line {grid-template-columns:1fr auto}
+    .run-line :nth-child(even) {text-align:right}
+  }
   .outcome {font-weight:550}
   .success {color:#116446}
   .failed {color:#a12738}

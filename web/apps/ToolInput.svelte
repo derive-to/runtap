@@ -9,7 +9,7 @@
   let fields: Field;
   let raw = $state(false);
   let text = $state("");
-  let lastGenerated = "";
+  let lastGenerated = $state("");
 
   function toggle(event: Event & { currentTarget: HTMLInputElement }) {
     raw = event.currentTarget.checked;
@@ -17,7 +17,7 @@
     try {
       lastGenerated = JSON.stringify(fields.read() ?? {}, null, 2);
     } catch {
-      lastGenerated = "{}";
+      lastGenerated = "";
     }
     text = lastGenerated;
   }
@@ -43,6 +43,11 @@
   </fieldset>
   {#if model.kind !== "json"}
     <label class="tool-mode"><input type="checkbox" checked={raw} onchange={toggle} {disabled}> Use JSON input</label>
+    {#if raw && !lastGenerated && !text}
+      <p class="muted">Couldn’t copy the incomplete form. Enter JSON here or switch back to finish the form.</p>
+    {:else if text && text !== lastGenerated}
+      <p class="muted">{raw ? "Only this JSON will be sent. It won’t change the form." : "Only the form values will be sent. Your JSON edits are separate."}</p>
+    {/if}
     {#if raw}
       <div class="tool-field">
         <label class="tool-field-name" for={id}>Input JSON</label>
@@ -51,3 +56,9 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  p {font-size:13px; margin-bottom:8px}
+  .tool-field {gap:6px}
+  textarea {font-family:monospace; margin-top:0}
+</style>

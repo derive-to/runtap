@@ -61,9 +61,11 @@ try {
   assert.match(callback, /\/api\/webhooks\/hook-ledger\/[a-f0-9]{32}$/);
   const secret = "local-manual-signing-fixture";
   await panel.getByLabel("Provider signing secret").fill(secret);
-  await panel.getByLabel("provider_id", { exact: true }).fill("manual-provider-registration");
+  await panel.getByLabel("Provider ID", { exact: true }).fill("manual-provider-registration");
   await panel.getByLabel("I added this webhook in the provider.").check();
+  const setup = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/setup"));
   await panel.getByRole("button", { name: "Finish setup", exact: true }).click();
+  assert.deepEqual((await setup).postDataJSON().state, { provider_id: "manual-provider-registration" });
   await panel.getByText("manual · Webhook ready", { exact: false }).waitFor();
 
   const raw = '{ "message": "manual signed record" }';
