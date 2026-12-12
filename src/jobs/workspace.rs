@@ -411,6 +411,17 @@ mod tests {
         ));
         assert_eq!(list().await.ok().unwrap()[0]["last_job"], Value::Null);
         assert!(control("run").await.ok().unwrap()["job"]["id"].is_string());
+        let busy = &list().await.ok().unwrap()[0];
+        assert_eq!(busy["last_state"], "awaiting_approval");
+        assert!(matches!(
+            inspect("run").await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert_eq!(
+            list().await.ok().unwrap()[0]["last_workflow"],
+            busy["last_workflow"]
+        );
+        assert!(inspect("pause").await.is_ok());
         let retired = deploy(&host, "outbox", "retirement check");
         let preview = inspect("cancel").await.ok().unwrap();
         assert_eq!(preview["retired"], true);

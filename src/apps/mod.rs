@@ -181,6 +181,7 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS __runtap_app (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         source_revision TEXT REFERENCES __runtap_sources(digest),
+        schedule_predecessor TEXT REFERENCES __runtap_builds(digest),
         active_digest TEXT REFERENCES __runtap_builds(digest)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS __runtap_migrations (
@@ -738,7 +739,7 @@ fn stage_activation(tx: &Connection, gate: &sql::Gate, digest: &str) -> Result<V
         )?;
     }
     tx.execute(
-        "UPDATE __runtap_app SET active_digest=?1 WHERE id=1",
+        "UPDATE __runtap_app SET active_digest=?1, schedule_predecessor=NULL WHERE id=1",
         [digest],
     )?;
     deployment::set_source(tx, &version.source_revision)?;

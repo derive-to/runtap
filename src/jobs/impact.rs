@@ -41,6 +41,10 @@ impl JobStore {
         read_impact(&db, app, version)
     }
 
+    pub(crate) fn recover_page_schedules(&self, app: &str, old: &str, next: &str) -> Result<()> {
+        self.write(|tx| move_schedule_pins(tx, app, old, next))
+    }
+
     pub(crate) fn with_deployment_impact<T, E>(
         &self,
         app: &str,
@@ -59,7 +63,7 @@ impl JobStore {
         let outcome = decide(affected, resumed);
         if continues_schedules && outcome.is_ok() {
             tx.commit().map_err(|_| JobError::ScheduleConflict(
-                "The page changed, but recurring schedules are still pinned to the previous build. Restore that build in Deployments, then retry the update.",
+                "The page changed, but recurring schedules are still pinned to the previous build. Restart Runtap to finish the update. Restore the previous build in Deployments to undo the change.",
             ))?;
         } else {
             drop(tx);

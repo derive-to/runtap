@@ -260,6 +260,7 @@ async fn serve_instance(
             accounts.app_cleanup_done(&app)?;
         }
     }
+    apps.recover_page_updates(&store)?;
     let jobs = Some(store);
     let runtime = runtime.map(|runtime| runtime.with_jobs(jobs.clone()));
     let scheduler = jobs

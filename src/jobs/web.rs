@@ -269,6 +269,12 @@ pub(crate) async fn workspace_schedule(
             if command == "run" && rule.paused {
                 return Err(ApiError(StatusCode::CONFLICT, "Resume this schedule before running it."));
             }
+            if command == "run"
+                && !matches!(rule.last_state, None | Some(super::State::Completed | super::State::Cancelled | super::State::Failed))
+            {
+                return Err(ApiError(StatusCode::CONFLICT,
+                    "Finish or cancel the current run in Runs before requesting another."));
+            }
             review["execution"] = with_schedule_execution(&scope,&access,&rule,Some(&actor),Ok)?;
         }
         Ok(review)

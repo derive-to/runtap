@@ -283,7 +283,12 @@ impl AppStore {
         if review.base.active.is_none() {
             return Err(StoreError::StaleReview);
         }
-        review.commit(id, tx, &gate, jobs, editor)
+        let continuing = review.continues_schedules;
+        let version = review.commit(id, tx, &gate, jobs, editor)?;
+        if continuing {
+            clear_predecessor(&db, &version.digest)?;
+        }
+        Ok(version)
     }
 
     pub(crate) fn preview_update(
@@ -412,19 +417,55 @@ impl ReviewedUpdate {
             affected: self.activation.affected.fingerprint,
             resumes: self.activation.resumes.fingerprint,
         };
-        review
-            .commit(
-                id,
-                tx,
-                &gate,
-                Some(jobs),
-                Some(Editor {
-                    accounts,
-                    actor,
-                    publication: None,
-                }),
-            )
-            .map(|version| (version, changed))
+        let continuing = review.continues_schedules;
+        let version = review.commit(
+            id,
+            tx,
+            &gate,
+            Some(jobs),
+            Some(Editor {
+                accounts,
+                actor,
+                publication: None,
+            }),
+        )?;
+        if continuing {
+            clear_predecessor(&db, &version.digest)?;
+        }
+        Ok((version, changed))
+    }
+}
+
+fn clear_predecessor(db: &Connection, active: &str) -> Result<()> {
+    db.execute(
+        "UPDATE __runtap_app SET schedule_predecessor=NULL WHERE active_digest=?1",
+        [active],
+    )?;
+    Ok(())
+}
+
+impl AppStore {
+    pub(crate) fn recover_page_updates(&self, jobs: &JobStore) -> Result<()> {
+        for id in self.database_ids()? {
+            let db = match self.app(&id) {
+                Err(StoreError::NotFound("app")) => continue,
+                other => other?,
+            };
+            let pending = db.query_row(
+                "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            ).optional()?;
+            if let Some((old, active)) = pending {
+                if !stored_page_update(&db, &old, &active)? {
+                    return Err(StoreError::StaleReview);
+                }
+                jobs.recover_page_schedules(&id, &old, &active)
+                    .map_err(|error| StoreError::Io(std::io::Error::other(error)))?;
+                clear_predecessor(&db, &active)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -453,6 +494,12 @@ impl StoredReview {
             return Err(StoreError::StaleReview);
         }
         let version = activate(&tx, gate, &self.digest)?;
+        if self.continues_schedules {
+            tx.execute(
+                "UPDATE __runtap_app SET schedule_predecessor=?1 WHERE id=1",
+                [active],
+            )?;
+        }
         publish(editor, id, || {
             with_impact(
                 jobs,
@@ -832,7 +879,7 @@ mod tests {
         assert!(
             matches!(error, StoreError::ScheduleConflict(message) if message.contains("Restore"))
         );
-        assert_eq!(apps.active("notes").unwrap(), Some(change));
+        assert_eq!(apps.active("notes").unwrap(), Some(change.clone()));
         assert!(
             jobs.list_recurring("notes", 10)
                 .unwrap()
@@ -840,6 +887,17 @@ mod tests {
                 .all(|rule| rule.version == next.digest)
         );
         broken.execute_batch("DROP TRIGGER reject_move").unwrap();
+        let reopened = AppStore::open(dir.path()).unwrap();
+        let recovered = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+        reopened.recover_page_updates(&recovered).unwrap();
+        reopened.recover_page_updates(&recovered).unwrap();
+        let repaired = recovered.list_recurring("notes", 10).unwrap();
+        assert_eq!(repaired.len(), 2);
+        assert!(repaired.iter().all(|rule| rule.version == change.digest));
+        assert_eq!(
+            repaired.iter().find(|r| r.id == live.id).unwrap().next_due,
+            live.next_due
+        );
         approve(&review(&next)).unwrap();
         assert_eq!(apps.active("notes").unwrap(), Some(next));
     }
