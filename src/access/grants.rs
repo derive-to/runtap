@@ -80,6 +80,8 @@ pub(crate) struct GrantSummary {
     versions: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     needs_review: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    unverified: BTreeSet<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     workspace: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -98,18 +100,20 @@ pub(crate) struct GrantSummary {
 }
 
 impl GrantSummary {
-    pub(crate) fn check_versions<E>(
+    pub(crate) fn check_versions(
         &mut self,
-        mut active: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
-    ) -> std::result::Result<(), E> {
+        mut active: impl FnMut(&str) -> std::result::Result<Option<String>, ()>,
+    ) {
         for (app, version) in &self.versions {
-            if active(app)?.as_ref() != Some(version) {
-                self.needs_review.insert(app.clone());
-            }
+            match active(app) {
+                Ok(current) if current.as_ref() == Some(version) => continue,
+                Ok(_) => self.needs_review.insert(app.clone()),
+                Err(()) => self.unverified.insert(app.clone()),
+            };
         }
-        self.tools
-            .retain(|tool| !self.needs_review.contains(&tool.app));
-        Ok(())
+        self.tools.retain(|tool| {
+            !self.needs_review.contains(&tool.app) && !self.unverified.contains(&tool.app)
+        });
     }
 }
 
@@ -466,6 +470,7 @@ impl Accounts {
                 grants.push(GrantSummary {
                     versions: Default::default(),
                     needs_review: Default::default(),
+                    unverified: Default::default(),
                     workspace: row.get(11)?,
                     maintenance: if row.get(11)? {
                         db.prepare_cached("SELECT w.app FROM workspace_apps w WHERE w.grant_id=?1 AND w.maintenance=1

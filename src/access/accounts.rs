@@ -525,6 +525,12 @@ impl Accounts {
         Ok(true)
     }
 
+    pub(crate) fn native_apps(&self, actor: &Principal) -> Result<Vec<AppAccess>> {
+        let mut apps = self.app_access(actor, None)?;
+        apps.retain(|app| !crate::remote::connector_id(&app.id));
+        Ok(apps)
+    }
+
     pub fn visible_apps(&self, principal: &Principal) -> Result<Vec<String>> {
         Ok(self
             .app_access(principal, None)?

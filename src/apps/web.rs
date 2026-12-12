@@ -313,7 +313,7 @@ async fn list(
 ) -> Reply<Json<Vec<Listing>>> {
     blocking(move || {
         let mut apps = Vec::new();
-        for access in state.accounts.app_access(&actor, None)? {
+        for access in state.accounts.native_apps(&actor)? {
             match listing(&state, &actor, &options, access) {
                 Ok(app) => apps.push(app),
                 Err(ApiError(StatusCode::NOT_FOUND, _)) => {}

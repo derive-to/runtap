@@ -225,7 +225,7 @@
                   <div>
                     <strong>{grantName(grant)}</strong>
                     <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
-                    <p>{scopeLabels(grant).join(" · ") || "No tools granted"}</p>
+                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : "No tools granted")}</p>
                     <small>Expires {new Date(grant.expires_at).toLocaleString()}{grant.client_id ? " · " + grant.id.slice(0,12) : ""}</small>
                   </div>
                   <div class="actions">
@@ -240,6 +240,10 @@
                     })}>Revoke grant</button>
                   </div>
                 </div>
+                {#if grant.unverified?.length}
+                  <p class="mt-3">Couldn’t verify tools for {grant.unverified.join(", ")}.</p>
+                  <button onclick={() => loadGrants().catch(fail)}>Retry verification</button>
+                {/if}
                 {#if grant.needs_review?.length}
                   <p class="mt-3">Version changed for {grant.needs_review.join(", ")}. Ask the agent to request tool access again.</p>
                 {/if}

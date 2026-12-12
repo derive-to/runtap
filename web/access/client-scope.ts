@@ -42,6 +42,7 @@ export function clientAlias(id: string) {
 export type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
 export type Grant = AccessScope & {
   needs_review?: string[];
+  unverified?: string[];
   workspace?: boolean;
   maintenance?: string[];
   id: string;
@@ -66,6 +67,7 @@ export function serviceAccess(grants: Grant[]) {
     services.set(app, agents);
   }
   for (const grant of grants) {
+    for (const app of grant.unverified ?? []) add(app, grant, "Couldn’t verify tools · Retry later");
     for (const app of grant.needs_review ?? []) add(app, grant, "Version changed · Review tools again");
     for (const {app, tool} of grant.tools) add(app, grant, tool);
     for (const {app, mode} of grant.app_tools ?? []) add(app, grant, appToolModes[mode]);

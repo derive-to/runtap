@@ -409,6 +409,8 @@ impl Mcp {
             "Try fewer words or omit query to browse. For custom apps use runtap_read topic starter."
         } else if installed.is_empty() {
             "Inspect via runtap_read topic app, then runtap_request install with app and bare tool names."
+        } else if matched_tools.values().all(Vec::is_empty) {
+            "No installed tools matched. Use runtap_read topic app without tool to see the active version, or inspect a catalog integration."
         } else {
             "Inspect a match with runtap_read topic app and tool. Use runtap_request access only for missing grants."
         };

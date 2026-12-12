@@ -154,7 +154,8 @@ impl JobStore {
         let db = self.connect(false)?;
         let mut query = db.prepare(
             "SELECT id,app_id,tool,subject,grant_id,workflow FROM scheduled_jobs
-             WHERE state='awaiting_approval' AND pending_inputs IS NULL AND (subject IS NULL OR subject=?1)
+             WHERE state='awaiting_approval' AND pending_inputs IS NULL
+               AND coalesce(subject, (SELECT subject FROM workflows WHERE id=scheduled_jobs.workflow), ?1)=?1
                AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)
              ORDER BY created_at,id",
         )?;

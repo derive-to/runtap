@@ -412,7 +412,11 @@ async fn get_request(
                 .ok_or_else(ApiError::internal)?,
             control["action"].as_str().ok_or_else(ApiError::internal)?,
         )
-        .await?;
+        .await.map_err(|error| {
+            if error.0 == StatusCode::NOT_FOUND {
+                ApiError(StatusCode::CONFLICT, "This schedule is no longer available. Deny the request or ask your agent for a new one.")
+            } else { error }
+        })?;
         if current["execution"] != control["execution"] {
             return Err(ApiError(
                 StatusCode::CONFLICT,
