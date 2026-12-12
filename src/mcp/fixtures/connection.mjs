@@ -72,7 +72,8 @@ try {
   assert.ok((await catalog("ledger")).some(entry => entry.id === "ledger"));
   if (process.env.RUNTAP_CATALOG_DIR) {
     assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));
-    assert.ok((await catalog("find pull requests")).some(entry => entry.id === "github" && entry.tools.includes("list_pull_requests")));
+    const github = (await catalog("find pull requests")).find(entry => entry.id === "github");
+    assert.deepEqual(github.tools, ["list_pull_requests"]);
     const mail = await catalog("send email");
     assert.deepEqual(mail.find(entry => entry.id === "gmail").tools, ["send_draft"]);
     assert.deepEqual(mail.find(entry => entry.id === "microsoft-365").tools, ["send_message"]);
@@ -125,7 +126,15 @@ try {
     }));
     return async (name,args) => (await client.callTool({name,arguments:args})).structuredContent;
   }
-  assert.ok((await call("runtap_search", {query:"record"})).installed.includes("journal"));
+  for (const query of ["record", "cord", "find record"]) {
+    const { installed, matches, integrations } = await call("runtap_search", { query });
+    assert.ok(installed.includes("journal"));
+    assert.deepEqual(matches.journal, ["record"]);
+    assert.deepEqual(integrations.find(entry => entry.id === "ledger").tools, ["record"]);
+  }
+  assert.deepEqual((await catalog("ledger.list")).find(entry => entry.id === "ledger").tools, ["list"]);
+  assert.deepEqual((await call("runtap_search", {query:"journal.list"})).matches.journal, ["list"]);
+  assert.deepEqual(await catalog("ledger.cord"), []);
   await maintainApp({ call, connect, context, evidence, workspace });
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });

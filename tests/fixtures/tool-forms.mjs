@@ -51,6 +51,11 @@ export default defineApp({
       },
       run(_ctx, input) { return { input }; },
     },
+    verify_ids: {
+      input: { type: "object", required: ["user_id", "user-id"],
+        properties: { user_id: { type: "string" }, "user-id": { type: "string" } } },
+      run(_ctx, input) { return [input]; },
+    },
     variant: {
       input: { anyOf: [{ const: false }, { type: "object" }] },
       run(_ctx, input) { return { input }; },
@@ -177,6 +182,15 @@ try {
   await raw.fill("false");
   await run.click();
   await waitResult({ input: false });
+
+  await toolForm.getByLabel("Tool", exact).selectOption("verify_ids");
+  await field("user_id").fill("first");
+  await field("user-id").fill("second");
+  await run.click();
+  await waitResult([{ user_id: "first", "user-id": "second" }]);
+  for (const name of ["user_id", "user-id"]) {
+    await page.getByRole("columnheader", { name, exact: true }).waitFor();
+  }
 
   const plan = join(profile, "weekly.json");
   for (const reference of ["RT-42", "RT-43"]) {

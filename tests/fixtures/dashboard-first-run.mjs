@@ -109,6 +109,11 @@ try {
     assert.equal(await rows.count(), 1);
     await rows.getByText("Inspect trace", { exact: true }).click();
     await rows.getByText(/Run ID/).waitFor();
+    await filter.fill("ledger");
+    assert.equal(await rows.locator("details[open]").count(), 1);
+    await filter.fill("ledger.record");
+    await rows.getByText("ledger.record", { exact: true }).waitFor();
+    assert.equal(await rows.locator("details[open]").count(), 0);
     await filter.fill("missing-tool");
     await byButton("Clear filter").click();
     await rows.getByText("ledger.record", { exact: true }).waitFor();

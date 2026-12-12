@@ -248,8 +248,35 @@ impl Mcp {
             let text = normalize(keywords);
             required.iter().all(|word| text.contains(*word))
         };
-        let has_term =
-            |text: &str, term: &str| text.split_whitespace().any(|token| token.starts_with(term));
+        let select_tools = |name: &str, mut tools: Vec<String>| {
+            if let Some((_, key)) = qualified {
+                tools.retain(|tool| tool == key);
+                return tools;
+            }
+            let name = normalize(name);
+            let mut best = (0, 0);
+            let mut selected = Vec::new();
+            for tool in tools {
+                let text = normalize(&tool);
+                let mut score = (0, 0);
+                for &word in &words {
+                    if !name.contains(word) && text.contains(word) {
+                        score.0 += 1;
+                        if text.split_whitespace().any(|token| token.starts_with(word)) {
+                            score.1 += 1;
+                        }
+                    }
+                }
+                if score > best {
+                    selected.clear();
+                    best = score;
+                }
+                if score == best {
+                    selected.push(tool);
+                }
+            }
+            selected
+        };
         let mut results = Vec::new();
         for index in catalogs {
             for entry in index.entries() {
@@ -257,38 +284,21 @@ impl Mcp {
                     continue;
                 }
                 let name = format!("{} {}", entry.id, entry.title);
-                let capabilities = normalize(&entry.capabilities.join(" "));
-                if !matches(&format!("{name} {} {capabilities}", entry.description)) {
+                if !matches(&format!(
+                    "{name} {} {}",
+                    entry.description,
+                    entry.capabilities.join(" ")
+                )) {
                     continue;
                 }
                 let mut result = json!({"id":entry.id,"title":entry.title});
                 if !browse {
-                    let name = normalize(&name);
-                    let terms = words
-                        .iter()
-                        .copied()
-                        .filter(|word| !name.contains(*word) && has_term(&capabilities, word))
-                        .collect::<Vec<_>>();
-                    let tools = entry
-                        .capabilities
-                        .iter()
-                        .filter(|tool| {
-                            if let Some((_, key)) = qualified {
-                                return tool.as_str() == key;
-                            }
-                            let tool = normalize(tool);
-                            terms.iter().all(|term| has_term(&tool, term))
-                        })
-                        .collect::<Vec<_>>();
+                    let tools = select_tools(&name, entry.capabilities.clone());
                     if qualified.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
                         continue;
                     }
                     result["description"] = json!(entry.description);
-                    result["tools"] = if tools.is_empty() {
-                        json!(entry.capabilities)
-                    } else {
-                        json!(tools)
-                    };
+                    result["tools"] = json!(tools);
                     if let Some(configuration) = &entry.configuration {
                         result["configuration"] = json!(configuration);
                     }
@@ -315,18 +325,14 @@ impl Mcp {
                     for tool in crate::apps::manifest::tools(&manifest) {
                         let description =
                             tool.definition["description"].as_str().unwrap_or_default();
-                        if qualified.map_or_else(
-                            || matches(&format!("{name} {} {description}", tool.name)),
-                            |(_, key)| tool.name == key,
-                        ) {
+                        if qualified.is_some()
+                            || matches(&format!("{name} {} {description}", tool.name))
+                        {
                             tools.push(tool.name.to_owned());
                         }
                     }
                 }
-                let named_find = |tool: &String| has_term(&normalize(tool), "find");
-                if find && tools.iter().any(named_find) {
-                    tools.retain(named_find);
-                }
+                let tools = select_tools(&name, tools);
                 if tools.is_empty() && !ids.contains(&app.id) && !matches(&name) {
                     continue;
                 }

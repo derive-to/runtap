@@ -1,5 +1,5 @@
 export class RequestError extends Error {
-  constructor(public status: number, message?: string) {
+  constructor(public status: number, message?: string, public reason?: string) {
     super(message || ({
       401: "Sign in again to continue.",
       403: "You don’t have access. Ask the owner to check your permissions.",
@@ -19,7 +19,7 @@ export async function api<T = void>(
   const json = response.headers.get("content-type")?.includes("application/json");
   if (!response.ok) {
     const error = json && await response.json().catch(() => undefined);
-    throw new RequestError(response.status, error?.error);
+    throw new RequestError(response.status, error?.error, error?.reason);
   }
   return json ? response.json() : undefined as T;
 }

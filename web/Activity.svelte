@@ -128,7 +128,7 @@
   <p role="status" id="activity-status">{status}</p>
   {#key records}
     <ul class="panel" id="run-list" aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
-      {#each visible as row}
+      {#each visible as row (row)}
         <li>
           {#if "tool" in row}
             {@const trace = traces[row.id]}

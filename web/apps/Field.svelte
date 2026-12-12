@@ -5,6 +5,10 @@
       .replace(/\b(id|url|api)\b/gi, word => word.toUpperCase())
       .replace(/^./, c => c.toUpperCase()) || name;
   }
+
+  export function labelsFor(names: string[], labels = names.map(displayName)) {
+    return new Set(labels).size === names.length ? labels : names;
+  }
 </script>
 
 <script lang="ts">
@@ -13,11 +17,15 @@
   import { isRecord } from "./model";
   import { readJson, type Field } from "./schema";
 
-  let { field, name, required, initial }: { field: Field; name: string; required: boolean; initial?: unknown } = $props();
+  let { field, name, required, initial, label }: { label?: string; field: Field; name: string; required: boolean; initial?: unknown } = $props();
   const id = $props.id();
   const start = untrack(() => initial === undefined ? field.initial : initial);
   let include = $state(start !== undefined);
-  const title = $derived(field.title || (/[_-]|[a-z][A-Z]/.test(name) ? displayName(name) : name));
+  const title = $derived(label || field.title || name);
+  const labels = $derived(field.kind === "object" ? labelsFor(
+    field.fields.map(child => child.name),
+    field.fields.map(({ name, field }) => field.title || (/[_-]|[a-z][A-Z]/.test(name) ? displayName(name) : name)),
+  ) : []);
   const rows = new Map<number, FieldControl>();
   const children = new Map<string, FieldControl>();
   const choiceIndex = untrack(() => field.kind === "choices"
@@ -80,9 +88,9 @@
     <div class="field-stack" hidden={!required && !include}>
     {#if field.description}<p>{field.description}</p>{/if}
     {#if field.kind === "object"}
-      {#each field.fields as child (child.name)}
+      {#each field.fields as child, i (child.name)}
         <FieldControl
-          field={child.field} name={child.name} required={child.required} initial={isRecord(start) ? start[child.name] : undefined}
+          field={child.field} label={labels[i]} name={child.name} required={child.required} initial={isRecord(start) ? start[child.name] : undefined}
           bind:this={() => children.get(child.name), (component) => {
             if (component) children.set(child.name, component);
             else children.delete(child.name);

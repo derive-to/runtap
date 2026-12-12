@@ -137,6 +137,7 @@
   .directory #app-list button {min-height:60px; gap:14px; font-size:16px; color:var(--color-ink)}
   .directory .app-icon {width:34px; height:34px; font-size:15px}
   .directory #create-app {max-width:360px}
+  .app-directory #app-list li {flex:none}
   #app-list button {width:100%; justify-content:flex-start; text-align:left; padding-inline:9px}
   #app-list [aria-pressed=true] {background:oklch(94% .014 265); color:var(--color-ink)}
   .app-icon {display:grid; place-items:center; width:25px; height:25px; background:white; color:var(--accent); border-radius:7px; box-shadow:var(--lift); font-size:12px; flex:none}

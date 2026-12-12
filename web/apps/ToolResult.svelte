@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isRecord } from "./model";
-  import { displayName } from "./Field.svelte";
+  import { displayName, labelsFor } from "./Field.svelte";
 
   let { result }: { result: unknown } = $props();
   const list = $derived.by(() => {
@@ -14,7 +14,7 @@
   const records = $derived.by(() => {
     if (!rows.every(isRecord)) return;
     const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
-    if (columns.length && columns.length <= 8) return { rows, columns };
+    if (columns.length && columns.length <= 8) return { rows, columns, labels: labelsFor(columns) };
   });
 </script>
 
@@ -41,7 +41,7 @@
     </p>
     {#if records}
       <table>
-        <thead><tr>{#each records.columns as column}<th scope="col" title={column}>{displayName(column)}</th>{/each}</tr></thead>
+        <thead><tr>{#each records.columns as column, i}<th scope="col" title={column}>{records.labels[i]}</th>{/each}</tr></thead>
         <tbody>
           {#each records.rows as row}
             <tr>{#each records.columns as column}<td>{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
@@ -54,10 +54,11 @@
   {/if}
 {:else if isRecord(value)}
   {@const fields = Object.entries(value)}
+  {@const labels = labelsFor(fields.slice(0, 24).map(([key]) => key))}
   {#if fields.length}
     <dl>
-      {#each fields.slice(0, 24) as [key, entry]}
-        <div><dt title={key}>{displayName(key)}</dt><dd>{@render item(entry)}</dd></div>
+      {#each fields.slice(0, 24) as [key, entry], i}
+        <div><dt title={key}>{labels[i]}</dt><dd>{@render item(entry)}</dd></div>
       {/each}
     </dl>
   {:else}<p class="muted">No fields returned.</p>{/if}

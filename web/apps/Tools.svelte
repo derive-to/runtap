@@ -5,7 +5,7 @@
   import { approvalPath, followApproval } from "../approval";
   import { ArrowRight, Play, Copy, Check } from "@lucide/svelte";
   import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
-  import { displayName } from "./Field.svelte";
+  import { labelsFor } from "./Field.svelte";
   import ToolResult from "./ToolResult.svelte";
   import ToolInput from "./ToolInput.svelte";
   import ToolPrompt from "./ToolPrompt.svelte";
@@ -34,9 +34,8 @@
   let picker = $state<HTMLDetailsElement>();
   let selector = $state<HTMLSelectElement>();
   const choices = $derived.by(() => {
-    const labels = tools.map(tool => displayName(tool.name));
-    const unique = new Set(labels).size === tools.length;
-    return tools.map((tool, i) => ({ ...tool, label: unique ? labels[i] : tool.name }));
+    const labels = labelsFor(tools.map(tool => tool.name));
+    return tools.map((tool, i) => ({ ...tool, label: labels[i] }));
   });
   const matches = $derived(choices.filter(({name, label, description}) =>
     `${name} ${label} ${description ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase())
@@ -146,7 +145,7 @@
       if (outcome.state === "succeeded") finish(outcome.result ?? "Tool call completed.");
       else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
     } catch (failure) {
-      if (approved && !signal.aborted && failure instanceof RequestError && failure.status === 409) {
+      if (approved && !signal.aborted && failure instanceof RequestError && failure.status === 409 && failure.reason !== "approval_closed") {
         run = { state: "review", proposal, deciding: false, blocked: true };
         error = errorMessage(failure);
       } else failed(failure, signal);
