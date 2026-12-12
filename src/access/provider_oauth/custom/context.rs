@@ -76,9 +76,8 @@ impl AppAccount {
         self.linked.first().map(String::as_str)
     }
 
-    pub(super) fn check_expected(&self, expected: Option<&str>) -> Result<()> {
-        if expected.is_some_and(|id| self.slot.many || self.single_link().unwrap_or_default() != id)
-        {
+    pub(super) fn check_expected(&self, target: &Target, expected: Option<&str>) -> Result<()> {
+        if expected.is_some_and(|id| self.reviewed_link(target).unwrap_or_default() != id) {
             return Err(Error::ConfigurationChanged);
         }
         Ok(())

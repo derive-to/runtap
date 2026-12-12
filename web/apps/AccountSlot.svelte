@@ -199,7 +199,7 @@
 {/if}
 {#if oauth}
   {#key oauth.configuration}
-    <AppOAuth bind:this={authorization} {expectedLink} {display} path={path + "/authorize"} {name} options={oauth}
-      shared={definition.scope === "app"} current={current ? linked[0] : undefined} onConnected={load} onError={linkError} />
+    <AppOAuth bind:this={authorization} {linked} many={definition.many} {display} path={path + "/authorize"} {name} options={oauth}
+      shared={definition.scope === "app"} onConnected={load} onError={linkError} />
   {/key}
 {/if}

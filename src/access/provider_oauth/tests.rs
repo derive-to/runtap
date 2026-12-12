@@ -807,12 +807,36 @@ async fn verify_unlink_during_reconnect(host: &HostFixture, base: &Url, reconnec
     let slot = "/api/apps/multi-consent/accounts/work";
     let link = |body| host.request(Method::PUT, slot, Some(owner), ORIGIN, body);
     let account = &reconnect["account_id"];
+    let mut reviewed = reconnect.clone();
+    reviewed["expected_link"] = account.clone();
+    let authorize = format!("{slot}/authorize");
+    assert_eq!(
+        link(json!({"account":account})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, options) = host
+        .request(Method::GET, &authorize, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut stale = reviewed.clone();
+    stale["version"] = options["version"].clone();
+    stale["configuration"] = options["configuration"].clone();
+    assert_eq!(
+        link(json!({"unlink":account})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        host.post(&authorize, owner, stale.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    stale["expected_link"] = json!("");
+    assert_eq!(host.post(&authorize, owner, stale).await.0, StatusCode::OK);
     for scenario in ["ok", "pause_exchange"] {
         assert_eq!(
             link(json!({"account":account})).await.0,
             StatusCode::NO_CONTENT
         );
-        let (path, response) = consent_for(host, owner, slot, reconnect.clone(), scenario).await;
+        let (path, response) = consent_for(host, owner, slot, reviewed.clone(), scenario).await;
         let unlink = async {
             assert_eq!(
                 link(json!({"unlink":account})).await.0,

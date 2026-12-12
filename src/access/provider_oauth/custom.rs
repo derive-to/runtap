@@ -265,7 +265,6 @@ impl ProviderOAuth {
         if account.version != input.version {
             return Err(Error::Version);
         }
-        account.check_expected(input.expected_link.as_deref())?;
         let declaration = account.declaration()?;
         let machine = declaration.grant == GrantKind::ClientCredentials;
         let target = match (input.label, input.account_id) {
@@ -285,6 +284,7 @@ impl ProviderOAuth {
             }
             _ => return Err(AccountError::Invalid.into()),
         };
+        account.check_expected(&target, input.expected_link.as_deref())?;
         let require_granted_scope = match &target {
             Target::New(_) => false,
             Target::Existing(id) => !state.accounts.list(actor)?.into_iter().any(|candidate| {

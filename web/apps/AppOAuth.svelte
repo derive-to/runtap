@@ -4,9 +4,9 @@
   import type { Failure } from "./model";
   import type { Account, AccountLink, OAuth } from "./account";
 
-  let { path, name, options, display, expectedLink, current, shared, onConnected, onError }: {
+  let { path, name, options, display, linked, many, shared, onConnected, onError }: {
     path: string; name: string; options: OAuth; display: (account: AccountLink) => string;
-    expectedLink?: string; current?: AccountLink; shared: boolean;
+    linked: AccountLink[]; many?: boolean; shared: boolean;
     onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
   const machine = $derived(options.grant === "client_credentials");
@@ -14,6 +14,8 @@
   let authentication = $state(untrack(() => machine ? "client_secret_basic" : "none"));
   let client = $state(untrack(() => machine ? "" : options.clients?.[0]?.id ?? (options.automatic ? "automatic" : "")));
   let target = $state("");
+  const current = $derived(many ? undefined : linked[0]);
+  const reviewed = $derived(many ? linked.find(account => account.id === target) : current);
   let label = $state("");
   let clientId = $state("");
   let secret = $state("");
@@ -35,7 +37,7 @@
       const result = await api<{ authorization_url: string } | { account: Account }>(path, "POST", {
         version: options.version,
         configuration: options.configuration,
-        expected_link: expectedLink,
+        expected_link: reviewed?.id ?? "",
         ...(target ? { account_id: target } : { label }),
         client: client === "automatic" ? { automatic: true } : client ? { id: client } : {
           client_id: clientId, client_secret: authentication === "none" ? undefined : secret, authentication,
@@ -95,7 +97,9 @@
     <label for="custom-oauth-redirect">Provider callback URL</label>
     <input id="custom-oauth-redirect" readonly value={options.redirect_uri ?? ""}>
   {/if}
-  {#if current && target !== current.id}
+  {#if many && target && !reviewed}
+    <p role="status">Connecting adds this account {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
+  {:else if current && target !== current.id}
     <p role="status">Connecting {target ? "the selected account" : "a new account"} replaces <bdi>{display(current)}</bdi> {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
   <button class="primary" disabled={busy}>{machine ? "Connect service account" : "Continue to provider"}</button>
