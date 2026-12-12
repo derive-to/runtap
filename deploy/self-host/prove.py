@@ -15,7 +15,8 @@ import tempfile
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-HERE = Path(__file__).resolve().parent
+RELEASE = os.environ.get("RUNTAP_TEST_RELEASE")
+HERE = Path(RELEASE).resolve() if RELEASE else Path(__file__).resolve().parent
 HOST = HERE / "runtap-host"
 HTTPS_PORT = int(os.environ.get("RUNTAP_TEST_HTTPS_PORT", "443"))
 HTTP_PORT = int(os.environ.get("RUNTAP_TEST_HTTP_PORT", "80"))
@@ -101,6 +102,21 @@ class Edge:
             "POST", "/api/catalog/install", 200, headers=self.session,
             data={"entry": "ledger", "id": "ledger"},
         )
+
+    def check_catalog(self):
+        _, catalog = self.request("GET", "/api/catalog?feed=local", 200, headers=self.session)
+        entries = {item["id"]: item for item in catalog}
+        assert "https://eu.posthog.com" in entries["posthog"]["configuration"]["choices"]
+        for entry, tool, origin in [
+            ("github", "get_public_repository", None),
+            ("posthog", "get_feature_flag", "https://eu.posthog.com"),
+        ]:
+            _, app = self.request("POST", "/api/catalog/inspect", 200, headers=self.session, data={
+                "feed": "local", "entry": entry, "id": entry, "origin": origin,
+                "index_digest": entries[entry]["index_digest"],
+            })
+            assert app["reviewed"] and tool in {t["name"] for t in app["tools"]}
+        print("PASS independent GitHub and PostHog catalog entries build from the release image", flush=True)
 
     def sign_in(self):
         headers, _ = self.request(
@@ -194,10 +210,10 @@ def prove(data):
     backup = data / "backup.tgz"
     apparmor = os.environ.get("RUNTAP_TEST_APPARMOR") == "1"
 
-    def operator(*args, capture=False, check=True):
+    def operator(*args, capture=False, check=True, **options):
         return subprocess.run(
             [HOST, *args], check=check, text=True, capture_output=capture,
-            env={**os.environ, "RUNTAP_DATA": str(deployment)},
+            env={**os.environ, "RUNTAP_DATA": str(deployment), **options},
         )
 
     def compose(*args, capture=False):
@@ -210,18 +226,23 @@ def prove(data):
         )
 
     started = time.monotonic()
-    operator("init", ORIGIN, image)
-    with (deployment / "runtap.env").open("a") as settings:
-        settings.write(
-            "RUNTAP_LISTEN_IP=127.0.0.1\n"
-            f"RUNTAP_HTTP_PORT={HTTP_PORT}\n"
-            "RUNTAP_NO_UPDATE_CHECK=1\n"
-        )
-    if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
-        operator("build")
     edge = Edge(compose, operator)
     try:
-        operator("start")
+        if RELEASE:
+            if "RUNTAP_TEST_SKIP_BUILD" in os.environ or "RUNTAP_TEST_IMAGE" in os.environ:
+                raise ValueError("Use the release alone, without image overrides.")
+            operator("install", ORIGIN, RUNTAP_HTTP_PORT=str(HTTP_PORT))
+        else:
+            operator("init", ORIGIN, image)
+            with (deployment / "runtap.env").open("a") as settings:
+                settings.write(
+                    "RUNTAP_LISTEN_IP=127.0.0.1\n"
+                    f"RUNTAP_HTTP_PORT={HTTP_PORT}\n"
+                    "RUNTAP_NO_UPDATE_CHECK=1\n"
+                )
+            if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
+                operator("build")
+            operator("start")
         old_id = compose("ps", "--all", "-q", "runtap", capture=True).strip()
         inspect = json.loads(docker("inspect", old_id, capture=True))[0]
         if apparmor:
@@ -243,7 +264,13 @@ def prove(data):
         edge_id = compose("ps", "-q", "edge", capture=True).strip()
         edge_host = json.loads(docker("inspect", edge_id, capture=True))[0]["HostConfig"]
         assert set(edge_host["PortBindings"]) == {"80/tcp", f"{HTTPS_PORT}/tcp"}
+        assert all(
+            binding["HostIp"] == "127.0.0.1"
+            for bindings in edge_host["PortBindings"].values() for binding in bindings
+        )
         edge.sign_in_and_install()
+        if RELEASE:
+            edge.check_catalog()
         print(f"Started, enrolled and installed Ledger in {time.monotonic() - started:.3f}s", flush=True)
         token = edge.authorize()
         tool = edge.tools(token)
@@ -256,7 +283,10 @@ def prove(data):
             "due_at": int(time.time() * 1000) + 6000, "run_as": "app",
         })
         assert scheduled["state"] == "pending"
-        operator("redeploy", image)
+        if RELEASE:
+            operator("upgrade")
+        else:
+            operator("redeploy", image)
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != new_id

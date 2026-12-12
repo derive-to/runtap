@@ -2,9 +2,6 @@ services:
   runtap:
     image: ${RUNTAP_IMAGE:-runtap:0.1.0}
     pull_policy: never
-    build:
-      context: ../..
-      dockerfile: deploy/self-host/Dockerfile
     command: ["host", "--origin", "${RUNTAP_ORIGIN:?Set RUNTAP_ORIGIN}", "--bind", "0.0.0.0:8080"]
     environment:
       RUNTAP_PROFILE: /profile

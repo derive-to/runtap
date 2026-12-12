@@ -9,11 +9,36 @@ Run `runtap guide` for the [agent guide](docs/agent.md), including discovery,
 account handoffs and a weekly cross-app workflow. Use `runtap init updates --page`
 to build a dashboard in your editor.
 
+## Choose a release
+
+Get the archive for your platform and its SHA-256 checksum from the release
+owner. Use a fresh folder for each version. Compare the entire checksum
+before extracting or running anything.
+
+- **Apple silicon** runs locally. The private preview is unsigned. If macOS
+  blocks it, ask the release owner for a signed build.
+- **Linux AMD64** serves a team or several devices. Follow the
+  [Docker installation guide](SELF-HOST.md) for HTTPS, backups and recovery.
+
 ## Try it on your Mac
 
-Open the extracted **Runtap** distribution on Apple silicon. In Terminal, run
-`./install` from that directory. Open the **Pair** link it prints. If the link
-expires, run `~/.local/bin/runtap pair`.
+In Terminal, change to the download folder and check the archive.
+
+```sh
+shasum -a 256 runtap-macos-arm64.tar.gz
+```
+
+If it matches, install and start Runtap.
+
+```sh
+tar -xzf runtap-macos-arm64.tar.gz
+cd Runtap
+./install
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Open the private **Pair** link printed by the installer. If it expires, run
+`runtap pair`. For client setup from Terminal, run `runtap guide connect`.
 
 1. Choose **Connect an agent**, then **Connect Codex** or **Connect Claude Code**.
    Run the displayed command and approve the connection in your browser.

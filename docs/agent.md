@@ -1,5 +1,9 @@
 # Working with Runtap
 
+For setup, run `runtap guide connect` or open **Connection** in the dashboard.
+For public GitHub repository counts, request only `get_public_repository`.
+No provider login is required.
+
 Start with the tools your connected agent already lists. Call a single tool
 directly. For several calls, use `__runtap.execute` if granted. Return just
 the fields the user needs. Never ask for a provider credential in chat.

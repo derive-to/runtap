@@ -11,14 +11,14 @@ usage() {
   cat <<'HELP'
 Usage: runtap-host COMMAND
 
-  init HTTPS_ORIGIN IMAGE   Create deployment settings, directories and vault key
-  build                    Build the configured image from this checkout
+  install HTTPS_ORIGIN      Install this release and start the instance
+  upgrade                   Replace a running instance with this release
+  status                    Show container state and published ports
   start                    Start the configured image and HTTPS edge
   invite                   Print a one-use operator enrollment URL
   reset                    Revoke the operator's access and print a new enrollment URL
   backup ABSOLUTE_PATH      Save settings, profile, vault key and TLS to a private archive
   restore ABSOLUTE_PATH     Restore an archive into a new data directory
-  redeploy IMAGE           Replace the daemon with a locally available image
   stop                     Stop and remove this deployment's containers
 
 Run as root on the Docker host. RUNTAP_DATA defaults to /srv/runtap.
@@ -28,8 +28,8 @@ HELP
 case "${1:-help}" in
   help|-h|--help) usage; exit ;;
   init) expected=3 ;;
-  backup|restore|redeploy) expected=2 ;;
-  build|start|invite|reset|stop) expected=1 ;;
+  install|backup|restore|redeploy) expected=2 ;;
+  upgrade|status|build|start|invite|reset|stop) expected=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [[ $# == "$expected" ]] || { usage >&2; exit 2; }
@@ -74,7 +74,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 files=(-f "$here/compose.yaml")
-if [[ $1 != init && $1 != restore ]]; then
+if [[ $1 != init ]]; then
   security=$(engine info --format '{{range .SecurityOptions}}{{println .}}{{end}}')
   if grep -qE '^name=apparmor(,|$)' <<< "$security"; then
     files+=(-f "$here/apparmor.yaml")
@@ -88,7 +88,7 @@ private_entry() {
 validate_data() {
   local directory=$1
   [[ -f $directory/runtap.env && -f $directory/vault.key && -d $directory/profile && -d $directory/tls ]] ||
-    fail 'Deployment is incomplete. Use init for a new instance or restore a complete backup.'
+    fail 'Deployment is incomplete. Install a new instance or restore a complete backup.'
   private_entry "$directory" 700:0:0
   private_entry "$directory/runtap.env" 600:0:0
   private_entry "$directory/vault.key" 600:65534:65534
@@ -103,8 +103,35 @@ validate_image() {
 
 require_local_image() {
   if ! engine image inspect "$1" >/dev/null 2>&1; then
-    fail "Image $1 is unavailable. Load the release image or run runtap-host build."
+    fail "Image $1 is unavailable. Run upgrade from the matching release directory."
   fi
+}
+
+release_image() {
+  [[ -f $here/IMAGE && -f $here/image.tar.gz ]] || fail 'Extract the Linux release bundle before running this command.'
+  local checksum
+  read -r checksum _ < "$here/SHA256SUMS"
+  [[ $checksum =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid release checksum.'
+  printf 'runtap:%s' "$checksum"
+}
+
+load_release() {
+  [[ $(engine version --format '{{.Server.Os}}/{{.Server.Arch}}') == "$(<"$here/PLATFORM")" ]] ||
+    fail "Choose a release matching this Docker host. This release requires $(<"$here/PLATFORM")."
+  (cd "$here" && sha256sum --check SHA256SUMS)
+  if grep -qE '^name=apparmor(,|$)' <<< "$security"; then
+    command -v apparmor_parser >/dev/null || fail 'Install the apparmor package and retry.'
+    local profile=/etc/apparmor.d/runtap-container
+    if [[ -f /etc/apparmor.d/abi/4.0 ]]; then
+      install -m 0644 "$here/runner/apparmor" "$profile"
+    else
+      [[ -f /etc/apparmor.d/abi/3.0 ]] || fail 'Install AppArmor 3 or 4 and retry.'
+      sed 's@<abi/4.0>@<abi/3.0>@; /^[[:space:]]*userns,$/d' "$here/runner/apparmor" > "$profile"
+    fi
+    apparmor_parser -r -T "$profile"
+  fi
+  engine load --input "$here/image.tar.gz"
+  engine tag "$(<"$here/IMAGE")" "$1"
 }
 
 stage_data() {
@@ -120,6 +147,18 @@ publish_data() {
   [[ ! -e $staging ]] || fail "Data directory already exists: $data"
   staging=''
 }
+
+action=$1
+case "$action" in
+  install|upgrade)
+    image=$(release_image)
+    if [[ $action == install ]]; then
+      set -- init "$2" "$image"
+    else
+      set -- redeploy "$image"
+    fi
+    ;;
+esac
 
 case "$1" in
   init)
@@ -145,21 +184,43 @@ case "$1" in
     printf 'RUNTAP_ORIGIN=%s\nRUNTAP_HTTPS_PORT=%s\nRUNTAP_IMAGE=%s\n' "$2" "$https_port" "$3" > "$staging/runtap.env"
     openssl rand -hex 32 > "$staging/vault.key"
     chown 65534:65534 -- "$staging/vault.key"
+    if [[ $action == install ]]; then
+      if [[ $hostname == localhost ]]; then
+        http_port=${RUNTAP_HTTP_PORT:-80}
+        [[ $http_port =~ ^[1-9][0-9]{0,4}$ && $http_port -le 65535 && $http_port != "$https_port" ]] ||
+          fail 'Choose a distinct HTTP port between 1 and 65535.'
+        printf 'RUNTAP_LISTEN_IP=127.0.0.1\nRUNTAP_HTTP_PORT=%s\n' "$http_port" >> "$staging/runtap.env"
+      fi
+      load_release "$3"
+    fi
     publish_data
     printf 'Deployment settings saved in %s/runtap.env\n' "$data"
+    if [[ $action == install ]]; then
+      settings=$data/runtap.env
+      compose up -d --no-build
+      printf 'Check %s/health and run ./runtap-host invite to sign in.\n' "$2"
+    fi
     ;;
   restore)
     [[ $2 == /* && -f $2 ]] || fail 'Specify the absolute path of a Runtap backup archive.'
     stage_data
     gzip -t -- "$2"
     tar -C "$staging" --numeric-owner --same-owner --keep-old-files -xpzf "$2"
+    if [[ -f $here/IMAGE ]]; then
+      validate_data "$staging"
+      settings=$staging/runtap.env
+      image=$(release_image)
+      [[ $(compose config --images runtap) == "$image" ]] || fail 'Use the release matching the backup.'
+      load_release "$image"
+    fi
     publish_data
     printf 'Restored %s. Run runtap-host start with this data directory to bring it online.\n' "$data"
     ;;
   *)
     validate_data "$data"
     case "$1" in
-      build) compose build runtap ;;
+      status) compose ps --all ;;
+      build) engine build -f "$here/Dockerfile" -t "$(compose config --images runtap)" "$here/../.." ;;
       start)
         require_local_image "$(compose config --images runtap)"
         compose up -d --no-build
@@ -184,6 +245,7 @@ case "$1" in
         ;;
       redeploy)
         validate_image "$2"
+        if [[ $action == upgrade ]]; then load_release "$2"; fi
         require_local_image "$2"
         archive_tmp=$(mktemp -- "$data/.runtap-env.XXXXXXXX")
         sed -E '/^[[:space:]]*RUNTAP_IMAGE[[:space:]]*=/d' "$settings" > "$archive_tmp"
@@ -192,7 +254,11 @@ case "$1" in
         compose config -q
         mv -T -- "$settings" "$data/runtap.env"
         settings=$data/runtap.env
-        compose up -d --no-build --pull never --force-recreate --no-deps runtap
+        if [[ $action == upgrade ]]; then
+          compose up -d --no-build --force-recreate
+        else
+          compose up -d --no-build --pull never --force-recreate --no-deps runtap
+        fi
         ;;
     esac
     ;;

@@ -61,14 +61,3 @@ For service accounts, set `oauth.grant` to `"client_credentials"` and supply an 
 ## URL path tokens
 
 For APIs that require a token in the request URL, declare a token-only slot with `authorization: "path:prefix"`. Use the literal provider prefix before the token, using up to 32 ASCII letters or numbers. Open **Access** on an app that uses a URL path token to save and link a matching account. The provider may record these tokens in its URL logs.
-
-## Verify
-
-Run the HTTPS fixture from the repository root with Python 3 and OpenSSL. It
-checks consent, scope isolation, token refresh, client registration, and private
-storage against a test provider. Set `RUNTAP_TEST_ASSETS` to also run tool calls,
-account health, app events, and provider webhook cases with the native runner.
-
-```sh
-RUNTAP_TEST_ASSETS=/path/to/verified/runner tests/journeys/provider-oauth/verify.sh
-```

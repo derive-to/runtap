@@ -26,7 +26,13 @@ def assemble(platform, catalog, output):
             with destination.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             print(f"{digest}  {name}", file=checksums)
-    shutil.copy2(Path(__file__).with_name("install"), output / "install")
+    root = Path(__file__).resolve().parents[2]
+    shutil.copy2(root / "deploy/local/install", output / "install")
+    guides = ["README.md", "SELF-HOST.md", "ARCHITECTURE.md", "sdk/README.md"]
+    for path in [*(root / name for name in guides), *sorted((root / "docs").glob("*.md"))]:
+        destination = output / path.relative_to(root)
+        destination.parent.mkdir(exist_ok=True)
+        shutil.copyfile(path, destination)
 
 
 if __name__ == "__main__":

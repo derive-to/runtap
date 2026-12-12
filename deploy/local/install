@@ -1,13 +1,30 @@
 #!/bin/sh
 set -eu
 umask 077
+case "$#:${1-}" in
+    0:) ;;
+    1:--uninstall) ;;
+    1:--help|1:-h)
+        echo 'Usage: ./install [--uninstall]'
+        echo 'Install or upgrade Runtap and start the selected profile on Apple silicon.'
+        echo 'After stopping all profiles, use --uninstall to remove the launcher.'
+        echo 'Profiles, keys and release folders are retained.'
+        exit 0 ;;
+    *) echo 'Usage: ./install [--uninstall]' >&2; exit 2 ;;
+esac
 case ${HOME:-} in /*) ;; *) echo 'Set HOME to an absolute path.' >&2; exit 1 ;; esac
+if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ] || [ "$(uname -s)" != Darwin ]; then
+    echo 'This distribution requires a Mac with Apple silicon.' >&2
+    exit 1
+fi
 caller=$PWD
-CDPATH= cd "$(dirname "$0")"
-shasum -a 256 runtap.tar.gz catalog.tar.gz | cmp - SHA256SUMS || { echo "Invalid release checksums." >&2; exit 1; }
 bin="$HOME/.local/bin"
 store="$HOME/.local/share/runtap"
 target="$bin/runtap"
+if [ "${1-}" = --uninstall ] && [ ! -L "$target" ] && [ ! -e "$target" ]; then
+    echo "No launcher installed at $target."
+    exit 0
+fi
 mkdir -p "$bin" "$store"
 if ! /usr/bin/shlock -p "$$" -f "$store/install.lock"; then
     echo 'Could not lock the installation. Wait for any other installer to finish and try again.' >&2
@@ -18,46 +35,84 @@ trap 'rm -rf "$stage"; unlink "$store/install.lock"' EXIT
 previous=
 if [ -e "$target" ] || [ -L "$target" ]; then
     previous=$(readlink "$target" || :)
-    case $previous in
-        "$store"/*/runtap) ;;
-        *) echo "Move the existing $target aside before installing." >&2; exit 1 ;;
+    folder=${previous%/runtap}
+    case "$previous" in
+        "$store"/release.????????/runtap)
+            [ "${folder%/*}" = "$store" ] && [ ! -L "$folder" ] || previous= ;;
+        *) previous= ;;
     esac
+    if [ -z "$previous" ]; then
+        echo "Move the existing $target aside before installing." >&2
+        exit 1
+    fi
 fi
+if [ "${1-}" = --uninstall ]; then
+    ps -axww -o comm= > "$stage/processes"
+    while IFS= read -r process; do
+        case "$process" in
+            */runtap)
+                for binary in "$store"/release.????????/libexec/runtap; do
+                    if [ "$process" -ef "$binary" ]; then
+                        echo "Stop every profile and close other Runtap commands before uninstalling. Run $target stop for the default profile." >&2
+                        exit 1
+                    fi
+                done ;;
+        esac
+    done < "$stage/processes"
+    [ "$(readlink "$target")" = "$previous" ] || exit 1
+    unlink "$target"
+    echo "Removed $target. Profiles and keys are unchanged."
+    echo "To reclaim space, review the release.* folders in $store and move unused ones to Trash."
+    exit 0
+fi
+CDPATH= cd "$(dirname "$0")"
+shasum -a 256 runtap.tar.gz catalog.tar.gz | cmp - SHA256SUMS || { echo "Invalid release checksums." >&2; exit 1; }
 tar -xzf runtap.tar.gz -C "$stage"
 (cd "$stage/runtap" && shasum -a 256 -c SHA256SUMS >/dev/null)
 mkdir "$stage/runtap/catalog"
 tar -xzf catalog.tar.gz -C "$stage/runtap/catalog"
 cd "$caller"
 state=$("$stage/runtap/runtap" status)
+current=${previous%/runtap}
 if [ "$state" != Stopped ]; then
     pid=$(printf '%s\n' "$state" | sed -n 's/^Ready .* (pid \([0-9][0-9]*\))$/\1/p')
     if [ -z "$pid" ] || ! daemon=$(ps -p "$pid" -o comm=); then
         echo "Could not confirm the running release. Check $target status and try again." >&2
         exit 1
     fi
-    identified=false
-    for current in "$store"/release.*; do
-        [ ! -L "$current" ] && [ "$daemon" -ef "$current/libexec/runtap" ] || continue
-        identified=true
-        /usr/sbin/mtree -cn -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
-        changes=$(/usr/sbin/mtree -e -f "$stage/new" -p "$current") || [ "$?" -eq 2 ]
-        [ -z "$changes" ] || break
-        ln -s "$current/runtap" "$stage/current"
-        mv -fh "$stage/current" "$target"
-        echo 'This release is already running. Open the pairing link to reconnect.'
-        "$target" pair
-        exit 0
+    current=
+    for folder in "$store"/release.????????; do
+        [ ! -L "$folder" ] && [ "$daemon" -ef "$folder/libexec/runtap" ] || continue
+        current=$folder
+        break
     done
-    if [ "$identified" != true ]; then
+    if [ -z "$current" ]; then
         echo 'A different Runtap installation is running. Stop it with its own launcher before installing.' >&2
         exit 1
     fi
 fi
-release=$(mktemp -d "$store/release.XXXXXXXX")
-mv "$stage/runtap/"* "$release/"
+release=
+/usr/sbin/mtree -cn -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
+for candidate in "$current" "$store"/release.????????; do
+    [ -d "$candidate" ] && [ ! -L "$candidate" ] || continue
+    changes=$(/usr/sbin/mtree -f "$stage/new" -p "$candidate") || [ "$?" -eq 2 ]
+    if [ -z "$changes" ]; then
+        release=$candidate
+        break
+    fi
+done
+if [ -z "$release" ]; then
+    release=$(mktemp -d "$store/release.XXXXXXXX")
+    mv "$stage/runtap/"* "$release/"
+fi
 "$release/runtap" --version
 ln -s "$release/runtap" "$stage/current"
 mv -fh "$stage/current" "$target"
+if [ "$release" = "$current" ] && [ "$state" != Stopped ]; then
+    echo 'This release is already running. Open the pairing link to reconnect.'
+    "$target" pair
+    exit 0
+fi
 printf 'Installed %s\n' "$target"
 case ":$PATH:" in *":$bin:"*) ;; *) echo 'For shorter commands, run: export PATH="$HOME/.local/bin:$PATH"' ;; esac
 if ! "$target" restart; then

@@ -68,7 +68,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example
 ```
 
 For a self-hosted instance, set the same variables without `export` in
-`/srv/runtap/runtap.env`, then run `sudo deploy/self-host/runtap-host start`.
+`/srv/runtap/runtap.env`, then run `sudo ./runtap-host start` from the extracted Linux release directory.
 [Self-host configuration](../SELF-HOST.md)
 
 Runtap appends `/v1/traces`, `/v1/logs`, and `/v1/metrics` to the collector's base URL. Set the collector's OTLP HTTP receiver to accept all three signals. A local collector can use `http://127.0.0.1:4318`. If you set `OTEL_EXPORTER_OTLP_PROTOCOL`, use `http/json`.
