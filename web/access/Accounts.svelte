@@ -29,12 +29,21 @@
   let ready = $state(false);
   const { action, fail, pending } = accountActions();
 
+  let accountRevision = 0;
   async function load() {
+    const current = ++accountRevision;
     unavailable = false;
     try {
-      accounts = await api<Account[]>("/api/accounts");
+      const updated = await api<Account[]>("/api/accounts");
+      if (current !== accountRevision) return;
+      accounts = updated;
       ready = true;
-    } catch (error) { accounts = []; unavailable = true; throw error; }
+    } catch (error) {
+      if (current !== accountRevision) return;
+      accounts = [];
+      unavailable = true;
+      throw error;
+    }
   }
 
   let revision = 0;

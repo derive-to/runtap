@@ -119,7 +119,9 @@ try {
   const preview = await (await page.request.get(url(proposed.request_id))).json();
   assert.equal(preview.review.app, "journal");
   assert.deepEqual(preview.review.tools, ["list"]);
-  const accepted = await (await decide(proposed.request_id, true)).json();
+  const approval = page.waitForResponse(response => response.url() === url(proposed.request_id) && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Approve request" }).press("Enter");
+  const accepted = await (await approval).json();
   assert.equal(accepted.status, "approved", accepted.error);
   const user = await (await page.request.get(origin + "/api/session")).json();
   assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { subject:user.subject, tools: 0, requests: [], jobs: [] });

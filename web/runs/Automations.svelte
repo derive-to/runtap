@@ -49,7 +49,7 @@
       const action = steps.map(step =>
         (byId.get(step.app_id)?.name ?? step.app_id) + " · " + step.tool).join(" → ");
       const owner = rule.run_as === "personal" ? "Personal" : app.editable ? "Shared" : "Shared · View only";
-      const search = [app.name, app.id, action, owner, issue, rule.last_state, rule.paused ? "paused" : "", cadence(rule),
+      const search = [app.name, app.id, action, owner, issue, rule.last_state, rule.manually_paused ? "paused" : "", cadence(rule),
         ...steps.map(step => step.app_id + "." + step.tool)].join(" ").toLowerCase();
       const label = action + " " + cadence(rule) + " " + owner;
       if (labels.has(label)) duplicates.add(label);

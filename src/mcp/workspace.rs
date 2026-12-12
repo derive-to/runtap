@@ -227,7 +227,7 @@ impl Mcp {
         }
         let accessible = self
             .accounts
-            .app_access(actor.principal(), None)
+            .native_apps(actor.principal())
             .map_err(|_| outside_grant())?;
         let dotted = query.trim().split_once('.');
         let qualified = dotted.filter(|(app, tool)| {
