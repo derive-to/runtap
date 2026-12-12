@@ -395,3 +395,16 @@ fn explicit_provider_error_only_inherits_matching_retry_guidance() {
         } if retry_after_seconds == expected));
     }
 }
+
+#[test]
+fn javascript_cannot_round_a_reviewed_recipient() {
+    assert!(!exact_numbers(
+        &json!({"targets":[{"id":9007199254740993_u64}]})
+    ));
+    assert!(!exact_numbers(&json!(-9007199254740992_i64)));
+    assert!(exact_numbers(&json!([
+        "9007199254740993",
+        9007199254740991_i64,
+        1.25
+    ])));
+}

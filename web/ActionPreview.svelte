@@ -11,7 +11,7 @@
 
 <script lang="ts">
   import { isRecord } from "./apps/model";
-  let { input, exact, destinations }: { input: unknown; exact: string; destinations?: Destinations | null } = $props();
+  let { input, exact, destinations }: { input?: unknown; exact: string; destinations?: Destinations | null } = $props();
   const fields = $derived(isRecord(input) ? Object.entries(input) : []);
 </script>
 
@@ -21,7 +21,7 @@
       <h4>Declared accounts and destinations</h4>
       <ul class="destinations">
         {#each destinations.accounts as account}
-          <li><strong><bdi>{account.label ?? "No account available to this call"}</bdi></strong>{#if account.hint} <small>· {account.hint}</small>{/if}
+          <li><strong><bdi>{account.label ?? "No account available. Check the link and agent permissions."}</bdi></strong>{#if account.hint} <small>· {account.hint}</small>{/if}
             <span>{account.slot} · {account.scope === "app" ? "Shared app account" : "Personal account"} · {account.origin}</span>
           </li>
         {/each}

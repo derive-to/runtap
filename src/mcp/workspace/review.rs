@@ -360,9 +360,17 @@ impl Workspace {
                 },
             ));
         }
-        Ok(
-            json!({"status":"approved","app":app,"tools":tools,"app_url":format!("{}/apps?app={app}",host.origin())}),
-        )
+        let reads: Vec<_> = tools
+            .iter()
+            .filter(|tool| {
+                manifest::tool(&review["manifest"], tool).is_some_and(|entry| entry.read_only())
+            })
+            .collect();
+        let mut receipt = json!({"status":"approved","app":app,"tools":tools,"app_url":format!("{}/apps?app={app}",host.origin())});
+        if !reads.is_empty() {
+            receipt["use_runtap_query_for"] = json!(reads);
+        }
+        Ok(receipt)
     }
 }
 

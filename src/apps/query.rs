@@ -9,7 +9,7 @@ use super::AppData;
 const MAX_BINDINGS: usize = 128;
 const MAX_ROWS: usize = 512;
 const MAX_RESULT_LENGTH: usize = 256 * 1024;
-const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+pub(super) const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 pub fn execute(data: AppData<'_>, statement: &str, values: &[Value]) -> Result<Value> {
     let values = bindings(values)?;

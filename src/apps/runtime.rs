@@ -789,6 +789,9 @@ impl AppRuntime {
         let tool_definition = &manifest.tools[tool_index];
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
         validate_schema(&tool_definition.input, &input)?;
+        if !exact_numbers(&input) {
+            return Err(InvocationError::Input);
+        }
         Ok(PreparedInvocation {
             app,
             version,
@@ -1052,6 +1055,17 @@ impl Capabilities for OfflineSql {
                 .map_err(|_| RunnerError::CapabilityRefused)?
                 .map_err(|_| RunnerError::CapabilityRefused)
         })
+    }
+}
+
+fn exact_numbers(input: &Value) -> bool {
+    match input {
+        Value::Number(number) => number
+            .as_f64()
+            .is_some_and(|n| n.abs() <= query::MAX_SAFE_INTEGER as f64),
+        Value::Object(fields) => fields.values().all(exact_numbers),
+        Value::Array(values) => values.iter().all(exact_numbers),
+        _ => true,
     }
 }
 

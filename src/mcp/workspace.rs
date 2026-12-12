@@ -86,7 +86,7 @@ pub(super) fn definitions() -> Vec<Tool> {
         ),
         describe(
             CALL,
-            "Run an approved write or other app.tool with a JSON object. Tool approvals and account connections may require user action.",
+            "Run a write with a JSON object. For lookups use runtap_query. Approvals and connections may need the user.",
             json!({"tool":{"type":"string"},"input":{"type":"object"}}),
             vec!["tool"],
             false,
@@ -186,6 +186,11 @@ impl Mcp {
             .ok_or_else(|| {
                 ErrorData::invalid_params("Provide a short query and optional after cursor.", None)
             })?;
+        let qualified = query.trim().split_once('.').filter(|(app, tool)| {
+            crate::apps::valid_app_id(app)
+                && !tool.is_empty()
+                && !tool.contains(char::is_whitespace)
+        });
         let query = query.to_lowercase().replace(['_', '-', '.'], " ");
         let browse = query.trim().is_empty();
         let matches = |keywords: &str| {
@@ -200,7 +205,7 @@ impl Mcp {
                 continue;
             };
             for entry in index.entries() {
-                if entry.id <= after {
+                if entry.id <= after || qualified.is_some_and(|(app, _)| entry.id != app) {
                     continue;
                 }
                 let name = format!("{} {}", entry.id, entry.title);
@@ -216,8 +221,16 @@ impl Mcp {
                     let tools = entry
                         .capabilities
                         .iter()
-                        .filter(|tool| matches(&format!("{name} {tool}")))
+                        .filter(|tool| {
+                            qualified.map_or_else(
+                                || matches(&format!("{name} {tool}")),
+                                |(_, key)| tool.as_str() == key,
+                            )
+                        })
                         .collect::<Vec<_>>();
+                    if qualified.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
+                        continue;
+                    }
                     result["description"] = json!(entry.description);
                     result["tools"] = if tools.is_empty() {
                         json!(entry.capabilities)
@@ -243,7 +256,7 @@ impl Mcp {
             .app_access(actor.principal(), None)
             .map_err(|_| outside_grant())?
         {
-            if app.id <= after {
+            if app.id <= after || qualified.is_some_and(|(id, _)| app.id != id) {
                 continue;
             }
             if !browse {
@@ -254,7 +267,10 @@ impl Mcp {
                     for tool in crate::apps::manifest::tools(&manifest) {
                         let description =
                             tool.definition["description"].as_str().unwrap_or_default();
-                        if matches(&format!("{name} {} {description}", tool.name)) {
+                        if qualified.map_or_else(
+                            || matches(&format!("{name} {} {description}", tool.name)),
+                            |(_, key)| tool.name == key,
+                        ) {
                             tools.push(tool.name.to_owned());
                         }
                     }

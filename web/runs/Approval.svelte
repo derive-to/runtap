@@ -6,7 +6,7 @@
   let { path, reload, job = false, children }: {
     path: string; reload: () => Promise<void>; job?: boolean; children?: Snippet;
   } = $props();
-  type Proposal = Destinations & { input: unknown; input_json: string; token: string };
+  type Proposal = Destinations & { input_json: string; token: string };
   let proposal = $state.raw<Proposal>();
   let heading = $state<HTMLHeadingElement>();
   let trigger = $state<HTMLButtonElement>();
@@ -55,8 +55,7 @@
   {#if proposal}
     <div class="approval-proposal">
       <h4 tabindex="-1" bind:this={heading}>Prepared input</h4>
-      <ActionPreview exact={proposal.input_json} input={proposal.input} destinations={proposal} />
-      <details><summary>Exact JSON</summary><pre>{proposal.input_json}</pre></details>
+      <ActionPreview exact={proposal.input_json} destinations={proposal} />
     </div>
   {/if}
 
