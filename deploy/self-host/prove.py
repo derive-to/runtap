@@ -301,6 +301,7 @@ def prove(data):
             settings.write("RUNTAP_NO_UPDATE_CHECK=1")
         pending = deployment / "upgrade.env"
         wrong_image = (deployment / "runtap.env").read_text() + "\nRUNTAP_IMAGE=runtap:other\n"
+        pending.touch(mode=0o600)
         pending.write_text(wrong_image)
         refusal = operator("upgrade", capture=True, check=False)
         assert refusal.returncode != 0 and "same release" in refusal.stderr

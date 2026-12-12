@@ -232,6 +232,7 @@ case "$1" in
         image=$(release_image)
         pending=$data/upgrade.env
         if [[ -e $pending ]]; then
+          private_entry "$pending" 600:0:0
           settings=$pending
           [[ $(compose config --images runtap) == "$image" ]] ||
             fail 'Resume the interrupted upgrade from the same release directory.'
