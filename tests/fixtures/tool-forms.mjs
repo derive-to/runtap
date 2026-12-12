@@ -224,7 +224,7 @@ try {
     }],
   };
   await page.route("**/api/remote", route => route.fulfill({ json: [remote] }));
-  const remoteResult = { structuredContent: { count: 0 }, total: 42, isError: true, label: "0", enabled: "false" };
+  const remoteResult = { structuredContent: { count: 0 }, total: 42, isError: true, label: "0", enabled: "false", quoted: '"0"' };
   await page.route("**/api/remote/remote_fixture/tools/echo", route =>
     route.fulfill({ json: remoteResult }));
   await page.getByRole("link", { name: "Accounts", ...exact }).click();
@@ -241,6 +241,7 @@ try {
   await response.getByText("0", exact).waitFor();
   await response.getByText('"0"', exact).waitFor();
   await response.getByText('"false"', exact).waitFor();
+  await response.getByText(JSON.stringify(remoteResult.quoted), exact).waitFor();
   await response.getByText("JSON response", exact).click();
   assert.deepEqual(JSON.parse(await page.locator("#remote-result").textContent()), remoteResult);
   await page.locator("#remote-result").getByText(/"count": 0/).waitFor();

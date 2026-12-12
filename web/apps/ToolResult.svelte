@@ -21,7 +21,7 @@
 {#snippet item(entry: unknown, expand = false)}
   {#if entry === null}<span class="muted">None</span>
   {:else if entry === undefined}<span class="muted">—</span>
-  {:else if typeof entry === "string" && (entry.trim() !== entry || !Number.isNaN(Number(entry)) || ["true", "false", "null", "None", "—"].includes(entry))}
+  {:else if typeof entry === "string" && (entry.startsWith('"') || entry.trim() !== entry || !Number.isNaN(Number(entry)) || ["true", "false", "null", "None", "—"].includes(entry))}
     <span class="value">{JSON.stringify(entry)}</span>
   {:else if typeof entry === "object"}
     <details>
