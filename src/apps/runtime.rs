@@ -1056,13 +1056,15 @@ impl Capabilities for OfflineSql {
 }
 
 fn validate_tool_input(schema: &Value, input: &Value) -> Result<()> {
-    if !exact_numbers(input) {
-        return Err(InvocationError::Input);
-    }
+    check_input_numbers(input).map_err(|_| InvocationError::Input)?;
     validate_schema(schema, input)
 }
 
-pub(crate) fn exact_numbers(input: &Value) -> bool {
+pub(crate) fn check_input_numbers(input: &Value) -> std::result::Result<(), &'static str> {
+    exact_numbers(input).then_some(()).ok_or("Use strings for large identifiers. Tool numbers must be within the JavaScript safe integer range.")
+}
+
+fn exact_numbers(input: &Value) -> bool {
     match input {
         Value::Number(number) => number
             .as_f64()

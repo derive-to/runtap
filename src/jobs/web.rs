@@ -1100,6 +1100,7 @@ async fn deliver(
             ))?;
         let manifest = state.apps.manifest(&target.app_id, &target.version)?;
         let tool = manifest::tool(&manifest, &target.tool).ok_or_else(ApiError::not_found)?;
+        check_input_numbers(&input)?;
         validate_input(&tool.definition["input"], &input)?;
         let approval_required = tool.definition["approval"].as_bool() == Some(true)
             && tool.definition["approvalPolicy"].is_null();
@@ -1277,14 +1278,9 @@ pub(super) fn validate_tool(manifest: &Manifest, tool: &str, input: Option<&Valu
     Ok(definition.approval == Some(true) && definition.approval_policy.is_none())
 }
 
-pub(crate) fn check_input_numbers(input: &Value) -> Reply<()> {
-    if !crate::apps::runtime::exact_numbers(input) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Use strings for large identifiers. Tool numbers must be within the JavaScript safe integer range.",
-        ));
-    }
-    Ok(())
+pub(super) fn check_input_numbers(input: &Value) -> Reply<()> {
+    crate::apps::runtime::check_input_numbers(input)
+        .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))
 }
 
 fn validate_input(schema: &Value, input: &Value) -> Reply<()> {

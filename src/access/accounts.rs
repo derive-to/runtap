@@ -933,11 +933,12 @@ impl Accounts {
             }
             let mut identities = BTreeMap::new();
             let mut credentials = BTreeMap::new();
-            for slot in slots {
-                for binding in Self::read_bindings(db, app, caller, slot, None)? {
-                    let key = slot.binding_key(&binding.account);
-                    credentials.insert(key.clone(), binding.approval_key());
-                    identities.insert(key, binding.account);
+            let visible = Self::review_links(db, app, caller, slots)?;
+            for (slot, links) in slots.iter().zip(visible) {
+                for link in links {
+                    let key = slot.binding_key(&link.account);
+                    credentials.insert(key.clone(), link.approval_key);
+                    identities.insert(key, link.account);
                 }
             }
             Ok(use_links(identities, credentials))

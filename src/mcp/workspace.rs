@@ -188,10 +188,6 @@ impl Mcp {
             .ok_or_else(|| {
                 ErrorData::invalid_params("Provide a short query and optional after cursor.", None)
             })?;
-        let accessible = self
-            .accounts
-            .app_access(actor.principal(), None)
-            .map_err(|_| outside_grant())?;
         let mut catalogs = Vec::new();
         let mut unavailable = false;
         for feed in std::iter::once(None).chain(catalog::suggested().map(Some)) {
@@ -200,7 +196,12 @@ impl Mcp {
                 Err(_) => unavailable = true,
             }
         }
-        let qualified = query.trim().split_once('.').filter(|(app, tool)| {
+        let accessible = self
+            .accounts
+            .app_access(actor.principal(), None)
+            .map_err(|_| outside_grant())?;
+        let dotted = query.trim().split_once('.');
+        let qualified = dotted.filter(|(app, tool)| {
             !tool.is_empty()
                 && !tool.contains(char::is_whitespace)
                 && (accessible.iter().any(|entry| entry.id == *app)
@@ -316,6 +317,8 @@ impl Mcp {
         granted.retain(|tool| !needs_review.contains(&tool.app));
         let next = if browse {
             "Use runtap_read topic app to inspect tools, starter for custom apps with dashboards and storage. Use runtap_request for installation, access, deployment or scheduled workflows. Prefer runtap_query for reads and runtap_call for writes."
+        } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
+            "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
         } else if ids.is_empty() {
             "Try fewer words or omit query to browse. For custom apps use runtap_read topic starter."
         } else if installed.is_empty() {

@@ -115,7 +115,7 @@ impl Workspace {
                 );
             }
             Proposal::Workflow { app, plan } => {
-                crate::jobs::web::check_input_numbers(&plan["steps"])?;
+                crate::apps::runtime::check_input_numbers(&plan["steps"]).map_err(invalid)?;
                 let workflow = crate::jobs::review_workflow(host, actor, &app, plan).await?;
                 return self.submit(
                     actor,
