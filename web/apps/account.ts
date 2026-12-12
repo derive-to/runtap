@@ -1,4 +1,5 @@
-export type Account = { id: string; label: string; provider: string; oauth?: unknown; grants?: string[] };
+export type AccountLink = { id: string; label: string };
+export type Account = AccountLink & { provider: string; oauth: boolean; grants?: string[] };
 export type OAuth = {
   version: string;
   configuration: string;
@@ -15,3 +16,23 @@ export type OAuth = {
   automatic?: boolean;
   clients?: { id: string; label: string }[];
 };
+
+export function accountNames(accounts: AccountLink[]) {
+  const names = new Map(accounts.map(({ id, label }) => [id, label]));
+  const key = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
+  const used = new Set(["no account", "choose an account"]);
+  const repeated = new Set<string>();
+  for (const label of names.values()) {
+    if (used.has(key(label))) repeated.add(key(label));
+    used.add(key(label));
+  }
+  for (const [id, label] of names) {
+    if (!repeated.has(key(label))) continue;
+    const base = `${label} · ${id.slice(0, 8)}`;
+    let name = base;
+    for (let n = 2; used.has(key(name)); n++) name = `${base} (${n})`;
+    names.set(id, name);
+    used.add(key(name));
+  }
+  return ({ id, label }: AccountLink) => names.get(id) ?? label;
+}

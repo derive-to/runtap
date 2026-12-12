@@ -2,11 +2,12 @@
   import { onDestroy, untrack } from "svelte";
   import { api } from "../api";
   import type { Failure } from "./model";
-  import type { OAuth } from "./account";
+  import type { Account, AccountLink, OAuth } from "./account";
 
-  let { path, name, options, onConnected, onError }: {
-    path: string; name: string; options: OAuth;
-    onConnected: () => Promise<void>; onError: Failure;
+  let { path, name, options, display, current, shared, onConnected, onError }: {
+    path: string; name: string; options: OAuth; display: (account: AccountLink) => string;
+    current?: AccountLink; shared: boolean;
+    onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
   const machine = $derived(options.grant === "client_credentials");
   const scope = $derived(options.scopes.join(", ") || "the provider’s default access");
@@ -21,12 +22,17 @@
   const { signal } = life;
   onDestroy(() => life.abort());
 
+  export function reconnect(id: string) {
+    target = id;
+    document.getElementById("custom-oauth-target")?.focus();
+  }
+
   async function connect(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
     busy = true;
     try {
-      const result = await api<{ authorization_url?: string }>(path, "POST", {
+      const result = await api<{ authorization_url: string } | { account: Account }>(path, "POST", {
         version: options.version,
         configuration: options.configuration,
         ...(target ? { account_id: target } : { label }),
@@ -35,8 +41,8 @@
         },
       }, signal);
       if (signal.aborted) return;
-      if (result.authorization_url) location.assign(result.authorization_url);
-      else await onConnected();
+      if ("authorization_url" in result) location.assign(result.authorization_url);
+      else await onConnected(result.account.id);
     } catch (error) { if (!signal.aborted) onError(error); }
     finally { secret = ""; busy = false; }
   }
@@ -54,7 +60,7 @@
   <select id="custom-oauth-target" bind:value={target}>
     <option value="">Connect a new account</option>
     {#each options.accounts as account (account.id)}
-      <option value={account.id}>{account.grants?.includes(options.provider) ? "Reconnect" : "Authorize access for"} {account.label}</option>
+      <option value={account.id}>{account.grants?.includes(options.provider) ? "Reconnect" : "Authorize access for"} {display(account)}</option>
     {/each}
   </select>
   {#if !target}
@@ -87,6 +93,9 @@
   {#if !machine}
     <label for="custom-oauth-redirect">Provider callback URL</label>
     <input id="custom-oauth-redirect" readonly value={options.redirect_uri ?? ""}>
+  {/if}
+  {#if current && target !== current.id}
+    <p role="status">Connecting {target ? "the selected account" : "a new account"} replaces <bdi>{display(current)}</bdi> {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
   <button class="primary" disabled={busy}>{machine ? "Connect service account" : "Continue to provider"}</button>
 </form>

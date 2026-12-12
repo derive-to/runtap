@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { accountNames } from "../apps/account";
   import { api, errorMessage } from "../api";
 
   type Account = { app: string; account: string };
@@ -10,6 +11,7 @@
 
   let { name, path }: { name: string; path: string } = $props();
   let settings = $state<Settings>();
+  const display = $derived(accountNames(settings?.choices.map(({ label, account }) => ({ label, id: account })) ?? []));
   let status = $state("");
   let mode = $state("linked");
   let selected = $state<string[]>([]);
@@ -74,7 +76,7 @@
         <legend>Linked personal accounts</legend>
         <p>Save with all accounts unchecked to block personal account access.</p>
         {#each settings.choices as choice (key(choice))}
-          <label><input type="checkbox" value={key(choice)} bind:group={selected} />{choice.app} · {choice.label} · {choice.slots}</label>
+          <label><input type="checkbox" value={key(choice)} bind:group={selected} />{choice.app} · {display({ label: choice.label, id: choice.account })} · {choice.slots}</label>
         {/each}
         {#if missing}<p>Some saved accounts are unavailable. Saving uses the checked accounts.</p>{/if}
         {#if !settings.choices.length}<p>Link a personal account in an app to add it here.</p>{/if}

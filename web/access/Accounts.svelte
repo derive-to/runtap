@@ -4,9 +4,12 @@
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
+  import { accountNames, type Account } from "../apps/account";
+  import AccountEditor from "./AccountEditor.svelte";
 
-  type Account = { id: string; label: string; provider: string; oauth?: unknown };
+  let editor: AccountEditor;
   let accounts = $state<Account[]>([]);
+  const display = $derived(accountNames(accounts));
   let label = $state("");
   let origin = $state("");
   let token = $state("");
@@ -20,7 +23,7 @@
     try {
       accounts = await api<Account[]>("/api/accounts");
       ready = true;
-    } catch (error) { unavailable=true; throw error; }
+    } catch (error) { accounts = []; unavailable = true; throw error; }
   }
 
   onMount(() => { void load().catch(fail); });
@@ -33,12 +36,14 @@
       await api("/api/accounts", "POST", {
         label, origin, token: submitted, path_prefix: pathPrefix.trim() || undefined,
       });
+      label = "";
       session.message = "Account connected.";
       await load();
     });
   }
 </script>
 
+<AccountEditor bind:this={editor} onSaved={load} onError={fail} />
 <section id="accounts" class="stack">
   <div class="panel">
     <h2>Connected accounts</h2>
@@ -51,13 +56,19 @@
     <ul id="account-list" class="record-list" aria-label="Connected accounts">
       {#each accounts as account (account.id)}
         {@const [origin, path] = account.provider.split("#path:")}
-        <li>
-          {account.oauth ? account.label : `${account.label} (${origin}${path ? " · URL path token" : ""})`}
-          <div class="actions">
-            <button type="button" disabled={pending[account.id]} onclick={() => action(account.id, async () => {
-              await api(`/api/accounts/${encodeURIComponent(account.id)}`, "DELETE");
-              await load();
-            })}>Disconnect {account.label}</button>
+        {@const name = display(account)}
+        {@const tokenAccount = origin.startsWith("https://") && !account.oauth}
+        <li class="section-heading">
+          <div class="flex-auto">
+            <strong><bdi>{name}</bdi></strong>
+            <small class="block">{account.oauth ? "OAuth" : tokenAccount ? origin : "Remote MCP"}{path ? " · URL path token" : ""}</small>
+          </div>
+          <div class="actions gap-1 [&>button]:px-1 [&>button]:text-[13px] [&>button]:shadow-none">
+            <button aria-label={`Rename ${name}`} onclick={() => editor.open(account, name, "Rename")}>Rename</button>
+            {#if tokenAccount}
+              <button aria-label={`Replace token for ${name}`} onclick={() => editor.open(account, name, "Replace token")}>Replace token</button>
+            {/if}
+            <button class="danger" aria-label={`Disconnect ${name}`} onclick={() => editor.open(account, name, "Disconnect")}>Disconnect</button>
           </div>
         </li>
       {/each}
