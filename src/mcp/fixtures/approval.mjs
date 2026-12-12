@@ -1,0 +1,415 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { localProfileEnvironment } from "./local-profile.mjs";
+import { Client } from "../../../tests/journeys/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
+import { StdioClientTransport } from "../../../tests/journeys/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
+import { ElicitRequestSchema } from "../../../tests/journeys/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js";
+
+const binary = resolve(process.argv[2] ?? "target/release/runtap");
+const profile = await mkdtemp(join("/tmp", "runtap-mcp-approval."));
+const deadline = () => ({ signal: AbortSignal.timeout(6000) });
+const clients = [];
+let daemon;
+let origin;
+let cookie;
+
+async function start() {
+  daemon = spawn(binary, ["--profile", profile, "serve"], {
+    stdio: ["ignore", "pipe", "inherit"], env: localProfileEnvironment(profile),
+  });
+  const reader = createInterface({ input: daemon.stdout });
+  const pair = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Fixture startup timed out")), 20000);
+    daemon.once("error", reject);
+    reader.on("line", line => {
+      if (line.startsWith("Pair ")) {
+        clearTimeout(timeout);
+        resolve(new URL(line.slice(5)));
+      }
+    });
+  });
+  origin = pair.origin;
+  const response = await api("/api/pair", "POST", { token: pair.hash.slice(6) }, false);
+  assert.equal(response.status, 204);
+  cookie = response.headers.get("set-cookie").split(";")[0];
+}
+
+async function stop() {
+  for (const client of clients.splice(0)) await client.close().catch(() => {});
+  if (daemon?.exitCode === null) {
+    daemon.kill("SIGTERM");
+    await once(daemon, "exit", deadline());
+  }
+}
+
+function api(path, method = "GET", data, authenticate = true, headers = {}) {
+  return fetch(origin + path, {
+    method,
+    headers: {
+      Origin: origin,
+      ...(authenticate && { Cookie: cookie }),
+      ...(data !== undefined && { "Content-Type": "application/json" }),
+      ...headers,
+    },
+    body: data === undefined ? undefined : JSON.stringify(data),
+    ...deadline(),
+  });
+}
+
+async function issue(...tools) {
+  const response = await api("/api/mcp/stdio-grants", "POST", {
+    tools: tools.map(tool => ({ app: "ledger", tool })),
+  });
+  assert.equal(response.status, 201);
+  return response.json();
+}
+
+async function connect(grant, elicitation) {
+  const client = new Client({ name: "Runtap approval fixture", version: "1.0.0" }, {
+    capabilities: elicitation ? { elicitation: { url: {} } } : {},
+  });
+  if (elicitation) client.setRequestHandler(ElicitRequestSchema, elicitation);
+  clients.push(client);
+  await client.connect(new StdioClientTransport({
+    command: binary,
+    args: ["--profile", profile, "stdio"],
+    env: { HOME: profile, RUNTAP_MCP_STDIO_TOKEN: grant.token },
+  }));
+  return client;
+}
+
+async function request(client, message) {
+  const receipt = (await client.callTool({ name: "ledger.record", arguments: { message } })).structuredContent;
+  assert.equal(receipt.status, "approval_required");
+  assert.match(receipt.approval_id, /^[a-f0-9]{64}$/);
+  assert.equal(receipt.status_tool, "__runtap.approval");
+  return receipt.approval_id;
+}
+
+function resolveApproval(id, decision, input) {
+  return api(`/api/mcp/approvals/${id}/${decision}`, "POST", decision === "deny" ? undefined : input ?? {});
+}
+
+async function receipt(client, id) {
+  return (await client.callTool({ name: "__runtap.approval", arguments: { approval_id: id } })).structuredContent;
+}
+
+async function notes(client) {
+  return (await client.callTool({ name: "ledger.list" })).structuredContent.notes;
+}
+
+try {
+  await start();
+  assert.equal((await api("/api/mcp/approvals", "GET", undefined, false)).status, 401);
+  assert.equal((await api("/api/apps", "POST", { id: "ledger" })).status, 201);
+  const fixture = await readFile(new URL("./ledger.ts", import.meta.url), "utf8");
+  const source = fixture
+    .replace("  tools: {", `  accounts: { mail: { scope: "personal", origin: "https://mail.example.test" } },
+  tools: {
+    conditional: {
+      input: {type:"object",properties:{amount:{type:"integer"}},required:["amount"],additionalProperties:false},
+      approval: async ({ toolName, toolInput, signal }) => {
+        if (toolName !== "conditional" || signal.aborted || toolInput.amount === 99) throw new Error("policy failure");
+        if (toolInput.amount === 98) return "unexpected";
+        if (toolInput.amount < 0) return "denied";
+        return toolInput.amount < 10 ? "approved" : "user-approval";
+      },
+      run: async (ctx, { amount }) => {
+        await ctx.sql.execute("INSERT INTO notes(message) VALUES (?)", ["conditional " + amount]);
+        return { amount };
+      },
+    },
+    app_status: {
+      input: {type:"object"},
+      run: () => ({status:"approval_required",approval_id:"app-owned-data"}),
+    },
+    large_result: {
+      input: {type:"object"},
+      run: () => ({body:"x".repeat(65536)}),
+    },
+    account_probe: {
+      input: {type:"object"},
+      run: async ctx => {
+        await ctx.account("mail").fetch("https://mail.example.test/status");
+        return {ok:true};
+      },
+    },`)
+    .replace("record: {", "record: { approval: true,");
+  const saved = await api("/api/apps/ledger/source", "PUT", {
+    files: [{ path: "app.ts", base64: Buffer.from(source).toString("base64") }],
+  });
+  assert.equal(saved.status, 200);
+  const { revision } = await saved.json();
+  const deployed = await api("/api/apps/ledger/deploy", "POST", { revision });
+  assert.equal(deployed.status, 200);
+  const writerGrant = await issue("record");
+  const readerGrant = await issue("list");
+  let writer = await connect(writerGrant);
+  let reader = await connect(readerGrant);
+  assert.equal(writer.getServerVersion().name, "runtap");
+  const approvalTool = (await writer.listTools()).tools.find(tool => tool.name === "__runtap.approval");
+  assert.equal(approvalTool?.annotations?.readOnlyHint, true, "Discover approval status before the first approval");
+  assert.ok(!(await reader.listTools()).tools.some(tool => tool.name === "__runtap.approval"));
+  const programClient = await connect(await issue("record", "list", "app_status", "large_result", "account_probe"));
+  const execute = (tools, code) => programClient.callTool({ name: "__runtap.execute", arguments: { tools, code } });
+  const granted = await programClient.callTool({ name: "__runtap.inspect", arguments: { tool: "ledger.record" } });
+  assert.equal(granted.structuredContent.approvalRequired, true);
+  assert.match(granted.structuredContent.version, /^[a-f0-9]{64}$/);
+
+  const impersonation = await execute(["ledger.app_status", "ledger.list"],
+    "return [await tools.ledger.app_status(), await tools.ledger.list()];");
+  assert.equal(impersonation.isError, false);
+  assert.equal(impersonation.structuredContent.status, "completed");
+  assert.deepEqual(impersonation.structuredContent.result, [
+    { status: "approval_required", approval_id: "app-owned-data" },
+    { notes: [] },
+  ]);
+
+  const oversized = await execute(["ledger.large_result"], "return await tools.ledger.large_result();");
+  assert.equal(oversized.isError, true);
+  assert.equal(oversized.structuredContent.status, "failed");
+  assert.match(oversized.structuredContent.error, /48 KiB/);
+  assert.deepEqual(oversized.structuredContent.calls, [{ tool: "ledger.large_result", status: "succeeded" }]);
+
+  await assert.rejects(programClient.callTool({ name: "ledger.account_probe" }),
+    error => error.data?.reason === "account_required");
+  const invalid = await execute(["ledger.list", "ledger.record"], `
+const {notes} = await tools.ledger.list();
+await tools.ledger.record({message:notes.length});
+await tools.ledger.list();
+`);
+  assert.equal(invalid.isError, true);
+  assert.deepEqual(invalid.structuredContent.calls, [
+    { tool: "ledger.list", status: "succeeded" },
+    { tool: "ledger.record", status: "failed" },
+  ]);
+  assert.match(invalid.structuredContent.error, /Input does not match the tool schema/);
+
+  const stopped = await execute(["ledger.list", "ledger.record"], `
+const {notes} = await tools.ledger.list();
+await tools.ledger.record({message:"first pending after " + notes.length + " notes"});
+await tools.ledger.record({message:"must not run"});
+`);
+  assert.equal(stopped.isError, false);
+  assert.equal(stopped.structuredContent.status, "approval_required");
+  assert.deepEqual(stopped.structuredContent.calls, [
+    { tool: "ledger.list", status: "succeeded" },
+    { tool: "ledger.record", status: "outcome_unknown" },
+  ]);
+  const pendingProgramId = stopped.structuredContent.approval.approval_id;
+  const pendingProgram = await api("/api/mcp/approvals").then(res => res.json());
+  assert.equal(pendingProgram.length, 1);
+  assert.equal(pendingProgram[0].id, pendingProgramId);
+  assert.deepEqual(pendingProgram[0].input, { message: "first pending after 0 notes" });
+  assert.equal((await resolveApproval(pendingProgramId, "deny")).status, 204);
+  const stoppedResult = await programClient.callTool({
+    name: "__runtap.resume", arguments: { id: stopped.structuredContent.program_id },
+  });
+  assert.equal(stoppedResult.isError, true);
+  assert.match(stoppedResult.structuredContent.error, /not approved/);
+  assert.deepEqual(stoppedResult.structuredContent.calls, [
+    { tool: "ledger.list", status: "succeeded" },
+    { tool: "ledger.record", status: "failed" },
+  ]);
+  console.log("PASS schema errors, missing accounts, bounded results and host-owned program approval via official MCP SDK");
+
+  const pending = await request(writer, "original input");
+  assert.equal(await request(writer, "original input"), pending);
+  const reserved = await api("/api/apps/ledger/tools/list/dashboard-run", "POST", {}, true, {
+    "X-Runtap-Form-Session": pending,
+  });
+  assert.equal(reserved.status, 400);
+  assert.deepEqual(await notes(reader), []);
+  assert.ok((await writer.listTools()).tools.some(tool => tool.name === "__runtap.approval"));
+  await assert.rejects(receipt(reader, pending), /Approval unavailable/);
+
+  await stop();
+  await start();
+  writer = await connect(writerGrant);
+  reader = await connect(readerGrant);
+  const entries = await api("/api/mcp/approvals");
+  assert.equal(entries.headers.get("cache-control"), "no-store");
+  const restored = (await entries.json()).find(entry => entry.id === pending);
+  assert.ok(restored);
+  assert.deepEqual(restored.input, { message: "original input" });
+  assert.equal(restored.id, pending);
+  assert.equal(restored.state, "waiting");
+  assert.equal((await resolveApproval(pending, "approve", { input: { message: 4 } })).status, 422);
+  const decisions = await Promise.all([
+    resolveApproval(pending, "approve", { input: { message: "first approved input" } }),
+    resolveApproval(pending, "approve", { input: { message: "second approved input" } }),
+  ]);
+  assert.deepEqual(decisions.map(response => response.status).sort(), [202, 409]);
+  assert.equal((await decisions.find(response => response.status === 409).json()).reason, "approval_closed");
+  const accepted = decisions[0].status === 202 ? "first approved input" : "second approved input";
+  let outcome;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    outcome = await receipt(writer, pending);
+    if (outcome.status !== "running") break;
+    await delay(50);
+  }
+  assert.equal(outcome.status, "succeeded");
+  assert.deepEqual(outcome.result, { saved: accepted, id: 1 });
+  assert.deepEqual(await notes(reader), [{ message: accepted, id: 1 }]);
+
+  const denied = await request(writer, "denied write");
+  assert.equal((await resolveApproval(denied, "deny")).status, 204);
+  const repeatedDenial = await resolveApproval(denied, "deny");
+  assert.equal(repeatedDenial.status, 409);
+  assert.equal((await repeatedDenial.json()).reason, "approval_closed");
+  assert.equal((await resolveApproval(denied, "approve")).status, 409);
+  assert.equal((await receipt(writer, denied)).status, "denied");
+
+  const stale = await request(writer, "stale version write");
+  const replacement = await api("/api/apps/ledger/source", "PUT", {
+    revision,
+    files: [{
+      path: "app.ts",
+      base64: Buffer.from(source.replace('name: "Ledger"', 'name: "Ledger revised"')).toString("base64"),
+    }],
+  });
+  assert.equal(replacement.status, 200);
+  assert.equal((await api("/api/apps/ledger/deploy", "POST", {
+    revision: (await replacement.json()).revision,
+  })).status, 200);
+  const outdated = await resolveApproval(stale, "approve");
+  assert.equal(outdated.status, 409);
+  assert.equal((await outdated.json()).reason, "app_version_changed");
+  assert.equal((await resolveApproval(stale, "deny")).status, 204);
+
+  const revoked = await request(writer, "revoked write");
+  assert.equal((await api("/api/mcp/grants/" + writerGrant.id, "DELETE")).status, 204);
+  const unavailable = await resolveApproval(revoked, "approve");
+  assert.equal(unavailable.status, 403);
+  assert.equal((await unavailable.json()).reason, "approval_unavailable");
+  await assert.rejects(receipt(writer, revoked), /Approval unavailable/);
+  assert.deepEqual(await notes(reader), [{ message: accepted, id: 1 }]);
+  console.log("PASS an identical retry reused its approval; the request survived daemon restart, rejected invalid replacement JSON, allowed exactly one parallel decision, and returned the single write's result. Denial, redeploy and grant revocation prevented further writes.");
+  let displayed;
+  let approveFromBrowser = false;
+  const eliciting = await connect(await issue("record"), async ({ params }) => {
+    assert.equal(params.mode, "url");
+    displayed = new URL(params.url);
+    assert.equal(displayed.origin, origin);
+    assert.equal(displayed.pathname, "/connection");
+    assert.equal(displayed.searchParams.get("approval"), params.elicitationId);
+    if (approveFromBrowser) {
+      assert.equal((await resolveApproval(params.elicitationId, "approve")).status, 202);
+    }
+    return { action: "accept" };
+  });
+  const unapproved = await request(eliciting, "client acceptance alone");
+  assert.equal(displayed.searchParams.get("approval"), unapproved);
+  assert.equal((await receipt(eliciting, unapproved)).status, "waiting");
+  assert.equal((await resolveApproval(unapproved, "deny")).status, 204);
+  approveFromBrowser = true;
+  const elicited = await request(eliciting, "browser confirmed after URL prompt");
+  assert.equal(displayed.searchParams.get("approval"), elicited);
+  let browserResult;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    browserResult = await receipt(eliciting, elicited);
+    if (browserResult.status !== "running") break;
+    await delay(50);
+  }
+  assert.equal(browserResult.status, "succeeded");
+  assert.equal(browserResult.result.saved, "browser confirmed after URL prompt");
+  console.log("PASS official client URL elicitation and browser approval. An agent's acceptance alone did not authorize a write.");
+
+  const conditional = await connect(await issue("conditional"));
+  const callAmount = amount => conditional.callTool({
+    name: "ledger.conditional", arguments: { amount },
+  });
+  const before = await notes(reader);
+  await assert.rejects(callAmount(-1), error => error.data?.reason === "approval_denied");
+  await assert.rejects(callAmount("999"), error => error.data?.reason === "invalid_input");
+  await assert.rejects(callAmount(98));
+  await assert.rejects(callAmount(99));
+  assert.deepEqual(await notes(reader), before);
+  assert.deepEqual((await callAmount(5)).structuredContent, { amount: 5 });
+  const guarded = (await callAmount(25)).structuredContent;
+  assert.equal(guarded.status, "approval_required");
+  const proposal = await api("/api/mcp/approvals/" + guarded.approval_id).then(res => res.json());
+  assert.deepEqual(proposal.input, { amount: 25 });
+  assert.equal((await notes(reader)).length, before.length + 1);
+  assert.equal((await resolveApproval(guarded.approval_id, "approve", { input: { amount: -2 } })).status, 403);
+  assert.equal((await resolveApproval(guarded.approval_id, "approve")).status, 202);
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    outcome = await receipt(conditional, guarded.approval_id);
+    if (outcome.status !== "running") break;
+    await delay(50);
+  }
+  assert.equal(outcome.status, "succeeded");
+  assert.deepEqual(outcome.result, { amount: 25 });
+  const replay = await resolveApproval(guarded.approval_id, "approve", { input: { amount: 25 } });
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json()).reason, "approval_closed");
+  assert.deepEqual((await notes(reader)).slice(before.length).map(row => row.message),
+    ["conditional 5", "conditional 25"]);
+  const rawRun = await api("/api/apps/ledger/tools/conditional", "POST", { amount: 35 });
+  assert.equal(rawRun.status, 409);
+
+  if (process.env.RUNTAP_MCP_BROWSER_MODULE) {
+    const { chromium } = await import(process.env.RUNTAP_MCP_BROWSER_MODULE);
+    const browser = await chromium.launch({ executablePath: process.env.RUNTAP_MCP_BROWSER_EXECUTABLE });
+    try {
+      const context = await browser.newContext();
+      const split = cookie.indexOf("=");
+      await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: origin }]);
+      const page = await context.newPage();
+      await page.goto(origin + "/apps?app=ledger");
+      await page.locator("#tool-name").selectOption("conditional");
+      await page.getByRole("spinbutton", { name: "amount" }).fill("35");
+      await page.getByRole("button", { name: "Run tool", exact: true }).click();
+      await page.getByRole("heading", { name: "Review tool request" }).waitFor();
+      assert.deepEqual(JSON.parse(await page.locator("#tool-proposed-input").textContent()), { amount: 35 });
+      assert.equal((await notes(reader)).length, before.length + 2);
+      await page.getByRole("button", { name: "Approve and run" }).click();
+      await page.getByRole("heading", { name: "Run completed" }).waitFor();
+      assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { amount: 35 });
+      assert.equal((await notes(reader)).at(-1).message, "conditional 35");
+      console.log("PASS Chromium displays the exact conditional approval proposal before an approved write and shows its result.");
+    } finally {
+      await browser.close();
+    }
+  }
+  console.log("PASS official MCP input-dependent policy allowed low input, denied explicit and invalid input, and ran the exact reviewed input once.");
+
+  const jobs = "/api/apps/ledger/jobs";
+  async function scheduleAmount(amount) {
+    const response = await api(jobs, "POST", {
+      tool: "conditional", input: { amount }, due_at: Date.now() + 500, run_as: "app",
+    });
+    assert.equal(response.status, 201);
+    return jobs + "/" + (await response.json()).id;
+  }
+  async function waitForJob(path, state) {
+    let view;
+    for (let attempt = 0; attempt < 75; attempt++) {
+      view = await api(path).then(res => res.json());
+      if (view.job.state === state) return view;
+      await delay(50);
+    }
+    assert.equal(view.job.state, state);
+  }
+  const vetoed = await scheduleAmount(-4);
+  assert.equal((await waitForJob(vetoed, "failed")).failure, "access_denied");
+  assert.deepEqual((await waitForJob(await scheduleAmount(6), "completed")).result, { amount: 6 });
+  const queued = await scheduleAmount(45);
+  assert.equal((await waitForJob(queued, "awaiting_approval")).job.dispatched_at, null);
+  const jobReview = await api(queued + "/approval").then(res => res.json());
+  assert.deepEqual(jobReview.input, { amount: 45 });
+  assert.equal((await api(queued + "/approve", "POST", { token: jobReview.token })).status, 204);
+  assert.deepEqual((await waitForJob(queued, "completed")).result, { amount: 45 });
+  assert.deepEqual((await notes(reader)).slice(-2).map(row => row.message), ["conditional 6", "conditional 45"]);
+  console.log("PASS scheduled inputs applied the same policy before dispatch, paused for the exact proposed input and completed after approval.");
+
+} finally {
+  await stop();
+  await rm(profile, { recursive: true, force: true });
+}

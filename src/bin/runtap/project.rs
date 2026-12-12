@@ -1,0 +1,287 @@
+use std::{
+    env,
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+};
+
+use runtap::{
+    apps::{
+        GIT_UPLOAD_LIMIT, MAX_SOURCE_FILES, SourceFile, count_git_upload,
+        runtime::validate_manifest_input_schemas, sorted_snapshot, valid_app_id,
+    },
+    runner::{Runner, SDK_SOURCES},
+    service::Result,
+};
+use rustix::{
+    fs::{AtFlags, Mode, OFlags, linkat, mkdirat, openat, unlinkat},
+    io::Errno,
+};
+
+use super::{client::AppCommand, git::git};
+
+const STARTER: &str = r#"import { defineApp, type Input } from "@runtap/sdk";
+
+const input = {
+  type: "object",
+  properties: { name: { type: "string", minLength: 1 } },
+  required: ["name"],
+  additionalProperties: false,
+} as const;
+
+export default defineApp({
+  tools: {
+    greet: {
+      description: "Greet someone by name.",
+      readOnly: true,
+      input,
+      run(_ctx, { name }: Input<typeof input>) {
+        return { greeting: `Hello, ${name}!` };
+      },
+    },
+  },
+});
+"#;
+
+const TSCONFIG: &str = r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": []
+  }
+}
+"#;
+
+pub(super) fn init(id: &str) -> Result<()> {
+    validate_id(id)?;
+    let parent = env::current_dir()?;
+    let destination = parent.join(id);
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err(format!("{id} already exists. Choose a new directory name.").into());
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".runtap-init-")
+        .tempdir_in(&parent)?;
+    let dir = stage.path();
+    git(dir, &["init", "--quiet", "--template="], 4096)?;
+    install_sdk(&File::open(dir)?)?;
+    fs::write(dir.join(".gitignore"), "/node_modules/\n")?;
+    fs::write(dir.join("app.ts"), STARTER)?;
+    fs::write(dir.join("tsconfig.json"), TSCONFIG)?;
+    fs::write(
+        dir.join("README.md"),
+        format!(
+            "# {id}\n\nEdit `app.ts` in your editor. Run `runtap check` to build the working files and validate tool definitions before committing.\n\n\
+         To run the app on your Local instance for the first time:\n\n```sh\n\
+         git add .\ngit commit -m 'Initial app'\nruntap start\nruntap app create {id}\nruntap deploy\n\
+         runtap app call {id} greet --input '{{\"name\":\"Ada\"}}'\n```\n\n\
+         For updates, check your changes, commit them and run `runtap deploy` again.\n\n\
+         After cloning, run `runtap sdk` to restore editor types.\n"
+        ),
+    )?;
+    fs::create_dir(&destination)?;
+    if let Err(error) = fs::rename(dir, &destination) {
+        let _ = fs::remove_dir(&destination);
+        return Err(error.into());
+    }
+    println!(
+        "Created {id}\n\n  cd {id}\n  runtap check\n\nSee README.md for your first deploy and tool call."
+    );
+    Ok(())
+}
+
+pub(super) fn deployment(id: Option<String>) -> Result<AppCommand> {
+    let directory = env::current_dir()?;
+    let id = id
+        .or_else(|| {
+            directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .ok_or("Pass the target app ID to runtap deploy.")?;
+    validate_id(&id)?;
+    Ok(AppCommand::Checkout { id, directory })
+}
+
+pub(super) async fn check() -> Result<()> {
+    let directory = env::current_dir()?;
+    let files = working_files(&directory)?;
+    let assets = env::var_os("RUNTAP_RUNNER_ASSETS")
+        .ok_or("Runner assets unavailable. Use the installed runtap launcher.")?;
+    let profile = tempfile::tempdir()?;
+    let built = Runner::open(Path::new(&assets), profile.path())?
+        .build(&files)
+        .await?;
+    validate_manifest_input_schemas(&built.manifest)?;
+    println!("Checked app.ts");
+    for tool in &built.manifest.tools {
+        println!("  {}", tool.name);
+    }
+    Ok(())
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    if valid_app_id(id) {
+        return Ok(());
+    }
+    Err("Use an app ID of up to 64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.".into())
+}
+
+fn working_files(dir: &Path) -> Result<Vec<SourceFile>> {
+    let listing = git(
+        dir,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ],
+        GIT_UPLOAD_LIMIT,
+    )?;
+    let root = File::open(".")?;
+    let mut paths: Vec<_> = listing
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    let mut files = Vec::new();
+    let mut budget = 128;
+    for path in paths {
+        let path = std::str::from_utf8(path)?;
+        if path.split('/').any(|part| {
+            part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case("node_modules")
+        }) {
+            continue;
+        }
+        let Some(file) = open_file(&root, path)? else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        file.take((GIT_UPLOAD_LIMIT - budget) as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if files.len() == MAX_SOURCE_FILES || count_git_upload(&mut budget, path, bytes.len())? {
+            return Err("Working source exceeds the source upload limit.".into());
+        }
+        files.push(SourceFile {
+            path: path.to_owned(),
+            bytes,
+        });
+    }
+    if !files.iter().any(|file| file.path == "app.ts") {
+        return Err("Run runtap check from the app directory containing app.ts.".into());
+    }
+    sorted_snapshot(&files)?;
+    Ok(files)
+}
+
+const READ_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NONBLOCK);
+
+fn open_file(root: &File, path: &str) -> Result<Option<File>> {
+    let mut parent = None;
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if matches!(part, "" | "." | "..") {
+            return Err(format!("Invalid source path {path}").into());
+        }
+        let directory = parts.peek().is_some();
+        let flags = if directory {
+            READ_FLAGS | OFlags::DIRECTORY
+        } else {
+            READ_FLAGS
+        };
+        let file = match openat(parent.as_ref().unwrap_or(root), part, flags, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(format!("Cannot read source {path}. {error}").into()),
+        };
+        if !directory {
+            if !file.metadata()?.is_file() {
+                return Err(format!("Source must be a regular file. {path}").into());
+            }
+            return Ok(Some(file));
+        }
+        parent = Some(file);
+    }
+    Ok(None)
+}
+
+pub(super) fn restore_sdk() -> Result<()> {
+    let root = File::open(".")?;
+    if open_file(&root, "app.ts")?.is_none() {
+        return Err("Run runtap sdk from the app directory containing app.ts.".into());
+    }
+    install_sdk(&root)?;
+    println!("Editor SDK is ready in node_modules/@runtap/sdk.");
+    Ok(())
+}
+
+fn install_sdk(root: &File) -> Result<()> {
+    let sdk = ["node_modules", "@runtap", "sdk"]
+        .into_iter()
+        .try_fold(root.try_clone()?, |parent, name| {
+            match mkdirat(&parent, name, Mode::from_bits_truncate(0o755)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error),
+            }
+            openat(&parent, name, READ_FLAGS | OFlags::DIRECTORY, Mode::empty()).map(File::from)
+        })
+        .map_err(|error| {
+            format!("Cannot open the local SDK directory without following symlinks. {error}")
+        })?;
+    let mut missing = Vec::new();
+    for &(name, contents) in SDK_SOURCES {
+        match open_file(&sdk, name)? {
+            None => missing.push((name, contents)),
+            Some(file) => {
+                let mut existing = Vec::new();
+                file.take(contents.len() as u64 + 1)
+                    .read_to_end(&mut existing)?;
+                if existing != contents {
+                    return Err(format!(
+                        "Kept the existing SDK file node_modules/@runtap/sdk/{name}."
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    for (name, contents) in missing {
+        publish_sdk_file(&sdk, name, contents)?;
+    }
+    Ok(())
+}
+
+fn publish_sdk_file(sdk: &File, name: &str, contents: &[u8]) -> Result<()> {
+    let mut nonce = [0; 8];
+    getrandom::fill(&mut nonce).map_err(|_| "Could not create an SDK scratch file.")?;
+    let temp = format!(".runtap-sdk-{}", hex::encode(nonce));
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let mut file = File::from(openat(
+        sdk,
+        temp.as_str(),
+        flags,
+        Mode::from_bits_truncate(0o644),
+    )?);
+    let result = (|| -> Result<()> {
+        file.write_all(contents)?;
+        linkat(sdk, temp.as_str(), sdk, name, AtFlags::empty())?;
+        Ok(())
+    })();
+    let remove = unlinkat(sdk, temp.as_str(), AtFlags::empty());
+    result?;
+    remove?;
+    Ok(())
+}

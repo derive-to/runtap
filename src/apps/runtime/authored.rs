@@ -1,0 +1,472 @@
+use crate::{
+    jobs::{
+        AuthoredListInput, AuthoredRun, AuthoredStart, AuthoredStartInput, Claim, JobStore,
+        Schedule, authored::AuthoredState,
+    },
+    runner::WorkflowAction,
+};
+
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(crate) enum StepAccess {
+    External,
+    Query,
+    Mutation,
+}
+
+#[derive(Clone)]
+pub(super) struct WorkflowLease {
+    store: JobStore,
+    claim: Claim,
+    access: StepAccess,
+    origin_tool: Option<String>,
+    external_key: Option<String>,
+}
+
+impl WorkflowLease {
+    pub(super) fn confirm(&self, runtime: &AppRuntime, caller: &InvokeAs, app: &str) -> Result<()> {
+        if !self
+            .store
+            .authored_live(&self.claim)
+            .map_err(workflow_error)?
+        {
+            return Err(InvocationError::Forbidden);
+        }
+        if let Some(tool) = &self.origin_tool {
+            caller.confirm(&runtime.accounts, app, tool, Some(false))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_capability(&self, request: &CapabilityRequest) -> Result<()> {
+        let allowed = match self.access {
+            StepAccess::External => matches!(
+                request,
+                CapabilityRequest::Fetch { .. } | CapabilityRequest::Accounts { .. }
+            ),
+            StepAccess::Query => matches!(
+                request,
+                CapabilityRequest::SqlQuery { .. }
+                    | CapabilityRequest::Workflow {
+                        action: WorkflowAction::Get { .. } | WorkflowAction::List { .. }
+                    }
+            ),
+            StepAccess::Mutation => !matches!(request, CapabilityRequest::Fetch { .. }),
+        };
+        allowed.then_some(()).ok_or(InvocationError::Forbidden)
+    }
+
+    pub(super) fn allows_header(&self, name: &str, value: &str) -> bool {
+        name == "idempotency-key" && self.external_key.as_deref() == Some(value)
+    }
+
+    pub(super) fn before_fetch(&self, method: &Method, idempotent: bool) -> Result<()> {
+        if !idempotent && !matches!(*method, Method::GET | Method::HEAD) {
+            self.store
+                .mark_authored_in_flight(&self.claim)
+                .map_err(workflow_error)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct AuthoredExecution {
+    runtime: AppRuntime,
+    build: Arc<WorkerdBuild>,
+    caller: InvokeAs,
+    lease: WorkflowLease,
+    bindings: ApprovalBindings,
+}
+
+impl AppRuntime {
+    pub(crate) fn with_jobs(mut self, jobs: Option<JobStore>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    pub(crate) fn begin_authored_run(
+        &self,
+        store: &JobStore,
+        actor: &Principal,
+        app: &str,
+        shared: bool,
+        input: AuthoredStartInput,
+    ) -> Result<AuthoredRun> {
+        let caller = if shared {
+            InvokeAs::Background
+        } else {
+            InvokeAs::User(actor.clone())
+        };
+        let (version, manifest) = self
+            .apps
+            .active_manifest(app)?
+            .ok_or(InvocationError::Undeployed)?;
+        self.enqueue_authored(
+            store,
+            app,
+            &version,
+            &manifest,
+            &caller,
+            Some(actor),
+            None,
+            input,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_authored(
+        &self,
+        store: &JobStore,
+        app: &str,
+        version: &str,
+        manifest: &Manifest,
+        caller: &InvokeAs,
+        actor: Option<&Principal>,
+        origin_tool: Option<&str>,
+        request: AuthoredStartInput,
+        transaction: Option<&InvocationTransaction>,
+    ) -> Result<AuthoredRun> {
+        let definition = manifest
+            .workflows
+            .get(&request.workflow)
+            .ok_or(InvocationError::Forbidden)?;
+        validate_schema(&definition.input, &request.input)?;
+        let identity = match caller {
+            InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => RunIdentity::agent(agent),
+            _ => caller
+                .principal()
+                .map_or(RunIdentity::App, RunIdentity::personal),
+        };
+        let slots = review_slots(manifest, caller);
+        let enqueue = |active: Option<&str>| {
+            self.accounts.with_workflow_links(
+                app,
+                actor,
+                caller.account_caller(),
+                &slots,
+                origin_tool,
+                |bindings| {
+                    let due_at = now_millis();
+                    store
+                        .start_authored(
+                            AuthoredStart {
+                                target: Schedule {
+                                    app_id: app.into(),
+                                    version: version.into(),
+                                    tool: request.workflow,
+                                    input: request.input,
+                                    due_at,
+                                    effect: Effect::Local,
+                                },
+                                identity,
+                                key: request.key,
+                                origin_tool: origin_tool.map(str::to_owned),
+                                bindings,
+                            },
+                            active == Some(version),
+                        )
+                        .map_err(workflow_error)
+                },
+            )?
+        };
+
+        if let Some(transaction) = transaction {
+            transaction.with_active_version(enqueue)?
+        } else {
+            self.apps.with_active_version(app, enqueue)?
+        }
+    }
+
+    pub(crate) fn authored_execution(
+        &self,
+        store: JobStore,
+        claim: Claim,
+        spec: &AuthoredState,
+    ) -> Result<AuthoredExecution> {
+        let job = claim.job();
+        let summary = &job.summary;
+        let caller = match &job.identity {
+            RunIdentity::App => InvokeAs::Background,
+            RunIdentity::Personal { subject } => {
+                let principal = Principal::new(subject.clone());
+                if !self
+                    .accounts
+                    .can_run_personal_job(&summary.app_id, &principal)?
+                {
+                    return Err(InvocationError::Forbidden);
+                }
+                InvokeAs::ScheduledUser(principal)
+            }
+            RunIdentity::Agent { subject, grant } => {
+                let origin = spec
+                    .origin_tool
+                    .as_ref()
+                    .ok_or(InvocationError::Forbidden)?;
+                let actor = self.accounts.resume_agent(
+                    &Principal::new(subject.clone()),
+                    grant,
+                    &summary.app_id,
+                    origin,
+                )?;
+                InvokeAs::ScheduledAgent(actor)
+            }
+            RunIdentity::Workflow { .. } => return Err(InvocationError::Forbidden),
+        };
+        let build = Arc::new(self.workerd_build(&summary.app_id, &summary.version)?);
+        let manifest = build.manifest();
+        if !self.accounts.with_workflow_links(
+            &summary.app_id,
+            None,
+            caller.account_caller(),
+            &review_slots(manifest, &caller),
+            spec.origin_tool.as_deref(),
+            |links| links == spec.bindings,
+        )? {
+            return Err(AccountError::StaleApproval.into());
+        }
+        let lease = WorkflowLease {
+            store,
+            claim,
+            access: StepAccess::External,
+            origin_tool: spec.origin_tool.clone(),
+            external_key: None,
+        };
+        lease.confirm(self, &caller, &lease.claim.job().summary.app_id)?;
+        Ok(AuthoredExecution {
+            runtime: self.clone(),
+            build,
+            caller,
+            lease,
+            bindings: spec.bindings.clone(),
+        })
+    }
+}
+
+impl AuthoredExecution {
+    pub(crate) async fn replay(
+        &self,
+        history: &[Value],
+        external: Option<(&str, &str)>,
+    ) -> Result<Value> {
+        let job = self.lease.claim.job();
+        let summary = &job.summary;
+        let mut attempt = json!({"run":summary.id,"input":job.input,"history":history});
+        let authority = external.map(|(name, key)| {
+            attempt["external"] = json!({"name":name,"key":key});
+            let mut workflow = self.lease.clone();
+            workflow.external_key = Some(key.into());
+            let context: Arc<dyn Capabilities> = Arc::new(ApplicationContext {
+                approved_bindings: Some(self.bindings.clone()),
+                authority: ExecutionAuthority::Workflow(workflow),
+                ..ApplicationContext::new(
+                    &self.runtime,
+                    summary.app_id.clone(),
+                    summary.version.clone(),
+                    self.lease
+                        .origin_tool
+                        .clone()
+                        .unwrap_or_else(|| summary.tool.clone()),
+                    false,
+                    self.build.manifest().clone(),
+                    self.caller.clone(),
+                )
+            });
+            (self.caller.runner_caller(&summary.app_id), context)
+        });
+        self.runtime
+            .runner
+            .execute(
+                &self.build,
+                Invocation::Workflow(&summary.tool, attempt),
+                authority,
+                None,
+            )
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn validate_output(&self, output: &Value) -> Result<()> {
+        let definition = self
+            .build
+            .manifest()
+            .workflows
+            .get(&self.lease.claim.job().summary.tool)
+            .ok_or(InvocationError::Forbidden)?;
+        if let Some(schema) = &definition.output {
+            validate_schema(schema, output)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn tool(
+        &self,
+        tool: String,
+        input: Value,
+        access: StepAccess,
+        key: String,
+    ) -> Result<Value> {
+        let job = self.lease.claim.job();
+        let summary = &job.summary;
+        let tool_index = self
+            .build
+            .manifest()
+            .tools
+            .iter()
+            .position(|definition| definition.name == tool)
+            .ok_or(InvocationError::Forbidden)?;
+        let definition = &self.build.manifest().tools[tool_index];
+        self.caller.confirm(
+            &self.runtime.accounts,
+            &summary.app_id,
+            &tool,
+            Some(definition.read_only),
+        )?;
+        if definition.read_only != matches!(access, StepAccess::Query) {
+            return Err(InvocationError::Forbidden);
+        }
+        validate_schema(&definition.input, &input)?;
+        let app = summary.app_id.clone();
+        let version = summary.version.clone();
+        let store = self.runtime.apps.clone();
+        let receipt = key.clone();
+        if let Some(value) = tokio::task::spawn_blocking(move || {
+            InvocationTransaction::receipt(&store, &app, &version, &receipt)
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("workflow receipt"))??
+        {
+            return Ok(value);
+        }
+        let mut workflow = self.lease.clone();
+        workflow.access = access;
+        let prepared = PreparedInvocation {
+            app: summary.app_id.clone(),
+            version: summary.version.clone(),
+            tool_index,
+            input,
+            caller: self.caller.clone(),
+            build: self.build.clone(),
+            receipt_key: matches!(access, StepAccess::Mutation).then_some(key),
+            job_id: Some(summary.id.clone()),
+            approved_bindings: Some(self.bindings.clone()),
+            workflow: Some(workflow),
+            forms: None,
+        };
+        let reviewed = self
+            .runtime
+            .review_invocation(prepared)
+            .await?
+            .without_approval()?;
+        self.runtime.invoke_prepared(reviewed).await
+    }
+}
+
+impl ApplicationContext {
+    pub(super) async fn workflow_control(&self, action: WorkflowAction) -> Result<Value> {
+        let jobs = self
+            .runtime
+            .jobs
+            .clone()
+            .ok_or(InvocationError::Forbidden)?;
+        let app = self.app.clone();
+        let version = self.version.clone();
+        let manifest = self.manifest.clone();
+        let runtime = self.runtime.clone();
+        let origin = match &self.authority {
+            ExecutionAuthority::Workflow(lease) => lease.origin_tool.as_ref(),
+            _ => None,
+        };
+        let source = origin.unwrap_or(&self.tool).clone();
+        let transaction = match action {
+            WorkflowAction::Start { .. } => self.data_transaction().await?,
+            _ => None,
+        };
+        let caller = self.caller.clone();
+        let read_only = self.read_only;
+        tokio::task::spawn_blocking(move || {
+            if let InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) = &caller
+                && matches!(
+                    action,
+                    WorkflowAction::Get { .. } | WorkflowAction::List { .. }
+                )
+            {
+                runtime
+                    .accounts
+                    .require_agent_permission(agent, AgentPermission::ReadRun)?;
+            }
+            let visible = |identity: &RunIdentity| match (&caller, identity) {
+                (InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent), _) => {
+                    *identity == RunIdentity::agent(agent)
+                }
+                (_, RunIdentity::App) => caller
+                    .principal()
+                    .is_none_or(|actor| runtime.accounts.can_edit(&app, actor).unwrap_or(false)),
+                (_, RunIdentity::Personal { subject }) => caller
+                    .principal()
+                    .is_some_and(|actor| actor.subject() == subject),
+                _ => false,
+            };
+            let encode = |run: AuthoredRun| {
+                serde_json::to_value(run)
+                    .map_err(StoreError::from)
+                    .map_err(Into::into)
+            };
+            match action {
+                WorkflowAction::Start {
+                    workflow,
+                    input,
+                    key,
+                } if !read_only => {
+                    let origin = matches!(caller, InvokeAs::Agent(_) | InvokeAs::ScheduledAgent(_))
+                        .then_some(source.as_str());
+                    encode(runtime.enqueue_authored(
+                        &jobs,
+                        &app,
+                        &version,
+                        &manifest,
+                        &caller,
+                        caller.principal(),
+                        origin,
+                        AuthoredStartInput {
+                            workflow,
+                            input,
+                            key: Some(key),
+                        },
+                        transaction.as_deref(),
+                    )?)
+                }
+                WorkflowAction::Get { run } => encode(
+                    jobs.authored_run(&app, &run, visible)
+                        .map_err(workflow_error)?,
+                ),
+                WorkflowAction::List { input } => {
+                    let input: AuthoredListInput =
+                        serde_json::from_value(input).map_err(StoreError::from)?;
+                    Ok(serde_json::to_value(
+                        jobs.authored_page(&app, input, visible)
+                            .map_err(workflow_error)?,
+                    )
+                    .map_err(StoreError::from)?)
+                }
+                WorkflowAction::Terminate { run } if !read_only => encode(
+                    jobs.terminate_authored(&app, &run, visible)
+                        .map_err(workflow_error)?,
+                ),
+                _ => Err(InvocationError::Forbidden),
+            }
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("workflow control"))?
+    }
+}
+
+fn workflow_error(error: crate::jobs::JobError) -> InvocationError {
+    match error {
+        crate::jobs::JobError::Invalid(_) => InvocationError::Input,
+        crate::jobs::JobError::NotFound => InvocationError::Forbidden,
+        crate::jobs::JobError::ScheduleConflict(_) => StoreError::AlreadyExists.into(),
+        _ => StoreError::Invalid("workflow store").into(),
+    }
+}

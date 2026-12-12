@@ -1,0 +1,69 @@
+# MCP connections
+
+## Connect a client
+
+1. Install a Runtap app or connect a remote MCP server. Link any provider accounts the tools need.
+2. Open **Connection**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
+3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
+4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
+
+The stdio settings include the executable and the profile path. Keep the profile running and pass the token to the launched process in `RUNTAP_MCP_STDIO_TOKEN`. Use the HTTP URL shown in the settings and send the token as `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted instances use their HTTPS address.
+
+The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active MCP grants**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
+
+### Codex example
+
+For stdio, put the command and arguments shown in the dashboard into `~/.codex/config.toml`. Make the token available in the environment that starts Codex.
+
+```toml
+[mcp_servers.runtap]
+command = "/absolute/path/to/runtap"
+args = ["--profile", "/absolute/path/to/profile", "stdio"]
+env_vars = ["RUNTAP_MCP_STDIO_TOKEN"]
+```
+
+For HTTP, use the displayed MCP URL and make the token available as `RUNTAP_MCP_HTTP_TOKEN` in the environment that starts Codex.
+
+```toml
+[mcp_servers.runtap]
+url = "https://runtap.example.com/mcp"
+bearer_token_env_var = "RUNTAP_MCP_HTTP_TOKEN"
+```
+
+Open `/mcp` in Codex to check the connection and available tools. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#configure-with-configtoml)
+
+## Register an OAuth client
+
+For renewable access, use **Register an OAuth client** with the callback URL and name supplied by your client. Set the tool scope and complete authorization from the client using the displayed client ID and MCP URL.
+
+For each app, list **specific tools** or use **App-wide access, including future tools**. **All tools** includes every tool published by the app. **Read-only tools** uses the publisher's declaration. Native tools declare `readOnly: true` in the active app build. For remote tools Runtap verifies the connector descriptor and its `readOnlyHint: true` annotation in the caller's MCP session before dispatch.
+
+An HTTP client registration stores a name, callback URL, and tool scope. Authorize the client through its browser prompt. One approval creates a renewable connection with a lifetime of up to 30 days. One-hour access tokens can rotate using the client's saved refresh token. The grant identity remains associated with runs, approvals, and event subscriptions after refresh. A client can retry the latest exchange for ten seconds and receive the same replacement credentials. Older replays revoke the grant. Authorizing the same registration again creates a separate grant with its own runs, approvals, and subscriptions. Revoking a registration ends the grants linked to it. Revoke an unlinked HTTP grant from the active grants list. Local profiles reuse their service port on restart. If you change the port, update the client's MCP URL and create a new HTTP token or authorize the OAuth client again. Revoke the grant tied to the previous address. Stdio grants stay valid.
+
+Expand **Tools and events** to change the tools available to an existing client. Clearing both the specific tools and app-wide selections suspends tool access and keeps the connection renewable. Event access can be disabled or limited to specific declared events. Runtap shows suspended scopes. Restore them explicitly after regaining access to an app or replacing a connector endpoint. Edits apply to the next authorization check. Narrowing native tool, event, or personal account access invalidates existing event subscriptions on that connection. Restoring suspended access also retires existing subscriptions. A receiver must verify a new subscription to resume delivery.
+
+Expand **Personal accounts** under a registration to limit the client to selected personal accounts for its apps. [Personal account access](mcp-connection-accounts.md)
+
+## Review a tool call
+
+When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded` and includes its result. Check that outcome before calling the tool again.
+
+## Run several tools together
+
+Use `__runtap.execute` with a JavaScript function body in `code`. Supply
+`tools` to check every required name before the first call and restrict the
+program to those tools. For example, to return the notes in Ledger, send
+
+```json
+{"tools":["ledger.list"],"code":"return (await tools.ledger.list()).notes;"}
+```
+
+A program can make up to 16 calls. If the receipt reports `running`, call
+`__runtap.resume` with the returned `program_id` as `id` to check its progress.
+If it pauses for approval, use the URL in `approval.approval_url` to review
+the proposed input and account, then resume with the same program ID.
+A completed receipt contains the returned `result`. Earlier writes persist
+even if a later call fails. Check the call outcomes before retrying. Programs
+live in memory. Use an app workflow when execution must survive a daemon restart.
+
+For webhook delivery, see [app events](app-events.md).

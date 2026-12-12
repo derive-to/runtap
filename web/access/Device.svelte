@@ -1,0 +1,107 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import { api, errorMessage, RequestError } from "../api";
+  import { session } from "../session.svelte";
+
+  let code = $state("");
+  let review = $state<{ code: string; apps: string[] }>();
+  let scope = $state("selected");
+  let approval = $state("browser");
+  let selected = $state<string[]>([]);
+  let pending = $state(false);
+  let status = $state("");
+  let scopePicker = $state<HTMLSelectElement>();
+  let codeInput = $state<HTMLInputElement>();
+
+  async function check(event: SubmitEvent) {
+    event.preventDefault();
+    if (pending || review) return;
+    pending = true;
+    status = "";
+    try {
+      const current = code;
+      const { apps } = await api<{ apps: string[] }>("/api/cli/device/review", "POST", { code: current });
+      review = { code: current, apps };
+      selected = [];
+      scope = apps.length ? "selected" : "all";
+      await tick();
+      scopePicker?.focus();
+    } catch (error) {
+      status = error instanceof RequestError && error.status === 404
+        ? "That code is unavailable. Check your terminal and try again." : errorMessage(error);
+    } finally {
+      pending = false;
+    }
+  }
+
+  async function changeCode() {
+    if (pending) return;
+    review = undefined;
+    code = "";
+    status = "";
+    await tick();
+    codeInput?.focus();
+  }
+
+  async function decide(allow: boolean) {
+    if (!review || pending) return;
+    if (allow && scope === "selected" && !selected.length) {
+      status = "Select at least one app or choose all apps.";
+      return;
+    }
+    pending = true;
+    try {
+      await api("/api/cli/device/decision", "POST", {
+        code: review.code,
+        scope: allow ? {
+          apps: scope === "all" ? { type: "all" } : { type: "selected", apps: selected },
+          approval_mode: approval,
+        } : null,
+      });
+      code = "";
+      status = allow ? "Device connected. Return to your terminal." : "Request denied.";
+    } catch (error) {
+      status = error instanceof RequestError && error.status === 404
+        ? "That code expired. Start a new sign-in from your terminal." : errorMessage(error);
+    } finally {
+      review = undefined;
+      pending = false;
+    }
+  }
+</script>
+
+{#if session.instance?.hosted}
+  <section id="device-login" class="stack">
+    <form id="device-enter-code" class="panel" method="post" onsubmit={check}>
+      <label for="device-code">Code from your terminal</label>
+      <input id="device-code" type="text" autocomplete="off" spellcheck={false} maxlength="16" required readonly={pending || Boolean(review)} bind:value={code} bind:this={codeInput} />
+      <button id="check-device-code" class="primary" disabled={pending || Boolean(review)}>Review access</button>
+    </form>
+    {#if review}
+      <form id="device-review" class="panel" method="post" onsubmit={event => { event.preventDefault(); void decide(true); }}>
+        <p>Review access for code <code id="reviewed-device-code">{review.code}</code>.</p>
+        <label for="device-app-scope">App access</label>
+        <select id="device-app-scope" bind:value={scope} bind:this={scopePicker}>
+          <option value="selected">Selected apps</option>
+          <option value="all">All apps I can access</option>
+        </select>
+        <div id="device-apps" hidden={scope === "all"}>
+          {#each review.apps as app (app)}
+            <label><input type="checkbox" value={app} bind:group={selected} />{app}</label>
+          {/each}
+        </div>
+        <label for="device-approval-mode">Where to review tool approvals</label>
+        <select id="device-approval-mode" bind:value={approval}>
+          <option value="browser">In this browser</option>
+          <option value="terminal">In the terminal</option>
+        </select>
+        <div class="actions">
+          <button id="approve-device" class="primary" disabled={pending}>Connect device</button>
+          <button id="deny-device" type="button" disabled={pending} onclick={() => decide(false)}>Deny</button>
+          <button type="button" disabled={pending} onclick={changeCode}>Change code</button>
+        </div>
+      </form>
+    {/if}
+    <p id="device-status" role="status">{status}</p>
+  </section>
+{/if}

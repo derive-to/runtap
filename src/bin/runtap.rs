@@ -1,0 +1,324 @@
+#[path = "runtap/client.rs"]
+mod client;
+#[path = "runtap/diagnostics.rs"]
+mod diagnostics;
+#[path = "runtap/git.rs"]
+mod git;
+#[path = "runtap/hosted.rs"]
+mod hosted;
+#[path = "runtap/project.rs"]
+mod project;
+
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    os::unix::process::CommandExt,
+    path::PathBuf,
+    process::{self, Stdio},
+    time::{Duration, Instant},
+};
+
+use axum::Router;
+use clap::{Parser, Subcommand};
+use runtap::service::{self, Connection, Profile, Result};
+
+#[derive(Parser)]
+#[command(version, about = "Run apps and connect your tools to AI clients")]
+struct Cli {
+    #[arg(long, global = true, value_name = "PATH")]
+    profile: Option<PathBuf>,
+    #[arg(long, global = true, value_name = "HTTPS_ORIGIN")]
+    host: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a typed app and initialize its Git repository
+    Init { id: String },
+    /// Build and validate the app in the working directory
+    Check,
+    /// Restore bundled SDK types in an app checkout
+    Sdk,
+    /// Deploy the clean Git checkout to the selected instance
+    Deploy { id: Option<String> },
+    /// Author, install and call native apps on the selected instance
+    App {
+        #[command(subcommand)]
+        command: client::AppCommand,
+    },
+    /// Sign in to a hosted instance through your browser
+    Login,
+    /// Show the selected instance and current CLI access
+    Whoami,
+    /// Revoke and remove the current hosted CLI sign-in
+    Logout,
+    /// Read private trace metadata from the profile's Activity store
+    Diagnostics {
+        #[command(subcommand)]
+        command: diagnostics::Command,
+    },
+    /// Serve one HTTPS instance behind an edge proxy
+    Host {
+        #[arg(long)]
+        origin: String,
+        #[arg(long, default_value = "0.0.0.0:8080")]
+        bind: SocketAddrV4,
+    },
+    /// Print the operator's one-use hosted enrollment link
+    OperatorInvite {
+        #[arg(long, default_value = "Operator")]
+        label: String,
+    },
+    /// Replace the operator key and revoke its existing sessions and agent grants
+    OperatorReset,
+    /// Serve scoped MCP over stdin and stdout using a running Local profile
+    Stdio,
+    /// Run the service in the foreground
+    Serve {
+        #[arg(long, default_value_t)]
+        port: u16,
+    },
+    /// Start the service in the background
+    Start {
+        #[arg(long, default_value_t)]
+        port: u16,
+    },
+    /// See whether the service is ready
+    Status,
+    /// Print a new dashboard pairing link
+    Pair,
+    /// Stop the service and wait until it releases the profile
+    Stop,
+    /// Stop and start the service in the background
+    Restart {
+        #[arg(long, default_value_t)]
+        port: u16,
+    },
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> process::ExitCode {
+    if let Err(message) = run(Cli::parse()).await {
+        if std::env::var_os("RUNTAP_BACKGROUND").is_some() {
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "Startup error: {message}");
+        } else {
+            eprintln!("{message}");
+        }
+        return process::ExitCode::FAILURE;
+    }
+    process::ExitCode::SUCCESS
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    if let Command::App {
+        command: client::AppCommand::SnapshotGit { directory },
+    } = &cli.command
+    {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&git::package(directory)?)?
+        );
+        return Ok(());
+    }
+    match &cli.command {
+        Command::Init { id } => return project::init(id),
+        Command::Check => return project::check().await,
+        Command::Sdk => return project::restore_sdk(),
+        _ => {}
+    }
+    let profile = match &cli.command {
+        Command::Diagnostics { .. } => Profile::open_existing(cli.profile)?,
+        _ => Profile::open(cli.profile)?,
+    };
+    if cli.host.is_some()
+        && !matches!(
+            &cli.command,
+            Command::App { .. }
+                | Command::Deploy { .. }
+                | Command::Login
+                | Command::Whoami
+                | Command::Logout
+        )
+    {
+        return Err("--host applies to app, deploy, login, whoami and logout.".into());
+    }
+    match cli.command {
+        Command::Diagnostics { command } => diagnostics::run(&profile, command),
+        Command::Init { .. } | Command::Check | Command::Sdk => {
+            unreachable!("offline project command")
+        }
+        Command::App { command } => dispatch_app(&profile, cli.host.as_deref(), command).await,
+        Command::Deploy { id } => {
+            dispatch_app(&profile, cli.host.as_deref(), project::deployment(id)?).await
+        }
+        Command::Login => {
+            let origin = hosted::target(&profile, cli.host.as_deref())?
+                .ok_or("Pass --host with the hosted instance’s HTTPS origin.")?;
+            hosted::login(&profile, origin).await
+        }
+        Command::Whoami => {
+            if let Some(origin) = hosted::target(&profile, cli.host.as_deref())? {
+                hosted::whoami(&profile, origin).await?;
+            } else {
+                println!("{}", serde_json::json!({"origin": null, "mode":"local"}));
+            }
+            Ok(())
+        }
+        Command::Logout => {
+            if let Some(origin) = hosted::target(&profile, cli.host.as_deref())? {
+                hosted::logout(&profile, origin).await?;
+            } else {
+                println!("No hosted CLI sign-in.");
+            }
+            Ok(())
+        }
+        Command::Host { origin, bind } => service::serve_hosted(profile, bind, origin).await,
+        Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
+        Command::OperatorReset => operator_invite(&profile, None),
+        Command::Stdio => runtap::mcp::relay(&profile).await,
+        Command::Serve { port } => {
+            service::serve(
+                profile,
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+                Router::new(),
+            )
+            .await
+        }
+        Command::Start { port } => {
+            let _guard = profile.lifecycle_lock()?;
+            start(&profile, port).await
+        }
+        Command::Status => status(&profile).await,
+        Command::Pair => print_link(await_ready(&profile, None).await?).await,
+        Command::Stop => {
+            let _guard = profile.lifecycle_lock()?;
+            stop(&profile).await
+        }
+        Command::Restart { port } => {
+            let _guard = profile.lifecycle_lock()?;
+            stop(&profile).await?;
+            start(&profile, port).await
+        }
+    }
+}
+
+async fn dispatch_app(
+    profile: &Profile,
+    host: Option<&str>,
+    command: client::AppCommand,
+) -> Result<()> {
+    let client = match hosted::target(profile, host)? {
+        Some(origin) => client::AppClient::hosted(profile, origin).await?,
+        None => client::AppClient::local(await_ready(profile, None).await?).await?,
+    };
+    client.dispatch(command).await
+}
+
+fn operator_invite(profile: &Profile, label: Option<&str>) -> Result<()> {
+    use runtap::access::users::{Users, now_secs};
+    let origin = profile.hosted_origin()?;
+    let users = Users::open(profile.dir())?;
+    let invite = match label {
+        Some(label) => users.provision_operator(label, now_secs())?,
+        None => users.reset_operator_sign_in(now_secs())?,
+    };
+    println!(
+        "{origin}/#enroll={}&invite={}",
+        invite.subject,
+        invite.token.as_str()
+    );
+    Ok(())
+}
+
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+async fn start(profile: &Profile, port: u16) -> Result<()> {
+    let child = if profile.is_active()? {
+        None
+    } else {
+        Some(
+            process::Command::new(std::env::current_exe()?)
+                .arg("--profile")
+                .arg(profile.dir())
+                .args(["serve", "--port", &port.to_string()])
+                .process_group(0)
+                .stdin(Stdio::null())
+                .env("RUNTAP_BACKGROUND", "1")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?,
+        )
+    };
+    print_link(await_ready(profile, child).await?).await
+}
+
+async fn print_link(connection: Connection) -> Result<()> {
+    let pairing = connection.pair().await?;
+    println!("Ready {}", connection.origin());
+    println!("Pair {pairing}");
+    Ok(())
+}
+
+async fn await_ready(profile: &Profile, mut child: Option<process::Child>) -> Result<Connection> {
+    let deadline = Instant::now()
+        + if child.is_some() {
+            Duration::from_secs(25)
+        } else {
+            CONTROL_TIMEOUT
+        };
+    while Instant::now() < deadline {
+        if let Some(child) = child.as_mut()
+            && child.try_wait()?.is_some()
+        {
+            use std::io::Read;
+            let mut output = String::new();
+            if let Some(pipe) = child.stdout.take() {
+                pipe.take(4096).read_to_string(&mut output)?;
+            }
+            return Err(output
+                .lines()
+                .find(|line| line.starts_with("Startup error:"))
+                .unwrap_or("Runtap exited before startup. Run runtap serve to check the profile.")
+                .to_owned()
+                .into());
+        }
+        if let Some(connection) = profile.connection()?
+            && connection.is_ready().await
+        {
+            return Ok(connection);
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    Err("Service did not become ready. Run runtap serve to see startup errors.".into())
+}
+
+async fn status(profile: &Profile) -> Result<()> {
+    if let Some(connection) = profile.connection()?
+        && connection.is_ready().await
+    {
+        println!("Ready {} (pid {})", connection.origin(), connection.pid);
+    } else if profile.is_active()? {
+        println!("Starting or stopping");
+    } else {
+        println!("Stopped");
+    }
+    Ok(())
+}
+
+async fn stop(profile: &Profile) -> Result<()> {
+    if profile.is_active()? {
+        await_ready(profile, None).await?.stop().await?;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while profile.is_active()? {
+            if Instant::now() >= deadline {
+                return Err("Service is still stopping".into());
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+    println!("Stopped");
+    Ok(())
+}

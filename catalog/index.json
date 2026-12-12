@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "id": "ledger",
+      "title": "Ledger",
+      "description": "Record and list notes in one app.",
+      "onboarding": "Save a note, then read it back with a tool call. This app runs without a connected account.",
+      "native_format": 1,
+      "files": [
+        {
+          "path": "app.ts",
+          "source": "ledger/app.ts",
+          "sha256": "0a798c80bac8ac8a2e1fda69ec32bb9d1d3fdb1c1334356489de596384c9ba39",
+          "size": 1342
+        },
+        {
+          "path": "page.html",
+          "source": "ledger/page.html",
+          "sha256": "472b4de0b1934b6a9c3037a0c31ce8a5c5532c8d6e7b6c08fb170d0d6cd16c64",
+          "size": 2679
+        }
+      ],
+      "release": "0.1.0"
+    }
+  ]
+}

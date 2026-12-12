@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createInterface } from "node:readline";
+
+const binary = resolve(process.argv[2] ?? "target/release/runtap");
+const profile = await mkdtemp("/tmp/runtap-app-lifecycle.");
+const vault = join(profile, "fixture.key");
+await writeFile(vault, "21".repeat(32) + "\n", { mode: 0o600 });
+const daemon = spawn(binary, ["--profile", profile, "serve"], {
+  stdio: ["ignore", "pipe", "inherit"],
+  env: { ...process.env, RUNTAP_VAULT_KEY_FILE: vault },
+});
+let browser;
+try {
+  const pair = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Fixture startup timed out")), 20000);
+    daemon.once("error", reject);
+    createInterface({ input: daemon.stdout }).on("line", line => {
+      if (!line.startsWith("Pair ")) return;
+      clearTimeout(timer);
+      resolve(new URL(line.slice(5)));
+    });
+  });
+  const { origin } = pair;
+  const paired = await fetch(origin + "/api/pair", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ token: pair.hash.slice(6) }),
+  });
+  assert.equal(paired.status, 204);
+  const cookie = paired.headers.get("set-cookie").split(";")[0];
+  const api = (path, method, data, headers = {}) => fetch(origin + path, {
+    method, headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json", ...headers },
+    body: data === undefined ? undefined : JSON.stringify(data),
+    signal: AbortSignal.timeout(8000),
+  });
+  const json = async (path, method, data, expected) => {
+    const response = await api(path, method, data);
+    assert.equal(response.status, expected, `${path}: ${await response.clone().text()}`);
+    return response.json();
+  };
+  await json("/api/apps", "POST", { id: "board" }, 201);
+  await json("/api/apps", "POST", { id: "reserved-name" }, 201);
+  const account = await json("/api/accounts", "POST", {
+    origin: "https://account.example.test", label: "Fixture account", token: "fixture-token",
+  }, 201);
+  async function deploy(label, revision) {
+    const authored = `import {defineApp,webhook} from "@runtap/sdk"; export default defineApp({
+      accounts:{service:{scope:"personal",origin:"https://account.example.test"}},
+      webhooks:{incoming:webhook({
+        account:"service",config:{type:"object",properties:{project:{type:"string"}},required:["project"]},state:true,verify:()=>false,
+        setup:{instructions:"Configure the fixture callback at the provider.",signingSecret:"provider"},
+        handle:()=>new Response("ok"),
+      })},
+      tools:{ status:{input:true,readOnly:true,run:()=>({label:${JSON.stringify(label)}})} }
+    });`;
+    const html = '<!doctype html><link rel="stylesheet" href="assets/main.css"><script defer src="assets/main.js"></script><h1>Loading board</h1>';
+    const javascript = `const channel = location.hash.slice(1);
+      const {port1,port2} = new MessageChannel();
+      port1.onmessage = event => document.querySelector("h1").textContent = event.data.result.label;
+      parent.postMessage({type:"runtap:call",channel,id:"fixture",tool:"status",input:{}}, "*", [port2]);`;
+    const files = Object.entries({
+      "app.ts": authored, "page.html": html, "page-assets/main.js": javascript,
+      "page-assets/main.css": "h1{color:rgb(24,56,78)}",
+    }).map(([path, value]) => ({ path, base64: Buffer.from(value).toString("base64") }));
+    const saved = await json("/api/apps/board/source", "PUT", { revision, files }, 200);
+    const deployed = await json("/api/apps/board/deploy", "POST", { revision: saved.revision }, 200);
+    return { revision: saved.revision, version: deployed.digest };
+  }
+  const first = await deploy("Board ready");
+  const { chromium } = await import(process.env.RUNTAP_BROWSER_MODULE);
+  browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
+  const context = await browser.newContext();
+  const split = cookie.indexOf("=");
+  await context.addCookies([{ name: cookie.slice(0, split), value: cookie.slice(split + 1), url: origin }]);
+  const page = await context.newPage();
+  const assetReplies = [];
+  page.on("response", response => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith("/apps/board/page/") || path.endsWith("/tools/status")) {
+      assetReplies.push([path, response.status()]);
+    }
+  });
+  await page.goto(origin + "/apps?app=board");
+  await page.getByRole("link", { name: "Open app page" }).click();
+  const inside = page.frameLocator("iframe");
+  await inside.getByRole("heading", { name: "Board ready" }).waitFor({ timeout: 6000 }).catch(error => {
+    console.error("App page response statuses", assetReplies);
+    throw error;
+  });
+  assert.equal(await inside.locator("h1").evaluate(el => getComputedStyle(el).color), "rgb(24, 56, 78)");
+  const asset = `/apps/board/page/${first.version}/assets/main.css`;
+  const part = await api(asset, "GET", undefined, { Range: "bytes=0-1" });
+  assert.equal(part.status, 206);
+  assert.equal(await part.text(), "h1");
+  assert.equal((await fetch(origin + asset)).status, 401);
+  const leasedAsset = assetReplies.find(([path, status]) => path.endsWith("/assets/main.css") && status === 200)[0];
+  assert.match(leasedAsset, /\/[a-f0-9]{64}\/[a-f0-9]{64}\/assets\/main\.css$/);
+  const leasedRange = await fetch(origin + leasedAsset, { headers: { Range:"bytes=0-1",Origin:"null" } });
+  assert.equal(leasedRange.status, 206);
+  assert.equal(leasedRange.headers.get("access-control-allow-origin"), "null");
+  assert.equal(await leasedRange.text(), "h1");
+  const wrongKey = leasedAsset.replace(/\/[a-f0-9]{64}\/assets\//, `/${"0".repeat(64)}/assets/`);
+  assert.equal((await fetch(origin + wrongKey)).status, 404);
+  await deploy("Board updated", first.revision);
+  await inside.getByRole("heading", { name: "Board updated" }).waitFor();
+  assert.equal((await api(asset)).status, 404);
+  assert.equal((await fetch(origin + leasedAsset)).status, 404);
+  console.log("PASS authenticated app page loads versioned JavaScript and CSS, calls its app tool and reloads after activation.");
+
+  await json("/api/apps", "POST", { id: "retry-board" }, 201);
+  const blockedFile = join(profile, "apps", "retry-board.sqlite3-journal");
+  await mkdir(blockedFile);
+  assert.equal((await api("/api/apps/retry-board", "DELETE")).status, 500);
+  await rm(blockedFile, { recursive: true });
+  assert.equal((await json("/api/apps/retry-board", "DELETE", undefined, 200)).provider_cleanup, 0);
+  assert.equal((await json("/api/apps/retry-board", "DELETE", undefined, 200)).provider_cleanup, 0);
+  await assert.rejects(() => stat(join(profile, "apps", "retry-board.sqlite3")), { code: "ENOENT" });
+
+  const invite = await json("/api/members", "POST", { label: "Member with a webhook" }, 201);
+  const inviteKey = new URLSearchParams(new URL(invite.link).hash.slice(1)).get("invite");
+  const enrolled = await json("/api/enroll", "POST", { subject: invite.id, key: inviteKey }, 201);
+  const login = await api("/api/sign-in", "POST", { subject: invite.id, key: enrolled.key });
+  assert.equal(login.status, 204);
+  const memberHeaders = { Cookie:login.headers.get("set-cookie").split(";")[0] };
+  const membership = `/api/apps/board/members/${invite.id}`;
+  assert.equal((await api(membership, "PUT", { role:"user" })).status, 204);
+  const connected = await api("/api/accounts", "POST", { origin: "https://account.example.test",label:"Member account",token:"fixture-member" }, memberHeaders);
+  assert.equal(connected.status, 201);
+  const memberAccount = await connected.json();
+  assert.equal((await api("/api/apps/board/accounts/service", "PUT", { account:memberAccount.id }, memberHeaders)).status, 204);
+  const hooks = "/api/apps/board/managed-webhooks";
+  const setup = await api(hooks,"POST",{ name:"incoming",key:"member",config:{project:"fixture"} },memberHeaders);
+  assert.equal(setup.status, 201);
+  const hook = await setup.json();
+  assert.equal(hook.status, "setup_required");
+  const confirmed = await api(`${hooks}/${hook.id}/setup`,"POST",{ action:"finish",confirmed:true,secret:"fixture-signing-key",state:null },memberHeaders);
+  assert.equal(confirmed.status, 200);
+  assert.equal((await confirmed.json()).status, "active");
+  assert.equal((await json(hooks,"GET",undefined,200)).length, 0);
+  assert.equal((await api(membership, "PUT", { role:null })).status, 204);
+  assert.equal((await api("/api/apps/board", "DELETE", undefined, memberHeaders)).status, 404);
+  assert.equal((await api("/api/apps/reserved-name/name", "PATCH", { name:"Other app" })).status, 204);
+  await page.goto(origin + "/apps?app=board");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("textbox", { name: "App name" }).fill("reserved-name");
+  await page.getByRole("button", { name: "Save name" }).click();
+  await page.getByText("That app name is already in use.").waitFor();
+  await page.getByRole("textbox", { name: "App name" }).fill("Runtime Board");
+  await page.getByRole("button", { name: "Save name" }).click();
+  await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor();
+  assert.equal((await json("/api/apps/board", "GET", undefined, 200)).name, "Runtime Board");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByText("Delete app", { exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete app" }).click();
+  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
+  await page.getByText("Remove 1 remaining webhook registration in the provider settings.", { exact:false }).waitFor();
+  assert.equal((await api("/api/apps/board")).status, 404);
+  assert.equal((await api(new URL(hook.callback).pathname, "POST", {}, { Origin:origin })).status, 410);
+  const memberAccounts = await api("/api/accounts", "GET", undefined, memberHeaders);
+  assert.ok((await memberAccounts.json()).some(saved => saved.id === memberAccount.id));
+  const jobs = new DatabaseSync(join(profile,"jobs.sqlite"), { readOnly:true });
+  assert.deepEqual({ ...jobs.prepare("SELECT status,length(sealed) AS secret FROM managed_webhooks WHERE id=?").get(hook.id) }, { status:"stopped",secret:0 });
+  assert.ok(jobs.prepare("SELECT app FROM retired_job_apps WHERE app='board'").get());
+  jobs.close();
+  assert.ok((await json("/api/accounts", "GET", undefined, 200)).some(saved => saved.id === account.id));
+  assert.equal((await api("/api/apps", "POST", { id: "board" })).status, 409);
+  console.log("PASS app deletion retries filesystem cleanup, protects reserved IDs, fences jobs and a revoked member's personal webhook, reports provider cleanup, and preserves both saved accounts.");
+} finally {
+  await browser?.close();
+  if (daemon.exitCode === null) {
+    daemon.kill("SIGTERM");
+    await once(daemon, "exit", { signal: AbortSignal.timeout(8000) });
+  }
+  await rm(profile, { recursive: true, force: true });
+}

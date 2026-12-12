@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
+const binary = resolve(process.argv[2] ?? "target/debug/runtap");
+const profile = await mkdtemp("/tmp/runtap-dashboard-");
+const evidence = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
+const baseline = process.env.RUNTAP_DASHBOARD_BASELINE === "1";
+const invite = process.env.RUNTAP_TEST_INVITATION;
+const message = "My first Ledger note";
+let daemon, exited, browser;
+
+async function screenshot(page, name) {
+  if (!evidence) return;
+  await mkdir(evidence, { recursive: true });
+  await page.screenshot({ path: join(evidence, name + ".png"), fullPage: true });
+}
+
+try {
+  browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  page.setDefaultTimeout(9000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const byButton = name => page.getByRole("button", { name, exact: true });
+  const byLink = name => page.getByRole("link", { name, exact: true });
+  if (invite) {
+    await page.goto(invite);
+    await byButton("Accept invitation").click();
+    await byButton("Continue to sign in").click();
+    await byButton("Sign in").click();
+  } else {
+    daemon = spawn(binary, ["--profile", join(profile, "profile"), "serve"], { env: { ...process.env, HOME: profile, RUNTAP_VAULT_KEY_FILE: undefined }, stdio: ["ignore", "pipe", "inherit"] });
+    exited = once(daemon, "exit");
+    const output = createInterface({ input: daemon.stdout });
+    const lines = output[Symbol.asyncIterator]();
+    const address = (await lines.next()).value;
+    const pairing = (await lines.next()).value;
+    assert.match(address, /^Ready http:\/\/127\.0\.0\.1:/);
+    assert.match(pairing, /^Pair http:\/\/127\.0\.0\.1:/);
+    await page.goto(pairing.slice(5));
+  }
+  await byLink("Catalog").waitFor();
+  if (!baseline) await byButton("Install Ledger").waitFor();
+  await screenshot(page, "01-overview");
+
+  if (baseline) {
+    await byLink("Catalog").click();
+    await byButton("Install Ledger").click();
+    await byButton("Install app").click();
+    await page.getByText(/^Installed ledger/).waitFor();
+    await byLink("Apps").click();
+    await byButton("ledger").click();
+  } else {
+    await page.waitForFunction(() => !document.getElementById("install-ledger")?.disabled);
+    await byButton("Install Ledger").press("Enter");
+  }
+  await page.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
+  await screenshot(page, "02-ledger");
+  const run = page.locator("#run-tool");
+  await run.getByLabel("Tool", { exact: true }).selectOption("record");
+  await run.getByLabel("message", { exact: true }).fill(message);
+  await run.getByRole("button", { name: "Run tool" }).click();
+  await page.waitForFunction(() => document.getElementById("tool-result").textContent);
+  assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { saved: message, id: 1 });
+  if (!baseline) {
+    await page.getByRole("heading", { name: "Run completed" }).waitFor();
+    await page.locator("#tool-result-summary").getByText(message, { exact: true }).waitFor();
+    assert.equal(await page.locator("#deployments").isVisible(), false);
+  }
+  await screenshot(page, "03-tool-result");
+  if (!baseline) {
+    await byButton("Deployments").click();
+    await page.getByRole("heading", { name: "Active deployment" }).waitFor();
+    assert.equal(await page.locator("#app-source").count(), 0);
+    assert.match(await page.locator("#app-version").textContent(), /^[0-9a-f]{64}$/);
+    assert.equal(await run.isVisible(), false);
+    await screenshot(page, "04-deployments");
+    await byButton("Runs").click();
+    await page.getByRole("heading", { name: "Scheduled runs", exact: true }).waitFor();
+    await screenshot(page, "05-runs");
+    await byButton("Tools").click();
+    await run.getByLabel("Tool", { exact: true }).selectOption("list");
+    await run.getByRole("button", { name: "Run tool" }).click();
+    await page.waitForFunction(() => document.getElementById("tool-result").textContent);
+    assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { notes: [{ id: 1, message }] });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await screenshot(page, "06-mobile-tool");
+    await byLink("Apps").click();
+    await byButton("ledger").waitFor();
+    await screenshot(page, "07-directory");
+    await byButton("ledger").click();
+    await run.waitFor();
+    await page.goBack();
+    await byButton("ledger").waitFor();
+    assert.equal(await run.count(), 0);
+    await page.goForward();
+    await run.waitFor();
+  }
+  assert.deepEqual(errors, []);
+  console.log(baseline ? "Captured packaged baseline Ledger flow" : "PASS clean dashboard installed Ledger, ran and read back a note, and separated tools, runs, and deployments on desktop and mobile");
+} finally {
+  await browser?.close();
+  if (daemon?.exitCode === null) {
+    daemon.kill("SIGTERM");
+    await exited;
+  }
+  await rm(profile, { recursive: true, force: true });
+}

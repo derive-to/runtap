@@ -1,0 +1,221 @@
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Html,
+    routing::{get, patch},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use crate::{
+    service::HostState,
+    service::api::{ApiError, Reply},
+};
+
+use crate::access::{
+    AccountError,
+    accounts::provider_clients::{ClientSummary, CreateClient, EditClient},
+};
+
+use super::{
+    Error, Principal, custom,
+    server::{GrantKind, ServerDeclaration, resource},
+};
+
+pub(in crate::access) fn routes() -> Router<HostState> {
+    Router::new()
+        .route(custom::CALLBACK, get(callback).post(complete_custom))
+        .route("/api/provider-oauth/clients", get(clients).post(register))
+        .route(
+            "/api/provider-oauth/clients/{id}",
+            patch(edit).delete(remove),
+        )
+        .route(
+            "/api/apps/{app}/accounts/{slot}/authorize",
+            get(options).post(start_custom),
+        )
+}
+
+async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json<Value>> {
+    let clients: Vec<_> = state
+        .accounts
+        .provider_clients(&actor, None)?
+        .into_iter()
+        .map(|client| {
+            let callback = client.server.callback(state.origin());
+            let mut client = json!(client);
+            client["redirect_uri"] = json!(callback);
+            client
+        })
+        .collect();
+    Ok(Json(json!({ "clients": clients })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    server: ServerDeclaration,
+    client: CreateClient,
+}
+
+async fn register(
+    State(state): State<HostState>,
+    actor: Principal,
+    Json(mut input): Json<Registration>,
+) -> Reply<(StatusCode, Json<ClientSummary>)> {
+    if actor.browser_session.is_none() {
+        return Err(AccountError::Forbidden.into());
+    }
+    input.client.resource = resource(&input.client.resource)?;
+    if input.client.additional_origins.len() > 16 {
+        return Err(AccountError::Invalid.into());
+    }
+    for origin in &mut input.client.additional_origins {
+        *origin = resource(origin)?;
+    }
+    input
+        .client
+        .additional_origins
+        .retain(|origin| origin != &input.client.resource);
+    let server = state
+        .accounts
+        .provider_oauth
+        .discover(
+            &state.public_http,
+            &input.server,
+            GrantKind::AuthorizationCode,
+            state.origin(),
+        )
+        .await?
+        .server;
+    let client = state
+        .accounts
+        .register_provider_client(&actor, server, input.client, false)?;
+    Ok((StatusCode::CREATED, Json(client)))
+}
+
+async fn edit(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+    Json(input): Json<EditClient>,
+) -> Reply<Json<ClientSummary>> {
+    let client = state
+        .accounts
+        .edit_provider_client(&actor, &id, input)
+        .map_err(Error::from)?;
+    Ok(Json(client))
+}
+
+async fn remove(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+) -> Reply<StatusCode> {
+    state.accounts.remove_provider_client(&actor, &id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn options(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((app, slot)): Path<(String, String)>,
+) -> Reply<Json<custom::Options>> {
+    Ok(Json(custom::options(&state, &actor, &app, &slot).await?))
+}
+
+async fn start_custom(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((app, slot)): Path<(String, String)>,
+    Json(input): Json<custom::Connect>,
+) -> Reply<Json<Value>> {
+    let started = state
+        .accounts
+        .provider_oauth
+        .begin_custom(&state, &actor, app, slot, input)
+        .await?;
+    Ok(Json(match started {
+        custom::Started::Authorization(url) => json!({"authorization_url": url.as_str()}),
+        custom::Started::Connected(account) => json!({"account": account}),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorizationResponse {
+    state: String,
+    code: Option<String>,
+    iss: Option<String>,
+}
+
+async fn complete_custom(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(authority): Path<String>,
+    Json(response): Json<AuthorizationResponse>,
+) -> Reply<Json<Value>> {
+    let (account, app) = state
+        .accounts
+        .provider_oauth
+        .complete_custom(
+            &state,
+            &actor,
+            &authority,
+            &response.state,
+            response.code.map(Zeroizing::new),
+            response.iss.as_deref(),
+        )
+        .await?;
+    Ok(Json(json!({ "account": account, "app": app })))
+}
+
+async fn callback() -> Html<&'static str> {
+    Html(crate::service::web::PROVIDER_CALLBACK)
+}
+
+impl From<Error> for ApiError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Unconfigured => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "This provider has not been configured on this HTTPS instance.",
+            ),
+            Error::ConfigurationChanged => Self(
+                StatusCode::CONFLICT,
+                "The provider configuration changed. Reopen the app’s Access tab and review the current endpoints.",
+            ),
+            Error::Version => Self(
+                StatusCode::CONFLICT,
+                "The app version changed. Reopen its Access tab and review the current permissions.",
+            ),
+            Error::State => Self(
+                StatusCode::BAD_REQUEST,
+                "Start a new connection from Accounts and finish it in the same browser session.",
+            ),
+            Error::Rejected => Self(
+                StatusCode::BAD_REQUEST,
+                "The provider did not grant the requested account access.",
+            ),
+            Error::Unavailable => Self(
+                StatusCode::BAD_GATEWAY,
+                "The provider is unavailable. Try again from Accounts.",
+            ),
+            Error::Busy => Self(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many connections are in progress. Try again in a moment.",
+            ),
+            Error::Identity | Error::Account(AccountError::IdentityMismatch) => Self(
+                StatusCode::CONFLICT,
+                "Authorize the same provider account or connect a new account.",
+            ),
+            Error::Account(AccountError::PolicyChanged) => Self(
+                StatusCode::CONFLICT,
+                "The provider client or account changed. Start again with the current settings.",
+            ),
+            Error::Account(error) => error.into(),
+        }
+    }
+}

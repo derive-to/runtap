@@ -1,0 +1,334 @@
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::access::{Accounts, Principal};
+
+use super::{
+    JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
+    SUMMARY_FIELDS, Schedule, State, insert_job, payload, random_id,
+};
+
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS workflows (
+        id TEXT PRIMARY KEY NOT NULL,
+        app_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        cancelled_at INTEGER,
+        subject TEXT,
+        personal INTEGER NOT NULL CHECK(personal IN (0,1) AND (subject IS NOT NULL OR personal=0))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS workflows_by_app ON workflows(app_id,created_at,id);
+    CREATE TRIGGER IF NOT EXISTS workflow_terminal_step
+    AFTER UPDATE OF state ON scheduled_jobs
+    WHEN NEW.state IN ('failed','uncertain','cancelled') AND NEW.state<>OLD.state
+    BEGIN
+        UPDATE scheduled_jobs SET state='cancelled', finished_at=NEW.finished_at
+        WHERE workflow=NEW.workflow AND ordinal>NEW.ordinal
+          AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL;
+    END;
+";
+
+pub(super) const MAX_STEPS: usize = 16;
+
+pub struct WorkflowRequest {
+    pub app_id: String,
+    pub steps: Vec<WorkflowStep>,
+    pub owner: Option<WorkflowOwner>,
+}
+
+pub struct WorkflowStep {
+    pub target: Schedule,
+    pub approval_required: bool,
+    pub from_previous: BTreeMap<String, String>,
+}
+
+pub struct WorkflowOwner {
+    pub subject: String,
+    pub personal: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowState {
+    Waiting,
+    Running,
+    Cancelling,
+    Cancelled,
+    Failed,
+    Uncertain,
+    Completed,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Workflow {
+    pub id: String,
+    pub app_id: String,
+    pub created_at: i64,
+    pub cancelled_at: Option<i64>,
+    pub state: WorkflowState,
+    pub steps: Vec<JobSummary>,
+    pub run_as: RunMode,
+    #[serde(skip)]
+    pub(super) identity: RunIdentity,
+}
+
+impl JobStore {
+    pub fn create_workflow(&self, request: WorkflowRequest, now: i64) -> Result<Workflow> {
+        if !(1..=MAX_STEPS).contains(&request.steps.len()) {
+            return Err(JobError::Invalid("workflow step count"));
+        }
+        if request.owner.is_none()
+            && request
+                .steps
+                .iter()
+                .any(|step| step.target.app_id != request.app_id)
+        {
+            return Err(JobError::Invalid("workflow owner"));
+        }
+        let id = random_id::<16>()?;
+        self.write(|tx| {
+            let owner = request.owner.as_ref();
+            tx.execute(
+                "INSERT INTO workflows (id,app_id,created_at,subject,personal) VALUES (?1,?2,?3,?4,?5)",
+                params![id, request.app_id, now, owner.map(|o| &o.subject), owner.is_some_and(|o| o.personal)],
+            )?;
+            for (ordinal, step) in request.steps.into_iter().enumerate() {
+                validate_bindings(&step, ordinal)?;
+                let bindings = (!step.from_previous.is_empty())
+                    .then(|| serde_json::to_string(&step.from_previous)).transpose()?;
+                insert_job(tx, &step.target, now, step.approval_required,
+                    super::Origin::Step { workflow: &id, ordinal, bindings })?;
+            }
+            read_workflow(tx, &request.app_id, &id)
+        })
+        .inspect(|_| self.notify())
+    }
+
+    pub fn workflow(&self, app: &str, id: &str) -> Result<Workflow> {
+        let db = self.connect(false)?;
+        let tx = db.unchecked_transaction()?;
+        read_workflow(&tx, app, id)
+    }
+
+    pub fn list_workflows(&self, app: &str, limit: u32) -> Result<Vec<Workflow>> {
+        self.workflows_matching(app, None, limit)
+    }
+
+    pub(super) fn workflows_matching(
+        &self,
+        app: &str,
+        viewer: Option<(&Accounts, &Principal, bool)>,
+        limit: u32,
+    ) -> Result<Vec<Workflow>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (subject, shared) = viewer.map_or((None, true), |(_, actor, shared)| {
+            (Some(actor.subject()), shared)
+        });
+        let db = self.connect(false)?;
+        let tx = db.unchecked_transaction()?;
+        let mut statement = tx.prepare(
+            "SELECT id,created_at,cancelled_at
+             FROM workflows WHERE app_id=?1 AND (?2 IS NULL OR coalesce(subject=?2, ?3)) ORDER BY created_at DESC,id",
+        )?;
+        let matches = statement.query_map(params![app, subject, shared], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        let mut visible = Vec::new();
+        for row in matches {
+            let (id, created, cancelled) = row?;
+            let workflow = workflow_with_steps(&tx, app, id, created, cancelled)?;
+            if let Some((accounts, actor, shared)) = viewer
+                && !workflow.identity.visible_to(accounts, actor, shared)?
+            {
+                continue;
+            }
+            visible.push(workflow);
+            if visible.len() == limit.min(100) as usize {
+                break;
+            }
+        }
+        Ok(visible)
+    }
+
+    pub fn cancel_workflow(&self, app: &str, id: &str, now: i64) -> Result<Workflow> {
+        let mut db = self.connect(false)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let workflow = read_workflow(&tx, app, id)?;
+        if workflow.cancelled_at.is_some() {
+            return Ok(workflow);
+        }
+        if !matches!(
+            workflow.state,
+            WorkflowState::Waiting | WorkflowState::Running
+        ) {
+            return Err(JobError::Conflict);
+        }
+        tx.execute(
+            "UPDATE workflows SET cancelled_at=?2 WHERE id=?1",
+            params![id, now],
+        )?;
+        tx.execute(
+            "UPDATE scheduled_jobs SET state='cancelled', finished_at=?2
+             WHERE workflow=?1
+               AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL",
+            params![id, now],
+        )?;
+        let workflow = read_workflow(&tx, app, id)?;
+        tx.commit()?;
+        self.notify();
+        Ok(workflow)
+    }
+}
+
+fn validate_bindings(step: &WorkflowStep, ordinal: usize) -> Result<()> {
+    if step.from_previous.is_empty() {
+        return Ok(());
+    }
+    let input = step
+        .target
+        .input
+        .as_object()
+        .ok_or(JobError::Invalid("workflow input bindings"))?;
+    if ordinal == 0
+        || step.from_previous.len() > 32
+        || step.from_previous.iter().any(|(key, pointer)| {
+            key.is_empty()
+                || key.len() > 128
+                || input.contains_key(key)
+                || pointer.len() > 512
+                || !valid_pointer(pointer)
+        })
+    {
+        return Err(JobError::Invalid("workflow input bindings"));
+    }
+    Ok(())
+}
+
+fn valid_pointer(pointer: &str) -> bool {
+    if !pointer.is_empty() && !pointer.starts_with('/') {
+        return false;
+    }
+    let mut bytes = pointer.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'~' && !matches!(bytes.next(), Some(b'0' | b'1')) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn resolve_next_input(
+    db: &Connection,
+    predecessor: &str,
+    result: Option<&Value>,
+    now: i64,
+) -> Result<()> {
+    let next: Option<(String, Value, String)> = db
+        .query_row(
+            "SELECT successor.id,successor.input,successor.pending_inputs
+             FROM scheduled_jobs AS step JOIN scheduled_jobs AS successor
+               ON successor.workflow=step.workflow AND successor.ordinal=step.ordinal+1
+             WHERE step.id=?1 AND successor.pending_inputs IS NOT NULL AND successor.state IN ('pending','awaiting_approval')",
+            [predecessor],
+            |row| {
+                Ok((row.get(0)?, crate::sqlite::json(row, 1)?, row.get(2)?))
+            },
+        )
+        .optional()?;
+    let Some((id, input, encoded_bindings)) = next else {
+        return Ok(());
+    };
+    let bindings: BTreeMap<String, String> = serde_json::from_str(&encoded_bindings)?;
+    let resolved = result.and_then(|result| bind_previous(input, result, bindings));
+    if let Some(input) = resolved {
+        db.execute(
+            "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL WHERE id=?1",
+            params![id, input],
+        )?;
+    } else {
+        db.execute(
+            "UPDATE scheduled_jobs SET state='failed',finished_at=?2,failure='invalid_input' WHERE id=?1",
+            params![id, now],
+        )?;
+    }
+    Ok(())
+}
+
+fn bind_previous(
+    mut input: Value,
+    result: &Value,
+    bindings: BTreeMap<String, String>,
+) -> Option<String> {
+    let properties = input.as_object_mut()?;
+    let mut remaining = MAX_SCHEDULED_INPUT;
+    for (key, pointer) in bindings {
+        let value = result.pointer(&pointer)?;
+        remaining = remaining.checked_sub(payload(value).ok()?.len())?;
+        properties.insert(key, value.clone());
+    }
+    payload(&input)
+        .ok()
+        .filter(|input| input.len() <= MAX_SCHEDULED_INPUT)
+}
+
+fn read_workflow(db: &Connection, app: &str, id: &str) -> Result<Workflow> {
+    let (created, cancelled) = db
+        .query_row(
+            "SELECT created_at,cancelled_at FROM workflows WHERE id=?1 AND app_id=?2",
+            params![id, app],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(JobError::NotFound)?;
+    workflow_with_steps(db, app, id.into(), created, cancelled)
+}
+
+fn workflow_with_steps(
+    db: &Connection,
+    app: &str,
+    id: String,
+    created_at: i64,
+    cancelled_at: Option<i64>,
+) -> Result<Workflow> {
+    let mut statement = db.prepare(&format!(
+        "SELECT {SUMMARY_FIELDS} FROM scheduled_jobs
+         WHERE workflow=?1 ORDER BY ordinal"
+    ))?;
+    let steps = statement
+        .query_map([&id], JobSummary::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let state = match steps
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.state != State::Completed)
+    {
+        Some((_, step)) if step.state == State::Failed => WorkflowState::Failed,
+        Some((_, step)) if step.state == State::Uncertain => WorkflowState::Uncertain,
+        Some((_, step)) if step.state == State::Cancelled => WorkflowState::Cancelled,
+        Some(_) if cancelled_at.is_some() => WorkflowState::Cancelling,
+        Some((0, step))
+            if matches!(step.state, State::Pending | State::AwaitingApproval)
+                && step.dispatched_at.is_none() =>
+        {
+            WorkflowState::Waiting
+        }
+        Some(_) => WorkflowState::Running,
+        None => WorkflowState::Completed,
+    };
+    let identity = RunIdentity::workflow(db, &id)?;
+    Ok(Workflow {
+        id,
+        app_id: app.into(),
+        created_at,
+        cancelled_at,
+        state,
+        steps,
+        run_as: identity.mode(),
+        identity,
+    })
+}

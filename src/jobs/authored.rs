@@ -1,0 +1,423 @@
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    ApprovalBindings, Claim, Job, JobError, JobStore, Result, RunIdentity, Schedule, State,
+    insert_job, now_millis, payload,
+};
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS authored_workflow_runs (
+    job TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_jobs(id),
+    idempotency TEXT,
+    scope TEXT NOT NULL,
+    app TEXT NOT NULL,
+    origin_tool TEXT,
+    bindings TEXT NOT NULL CHECK(json_valid(bindings)),
+    current_step TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    in_flight INTEGER NOT NULL DEFAULT 0 CHECK(in_flight IN (0,1)),
+    error TEXT,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
+    UNIQUE(app,scope,idempotency)
+) STRICT;
+CREATE INDEX IF NOT EXISTS authored_workflows_by_app ON authored_workflow_runs(app,job);
+CREATE TABLE IF NOT EXISTS authored_workflow_checkpoints (
+    job TEXT NOT NULL REFERENCES authored_workflow_runs(job),
+    ordinal INTEGER NOT NULL,
+    receipt TEXT NOT NULL CHECK(json_valid(receipt)),
+    PRIMARY KEY (job,ordinal)
+) STRICT;
+";
+
+pub(crate) const MAX_STEPS: usize = 128;
+pub(crate) const MAX_HISTORY_BYTES: usize = 1024 * 1024;
+
+pub(crate) struct AuthoredStart {
+    pub target: Schedule,
+    pub identity: RunIdentity,
+    pub key: Option<String>,
+    pub origin_tool: Option<String>,
+    pub bindings: ApprovalBindings,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AuthoredRun {
+    pub id: String,
+    pub app: String,
+    pub workflow: String,
+    pub version: String,
+    pub status: &'static str,
+    pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AuthoredPage {
+    pub items: Vec<AuthoredRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuthoredStartInput {
+    pub workflow: String,
+    pub input: Value,
+    pub key: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuthoredListInput {
+    workflow: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+pub(crate) struct AuthoredState {
+    pub origin_tool: Option<String>,
+    pub bindings: ApprovalBindings,
+    pub attempts: u32,
+    pub history: Vec<Value>,
+}
+
+pub(super) enum Progress {
+    Completed(Value),
+    Checkpoint { due: i64, receipt: Value },
+    Retry(i64),
+    Fail(&'static str),
+    Uncertain,
+}
+
+impl JobStore {
+    pub(crate) fn start_authored(
+        &self,
+        request: AuthoredStart,
+        active: bool,
+    ) -> Result<AuthoredRun> {
+        let AuthoredStart {
+            target,
+            identity,
+            key,
+            origin_tool,
+            bindings,
+        } = request;
+        if key
+            .as_ref()
+            .is_some_and(|key| key.is_empty() || key.len() > 128)
+        {
+            return Err(JobError::Invalid("workflow idempotency key"));
+        }
+        let scope = authored_scope(&identity)?;
+        let now = now_millis();
+        let mut db = self.connect(false)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(key) = &key
+            && let Some(id) = tx.query_row(
+                "SELECT job FROM authored_workflow_runs WHERE app=?1 AND scope=?2 AND idempotency=?3",
+                params![target.app_id, scope, key],
+                |row| row.get::<_, String>(0),
+            ).optional()?
+        {
+            let job = self.get_from(&tx, &id)?;
+            if job.summary.tool != target.tool || job.input != target.input {
+                return Err(JobError::ScheduleConflict("This key already names a different workflow request."));
+            }
+            return self.read_authored(&tx, job);
+        }
+        if !active {
+            return Err(JobError::Conflict);
+        }
+        let summary = insert_job(&tx, &target, now, false, super::Origin::Direct(&identity))?;
+        tx.execute(
+            "INSERT INTO authored_workflow_runs (job,idempotency,scope,app,origin_tool,bindings)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                summary.id,
+                key,
+                scope,
+                target.app_id,
+                origin_tool,
+                serde_json::to_string(&bindings)?
+            ],
+        )?;
+        let view = self.read_authored(&tx, self.get_from(&tx, &summary.id)?)?;
+        tx.commit()?;
+        self.notify();
+        Ok(view)
+    }
+
+    pub(crate) fn authored_run(
+        &self,
+        app: &str,
+        id: &str,
+        visible: impl FnOnce(&RunIdentity) -> bool,
+    ) -> Result<AuthoredRun> {
+        let db = self.connect(false)?;
+        let tx = db.unchecked_transaction()?;
+        let job = self.get_from(&tx, id)?;
+        if job.summary.app_id != app || !visible(&job.identity) {
+            return Err(JobError::NotFound);
+        }
+        self.read_authored(&tx, job)
+    }
+
+    pub(crate) fn authored_page(
+        &self,
+        app: &str,
+        request: AuthoredListInput,
+        visible: impl Fn(&RunIdentity) -> bool,
+    ) -> Result<AuthoredPage> {
+        let limit = request.limit.unwrap_or(20);
+        if !(1..=100).contains(&limit) {
+            return Err(JobError::Invalid("workflow page limit"));
+        }
+        let db = self.connect(false)?;
+        let tx = db.unchecked_transaction()?;
+        let cursor = request
+            .cursor
+            .as_deref()
+            .map(|id| {
+                let job = self.get_from(&tx, id)?;
+                if job.summary.app_id != app || !visible(&job.identity) {
+                    return Err(JobError::NotFound);
+                }
+                self.read_authored(&tx, job).map(|view| view.created_at)
+            })
+            .transpose()?;
+        let mut rows = tx.prepare(
+            "SELECT j.id FROM authored_workflow_runs AS w JOIN scheduled_jobs AS j ON j.id=w.job
+             WHERE w.app=?1 AND (?2 IS NULL OR j.tool=?2)
+               AND (?3 IS NULL OR (j.created_at,j.id)<(?3,?4))
+             ORDER BY j.created_at DESC,j.id DESC",
+        )?;
+        let mut items = Vec::new();
+        let mut next = None;
+        for id in rows.query_map(
+            params![app, request.workflow, cursor, request.cursor],
+            |row| row.get::<_, String>(0),
+        )? {
+            let job = self.get_from(&tx, &id?)?;
+            if !visible(&job.identity) {
+                continue;
+            }
+            if items.len() == limit as usize {
+                next = items.last().map(|item: &AuthoredRun| item.id.clone());
+                break;
+            }
+            items.push(self.read_authored(&tx, job)?);
+        }
+        Ok(AuthoredPage { items, next })
+    }
+
+    pub(crate) fn terminate_authored(
+        &self,
+        app: &str,
+        id: &str,
+        visible: impl FnOnce(&RunIdentity) -> bool,
+    ) -> Result<AuthoredRun> {
+        let mut db = self.connect(false)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let job = self.get_from(&tx, id)?;
+        if job.summary.app_id != app || !visible(&job.identity) {
+            return Err(JobError::NotFound);
+        }
+        let run = self.read_authored(&tx, job)?;
+        if !matches!(run.status, "queued" | "running" | "waiting") {
+            return Ok(run);
+        }
+        tx.execute(
+            "UPDATE authored_workflow_runs SET stopped=1 WHERE job=?1",
+            [id],
+        )?;
+        tx.execute(
+            "UPDATE scheduled_jobs SET state='cancelled', finished_at=?2, generation=generation+1
+             WHERE id=?1 AND state IN ('pending','claimed')",
+            params![id, now_millis()],
+        )?;
+        let view = self.read_authored(&tx, self.get_from(&tx, id)?)?;
+        tx.commit()?;
+        self.notify();
+        Ok(view)
+    }
+
+    fn read_authored(&self, db: &rusqlite::Connection, job: Job) -> Result<AuthoredRun> {
+        let (step, error, stopped): (Option<String>, Option<String>, bool) = db
+            .query_row(
+                "SELECT current_step,error,stopped FROM authored_workflow_runs WHERE job=?1",
+                [&job.summary.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .ok_or(JobError::NotFound)?;
+        let status = match job.summary.state {
+            State::Pending if job.summary.due_at > now_millis() => "waiting",
+            State::AwaitingApproval | State::Pending => "queued",
+            State::Claimed | State::Dispatched if stopped => "terminated",
+            State::Claimed | State::Dispatched => "running",
+            State::Completed => "complete",
+            State::Cancelled => "terminated",
+            State::Failed => "errored",
+            State::Uncertain => "uncertain",
+        };
+        Ok(AuthoredRun {
+            id: job.summary.id,
+            app: job.summary.app_id,
+            workflow: job.summary.tool,
+            version: job.summary.version,
+            status,
+            created_at: job.summary.created_at,
+            output: job.result,
+            error,
+            step,
+        })
+    }
+
+    pub(super) fn authored_state_on(
+        db: &rusqlite::Connection,
+        claim: &Claim,
+    ) -> Result<Option<AuthoredState>> {
+        let id = &claim.job.summary.id;
+        let Some((origin_tool, bindings, attempts)) = db
+            .query_row(
+                "SELECT origin_tool,bindings,attempts FROM authored_workflow_runs WHERE job=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut rows = db.prepare(
+            "SELECT receipt FROM authored_workflow_checkpoints WHERE job=?1 ORDER BY ordinal",
+        )?;
+        let history = rows
+            .query_map([id], |row| crate::sqlite::json(row, 0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(AuthoredState {
+            origin_tool,
+            bindings: serde_json::from_str(&bindings)?,
+            attempts,
+            history,
+        }))
+    }
+
+    pub(crate) fn authored_live(&self, claim: &Claim) -> Result<bool> {
+        Ok(self.connect(false)?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM authored_workflow_runs AS w
+             JOIN scheduled_jobs AS j ON j.id=w.job
+             WHERE j.id=?1 AND j.generation=?2 AND j.state='dispatched' AND w.stopped=0)",
+            params![claim.job.summary.id, claim.generation],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) fn begin_authored_step(&self, claim: &Claim, step: &str) -> Result<()> {
+        self.transition(
+            "UPDATE authored_workflow_runs SET current_step=?3,in_flight=0
+             WHERE job=?1 AND stopped=0 AND EXISTS (SELECT 1 FROM scheduled_jobs
+                 WHERE id=?1 AND generation=?2 AND state='dispatched')",
+            params![claim.job.summary.id, claim.generation, step],
+        )
+    }
+
+    pub(crate) fn mark_authored_in_flight(&self, claim: &Claim) -> Result<()> {
+        self.transition(
+            "UPDATE authored_workflow_runs SET in_flight=1
+             WHERE job=?1 AND stopped=0 AND EXISTS (SELECT 1 FROM scheduled_jobs
+                 WHERE id=?1 AND generation=?2 AND state='dispatched')",
+            params![claim.job.summary.id, claim.generation],
+        )
+    }
+
+    pub(super) fn authored_in_flight(&self, claim: &Claim) -> Result<bool> {
+        Ok(self.connect(false)?.query_row(
+            "SELECT in_flight FROM authored_workflow_runs WHERE job=?1",
+            [&claim.job.summary.id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) fn record_authored_progress(
+        &self,
+        claim: &Claim,
+        ordinal: usize,
+        progress: &Progress,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let (state, due, result, error) = match progress {
+                Progress::Checkpoint { due, .. } | Progress::Retry(due) => {
+                    ("pending", *due, None, None)
+                }
+                Progress::Completed(output) => {
+                    ("completed", now_millis(), Some(payload(output)?), None)
+                }
+                Progress::Fail(reason) => ("failed", now_millis(), None, Some(*reason)),
+                Progress::Uncertain => ("uncertain", now_millis(), None, Some("external outcome unknown")),
+            };
+            let id = &claim.job.summary.id;
+            let stopped = tx.query_row(
+                "SELECT stopped FROM authored_workflow_runs WHERE job=?1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if tx.execute(
+                "UPDATE scheduled_jobs SET state=?3, due_at=?4,
+                    claimed_at=NULL, dispatched_at=NULL,
+                    finished_at=CASE WHEN ?3='pending' THEN NULL ELSE ?4 END,
+                    result=?5, failure=CASE WHEN ?3='failed' THEN 'invocation_failed' ELSE NULL END,
+                    generation=generation+1
+                 WHERE id=?1 AND generation=?2 AND state='dispatched'",
+                params![
+                    id,
+                    claim.generation,
+                    if stopped { "cancelled" } else { state },
+                    if stopped { now_millis() } else { due },
+                    if stopped { None } else { result }
+                ],
+            )? != 1
+            {
+                return Err(JobError::Conflict);
+            }
+            if let Progress::Checkpoint { receipt, .. } = progress {
+                tx.execute(
+                    "INSERT INTO authored_workflow_checkpoints VALUES (?1,?2,?3)",
+                    params![id, ordinal as i64, payload(receipt)?],
+                )?;
+            }
+            tx.execute(
+                "UPDATE authored_workflow_runs SET error=?2,in_flight=0,
+                    attempts=CASE WHEN ?3 THEN 0 WHEN ?4 THEN attempts+1 ELSE attempts END WHERE job=?1",
+                params![
+                    id,
+                    error.filter(|_| !stopped),
+                    matches!(progress, Progress::Checkpoint { .. }),
+                    matches!(progress, Progress::Retry(_))
+                ],
+            )?;
+            Ok(())
+        })?;
+        if matches!(progress, Progress::Checkpoint { .. } | Progress::Retry(_)) {
+            self.notify();
+        }
+        Ok(())
+    }
+}
+
+fn authored_scope(identity: &RunIdentity) -> Result<String> {
+    Ok(match identity {
+        RunIdentity::App => "app".into(),
+        RunIdentity::Personal { subject } => format!("user:{subject}"),
+        RunIdentity::Agent { subject, grant } => format!("agent:{subject}:{grant}"),
+        RunIdentity::Workflow { .. } => {
+            return Err(JobError::Invalid("authored workflow identity"));
+        }
+    })
+}

@@ -1,0 +1,462 @@
+use std::{collections::HashSet, future::pending, ops::ControlFlow, time::Duration};
+
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, JoinSet, spawn_blocking},
+    time::{Instant, sleep_until},
+};
+
+use crate::{
+    access::AccountError,
+    apps::{
+        StoreError,
+        runtime::{AppRuntime, InvocationError, ScheduledInvocation},
+    },
+    runner::RunnerError,
+};
+
+use super::{
+    Claim, ClaimedJob, Effect, Failure, JobError, JobStore, Result, now_millis, recurring,
+};
+
+const MAX_RUNNING: usize = 4;
+const MAX_CLOCK_WAIT: Duration = Duration::from_secs(60);
+const STORE_RETRY: Duration = Duration::from_secs(1);
+
+pub struct Scheduler {
+    stop: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl Scheduler {
+    /// Start while holding exclusive ownership of the daemon profile.
+    pub fn spawn(store: JobStore, runtime: AppRuntime) -> Result<Self> {
+        store.recover(now_millis())?;
+        let (stop, signal) = watch::channel(false);
+        let task = tokio::spawn(run(store, runtime, signal));
+        Ok(Self {
+            stop,
+            task: Some(task),
+        })
+    }
+
+    pub async fn stop(mut self) {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+    }
+}
+
+async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<bool>) {
+    let mut tasks = JoinSet::new();
+    loop {
+        let mut check_at = None;
+        while tasks.len() < MAX_RUNNING && !*stop.borrow() {
+            let claim = match due_claim(&store, &runtime).await {
+                Ok(ControlFlow::Continue(ready)) => ready,
+                Ok(ControlFlow::Break(next)) => {
+                    check_at = next;
+                    break;
+                }
+                Err(_) => {
+                    eprintln!("runtap: could not claim due job");
+                    check_at = Some(Instant::now() + STORE_RETRY);
+                    break;
+                }
+            };
+            if *stop.borrow() {
+                break;
+            }
+            let (store, runtime) = (store.clone(), runtime.clone());
+            tasks.spawn(async move {
+                match claim {
+                    ClaimedJob::Tool(claim) => execute(store, runtime, claim).await,
+                    ClaimedJob::Authored(claim, spec) => {
+                        super::authored_execution::execute(store, runtime, claim, spec).await
+                    }
+                }
+            });
+        }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                if !matches!(result, Ok(Ok(()))) {
+                    eprintln!("runtap: could not finalize scheduled job");
+                }
+            }
+            _ = store.changed.notified() => {}
+            _ = wait_to_check(check_at) => {}
+        }
+    }
+    while let Some(result) = tasks.join_next().await {
+        if !matches!(result, Ok(Ok(()))) {
+            eprintln!("runtap: could not finalize scheduled job");
+        }
+    }
+}
+
+async fn wait_to_check(when: Option<Instant>) {
+    match when {
+        Some(when) => sleep_until(when).await,
+        None => pending().await,
+    }
+}
+
+type DueWork = ControlFlow<Option<Instant>, ClaimedJob>;
+
+async fn blocking<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    spawn_blocking(operation)
+        .await
+        .map_err(|_| JobError::ExecutorStopped)?
+}
+
+async fn due_claim(store: &JobStore, runtime: &AppRuntime) -> Result<DueWork> {
+    let (store, runtime) = (store.clone(), runtime.clone());
+    blocking(move || {
+        let now = now_millis();
+        let mut db = store.connect(false)?;
+        let mut unavailable = HashSet::new();
+        let (target, any_due) = recurring::due_target(&db, now, |app, version| {
+            if unavailable.contains(app) {
+                return None;
+            }
+            match runtime.try_pin_recurring(app, version) {
+                Ok(pin) => return Some(pin),
+                Err(StoreError::StaleVersion | StoreError::NotFound(_)) => return None,
+                Err(error) if error.busy() => {}
+                Err(_) => eprintln!("runtap: could not read scheduled app {app}"),
+            }
+            unavailable.insert(app.to_owned());
+            None
+        })?;
+        let job_due = JobStore::next_job_due(&db)?;
+        if target.is_none() && job_due.is_none_or(|due| due > now) {
+            let next = job_due
+                .into_iter()
+                .chain(recurring::next_due(&db, Some(now))?)
+                .min();
+            let delay = next
+                .map(|due| {
+                    Duration::from_millis(due.saturating_sub(now) as u64).min(MAX_CLOCK_WAIT)
+                })
+                .into_iter()
+                .chain(any_due.then_some(MAX_CLOCK_WAIT))
+                .chain((!unavailable.is_empty()).then_some(STORE_RETRY))
+                .min();
+            return Ok(ControlFlow::Break(
+                delay.map(|delay| Instant::now() + delay),
+            ));
+        }
+        let claim = match target {
+            Some(target) => claim_recurring(&mut db, now, target)?,
+            None => JobStore::claim_due_on(&mut db, now, |_| Ok(()))?,
+        };
+        Ok(match claim {
+            Some(claim) => ControlFlow::Continue(claim),
+            None => ControlFlow::Break(Some(Instant::now())),
+        })
+    })
+    .await
+}
+
+fn claim_recurring(
+    db: &mut rusqlite::Connection,
+    now: i64,
+    target: recurring::DueTarget<impl Sized>,
+) -> Result<Option<ClaimedJob>> {
+    let result = JobStore::claim_due_on(db, now, |db| {
+        recurring::materialize_due(db, now, Some(&target.id))
+    });
+    drop(target.pin);
+    result
+}
+
+async fn execute(store: JobStore, runtime: AppRuntime, claim: Claim) -> Result<()> {
+    let effect = claim.job().summary.effect;
+    let prepare = runtime.clone();
+    let (invocation, claim) =
+        blocking(move || Ok((prepare.prepare_job(claim.job()), claim))).await?;
+    let invocation = match invocation {
+        Ok(ScheduledInvocation::Ready(prepared)) => runtime
+            .review_invocation(*prepared)
+            .await
+            .and_then(|review| {
+                if claim.job().approved() {
+                    Ok(review.approved())
+                } else {
+                    review.without_approval()
+                }
+            })
+            .map(|reviewed| ScheduledInvocation::Ready(Box::new(reviewed))),
+        Ok(ScheduledInvocation::Replayed(value)) => Ok(ScheduledInvocation::Replayed(value)),
+        Err(error) => Err(error),
+    };
+    let dispatched = blocking(move || {
+        persist_transition(|| {
+            let now = now_millis();
+            match &invocation {
+                Ok(_) => store.mark_dispatched(&claim, now),
+                Err(InvocationError::ApprovalRequired) => store.require_approval(&claim),
+                Err(
+                    InvocationError::Store(StoreError::Sql(_) | StoreError::Io(_))
+                    | InvocationError::Runner(RunnerError::Busy),
+                ) => store.retry_preparation(&claim, now),
+                Err(error) => store.fail_known(
+                    &claim,
+                    known_failure(effect, error).unwrap_or(Failure::InvocationFailed),
+                    now,
+                ),
+            }
+        })
+        .map(|committed| {
+            invocation
+                .ok()
+                .filter(|_| committed)
+                .map(|invocation| (store, claim, invocation))
+        })
+    })
+    .await?;
+    let Some((store, claim, invocation)) = dispatched else {
+        return Ok(());
+    };
+    let result = match invocation {
+        ScheduledInvocation::Replayed(result) => Ok(result),
+        ScheduledInvocation::Ready(prepared) => runtime.invoke_prepared(*prepared).await,
+    };
+    persist_completion(move || {
+        let now = now_millis();
+        match &result {
+            Ok(value) => store.complete(&claim, value, now),
+            Err(error) => match known_failure(effect, error) {
+                Some(reason) => store.fail_known(&claim, reason, now),
+                None if effect == Effect::Local => store.defer_local(&claim, now),
+                None => store.mark_uncertain(&claim, now),
+            },
+        }
+    })
+    .await
+}
+
+pub(super) async fn persist_completion(
+    operation: impl FnMut() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    blocking(move || persist_transition(operation).map(|_| ())).await
+}
+
+fn persist_transition(mut operation: impl FnMut() -> Result<()>) -> Result<bool> {
+    let mut delays = [50, 100].into_iter();
+    loop {
+        match operation() {
+            Ok(()) => return Ok(true),
+            Err(JobError::Conflict) => return Ok(false),
+            Err(error @ (JobError::Sql(_) | JobError::Io(_))) => match delays.next() {
+                Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
+                None => return Err(error),
+            },
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn known_failure(effect: Effect, error: &InvocationError) -> Option<Failure> {
+    match error {
+        InvocationError::Forbidden
+        | InvocationError::ApprovalDenied
+        | InvocationError::Account(AccountError::Forbidden) => Some(Failure::AccessDenied),
+        InvocationError::Input => Some(Failure::InvalidInput),
+        InvocationError::Undeployed
+        | InvocationError::Store(StoreError::StaleVersion | StoreError::NotFound(_)) => {
+            Some(Failure::VersionUnavailable)
+        }
+        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::Deadline)
+            if effect == Effect::Local =>
+        {
+            Some(Failure::InvocationFailed)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc};
+
+    use serde_json::json;
+
+    use crate::{
+        access::Accounts,
+        apps::{AppStore, Build, SourceFile},
+        jobs::Schedule,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+    async fn busy_app_does_not_block_independent_jobs_or_materialize_retired_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+        let assets = std::env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+        let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
+        let jobs = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+        apps.create("notes").unwrap();
+        let stage = |app: &str, artifact: &[u8]| {
+            let revision = apps
+                .save_source(
+                    app,
+                    &[SourceFile {
+                        path: "app.ts".into(),
+                        bytes: artifact.to_vec(),
+                    }],
+                )
+                .unwrap();
+            apps.stage_build(
+                app,
+                &Build {
+                    source_revision: revision,
+                    runtime: "test".into(),
+                    artifact: artifact.to_vec(),
+                    manifest: json!({"migrations":[]}),
+                },
+            )
+            .unwrap()
+        };
+        let first = stage("notes", b"first");
+        let replacement = stage("notes", b"replacement");
+        apps.activate("notes", &first.digest).unwrap();
+        let rule = jobs
+            .create_recurring(
+                Schedule {
+                    app_id: "notes".into(),
+                    version: first.digest.clone(),
+                    tool: "write".into(),
+                    effect: Effect::Local,
+                    input: json!({}),
+                    due_at: 300,
+                },
+                60,
+                false,
+                0,
+            )
+            .unwrap();
+        apps.create("broken").unwrap();
+        let broken = stage("broken", b"third");
+        apps.activate("broken", &broken.digest).unwrap();
+        jobs.create_recurring(
+            Schedule {
+                app_id: "broken".into(),
+                version: broken.digest,
+                tool: "write".into(),
+                effect: Effect::Local,
+                input: json!({}),
+                due_at: 305,
+            },
+            60,
+            false,
+            0,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("apps/broken.sqlite3"), b"invalid database").unwrap();
+        let app_db = rusqlite::Connection::open(dir.path().join("apps/notes.sqlite3")).unwrap();
+        app_db.busy_timeout(Duration::ZERO).unwrap();
+        app_db
+            .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+            .unwrap();
+        let probe = Instant::now();
+        assert!(
+            runtime
+                .try_pin_recurring("notes", &first.digest)
+                .is_err_and(|error| error.busy())
+        );
+        assert!(probe.elapsed() < STORE_RETRY);
+        drop(app_db);
+        let mut app_db = rusqlite::Connection::open(dir.path().join("apps/notes.sqlite3")).unwrap();
+        app_db.busy_timeout(Duration::ZERO).unwrap();
+        let writer = app_db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        apps.create("other").unwrap();
+        let other_build = stage("other", b"other");
+        apps.activate("other", &other_build.digest).unwrap();
+        let other = Schedule {
+            app_id: "other".into(),
+            version: other_build.digest,
+            tool: "write".into(),
+            effect: Effect::Local,
+            input: json!({}),
+            due_at: 310,
+        };
+        let other_job = jobs
+            .schedule(
+                Schedule {
+                    due_at: 290,
+                    ..other.clone()
+                },
+                0,
+            )
+            .unwrap();
+        let other_rule = jobs.create_recurring(other, 60, false, 0).unwrap();
+
+        let ControlFlow::Continue(claim) = due_claim(&jobs, &runtime).await.unwrap() else {
+            panic!("expected the independent job");
+        };
+        assert_eq!(claim.into_claim().job().summary.id, other_job.id);
+        jobs.cancel(&other_job.id, now_millis()).unwrap();
+        let ControlFlow::Continue(claim) = due_claim(&jobs, &runtime).await.unwrap() else {
+            panic!("expected the independent recurring occurrence");
+        };
+        let other_claim = claim.into_claim();
+        assert_eq!(other_claim.job().summary.app_id, "other");
+        let other_rule_after = jobs.list_recurring("other", 1).unwrap().pop().unwrap();
+        assert_eq!(other_rule_after.id, other_rule.id);
+        assert_eq!(
+            other_rule_after.last_job.as_deref(),
+            Some(other_claim.job().summary.id.as_str())
+        );
+        let ControlFlow::Break(next) = due_claim(&jobs, &runtime).await.unwrap() else {
+            panic!("busy and unreadable apps must not claim work");
+        };
+        assert!(next.unwrap() <= Instant::now() + STORE_RETRY);
+
+        drop(writer);
+        apps.activate("notes", &replacement.digest).unwrap();
+        assert!(matches!(
+            due_claim(&jobs, &runtime).await.unwrap(),
+            ControlFlow::Break(_)
+        ));
+        let retired = jobs.list_recurring("notes", 1).unwrap().pop().unwrap();
+        assert_eq!(retired.last_job, None);
+        assert_eq!(retired.next_due, rule.next_due);
+
+        apps.activate("notes", &first.digest).unwrap();
+        let mut db = jobs.connect(false).unwrap();
+        let selected = recurring::due_target(&db, 300, |app, version| {
+            Some(runtime.try_pin_recurring(app, version).unwrap())
+        })
+        .unwrap()
+        .0
+        .unwrap();
+        assert!(
+            app_db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .is_err()
+        );
+        let claim = claim_recurring(&mut db, 300, selected)
+            .unwrap()
+            .unwrap()
+            .into_claim();
+        assert_eq!(claim.job().summary.version, first.digest);
+        apps.activate("notes", &replacement.digest).unwrap();
+    }
+}

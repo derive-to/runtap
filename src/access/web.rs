@@ -1,0 +1,301 @@
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, put},
+};
+use serde::Deserialize;
+use url::Url;
+use zeroize::Zeroizing;
+
+use crate::{
+    runner::{AccountSlot, valid_path_prefix, valid_path_token},
+    service::HostState,
+    service::api::{ApiError, Reply},
+};
+
+use super::{Account, AppRole, Principal, Slot};
+
+pub(crate) fn routes() -> Router<HostState> {
+    Router::new()
+        .merge(super::provider_oauth::web::routes())
+        .route("/api/accounts", get(list).post(add))
+        .route("/api/accounts/{id}", put(update).delete(remove))
+        .route("/api/apps/{id}/accounts/{slot}", get(linked).put(link))
+        .route(
+            "/api/apps/{id}/accounts/{slot}/health/{account}",
+            get(account_health).post(check_account),
+        )
+        .route("/api/apps/{id}/members/{member}", put(share))
+}
+
+async fn list(State(state): State<HostState>, actor: Principal) -> Reply<Json<Vec<Account>>> {
+    Ok(Json(state.accounts.list(&actor)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    origin: String,
+    label: String,
+    token: String,
+    path_prefix: Option<String>,
+}
+
+async fn add(
+    State(state): State<HostState>,
+    actor: Principal,
+    Json(input): Json<Add>,
+) -> Reply<(StatusCode, Json<Account>)> {
+    let token = Zeroizing::new(input.token);
+    check_bearer(&token)?;
+    let url = Url::parse(&input.origin).map_err(|_| bad_origin())?;
+    if url.scheme() != "https" || url.origin().ascii_serialization() != input.origin {
+        return Err(bad_origin());
+    }
+    let provider = match input.path_prefix {
+        Some(prefix) if valid_path_prefix(&prefix) => {
+            if !valid_path_token(&token) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Enter a valid URL path token.",
+                ));
+            }
+            format!("{}#path:{prefix}", input.origin)
+        }
+        Some(_) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Enter a valid path token prefix.",
+            ));
+        }
+        None => input.origin,
+    };
+    let account =
+        state
+            .accounts
+            .create_account(&actor, &provider, &input.label, token.as_bytes())?;
+    Ok((StatusCode::CREATED, Json(account)))
+}
+
+#[derive(Deserialize)]
+struct Update {
+    label: Option<String>,
+    token: Option<String>,
+}
+
+async fn update(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+    Json(input): Json<Update>,
+) -> Reply<StatusCode> {
+    let token = input.token.map(Zeroizing::new);
+    match (input.label, token) {
+        (Some(label), None) => state.accounts.rename(&actor, &id, &label)?,
+        (None, Some(token)) => {
+            check_bearer(&token)?;
+            state.accounts.reconnect(&actor, &id, token.as_bytes())?;
+        }
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Change one account field at a time.",
+            ));
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+) -> Reply<StatusCode> {
+    if !state
+        .accounts
+        .list(&actor)?
+        .iter()
+        .any(|account| account.id == id)
+    {
+        return Err(ApiError::not_found());
+    }
+    crate::jobs::managed_hooks::web::before_account_revoke(&state, &id).await?;
+    state.accounts.revoke(&actor, &id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    account: Option<String>,
+    unlink: Option<String>,
+}
+
+async fn link(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, slot)): Path<(String, String)>,
+    Json(input): Json<Link>,
+) -> Reply<StatusCode> {
+    let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
+    let target = slot_for(&slot, &declaration);
+    if target.many {
+        state.apps.pin_versions([(id.clone(), version)], || {
+            state.accounts.change_link(
+                &id,
+                &actor,
+                &target,
+                input.account.as_deref(),
+                input.unlink.as_deref(),
+            )
+        })??;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if input.unlink.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Choose one account for this slot.",
+        ));
+    }
+    let current = state.accounts.linked_accounts(&id, &actor, &target)?;
+    let changing = current.first().map(|link| link.id.as_str()) != input.account.as_deref();
+    let eligible = input.account.as_ref().is_none_or(|id| {
+        state.accounts.list(&actor).is_ok_and(|accounts| {
+            accounts.iter().any(|account| {
+                &account.id == id
+                    && (account.provider == target.provider
+                        || account.grants.iter().any(|grant| grant == target.provider))
+            })
+        })
+    });
+    if changing && eligible {
+        crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;
+    }
+    state.apps.pin_versions([(id.clone(), version)], || {
+        state
+            .accounts
+            .link(&id, &actor, &target, input.account.as_deref())
+    })??;
+    if input.account.is_some() {
+        tokio::spawn(crate::jobs::managed_hooks::web::after_link(
+            state, actor, id, slot,
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn linked(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, slot)): Path<(String, String)>,
+) -> Reply<Json<serde_json::Value>> {
+    let (_, declaration) = account_slot(&state, &actor, &id, &slot)?;
+    let mut links = state
+        .accounts
+        .linked_accounts(&id, &actor, &slot_for(&slot, &declaration))?;
+    Ok(Json(if declaration.many {
+        serde_json::json!(links)
+    } else {
+        serde_json::json!(links.pop())
+    }))
+}
+
+async fn account_health(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((app, slot, account)): Path<(String, String, String)>,
+) -> Reply<Json<Option<super::AccountHealth>>> {
+    let runtime = state.runtime()?;
+    Ok(Json(runtime.account_health(&app, &slot, &account, &actor)?))
+}
+
+async fn check_account(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((app, slot, account)): Path<(String, String, String)>,
+) -> Reply<Json<super::AccountHealth>> {
+    let runtime = state.runtime()?;
+    Ok(Json(
+        runtime.check_account(&app, &slot, &account, &actor).await?,
+    ))
+}
+
+fn account_slot(
+    state: &HostState,
+    actor: &Principal,
+    app: &str,
+    slot: &str,
+) -> Reply<(String, AccountSlot)> {
+    if !state.accounts.can_use(app, actor)? {
+        return Err(ApiError::not_found());
+    }
+    let (version, manifest) = state.runtime()?.active_manifest(app)?;
+    let declaration = manifest
+        .get("accounts")
+        .and_then(|accounts| accounts.get(slot))
+        .cloned()
+        .ok_or_else(ApiError::not_found)?;
+    let slot = serde_json::from_value(declaration).map_err(|_| ApiError::internal())?;
+    Ok((version, slot))
+}
+
+pub(super) fn slot_for<'a>(name: &'a str, declaration: &'a AccountSlot) -> Slot<'a> {
+    Slot::for_account(name, declaration)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Editor,
+    User,
+}
+
+#[derive(Deserialize)]
+struct Share {
+    role: Option<Role>,
+}
+
+async fn share(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, member)): Path<(String, String)>,
+    Json(input): Json<Share>,
+) -> Reply<StatusCode> {
+    let users = state.users();
+    let member = users
+        .active_user(&member)
+        .map_err(|_| ApiError::internal())?
+        .map(|user| user.principal())
+        .ok_or_else(ApiError::not_found)?;
+    state.accounts.set_role(
+        &id,
+        &actor,
+        &member,
+        input.role.map(|role| match role {
+            Role::Editor => AppRole::Editor,
+            Role::User => AppRole::User,
+        }),
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn check_bearer(token: &str) -> Reply<()> {
+    if token.is_empty()
+        || token.len() > 8192
+        || !token.bytes().all(|byte| matches!(byte, b'!'..=b'~'))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Enter a valid provider access token.",
+        ));
+    }
+    Ok(())
+}
+
+fn bad_origin() -> ApiError {
+    ApiError(
+        StatusCode::BAD_REQUEST,
+        "Enter the provider HTTPS origin without a path.",
+    )
+}

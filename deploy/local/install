@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+umask 077
+case ${HOME:-} in /*) ;; *) echo 'Set HOME to an absolute path.' >&2; exit 1 ;; esac
+caller=$PWD
+CDPATH= cd "$(dirname "$0")"
+shasum -a 256 runtap.tar.gz catalog.tar.gz | cmp - SHA256SUMS || { echo "Invalid release checksums." >&2; exit 1; }
+bin="$HOME/.local/bin"
+store="$HOME/.local/share/runtap"
+target="$bin/runtap"
+if [ -e "$target" ] || [ -L "$target" ]; then
+    previous=$(readlink "$target" || :)
+    case $previous in
+        "$store"/*/runtap) ;;
+        *) echo "Move the existing $target aside before installing." >&2; exit 1 ;;
+    esac
+fi
+mkdir -p "$bin" "$store"
+stage=$(mktemp -d "$store/install.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+tar -xzf runtap.tar.gz -C "$stage"
+(cd "$stage/runtap" && shasum -a 256 -c SHA256SUMS >/dev/null)
+mkdir "$stage/runtap/catalog"
+tar -xzf catalog.tar.gz -C "$stage/runtap/catalog"
+release=$(mktemp -d "$store/release.XXXXXXXX")
+mv "$stage/runtap/"* "$release/"
+"$release/runtap" --version
+ln -s "$release/runtap" "$stage/current"
+mv -fh "$stage/current" "$target"
+printf 'Installed %s\n' "$target"
+case ":$PATH:" in *":$bin:"*) ;; *) echo 'For shorter commands, run: export PATH="$HOME/.local/bin:$PATH"' ;; esac
+cd "$caller"
+if ! "$target" restart; then
+    if ! state=$("$target" status); then
+        echo "Unable to check service state. Verify the selected release and profile." >&2
+        exit 1
+    fi
+    if [ "$state" != Stopped ]; then
+        echo "Check $target status. If ready, run $target pair for a fresh link." >&2
+        exit 1
+    fi
+    if [ -n "${previous:-}" ] && [ "$(readlink "$target")" = "$release/runtap" ]; then
+        ln -s "$previous" "$stage/previous"
+        mv -fh "$stage/previous" "$target"
+        echo "Restored the previous launcher. Run $target start after resolving the error." >&2
+    fi
+    exit 1
+fi
+echo 'Open the pairing link in your browser to get started.'

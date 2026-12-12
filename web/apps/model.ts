@@ -1,0 +1,36 @@
+export type Version = { digest: string; source_revision: string; created_at?: number; git_commit?: string };
+export type App = {
+  catalog?: { feed: string; entry: string; release: string; origin?: string };
+  id: string;
+  name?: string;
+  source_revision?: string | null;
+  active?: Version | null;
+  editable: boolean;
+  owned: boolean;
+  copied_from?: { app: string; git_commit?: string };
+};
+export type Tool = { name: string; description?: string; input: unknown };
+export type Slot = {
+  authorization?: string;
+  scope: "app" | "personal";
+  origin: string;
+  provider?: string;
+  many?: boolean;
+  health?: boolean;
+  oauth?: unknown;
+};
+export type Manifest = {
+  digest: string;
+  name?: string;
+  page?: unknown;
+  tools: Tool[];
+  accounts: Record<string, Slot>;
+  webhooks?: Record<string, { account: string; config: unknown }>;
+  workflows?: Record<string, { description?: string; input: unknown }>;
+  schedules?: Record<string, unknown>;
+};
+
+export type Failure = (error: unknown) => void;
+
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);

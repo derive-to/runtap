@@ -1,0 +1,397 @@
+use std::{env, time::Duration};
+
+use crate::{
+    access::AppRole,
+    apps::SourceFile,
+    jobs::{Failure, JobStore, Schedule, Scheduler, State, now_millis},
+};
+
+use super::*;
+
+const NOTES: &str = r#"
+import { defineApp } from "@runtap/sdk";
+
+export default defineApp({
+    accounts: { mail: {scope:"personal", origin:"https://example.com"} },
+    migrations: ["CREATE TABLE records (owner TEXT NOT NULL, note TEXT NOT NULL)"],
+    tools: {
+        save: {
+            input: {type:"object", properties:{note:{type:"string"}}, required:["note"]},
+            async run(ctx, {note}) {
+                await ctx.sql.execute("INSERT INTO records VALUES (?, ?)", [ctx.caller.id, note]);
+                return {caller:ctx.caller, note};
+            },
+        },
+        reject: {
+            input: true,
+            async run(ctx) {
+                await ctx.sql.execute("INSERT INTO records VALUES (?, ?)", [ctx.caller.id, "rolled back"]);
+                throw new Error("fixture rejection");
+            },
+        },
+        selected: {
+            input: {type:"number", const:Date.now()},
+            async run(ctx, token) {
+                return {caller:ctx.caller, token};
+            },
+        },
+    },
+});
+"#;
+
+async fn deploy(runtime: &AppRuntime, owner: &Principal, app: &str, source: &str) -> Version {
+    let revision = runtime
+        .apps
+        .save_source(
+            app,
+            &[SourceFile {
+                path: "app.ts".into(),
+                bytes: source.as_bytes().to_vec(),
+            }],
+        )
+        .unwrap();
+    runtime.deploy(app, &revision, owner).await.unwrap()
+}
+
+fn queue(
+    store: &JobStore,
+    runtime: &AppRuntime,
+    app: &str,
+    version: &Version,
+    tool: &str,
+    note: &str,
+    delay: i64,
+) -> String {
+    let now = now_millis();
+    store
+        .schedule(
+            Schedule {
+                app_id: app.into(),
+                version: version.digest.clone(),
+                tool: tool.into(),
+                effect: runtime.scheduled_effect(app, &version.digest).unwrap(),
+                due_at: now + delay,
+                input: json!({"note":note}),
+            },
+            now,
+        )
+        .unwrap()
+        .id
+}
+
+async fn terminal(store: &JobStore, id: &str) -> Job {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let job = store.get(id).unwrap();
+            if matches!(
+                job.summary.state,
+                State::Completed | State::Cancelled | State::Failed | State::Uncertain
+            ) {
+                return job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("scheduled job reaches a terminal state")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires the pinned macOS ARM64 esbuild and Workerd assets in RUNTAP_TEST_ASSETS"]
+async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
+    let profile = dir.path();
+    let store = JobStore::open(profile.join("host.sqlite")).unwrap();
+    let apps = AppStore::open(profile).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    let owner = crate::access::users::fixture_principal(profile, "person");
+    for app in ["notes", "external"] {
+        apps.create(app).unwrap();
+        accounts.register_app(app, &owner).unwrap();
+    }
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone()).unwrap();
+
+    let first = deploy(&runtime, &owner, "notes", NOTES).await;
+    assert_eq!(
+        runtime.scheduled_effect("notes", &first.digest).unwrap(),
+        Effect::Local
+    );
+    for mode in [RunMode::Personal, RunMode::Agent] {
+        assert_eq!(
+            runtime
+                .scheduled_effect_for("notes", &first.digest, mode)
+                .unwrap(),
+            Effect::External
+        );
+    }
+    let advertised = runtime.manifest("notes").unwrap();
+    let reviewed_input = advertised["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "selected")
+        .unwrap()["input"]["const"]
+        .clone();
+    assert!(reviewed_input.is_number());
+    let member = crate::access::users::fixture_principal(profile, "other-person");
+    assert!(matches!(
+        runtime
+            .invoke(
+                "notes",
+                "selected",
+                reviewed_input.clone(),
+                InvokeAs::User(member.clone())
+            )
+            .await,
+        Err(InvocationError::Forbidden)
+    ));
+    accounts
+        .set_role("notes", &owner, &member, Some(AppRole::User))
+        .unwrap();
+    assert_eq!(
+        runtime
+            .invoke(
+                "notes",
+                "selected",
+                reviewed_input.clone(),
+                InvokeAs::User(member)
+            )
+            .await
+            .unwrap(),
+        json!({"caller":{"kind":"user","id":"other-person"},"token":reviewed_input})
+    );
+    let replayed = queue(&store, &runtime, "notes", &first, "save", "replayed", 0);
+    let claim = store.claim_due(now_millis()).unwrap().unwrap();
+    assert_eq!(claim.job().summary.id, replayed);
+    store.mark_dispatched(&claim, now_millis()).unwrap();
+    let ScheduledInvocation::Ready(prepared) = runtime.prepare_job(claim.job()).unwrap() else {
+        panic!("new job must invoke its app");
+    };
+    let reviewed = runtime
+        .review_invocation(*prepared)
+        .await
+        .unwrap()
+        .without_approval()
+        .unwrap();
+    runtime.invoke_prepared(reviewed).await.unwrap();
+    drop(claim);
+    let stale = queue(&store, &runtime, "notes", &first, "save", "stale", 500);
+
+    let second = deploy(
+        &runtime,
+        &owner,
+        "notes",
+        &NOTES.replace("return {caller", "return {version:2, caller"),
+    )
+    .await;
+    assert_ne!(first.digest, second.digest);
+    let external = deploy(
+        &runtime,
+        &owner,
+        "external",
+        &NOTES.replace(
+            "migrations:",
+            "publicOrigins: [\"https://example.com\"], migrations:",
+        ),
+    )
+    .await;
+    let uncertain = queue(
+        &store,
+        &runtime,
+        "external",
+        &external,
+        "save",
+        "must not run",
+        0,
+    );
+    let claim = store.claim_due(now_millis()).unwrap().unwrap();
+    assert_eq!(claim.job().summary.id, uncertain);
+    store.begin_external(&claim, now_millis()).unwrap();
+
+    let scheduled = queue(&store, &runtime, "notes", &second, "save", "scheduled", 800);
+    let denied = queue(&store, &runtime, "notes", &second, "reject", "", 800);
+    let cancelled = queue(&store, &runtime, "notes", &second, "save", "cancelled", 800);
+    store.cancel(&cancelled, now_millis()).unwrap();
+    drop(runtime);
+    drop(store);
+
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
+    let store = JobStore::open(profile.join("host.sqlite")).unwrap();
+    let scheduler = Scheduler::spawn(store.clone(), runtime).unwrap();
+    let result = terminal(&store, &replayed).await;
+    assert_eq!(
+        result.result,
+        Some(json!({"caller":{"kind":"app","id":"notes"},"note":"replayed"}))
+    );
+    assert_eq!(result.summary.state, State::Completed);
+    let result = terminal(&store, &scheduled).await;
+    assert_eq!(
+        result.result,
+        Some(json!({"version":2,"caller":{"kind":"app","id":"notes"},"note":"scheduled"}))
+    );
+    assert_eq!(result.summary.state, State::Completed);
+    assert!(result.summary.dispatched_at.unwrap() >= result.summary.due_at);
+    let outcome = terminal(&store, &denied).await;
+    assert_eq!(outcome.summary.state, State::Failed);
+    assert_eq!(outcome.failure, Some(Failure::InvocationFailed));
+    let outcome = terminal(&store, &stale).await;
+    assert_eq!(outcome.failure, Some(Failure::VersionUnavailable));
+    assert_eq!(outcome.summary.dispatched_at, None);
+    assert_eq!(
+        terminal(&store, &cancelled).await.summary.state,
+        State::Cancelled
+    );
+    assert_eq!(
+        terminal(&store, &uncertain).await.summary.state,
+        State::Uncertain
+    );
+    scheduler.stop().await;
+
+    let records = apps
+        .with_data("notes", &second.digest, |db| {
+            query::query(db, "SELECT owner,note FROM records ORDER BY rowid", &[])
+        })
+        .unwrap();
+    assert_eq!(
+        records,
+        json!([
+            {"owner":"notes","note":"replayed"},
+            {"owner":"notes","note":"scheduled"}
+        ])
+    );
+    let count = apps
+        .with_data("external", &external.digest, |db| {
+            db.query_row("SELECT count(*) FROM records", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let jobs = JobStore::open(profile.join("jobs.sqlite")).unwrap();
+    let apps = AppStore::open(profile).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    let owner = crate::access::users::fixture_principal(profile, "owner");
+    apps.create("notes").unwrap();
+    accounts.register_app("notes", &owner).unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps, accounts)
+        .unwrap()
+        .with_jobs(Some(jobs.clone()));
+    let source = include_str!("../../../tests/fixtures/authored-workflow.ts");
+    let first = deploy(&runtime, &owner, "notes", source).await;
+    let mut context = ApplicationContext::new(
+        &runtime,
+        "notes".into(),
+        first.digest.clone(),
+        "start".into(),
+        false,
+        Arc::new(serde_json::from_value(runtime.manifest("notes").unwrap()).unwrap()),
+        InvokeAs::User(owner.clone()),
+    );
+    let start = |key: &str| crate::runner::WorkflowAction::Start {
+        workflow: "later".into(),
+        input: json!({"text":"first"}),
+        key: key.into(),
+    };
+    let closed = InvocationTransaction::begin(&runtime.apps, "notes", &first.digest, None).unwrap();
+    closed.finish(None, None).unwrap();
+    context.transaction = Some(Arc::new(closed));
+    assert!(context.workflow_control(start("closed")).await.is_err());
+    let missing_key = json!({"kind":"start","workflow":"later","input":{"text":"first"}});
+    assert!(serde_json::from_value::<crate::runner::WorkflowAction>(missing_key).is_err());
+    context.local_job = true;
+    let attempt = || {
+        Arc::new(
+            InvocationTransaction::begin(&runtime.apps, "notes", &first.digest, Some("parent"))
+                .unwrap(),
+        )
+    };
+    context.transaction = Some(attempt());
+    let child = context.workflow_control(start("same")).await.unwrap();
+    drop(context.transaction.take());
+    assert!(
+        InvocationTransaction::receipt(&runtime.apps, "notes", &first.digest, "parent")
+            .unwrap()
+            .is_none()
+    );
+    context.transaction = Some(attempt());
+    assert_eq!(
+        context.workflow_control(start("same")).await.unwrap(),
+        child
+    );
+    context
+        .transaction
+        .take()
+        .unwrap()
+        .finish(Some(&child), None)
+        .unwrap();
+    context.local_job = false;
+    context.confirm().unwrap();
+    deploy(
+        &runtime,
+        &owner,
+        "notes",
+        &source.replace("Workflow ledger", "Updated ledger"),
+    )
+    .await;
+    assert_eq!(
+        context.workflow_control(start("same")).await.unwrap(),
+        child
+    );
+    assert!(context.workflow_control(start("fresh")).await.is_err());
+    assert_eq!(jobs.list(Some("notes"), 10).unwrap().len(), 1);
+}
+
+#[test]
+fn broker_owns_authorization_and_exposes_only_protocol_metadata() {
+    assert!(contains_secret(b"/bot123%3Afixture/get", b"123:fixture"));
+    for scheme in [None, Some("Bot")] {
+        let mut url = Url::parse("https://example.org/get").unwrap();
+        let mut headers = HeaderMap::new();
+        authorize_request(&mut url, &mut headers, scheme, b"fixture").unwrap();
+        let header = &headers[AUTHORIZATION];
+        assert_eq!(
+            header.to_str().unwrap(),
+            format!("{} fixture", scheme.unwrap_or("Bearer"))
+        );
+        assert!(header.is_sensitive());
+    }
+    let mut url = Url::parse("https://example.org/get?q=1").unwrap();
+    let mut headers = HeaderMap::new();
+    assert!(authorize_request(&mut url, &mut headers, Some("path:bot"), b"bad/../path").is_err());
+    authorize_request(&mut url, &mut headers, Some("path:bot"), b"123:fixture").unwrap();
+    assert!(headers.is_empty());
+    assert_eq!(url.as_str(), "https://example.org/bot123:fixture/get?q=1");
+    for name in [
+        "authorization",
+        "cookie",
+        "host",
+        "x-forwarded-host",
+        "proxy-authorization",
+    ] {
+        assert!(!provider_header(name));
+    }
+    assert!(provider_header("service-version"));
+}
+
+#[test]
+fn explicit_provider_error_only_inherits_matching_retry_guidance() {
+    for (prior, expected) in [(503, None), (429, Some(12))] {
+        let earlier = InvocationError::ProviderStatus {
+            status: prior,
+            retry_after_seconds: Some(12),
+        };
+        let failure = invocation_failure(RunnerError::Provider(429), Some(earlier));
+        assert!(matches!(failure, InvocationError::ProviderStatus {
+            status: 429, retry_after_seconds
+        } if retry_after_seconds == expected));
+    }
+}

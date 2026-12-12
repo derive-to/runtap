@@ -1,0 +1,51 @@
+# Install and manage integrations
+
+The standard distribution includes a snapshot of the independent catalog. Open **Catalog** to search it. Choose **Built-in apps** for the offline Ledger example. The standalone runtime ships Ledger alone.
+
+Set `RUNTAP_CATALOG_URL` to a public index URL before starting Runtap
+to open that catalog by default for everyone on the instance. You can also choose
+**Custom catalog** and paste a public index URL. Use a URL without credentials,
+secret path components or a query string. Editors can return to an installed
+app's feed from Catalog, inspect a newer version and review its permissions.
+
+Select an integration to see its actual tools, approval rules, destination and
+account requirements. Install it, then use **Access** in the app to connect.
+Open **Accounts** to manage saved identities and import remote MCP servers.
+Remove an app from its settings. Disconnect saved accounts separately.
+
+For the CLI, use the index digest printed by the first command and the reviewed
+build digest printed by the second. Set `FEED=local` for the packaged catalog or use a public HTTPS index. Replace `sample` with an entry ID and `my-app` with your own app ID.
+Use the same `--origin` on inspect and install for tenant-specific destinations.
+
+```sh
+runtap app catalog --feed "$FEED"
+runtap app inspect sample my-app --feed "$FEED" --index-digest "$INDEX"
+runtap app install sample my-app --feed "$FEED" --index-digest "$INDEX" --reviewed "$BUILD"
+runtap app list
+runtap app update sample my-app --feed "$FEED" --index-digest "$NEW_INDEX" --reviewed "$NEW_BUILD" --active "$ACTIVE"
+```
+
+For updates, inspect the new release first. If activation needs approval, review
+the returned changes and affected runs before using `runtap app approve-deploy`.
+A changed feed, changed build, stale active version or a different service origin
+requires another review. The SDK and [OAuth guide](provider-oauth.md) describe
+native accounts. No integration repository is required to build or run Runtap.
+
+## Connect a hosted CLI or an agent
+
+Run `runtap --host https://runtap.example login` and open the printed browser
+link. Enter the terminal code, select the device's app access, and choose where
+to review its tool approvals. Query the selected instance with `whoami` or
+`app list` and revoke the device with `logout` or **Connection → CLI sign-ins**.
+
+The CLI remembers the approved hosted instance. Use `--host` or `RUNTAP_HOST`
+to select a different host. To deploy from a hosted checkout, sign in with app
+edit access and select terminal approvals. When a tool call pauses for approval, open the
+returned approval URL. With terminal approvals enabled, use
+`runtap app approval ID`, `runtap app approve-call ID`, or
+`runtap app deny-call ID`.
+
+Use **Connection** to give agents scoped access over MCP HTTP or Local stdio.
+Use **Accounts** to connect provider accounts or import a remote MCP connector.
+See [agent connections](mcp-connections.md) and
+[provider OAuth setup](provider-oauth.md).

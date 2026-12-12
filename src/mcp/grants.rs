@@ -1,0 +1,163 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+};
+
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{
+    access::{
+        AccountError, Accounts, AgentPermissions, GrantScope, Principal, ToolAccess, Transport,
+        oauth::resource,
+    },
+    apps::manifest,
+    service::HostState,
+};
+
+pub(super) fn routes() -> Router<HostState> {
+    Router::new()
+        .route("/api/mcp/grants", get(list))
+        .route("/api/mcp/http-tokens", post(issue_http))
+        .route("/api/mcp/grants/{id}", delete(revoke))
+}
+
+pub fn stdio_grant_routes(accounts: Arc<Accounts>) -> Router<HostState> {
+    Router::new()
+        .route("/api/mcp/stdio-grants", post(issue_stdio))
+        .layer(Extension(accounts))
+}
+
+pub(super) fn error_status(error: AccountError) -> StatusCode {
+    match error {
+        AccountError::Invalid => StatusCode::BAD_REQUEST,
+        AccountError::Forbidden => StatusCode::FORBIDDEN,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn list(
+    Extension(accounts): Extension<Arc<Accounts>>,
+    caller: Principal,
+) -> Result<Response, StatusCode> {
+    let grants = accounts.active_grants(&caller).map_err(error_status)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(grants)).into_response())
+}
+
+async fn revoke(
+    Extension(accounts): Extension<Arc<Accounts>>,
+    caller: Principal,
+    Path(id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    accounts.revoke_agent(&caller, &id).map_err(error_status)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+const HTTP_TOKEN_TTL: u64 = 7 * 24 * 60 * 60;
+const STDIO_TOKEN_TTL: u64 = 12 * 60 * 60;
+
+#[derive(Deserialize)]
+struct GrantRequest {
+    tools: Vec<ToolAccess>,
+    #[serde(default)]
+    permissions: AgentPermissions,
+    expires_in: Option<u64>,
+}
+
+async fn issue_http(
+    State(host): State<HostState>,
+    Extension(accounts): Extension<Arc<Accounts>>,
+    caller: Principal,
+    Json(request): Json<GrantRequest>,
+) -> Result<Response, StatusCode> {
+    let ttl = request.expires_in.unwrap_or(HTTP_TOKEN_TTL);
+    issue(
+        &host,
+        &accounts,
+        &caller,
+        request,
+        &resource(&host),
+        Transport::Http,
+        ttl,
+    )
+}
+
+async fn issue_stdio(
+    State(host): State<HostState>,
+    Extension(accounts): Extension<Arc<Accounts>>,
+    caller: Principal,
+    Json(request): Json<GrantRequest>,
+) -> Result<Response, StatusCode> {
+    if request.expires_in.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    issue(
+        &host,
+        &accounts,
+        &caller,
+        request,
+        super::STDIO_AUDIENCE,
+        Transport::Stdio,
+        STDIO_TOKEN_TTL,
+    )
+}
+
+fn issue(
+    host: &HostState,
+    accounts: &Accounts,
+    caller: &Principal,
+    request: GrantRequest,
+    audience: &str,
+    transport: Transport,
+    ttl: u64,
+) -> Result<Response, StatusCode> {
+    let tools = request.tools;
+    for entry in &tools {
+        if crate::remote::connector_id(&entry.app) {
+            continue;
+        }
+        let active = host
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.active_manifest(&entry.app).ok());
+        if active.is_none_or(|(_, manifest)| manifest::tool(&manifest, &entry.tool).is_none()) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    let revisions = host
+        .remote
+        .grant_revisions(&tools)
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let launch = (transport == Transport::Stdio)
+        .then(|| super::stdio::client_launch(host.profile_dir()))
+        .flatten();
+    let grant = accounts
+        .issue_agent_grant(
+            caller,
+            audience,
+            transport,
+            GrantScope {
+                app_tools: &[],
+                tools: &tools,
+                connector_revisions: &revisions,
+                permissions: request.permissions,
+            },
+            Duration::from_secs(ttl),
+        )
+        .map_err(error_status)?;
+    let mut credentials = json!({"id": grant.id, "token": grant.token(), "expires_in": ttl});
+    if let Some(launch) = launch {
+        credentials["launch"] = launch;
+    }
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(credentials),
+    )
+        .into_response())
+}

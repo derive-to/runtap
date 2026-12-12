@@ -1,0 +1,1390 @@
+use std::{
+    io::{BufRead, BufReader},
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::{
+    Client, Method, Response, StatusCode,
+    header::{COOKIE, ORIGIN, SET_COOKIE},
+};
+use serde_json::{Value, json};
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Host {
+    daemon: Daemon,
+    client: Client,
+    origin: String,
+    cookie: String,
+}
+
+impl Host {
+    async fn start(profile: &Path) -> Self {
+        let assets = std::env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
+        let (daemon, origin, token) = tokio::task::spawn_blocking({
+            let profile = profile.to_owned();
+            move || {
+                let mut daemon = Daemon(
+                    Command::new(env!("CARGO_BIN_EXE_runtap"))
+                        .env("HOME", profile.parent().unwrap())
+                        .env_remove("RUNTAP_VAULT_KEY_FILE")
+                        .arg("--profile")
+                        .arg(profile)
+                        .arg("serve")
+                        .env("RUNTAP_RUNNER_ASSETS", assets)
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+                let mut stdout = BufReader::new(daemon.0.stdout.take().unwrap());
+                let mut ready = String::new();
+                let mut pairing = String::new();
+                stdout.read_line(&mut ready).unwrap();
+                stdout.read_line(&mut pairing).unwrap();
+                let origin = ready
+                    .strip_prefix("Ready ")
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                let token = pairing.trim().split_once("#pair=").unwrap().1.to_owned();
+                (daemon, origin, token)
+            }
+        })
+        .await
+        .unwrap();
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let paired = client
+            .post(format!("{origin}/api/pair"))
+            .header(ORIGIN, &origin)
+            .json(&json!({"token":token}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+        let cookie = paired
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        Self {
+            daemon,
+            client,
+            origin,
+            cookie,
+        }
+    }
+
+    async fn admin(&self, method: Method, path: &str, body: Option<Value>) -> Response {
+        let request = self
+            .client
+            .request(method, format!("{}{path}", self.origin))
+            .header(ORIGIN, &self.origin)
+            .header(COOKIE, &self.cookie);
+        match body {
+            Some(body) => request.json(&body),
+            None => request,
+        }
+        .send()
+        .await
+        .unwrap()
+    }
+
+    async fn approve(&self, run: &str) -> Response {
+        let reviewed = value(
+            self.admin(Method::GET, &format!("{run}/approval"), None)
+                .await,
+            StatusCode::OK,
+        )
+        .await;
+        self.admin(
+            Method::POST,
+            &format!("{run}/approve"),
+            Some(json!({"token": reviewed["token"]})),
+        )
+        .await
+    }
+
+    async fn push(&self, path: &str, key: &str, delivery: &str, body: Value) -> Response {
+        self.client
+            .post(format!("{}{path}", self.origin))
+            .bearer_auth(key)
+            .header("Idempotency-Key", delivery)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+async fn value(reply: Response, expected: StatusCode) -> Value {
+    if reply.status() != expected {
+        let status = reply.status();
+        let url = reply.url().path().to_owned();
+        let body = reply.text().await.unwrap();
+        panic!("{url} expected {expected}, received {status}: {body}");
+    }
+    reply.json().await.unwrap()
+}
+
+async fn wait_workflow(host: &Host, path: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let view = value(host.admin(Method::GET, path, None).await, StatusCode::OK).await;
+            if predicate(&view) {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("workflow reaches the expected state")
+}
+
+async fn wait_job(host: &Host, jobs: &str, job: &Value) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let view = value(host.admin(Method::GET, jobs, None).await, StatusCode::OK).await;
+            if view
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["id"] == *job && entry["state"] == "completed")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("delivery job completes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn authored_workflow_runs_through_app_tool_and_resumes_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    let routes = format!("{app}/workflow-runs");
+    let source = include_str!("fixtures/authored-workflow.ts");
+    value(
+        host.admin(
+            Method::POST,
+            "/api/apps",
+            Some(json!({"id":"workflow-ledger"})),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let saved = value(
+        host.admin(
+            Method::PUT,
+            &format!("{app}/source"),
+            Some(json!({
+                "files":[{"path":"app.ts","base64":STANDARD.encode(source)}],
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let deployed = value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/deploy"),
+            Some(json!({"revision":saved["revision"]})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let manifest = value(
+        host.admin(Method::GET, &format!("{app}/manifest"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        manifest["workflows"]["deliver"]["description"],
+        "Save a note after review time"
+    );
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &routes,
+            Some(json!({"workflow":"deliver","input":{}}))
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let start = format!("{app}/tools/start");
+    let first = value(
+        host.admin(Method::POST, &start, Some(json!({"text":"durable"})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first["version"], deployed["digest"]);
+    let duplicate = value(
+        host.admin(Method::POST, &start, Some(json!({"text":"durable"})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(duplicate["id"], first["id"]);
+    let run = format!("{routes}/{}", first["id"].as_str().unwrap());
+    let sleeping = wait_workflow(&host, &run, |receipt| receipt["status"] == "waiting").await;
+    assert_eq!(sleeping["step"], "wait");
+    drop(host.daemon);
+
+    let host = Host::start(&profile).await;
+    let complete = wait_workflow(&host, &run, |receipt| receipt["status"] == "complete").await;
+    assert_eq!(complete["output"], json!({"text":"DURABLE"}));
+    let count = format!("{app}/tools/count");
+    assert_eq!(
+        value(
+            host.admin(Method::POST, &count, Some(json!({}))).await,
+            StatusCode::OK
+        )
+        .await,
+        json!({"total":1})
+    );
+
+    let gated = value(
+        host.admin(
+            Method::POST,
+            &routes,
+            Some(json!({
+                "workflow":"gated","input":{"text":"must not run"},
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let gated_path = format!("{routes}/{}", gated["id"].as_str().unwrap());
+    let rejected =
+        wait_workflow(&host, &gated_path, |receipt| receipt["status"] == "errored").await;
+    assert_eq!(rejected["error"], "approval required");
+    assert_eq!(
+        value(
+            host.admin(Method::POST, &count, Some(json!({}))).await,
+            StatusCode::OK
+        )
+        .await,
+        json!({"total":1})
+    );
+
+    let later = value(
+        host.admin(
+            Method::POST,
+            &routes,
+            Some(json!({
+                "workflow":"later","input":{"text":"cancel me"},
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let later_path = format!("{routes}/{}", later["id"].as_str().unwrap());
+    wait_workflow(&host, &later_path, |receipt| receipt["status"] == "waiting").await;
+    let cancelled = value(
+        host.admin(Method::DELETE, &later_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled["status"], "terminated");
+    let page = value(
+        host.admin(Method::GET, &format!("{routes}?limit=1"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(page["items"][0]["id"], later["id"]);
+    let older = format!("{routes}?limit=1&cursor={}", page["next"].as_str().unwrap());
+    let page = value(host.admin(Method::GET, &older, None).await, StatusCode::OK).await;
+    assert_eq!(page["items"][0]["id"], gated["id"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn localhost_workflow_approval_and_webhook_survive_process_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let jobs = "/api/apps/ledger/jobs";
+    let workflows = "/api/apps/ledger/workflows";
+    let webhooks = "/api/apps/ledger/webhooks";
+    let installed = host
+        .admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"ledger"})),
+        )
+        .await;
+    assert_eq!(installed.status(), StatusCode::OK);
+    let queued = value(
+        host.admin(
+            Method::POST,
+            workflows,
+            Some(json!({
+                "due_at":runtap::jobs::now_millis(),
+                "steps":[
+                    {"tool":"record","input":{"message":"first step"},"approval_required":true},
+                    {"tool":"record","input":{"message":"cancelled step"},"approval_required":true}
+                ]
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(queued["state"], "waiting");
+    let workflow_path = format!("{workflows}/{}", queued["id"].as_str().unwrap());
+    let first = queued["steps"][0]["id"].as_str().unwrap();
+    let first_run = format!("{jobs}/{first}");
+    let issued = value(
+        host.admin(Method::POST, webhooks, Some(json!({"tool":"record"})))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let webhook_path = issued["path"].as_str().unwrap();
+    let key = issued["key"].as_str().unwrap();
+    let input = json!({"message":"webhook"});
+    assert_eq!(
+        host.push(webhook_path, &"1".repeat(64), "delivery-1", input.clone())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        host.push(webhook_path, key, "delivery-1", json!({"message":1}))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let delivery = value(
+        host.push(webhook_path, key, "delivery-1", input.clone())
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(delivery["replayed"], false);
+    let delivery_id = &delivery["job"]["id"];
+    wait_job(&host, jobs, delivery_id).await;
+    drop(host.daemon);
+
+    let host = Host::start(&profile).await;
+    let pending = value(
+        host.admin(Method::GET, &workflow_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(pending["steps"][0]["id"], first);
+    assert_eq!(pending["steps"][0]["state"], "awaiting_approval");
+    let reviewed = value(
+        host.admin(Method::GET, &format!("{first_run}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(reviewed["input"], json!({"message":"first step"}));
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &format!("{first_run}/approve"),
+            Some(json!({"token": reviewed["token"]})),
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    let running = wait_workflow(&host, &workflow_path, |view| {
+        view["steps"][0]["state"] == "completed"
+    })
+    .await;
+    assert_eq!(running["steps"][1]["state"], "awaiting_approval");
+    let cancelled = value(
+        host.admin(Method::DELETE, &workflow_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(cancelled["steps"][1]["state"], "cancelled");
+
+    let replayed = value(
+        host.push(webhook_path, key, "delivery-1", input.clone())
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(replayed["replayed"], true);
+    assert_eq!(replayed["job"]["id"], *delivery_id);
+    assert_eq!(
+        host.push(
+            webhook_path,
+            key,
+            "delivery-1",
+            json!({"message":"different"})
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let source_path = "/api/apps/ledger/source";
+    let mut source = value(
+        host.admin(Method::GET, source_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let script = source["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|file| file["path"] == "app.ts")
+        .unwrap();
+    let source_bytes = STANDARD.decode(script["base64"].as_str().unwrap()).unwrap();
+    let bytes = String::from_utf8(source_bytes).unwrap().replace(
+        "Save a note to this ledger.",
+        "Append a note to the ledger.",
+    );
+    script["base64"] = json!(STANDARD.encode(bytes));
+    let saved = value(
+        host.admin(Method::PUT, source_path, Some(source)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let candidate = value(
+        host.admin(Method::POST, "/api/apps/ledger/deploy", Some(saved))
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(candidate["review"]["affected"]["webhooks"]["count"], 1);
+    assert_eq!(
+        candidate["review"]["affected"]["webhooks"]["sample"][0]["id"],
+        issued["webhook"]["id"]
+    );
+    let replacement = value(
+        host.admin(
+            Method::POST,
+            "/api/apps/ledger/activation-review",
+            Some(json!({"token":candidate["review"]["token"]})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_ne!(replacement["digest"], delivery["job"]["version"]);
+    assert_eq!(
+        host.push(webhook_path, key, "delivery-2", input.clone())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let retry = value(
+        host.push(webhook_path, key, "delivery-1", input.clone())
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(retry["job"]["id"], *delivery_id);
+    let revocation = format!("{webhooks}/{}", issued["webhook"]["id"].as_str().unwrap());
+    assert_eq!(
+        host.admin(Method::DELETE, &revocation, None).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        host.push(webhook_path, key, "delivery-2", input)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let records = value(
+        host.admin(Method::POST, "/api/apps/ledger/tools/list", Some(json!({})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    let messages: Vec<_> = records["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages, ["first step", "webhook"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn recurring_schedule_resumes_after_its_build_is_reactivated() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    let app = "/api/apps/ledger";
+    let jobs = format!("{app}/jobs");
+    let schedules = format!("{app}/schedules");
+    let source_path = format!("{app}/source");
+    let review_path = format!("{app}/activation-review");
+    value(
+        host.admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"ledger"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let rule = value(
+        host.admin(
+            Method::POST,
+            &schedules,
+            Some(json!({
+                "tool":"record","input":{"message":"after rollback"},
+                "due_at":runtap::jobs::now_millis() + 4_000,"every_seconds":60,
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let mut source = value(
+        host.admin(Method::GET, &source_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let script = source["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|file| file["path"] == "app.ts")
+        .unwrap();
+    let code =
+        String::from_utf8(STANDARD.decode(script["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let revised = code.replace("record: {", "record: { approval: true,");
+    assert_ne!(code, revised);
+    script["base64"] = json!(STANDARD.encode(revised));
+    let saved = value(
+        host.admin(Method::PUT, &source_path, Some(source)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let candidate = value(
+        host.admin(Method::POST, &format!("{app}/deploy"), Some(saved))
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(
+        candidate["review"]["affected"]["schedules"]["sample"][0]["id"],
+        rule["id"]
+    );
+    let replacement = value(
+        host.admin(
+            Method::POST,
+            &review_path,
+            Some(json!({"token":candidate["review"]["token"]})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_ne!(replacement["digest"], rule["version"]);
+    let next_due = rule["next_due"].as_i64().unwrap();
+    assert!(
+        runtap::jobs::now_millis() < next_due,
+        "activate before the first occurrence"
+    );
+    tokio::time::sleep(Duration::from_millis(
+        (next_due - runtap::jobs::now_millis() + 500).max(0) as u64,
+    ))
+    .await;
+    let retired = value(
+        host.admin(Method::GET, &schedules, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(retired[0]["last_job"], Value::Null);
+    let rollback = value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/active"),
+            Some(json!({"digest":rule["version"]})),
+        )
+        .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(
+        rollback["review"]["resumes"]["schedules"]["sample"][0]["id"],
+        rule["id"]
+    );
+    let restored = value(
+        host.admin(
+            Method::POST,
+            &review_path,
+            Some(json!({"token":rollback["review"]["token"]})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(restored["digest"], rule["version"]);
+    let resumed = wait_workflow(&host, &schedules, |view| {
+        view[0]["last_state"] == "completed"
+    })
+    .await;
+    let id = resumed[0]["last_job"].as_str().unwrap();
+    let completed = value(
+        host.admin(Method::GET, &format!("{jobs}/{id}"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(completed["job"]["version"], rule["version"]);
+    assert_eq!(completed["result"]["saved"], "after rollback");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn recurring_ledger_jobs_retain_approval_and_schedule_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/ledger";
+    let schedules = format!("{app}/schedules");
+    let jobs = format!("{app}/jobs");
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"ledger"}))
+        )
+        .await
+        .status(),
+        StatusCode::OK,
+    );
+    let source_path = format!("{app}/source");
+    let mut source = value(
+        host.admin(Method::GET, &source_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let script = source["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|file| file["path"] == "app.ts")
+        .unwrap();
+    let code =
+        String::from_utf8(STANDARD.decode(script["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let approved = code.replace("record: {", "record: { approval: true,");
+    assert_ne!(code, approved);
+    script["base64"] = json!(STANDARD.encode(approved));
+    let saved = value(
+        host.admin(Method::PUT, &source_path, Some(source)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let candidate = value(
+        host.admin(Method::POST, &format!("{app}/deploy"), Some(saved))
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert!(
+        candidate["review"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| { change["name"] == "record" && change["after"] == "approval required" })
+    );
+    let active = value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/activation-review"),
+            Some(json!({"token":candidate["review"]["token"]})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+
+    let rule = value(
+        host.admin(
+            Method::POST,
+            &schedules,
+            Some(json!({
+                "tool":"record","input":{"message":"recurring note"},
+                "due_at":runtap::jobs::now_millis() - 59_000,"every_seconds":60,"run_as":"personal",
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(rule["approval_required"], true);
+    assert_eq!(rule["run_as"], "personal");
+    assert_eq!(rule["version"], active["digest"]);
+    let seeded = wait_workflow(&host, &schedules, |view| {
+        view[0]["last_state"] == "awaiting_approval"
+    })
+    .await;
+    let first = seeded[0]["last_job"].clone();
+    drop(host.daemon);
+
+    let host = Host::start(&profile).await;
+    let resumed = value(
+        host.admin(Method::GET, &schedules, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(resumed[0]["last_job"], first);
+    assert_eq!(resumed[0]["last_state"], "awaiting_approval");
+    assert_eq!(
+        host.approve(&format!("{jobs}/{}", first.as_str().unwrap()))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT,
+    );
+    wait_job(&host, &jobs, &first).await;
+    let finished = value(
+        host.admin(
+            Method::GET,
+            &format!("{jobs}/{}", first.as_str().unwrap()),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(finished["run_as"], "personal");
+    assert_eq!(finished["result"]["saved"], "recurring note");
+    let second = wait_workflow(&host, &schedules, |view| {
+        view[0]["last_state"] == "awaiting_approval" && view[0]["last_job"] != first
+    })
+    .await;
+    assert!(second[0]["last_job"].is_string());
+    assert_eq!(
+        host.admin(
+            Method::DELETE,
+            &format!("{schedules}/{}", rule["id"].as_str().unwrap()),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT,
+    );
+    let cancelled = value(
+        host.admin(Method::GET, &schedules, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled[0]["last_state"], "cancelled");
+    let issued = value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/webhooks"),
+            Some(json!({"tool":"record"})),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let path = issued["path"].as_str().unwrap();
+    let key = issued["key"].as_str().unwrap();
+    let webhook_input = json!({"message":"webhook still waiting"});
+    let delivery = value(
+        host.push(path, key, "needs-approval", webhook_input.clone())
+            .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(delivery["job"]["state"], "awaiting_approval");
+    let replayed = value(
+        host.push(path, key, "needs-approval", webhook_input).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(replayed["job"]["id"], delivery["job"]["id"]);
+    assert_eq!(replayed["replayed"], true);
+
+    // Seed a runnable job directly to verify dispatch refuses a missing manifest approval receipt.
+    drop(host.daemon);
+    let store = runtap::jobs::JobStore::open(profile.join("jobs.sqlite")).unwrap();
+    let now = runtap::jobs::now_millis();
+    let seeded = store
+        .schedule(
+            runtap::jobs::Schedule {
+                app_id: "ledger".into(),
+                version: active["digest"].as_str().unwrap().into(),
+                tool: "record".into(),
+                input: json!({"message":"unapproved dispatch fixture"}),
+                due_at: now,
+                effect: runtap::jobs::Effect::Local,
+            },
+            now,
+        )
+        .unwrap();
+    let host = Host::start(&profile).await;
+    let job_path = format!("{jobs}/{}", seeded.id);
+    let waiting = wait_workflow(&host, &job_path, |view| {
+        view["job"]["state"] == "awaiting_approval"
+    })
+    .await;
+    assert!(waiting["job"]["dispatched_at"].is_null());
+    let records = value(
+        host.admin(Method::POST, &format!("{app}/tools/list"), Some(json!({})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(records["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(records["notes"][0]["message"], "recurring note");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn a_cross_app_workflow_reviews_and_records_the_previous_native_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/ledger";
+    let workflows = format!("{app}/workflows");
+    let destination = "/api/apps/handoff";
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"ledger"}))
+        )
+        .await
+        .status(),
+        StatusCode::OK,
+    );
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"handoff"}))
+        )
+        .await
+        .status(),
+        StatusCode::OK,
+    );
+    let source_path = format!("{destination}/source");
+    let mut source = value(
+        host.admin(Method::GET, &source_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let script = source["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|file| file["path"] == "app.ts")
+        .unwrap();
+    let code =
+        String::from_utf8(STANDARD.decode(script["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let handoff_code = code.replace(
+        "return { saved, id:",
+        "return { saved, caller:ctx.caller, id:",
+    );
+    assert_ne!(code, handoff_code);
+    script["base64"] = json!(STANDARD.encode(handoff_code));
+    let saved = value(
+        host.admin(Method::PUT, &source_path, Some(source)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let active = value(
+        host.admin(Method::POST, &format!("{destination}/deploy"), Some(saved))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    let queued = value(host.admin(Method::POST, &workflows, Some(json!({
+        "due_at":runtap::jobs::now_millis(),
+        "steps":[
+            {"tool":"record","input":{"message":"  from prior result  "},"approval_required":true},
+            {"app_id":"handoff","tool":"record","input":{},"from_previous":{"message":"/saved"},"approval_required":true}
+        ]
+    }))).await, StatusCode::CREATED).await;
+    let first = queued["steps"][0]["id"].as_str().unwrap();
+    let second = queued["steps"][1]["id"].as_str().unwrap();
+    let workflow_path = format!("{workflows}/{}", queued["id"].as_str().unwrap());
+    assert_eq!(queued["steps"][0]["app_id"], "ledger");
+    assert_eq!(queued["steps"][1]["app_id"], "handoff");
+    assert_eq!(queued["steps"][1]["version"], active["digest"]);
+    assert_ne!(queued["steps"][0]["version"], queued["steps"][1]["version"]);
+    let review = format!("{destination}/jobs/{second}/approval");
+    let approve = format!("{destination}/jobs/{second}/approve");
+    assert_eq!(
+        host.admin(Method::GET, &format!("{app}/jobs/{second}/approval"), None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        host.admin(Method::GET, &review, None).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &approve,
+            Some(json!({"token":"0".repeat(64)}))
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        host.approve(&format!("{app}/jobs/{first}")).await.status(),
+        StatusCode::NO_CONTENT,
+    );
+    wait_workflow(&host, &workflow_path, |view| {
+        view["steps"][0]["state"] == "completed"
+    })
+    .await;
+    drop(host.daemon);
+
+    let host = Host::start(&profile).await;
+    let proposal = value(host.admin(Method::GET, &review, None).await, StatusCode::OK).await;
+    assert_eq!(proposal["input"], json!({"message":"from prior result"}));
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &approve,
+            Some(json!({"token":proposal["token"]}))
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    wait_workflow(&host, &workflow_path, |view| view["state"] == "completed").await;
+    let outcome = value(
+        host.admin(Method::GET, &format!("{destination}/jobs/{second}"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(outcome["result"]["saved"], "from prior result");
+    assert_eq!(outcome["run_as"], "app");
+    assert_eq!(outcome["result"]["id"], 1);
+    assert_eq!(
+        outcome["result"]["caller"],
+        json!({"kind":"app","id":"handoff"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/ledger";
+    let schedules = format!("{app}/schedules");
+    let jobs = format!("{app}/jobs");
+    let installed = value(
+        host.admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"ledger"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let cron = json!({"expression":"0 0 29 FEB *","timezone":"America/New_York"});
+    let created = value(
+        host.admin(
+            Method::POST,
+            &schedules,
+            Some(json!({
+                "tool":"record","input":{"message":"cron run now"},"cron":cron,
+                "approval_required":true,"run_as":"personal",
+            })),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(created["cron"], cron);
+    assert_eq!(created["version"], installed["version"]["digest"]);
+    assert_eq!(created["run_as"], "personal");
+    assert!(created["next_due"].as_i64().unwrap() > runtap::jobs::now_millis());
+
+    let schedule = format!("{schedules}/{}", created["id"].as_str().unwrap());
+    let run_path = format!("{schedule}/run");
+    let paused = value(
+        host.admin(Method::PATCH, &schedule, Some(json!({"paused":true})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(paused["manually_paused"], true);
+    assert!(paused["next_due"].is_null());
+    assert_eq!(
+        host.admin(Method::POST, &run_path, None).await.status(),
+        StatusCode::CONFLICT
+    );
+    drop(host.daemon);
+
+    let host = Host::start(&profile).await;
+    let restored = value(
+        host.admin(Method::GET, &schedules, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(restored[0], paused);
+    let enabled = value(
+        host.admin(Method::PATCH, &schedule, Some(json!({"paused":false})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(enabled["next_due"], created["next_due"]);
+
+    let (a, b) = tokio::join!(
+        host.admin(Method::POST, &run_path, None),
+        host.admin(Method::POST, &run_path, None),
+    );
+    let (accepted, conflict) = if a.status() == StatusCode::ACCEPTED {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let job = value(accepted, StatusCode::ACCEPTED).await;
+    assert_eq!(job["state"], "awaiting_approval");
+    assert_eq!(job["version"], restored[0]["version"]);
+    let job_path = format!("{jobs}/{}", job["id"].as_str().unwrap());
+    let review = value(
+        host.admin(Method::GET, &format!("{job_path}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(review["input"], json!({"message":"cron run now"}));
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &format!("{job_path}/approve"),
+            Some(json!({"token":review["token"]})),
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    wait_job(&host, &jobs, &job["id"]).await;
+    let result = value(
+        host.admin(Method::GET, &job_path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["run_as"], "personal");
+    assert_eq!(result["result"]["saved"], "cron run now");
+    let schedules = value(
+        host.admin(Method::GET, &schedules, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(schedules[0]["next_due"], created["next_due"]);
+    let stored_jobs = value(host.admin(Method::GET, &jobs, None).await, StatusCode::OK).await;
+    assert_eq!(stored_jobs.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn app_declared_schedules_start_paused_and_apply_personal_approval_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    let app = "/api/apps/declared-ledger";
+    let path = format!("{app}/declared-schedules");
+    value(
+        host.admin(
+            Method::POST,
+            "/api/apps",
+            Some(json!({"id":"declared-ledger"})),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        const schema = { type: "object", properties: { note: { type: "string" } }, required: ["note"] };
+        export default defineApp({
+          migrations: ["CREATE TABLE records (note TEXT)"],
+          tools: {
+            record: { input: schema, approval: async () => "user-approval",
+              async run(ctx, { note }) {
+                await ctx.sql.execute("INSERT INTO records VALUES (?)", [note]);
+                return { note };
+              },
+            },
+            list: { input: true, readOnly: true, run: ctx => ctx.sql.query("SELECT note FROM records ORDER BY rowid") },
+          },
+          schedules: {
+            automatic: { tool: "record", input: { note: "automatic" }, run_as: "personal", cadence: { every_seconds: 3600 } },
+            reviewed: { tool: "record", input: { note: "reviewed" }, run_as: "personal", cadence: { cron: { expression: "0 9 * * *" } } },
+          },
+        });
+    "#;
+    let saved = value(
+        host.admin(
+            Method::PUT,
+            &format!("{app}/source"),
+            Some(json!({
+                "files":[{"path":"app.ts","base64":STANDARD.encode(source)}],
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/deploy"),
+            Some(json!({
+                "revision":saved["revision"],
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let choices = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+    assert_eq!(choices.as_array().unwrap().len(), 2);
+    assert!(
+        choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|choice| choice["schedule"].is_null())
+    );
+    assert_eq!(
+        value(
+            host.admin(Method::GET, &format!("{app}/jobs"), None).await,
+            StatusCode::OK
+        )
+        .await,
+        json!([])
+    );
+
+    for (name, browser) in [("automatic", false), ("reviewed", true)] {
+        let body = json!({"name":name,"browser_approval":browser});
+        let rule = value(
+            host.admin(Method::POST, &format!("{path}/enable"), Some(body.clone()))
+                .await,
+            StatusCode::CREATED,
+        )
+        .await;
+        assert_eq!(
+            host.admin(Method::POST, &format!("{path}/enable"), Some(body))
+                .await
+                .status(),
+            StatusCode::CONFLICT,
+        );
+        let run = value(
+            host.admin(
+                Method::POST,
+                &format!("{app}/schedules/{}/run", rule["id"].as_str().unwrap()),
+                None,
+            )
+            .await,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let run = format!("{app}/jobs/{}", run["id"].as_str().unwrap());
+        if browser {
+            let waiting = wait_workflow(&host, &run, |value| {
+                value["job"]["state"] == "awaiting_approval"
+            })
+            .await;
+            assert!(waiting["job"]["dispatched_at"].is_null());
+            let proposed = value(
+                host.admin(Method::GET, &format!("{run}/approval"), None)
+                    .await,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(proposed["input"], json!({"note":name}));
+            assert_eq!(host.approve(&run).await.status(), StatusCode::NO_CONTENT);
+        }
+        let complete =
+            wait_workflow(&host, &run, |value| value["job"]["state"] == "completed").await;
+        assert_eq!(complete["result"], json!({"note":name}));
+    }
+    let notes = value(
+        host.admin(Method::POST, &format!("{app}/tools/list"), Some(json!({})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(notes, json!([{"note":"automatic"},{"note":"reviewed"}]));
+
+    let schedules = format!("{app}/schedules");
+    for i in 0..100 {
+        value(host.admin(Method::POST,&schedules,Some(json!({
+            "tool":"record","input":{"note":format!("later {i}")},
+            "due_at":runtap::jobs::now_millis()+3_600_000,"every_seconds":3600,"run_as":"personal",
+        }))).await,StatusCode::CREATED).await;
+    }
+    let recent = value(
+        host.admin(Method::GET, &schedules, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(recent.as_array().unwrap().len(), 100);
+    let configured = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+    for declaration in configured.as_array().unwrap() {
+        let id = declaration["schedule"]["id"].as_str().unwrap();
+        assert!(recent.as_array().unwrap().iter().all(|row| row["id"] != id));
+    }
+    let reviewed = configured
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "reviewed")
+        .unwrap();
+    let run_path = format!(
+        "{app}/schedules/{}/run",
+        reviewed["schedule"]["id"].as_str().unwrap()
+    );
+    let stale = value(
+        host.admin(Method::POST, &run_path, None).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let stale = format!("{app}/jobs/{}", stale["id"].as_str().unwrap());
+    wait_workflow(&host, &stale, |row| {
+        row["job"]["state"] == "awaiting_approval"
+    })
+    .await;
+    let stale_review = value(
+        host.admin(Method::GET, &format!("{stale}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    let before = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+    let revised = value(host.admin(Method::PUT, &format!("{app}/source"), Some(json!({
+        "revision":saved["revision"],
+        "files":[{"path":"app.ts","base64":STANDARD.encode(source.replace("migrations:", "name: 'Renamed', migrations:"))}],
+    }))).await, StatusCode::OK).await;
+    let review = value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/deploy"),
+            Some(json!({"revision":revised["revision"]})),
+        )
+        .await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let active = value(
+        host.admin(
+            Method::POST,
+            &format!("{app}/activation-review"),
+            Some(json!({"token":review["review"]["token"]})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let after = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    assert!(
+        after
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["schedule"].is_null())
+    );
+    for old in before.as_array().unwrap() {
+        let run = format!(
+            "{app}/schedules/{}/run",
+            old["schedule"]["id"].as_str().unwrap()
+        );
+        assert_eq!(
+            host.admin(Method::POST, &run, None).await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    let unchanged = value(
+        host.admin(Method::POST, &format!("{app}/tools/list"), Some(json!({})))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(unchanged, notes);
+    let replacement = value(
+        host.admin(
+            Method::POST,
+            &format!("{path}/enable"),
+            Some(json!({"name":"reviewed","browser_approval":true})),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_ne!(replacement["id"], reviewed["schedule"]["id"]);
+    assert_eq!(replacement["version"], active["digest"]);
+    let run_path = format!(
+        "{app}/schedules/{}/run",
+        replacement["id"].as_str().unwrap()
+    );
+    let retired = value(host.admin(Method::GET, &stale, None).await, StatusCode::OK).await;
+    assert_eq!(retired["job"]["state"], "cancelled");
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &format!("{stale}/approve"),
+            Some(json!({"token": stale_review["token"]})),
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
+    let next = value(
+        host.admin(Method::POST, &run_path, None).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let next = format!("{app}/jobs/{}", next["id"].as_str().unwrap());
+    let waiting = wait_workflow(&host, &next, |row| {
+        row["job"]["state"] == "awaiting_approval"
+    })
+    .await;
+    assert_eq!(waiting["job"]["version"], active["digest"]);
+}

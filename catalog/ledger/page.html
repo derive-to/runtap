@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ledger</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #24281e; background: #fffef9; }
+  body { margin: 0; padding: 1.25rem; }
+  h1 { margin-top: 0; }
+  .note-editor { display: grid; gap: .65rem; max-width: 24rem; }
+  input, button { font: inherit; padding: .65rem; }
+  ul { padding-inline-start: 1.25rem; }
+  li { overflow-wrap: anywhere; }
+</style>
+<h1>Ledger</h1>
+<div class="note-editor">
+  <label for="message">New note</label>
+  <input id="message" required maxlength="160">
+  <button type="button" disabled>Save note</button>
+</div>
+<p role="status">Loading notes…</p>
+<ul aria-label="Saved notes"></ul>
+<script>
+  const status = document.querySelector("[role=status]");
+  const input = document.querySelector("input");
+  const list = document.querySelector("ul");
+  const saveButton = document.querySelector("button");
+
+  function call(tool, input) {
+    const request = new MessageChannel();
+    const id = Math.random().toString(36).slice(2);
+    return new Promise((resolve, reject) => {
+      const finish = () => { clearTimeout(timeout); request.port1.close(); };
+      const timeout = setTimeout(() => { finish(); reject(new Error("The tool did not respond.")); }, 15000);
+      request.port1.onmessage = ({ data }) => {
+        finish();
+        if (data.id !== id || data.error) reject(new Error(data.error ?? "Unexpected tool result."));
+        else resolve(data.result);
+      };
+      parent.postMessage({ type: "runtap:call", channel: location.hash.slice(1), id, tool, input }, "*", [request.port2]);
+    });
+  }
+
+  async function load() {
+    const { notes } = await call("list", {});
+    list.replaceChildren(...notes.map(({ message }) => {
+      const item = document.createElement("li");
+      item.textContent = message;
+      return item;
+    }));
+    status.textContent = notes.length ? "" : "No notes yet.";
+  }
+
+  function showError(error) { status.textContent = error.message; }
+  async function save() {
+    if (saveButton.disabled || !input.reportValidity()) return;
+    saveButton.disabled = true;
+    try {
+      await call("record", { message: input.value });
+      input.value = "";
+      await load();
+      status.textContent = "Note saved.";
+    } catch (error) {
+      showError(error);
+    } finally {
+      saveButton.disabled = false;
+    }
+  }
+  saveButton.addEventListener("click", save);
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) void save();
+  });
+  load().catch(showError).finally(() => { saveButton.disabled = false; });
+</script>

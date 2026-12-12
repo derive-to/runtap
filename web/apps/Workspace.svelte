@@ -1,0 +1,126 @@
+<script lang="ts">
+  import { onDestroy, untrack } from "svelte";
+  import { api, appPath, RequestError } from "../api";
+  import { ArrowUpRight, Cable } from "@lucide/svelte";
+  import { report } from "../session.svelte";
+  import type { App, Manifest } from "./model";
+
+  let {
+    app, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+  }: {
+    app: App; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
+    onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
+    onRemove: (app: App, cleanup: number) => Promise<void>;
+  } = $props();
+
+  let manifest = $state<Manifest>();
+  let loadError = $state(false);
+  const version = $derived(app.active?.digest);
+  let toolVersion = $state<{digest:string; tools:Manifest["tools"]}>();
+  let touched = $state(false);
+  const stale = $derived(toolVersion && toolVersion.digest !== version);
+  let load: AbortController | undefined;
+  const scope = new AbortController();
+  const { signal } = scope;
+  const sections = $derived([
+    ...(app.active ? [["tools", "Tools"], ["runs", "Runs"]] as const : []),
+    ...(app.owned || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable))
+      ? [["access", "Access"]] as const : []),
+    ...(app.editable ? [["deployments", "Deployments"], ["settings", "Settings"]] as const : []),
+  ]);
+  const pane = $derived(sections.some(([id]) => id === requestedPane) ? requestedPane : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
+
+  async function loadManifest(digest = version) {
+    load?.abort();
+    manifest = undefined;
+    if (!digest) return;
+    const request = new AbortController();
+    load = request;
+    const signal = AbortSignal.any([scope.signal, request.signal]);
+    loadError = false;
+    try {
+      const result = await api<Manifest>(appPath(app.id) + "/manifest", "GET", undefined, signal);
+      if (signal.aborted) return;
+      if (result.digest !== digest) {
+        loadError = true;
+        refreshPermissions();
+        return;
+      }
+      manifest = result;
+    } catch (error) {
+      if (signal.aborted) return;
+      loadError = true;
+      failure(error);
+    }
+  }
+
+  function refreshPermissions() { if (!signal.aborted) void onRefresh(); }
+  function failure(error: unknown) {
+    if (signal.aborted) return;
+    report(error);
+    if (error instanceof RequestError && [401, 403, 404].includes(error.status)) refreshPermissions();
+  }
+
+  $effect(() => { const digest = version; untrack(() => void loadManifest(digest)); });
+  $effect(() => {
+    if (pane === "tools" && version && manifest && !touched) {
+      toolVersion = {digest:version, tools:manifest.tools};
+    }
+  });
+  onDestroy(() => scope.abort());
+</script>
+
+<div id="app-workspace" class="app-workspace">
+  <div class="app-heading">
+    <h2 id="app-detail-title" tabindex="-1">{app.name ?? manifest?.name ?? app.id}</h2>
+    <span class="app-state" class:live={app.active}>{app.active ? "Active" : "Draft"}</span>
+    {#if app.active}
+      <a class="agent-link" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</a>
+    {/if}
+    {#if manifest?.page}
+      <a id="open-app-page" class="button-link" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></a>
+    {/if}
+  </div>
+  <div id="app-views" class="view-picker" aria-label="App sections" role="group">
+    {#each sections as [id, label] (id)}
+      <button type="button" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</button>
+    {/each}
+  </div>
+  {#if loadError}<button type="button" onclick={() => loadManifest()}>Retry app lookup</button>{/if}
+  {#if toolVersion}
+    <div hidden={pane !== "tools"}>
+      {#if stale}
+        <p role="status">A new version is active. Reload tools to use it. This clears your current input and result.</p>
+        <button disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</button>
+      {/if}
+      {#key toolVersion.digest}
+      {#await import("./Tools.svelte") then { default: Tools }}
+        <Tools {app} digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true} {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
+      {/await}
+      {/key}
+    </div>
+  {/if}
+  {#if pane === "runs" && manifest}
+    {#await import("../runs/Runs.svelte") then { default: Runs }}
+      <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
+    {/await}
+  {:else if pane === "access"}
+    {#await import("./Access.svelte") then { default: Access }}
+      <Access {app} accounts={manifest?.accounts ?? {}} onError={failure} />
+    {/await}
+  {:else if pane === "deployments"}
+    {#await import("./Deployments.svelte") then { default: Deployments }}
+      <Deployments {app} {onOpen} {onRefresh} onError={failure} />
+    {/await}
+  {:else if pane === "settings"}
+    {#await import("./Settings.svelte") then { default: Settings }}
+      <Settings {app} {onRefresh} {onRemove} onError={failure} />
+    {/await}
+  {/if}
+</div>
+
+<style>
+  .agent-link {display:inline-flex;gap:7px;align-items:center;margin-left:auto;min-height:44px;font-size:14px}
+  .agent-link + #open-app-page {margin-left:8px}
+  @media(max-width:600px){.agent-link + #open-app-page {margin:0}}
+</style>

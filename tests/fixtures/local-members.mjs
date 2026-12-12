@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const sdk = process.env.RUNTAP_MCP_SDK_ROOT
+  ? pathToFileURL(resolve(process.env.RUNTAP_MCP_SDK_ROOT) + "/")
+  : new URL("../../tests/journeys/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/", import.meta.url);
+const { Client } = await import(new URL("client/index.js", sdk));
+const { StdioClientTransport } = await import(new URL("client/stdio.js", sdk));
+assert.ok(process.env.RUNTAP_BROWSER_MODULE, "Point RUNTAP_BROWSER_MODULE to Playwright's index.mjs");
+const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
+const binary = resolve(process.argv[2] ?? "target/release/runtap");
+const fixture = await mkdtemp("/tmp/runtap-local-members-");
+const profile = join(fixture, "profile");
+const vault = join(fixture, "vault.key");
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  !key.startsWith("RUNTAP_") || key === "RUNTAP_RUNNER_ASSETS"));
+env.RUNTAP_VAULT_KEY_FILE = vault;
+const exec = promisify(execFile);
+const run = (...args) => exec(binary, ["--profile", profile, ...args], { env, timeout: 35_000 });
+let browser, client, origin;
+
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const link = (page, name) => page.getByRole("link", { name, exact: true });
+
+async function api(page, path, method = "GET", data, status = 200) {
+  const response = await page.request.fetch(origin + path, { method, data, headers: { Origin: origin }, maxRedirects: 0 });
+  assert.equal(response.status(), status, `${method} ${path}`);
+  return response;
+}
+
+async function session(page, role) {
+  await link(page, "Apps").waitFor();
+  const identity = await (await api(page, "/api/session")).json();
+  assert.equal(identity.role, role);
+  assert.equal(identity.origin, origin);
+  assert.ok(identity.subject && identity.label, "The session exposes an ordinary user identity");
+  await page.getByText(`Signed in as ${identity.label}.`, { exact: true }).waitFor();
+  return identity;
+}
+
+async function connectedAccount(page, label) {
+  const response = await api(page, "/api/accounts", "POST", {
+    label, origin: "https://provider.runtap.test", token: randomBytes(24).toString("hex"),
+  }, 201);
+  return response.json();
+}
+
+try {
+  await writeFile(vault, randomBytes(32).toString("hex"), { mode: 0o600 });
+  const { stdout } = await run("start");
+  const [ready, linkLine] = stdout.trim().split("\n");
+  assert.match(ready, /^Ready http:\/\/127\.0\.0\.1:\d+$/);
+  assert.ok(linkLine?.startsWith("Pair "), "runtap start printed a pairing link");
+  const pairing = new URL(linkLine.slice(5));
+  origin = pairing.origin;
+  assert.equal(ready, `Ready ${origin}`);
+  const pairToken = new URLSearchParams(pairing.hash.slice(1)).get("pair");
+  assert.ok(pairToken);
+
+  browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
+  const operator = await (await browser.newContext()).newPage();
+  const member = await (await browser.newContext()).newPage();
+  operator.setDefaultTimeout(15_000);
+  member.setDefaultTimeout(15_000);
+  await api(member, "/api/session", "GET", undefined, 401);
+  await operator.goto(pairing.href);
+  const operatorIdentity = await session(operator, "operator");
+  await api(member, "/api/pair", "POST", { token: pairToken }, 401);
+  console.log("PASS runtap start and one-use Local pairing establish a normal operator session");
+
+  await link(operator, "Members & groups").click();
+  await operator.getByLabel("Name", { exact: true }).fill("Fixture member");
+  await button(operator, "Create invitation").click();
+  const invite = operator.locator("#invite-link").filter({ hasText: /^http:\/\/127\.0\.0\.1:/ });
+  await invite.waitFor();
+  const invitation = new URL(await invite.textContent());
+  assert.equal(invitation.origin, origin);
+  await member.goto(invitation.href);
+  await button(member, "Accept invitation").click();
+  await button(member, "Continue to sign in").click();
+  await button(member, "Sign in").click();
+  const memberIdentity = await session(member, "member");
+  assert.equal(memberIdentity.label, "Fixture member");
+  assert.equal(memberIdentity.profile, operatorIdentity.profile);
+  assert.notEqual(memberIdentity.subject, operatorIdentity.subject);
+  assert.equal(await link(member, "Members & groups").count(), 0);
+  await api(member, "/api/members", "GET", undefined, 403);
+  await api(member, "/api/members", "POST", { label: "Denied invitation" }, 403);
+  await api(member, "/api/instance/activity", "GET", undefined, 403);
+  await api(operator, "/api/instance/activity");
+  console.log("PASS an invited Local member signs in independently and cannot access instance administration");
+
+  const operatorAccount = await connectedAccount(operator, "Operator fixture account");
+  const memberAccount = await connectedAccount(member, "Member fixture account");
+  await api(member, `/api/accounts/${operatorAccount.id}`, "PUT", { label: "Denied" }, 404);
+  await api(operator, `/api/accounts/${memberAccount.id}`, "DELETE", undefined, 404);
+  assert.deepEqual(await (await api(operator, "/api/accounts")).json(), [operatorAccount]);
+  assert.deepEqual(await (await api(member, "/api/accounts")).json(), [memberAccount]);
+  console.log("PASS both Local users have private provider account inventories and edits");
+
+  await operator.getByLabel("Group name").fill("Reviewers");
+  await button(operator, "Create group").click();
+  const addMember = operator.getByLabel("Add a member to Reviewers");
+  const removeMember = button(operator, "Remove Fixture member from Reviewers");
+  await addMember.selectOption({ label: memberIdentity.label });
+  await button(operator, "Add member to Reviewers").click();
+  await removeMember.waitFor();
+  await api(operator, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
+  assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
+  await link(operator, "Apps").click();
+  await button(operator, "ledger").click();
+  await button(operator, "Access").click();
+  await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
+  await operator.getByLabel("Group role").selectOption("user");
+  await button(operator, "Update group access").click();
+  await operator.getByText("Group access updated.").waitFor();
+  await link(member, "Apps").click();
+  await button(member, "ledger").click();
+  await member.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
+  assert.equal(await button(member, "Access").isVisible(), false);
+  await api(member, "/api/apps/ledger/groups", "GET", undefined, 404);
+  await api(member, "/api/apps/ledger/source", "GET", undefined, 404);
+  const { revision } = await (await api(operator, "/api/apps/ledger/source")).json();
+  assert.ok(revision);
+  await api(member, "/api/apps/ledger/deploy", "POST", { revision }, 404);
+  const [group] = await (await api(operator, "/api/groups")).json();
+  assert.equal(group.name, "Reviewers");
+  await api(member, `/api/apps/ledger/groups/${group.id}`, "PUT", { role: "editor" }, 404);
+
+  const operatorMessage = "Operator note";
+  const memberMessage = "Member note";
+  const saved = await (await api(operator, "/api/apps/ledger/tools/record", "POST", { message: operatorMessage })).json();
+  const connection = await member.context().newPage();
+  await connection.goto(origin + "/connection");
+  await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).fill("ledger.record");
+  const issued = connection.waitForResponse(response => response.url() === origin + "/api/mcp/stdio-grants");
+  await button(connection, "Create scoped stdio grant").click();
+  const response = await issued;
+  assert.equal(response.status(), 201);
+  const grant = await response.json();
+  await connection.close();
+  client = new Client({ name: "Runtap Local member", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({
+    command: binary, args: ["--profile", profile, "stdio"], stderr: "pipe",
+    env: { ...env, RUNTAP_MCP_STDIO_TOKEN: grant.token },
+  }));
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [
+    "__runtap.execute", "__runtap.inspect", "__runtap.resume", "ledger.record",
+  ]);
+  await assert.rejects(client.callTool({ name: "ledger.list" }), /outside the agent grant/);
+  const available = await client.callTool({
+    name: "__runtap.execute",
+    arguments: { code: 'return (await tools.search("ledger")).map(tool => tool.name);' },
+  });
+  assert.equal(available.structuredContent.status, "completed");
+  assert.deepEqual(available.structuredContent.result, ["ledger.record"]);
+  const record = message => client.callTool({ name: "ledger.record", arguments: { message } });
+  const recorded = await record(memberMessage);
+  assert.equal(recorded.isError ?? false, false);
+  assert.equal(recorded.structuredContent.saved, memberMessage);
+  const shared = { notes: [{ id: recorded.structuredContent.id, message: memberMessage }, { id: saved.id, message: operatorMessage }] };
+  assert.deepEqual(await (await api(operator, "/api/apps/ledger/tools/list", "POST", {})).json(), shared);
+  await member.locator("#run-tool").getByLabel("Tool", { exact: true }).selectOption("list");
+  await button(member, "Run tool").click();
+  await member.getByRole("heading", { name: "Run completed" }).waitFor();
+  assert.deepEqual(JSON.parse(await member.locator("#tool-result").textContent()), shared);
+  console.log("PASS Local group shares Ledger data between operator and member, and the official scoped stdio client only grants the selected tool");
+
+  await link(operator, "Members & groups").click();
+  await removeMember.click();
+  await addMember.waitFor();
+  assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
+  await member.bringToFront();
+  await member.getByText(/You no longer have access to ledger/).waitFor();
+  assert.equal(await button(member, "Run tool").isVisible(), false);
+  assert.ok(!(await client.listTools()).tools.some(tool => tool.name === "ledger.record"));
+  await assert.rejects(record("Denied after group removal"), /outside the agent grant/);
+  await addMember.selectOption({ label: memberIdentity.label });
+  await button(operator, "Add member to Reviewers").click();
+  await removeMember.waitFor();
+  assert.equal((await (await api(member, "/api/apps")).json()).length, 1);
+  await assert.rejects(record("Denied on the old grant after rejoin"), /outside the agent grant/);
+  assert.deepEqual(await (await api(operator, "/api/apps/ledger/tools/list", "POST", {})).json(), shared);
+  console.log("PASS Local group removal closes the open app and revokes an existing MCP grant across rejoin");
+} catch (error) {
+  console.error(String(error?.stack ?? error)
+    .replace(/([?&#](?:pair|enroll|invite)=)[^&\s"'<>]+/g, "$1[redacted]")
+    .replace(/((?:cookie|authorization):)[^\r\n]+/gi, "$1 [redacted]"));
+  process.exitCode = 1;
+} finally {
+  try {
+    await Promise.all([client?.close(), browser?.close()]);
+  } finally {
+    await run("stop");
+    await rm(fixture, { recursive: true, force: true });
+  }
+}

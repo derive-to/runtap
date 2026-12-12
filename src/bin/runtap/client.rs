@@ -1,0 +1,331 @@
+use std::{fs, path::PathBuf, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use clap::Subcommand;
+use reqwest::{Client, Method};
+use runtap::service::{Connection, Profile, Result};
+use serde_json::{Value, json};
+use url::Url;
+
+#[derive(Subcommand)]
+pub enum AppCommand {
+    /// List apps visible to the current identity
+    List,
+    /// Reserve a new app ID
+    Create { id: String },
+    /// Copy an app's deployed version or undeployed draft under a new ID
+    Copy { id: String, destination: String },
+    /// Stage a single-file app, naming the current revision when replacing it
+    Stage {
+        id: String,
+        source: PathBuf,
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Publish an exact staged revision
+    Publish { id: String, revision: String },
+    #[command(skip)]
+    Checkout { id: String, directory: PathBuf },
+    /// Package a clean Git checkout for CI staging
+    SnapshotGit { directory: PathBuf },
+    /// List staged and retained builds
+    Versions { id: String },
+    /// Select a retained build for activation
+    Activate { id: String, digest: String },
+    /// Approve the exact staged build shown by a deployment review
+    ApproveDeploy { id: String, token: String },
+    /// Read the published tool definitions
+    Tools { id: String },
+    /// Call a native tool as the current identity
+    Call {
+        id: String,
+        tool: String,
+        #[arg(long, default_value = "{}")]
+        input: String,
+    },
+    /// Read the result of a call that paused for approval
+    Approval { id: String },
+    /// Approve a pending call when terminal approvals are enabled
+    ApproveCall { id: String },
+    /// Decline a pending call when terminal approvals are enabled
+    DenyCall { id: String },
+    /// Print the exact source snapshot, including binary files
+    Export { id: String },
+    /// Browse the bundled catalog or a custom feed
+    Catalog {
+        #[arg(long)]
+        feed: Option<String>,
+    },
+    /// Install a native app from a reviewed catalog index
+    Install(CatalogSelection),
+    /// Inspect account permissions and tools without installing
+    Inspect(CatalogSelection),
+    /// Apply a new catalog release to an exact active build
+    Update {
+        #[command(flatten)]
+        selection: CatalogSelection,
+        #[arg(long)]
+        active: String,
+    },
+}
+
+#[derive(clap::Args, serde::Serialize)]
+pub struct CatalogSelection {
+    entry: String,
+    id: String,
+    #[arg(long)]
+    feed: Option<String>,
+    #[arg(long)]
+    index_digest: Option<String>,
+    #[arg(long)]
+    reviewed: Option<String>,
+    #[arg(long)]
+    origin: Option<String>,
+}
+
+pub(super) struct AppClient {
+    client: Client,
+    origin: Url,
+    authentication: Authentication,
+}
+
+enum Authentication {
+    Local,
+    Hosted {
+        profile: Profile,
+        credentials: super::hosted::Credentials,
+    },
+}
+
+impl AppClient {
+    pub(super) async fn dispatch(mut self, command: AppCommand) -> Result<()> {
+        let activation = matches!(
+            &command,
+            AppCommand::Publish { .. } | AppCommand::Checkout { .. } | AppCommand::Activate { .. }
+        );
+        let result = self.run(command).await?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        if activation && result.get("review").is_some() {
+            return Err("Activation review required. Inspect the JSON and use runtap app approve-deploy to confirm.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn hosted(profile: &Profile, origin: Url) -> Result<Self> {
+        let client = super::hosted::http()?;
+        let credentials = super::hosted::authorized(profile, &origin, &client, None).await?;
+        Ok(Self {
+            client,
+            origin,
+            authentication: Authentication::Hosted {
+                profile: profile.clone(),
+                credentials,
+            },
+        })
+    }
+
+    pub(super) async fn local(connection: Connection) -> Result<Self> {
+        let origin = Url::parse(&connection.origin())?;
+        let client = connection.client(Duration::from_secs(30))?;
+        Ok(Self {
+            client,
+            origin,
+            authentication: Authentication::Local,
+        })
+    }
+
+    fn endpoint(&self, path: &[&str]) -> Result<Url> {
+        let mut url = self.origin.clone();
+        url.path_segments_mut()
+            .map_err(|_| "Invalid service origin")?
+            .clear()
+            .push("api")
+            .extend(path.iter().copied());
+        Ok(url)
+    }
+
+    async fn send(&mut self, method: Method, path: &[&str], data: Option<Value>) -> Result<Value> {
+        self.request(method, self.endpoint(path)?, data).await
+    }
+
+    async fn request(&mut self, method: Method, url: Url, data: Option<Value>) -> Result<Value> {
+        let client = &self.client;
+        let build = || {
+            let request = client.request(method.clone(), url.clone());
+            match &data {
+                Some(data) => request.json(data),
+                None => request,
+            }
+        };
+        let response = match &mut self.authentication {
+            Authentication::Hosted {
+                profile,
+                credentials,
+            } => super::hosted::request(profile, &self.origin, client, credentials, build).await?,
+            Authentication::Local => build().send().await?,
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::NO_CONTENT
+            || (status == reqwest::StatusCode::ACCEPTED
+                && !response
+                    .headers()
+                    .contains_key(reqwest::header::CONTENT_TYPE))
+        {
+            return Ok(Value::Null);
+        }
+        let body = response.json::<Value>().await;
+        if status.is_success() {
+            return Ok(body?);
+        }
+        let error = body
+            .ok()
+            .and_then(|body| body.get("error")?.as_str().map(str::to_owned));
+        Err(error
+            .unwrap_or_else(|| match self.authentication {
+                Authentication::Hosted { .. } => super::hosted::request_error(status, &self.origin),
+                Authentication::Local => format!("Local request returned {status}"),
+            })
+            .into())
+    }
+
+    async fn run(&mut self, command: AppCommand) -> Result<Value> {
+        match command {
+            AppCommand::List => self.send(Method::GET, &["apps"], None).await,
+            AppCommand::Create { id } => {
+                self.send(Method::POST, &["apps"], Some(json!({"id": id})))
+                    .await
+            }
+            AppCommand::Copy { id, destination } => {
+                self.send(
+                    Method::POST,
+                    &["apps", &id, "copy"],
+                    Some(json!({"id": destination})),
+                )
+                .await
+            }
+            AppCommand::Stage { id, source, base } => {
+                let bytes = fs::read(source)?;
+                let input = json!({"revision": base, "files": [{"path":"app.ts", "base64":STANDARD.encode(bytes)}]});
+                self.send(Method::PUT, &["apps", &id, "source"], Some(input))
+                    .await
+            }
+            AppCommand::Publish { id, revision } => {
+                self.send(
+                    Method::POST,
+                    &["apps", &id, "deploy"],
+                    Some(json!({"revision":revision})),
+                )
+                .await
+            }
+            AppCommand::Checkout { id, directory } => {
+                let input =
+                    tokio::task::spawn_blocking(move || super::git::package(&directory)).await??;
+                let commit = input["git_commit"].clone();
+                let result = self
+                    .send(Method::POST, &["apps", &id, "deploy"], Some(input))
+                    .await?;
+                if result.get("digest").is_some() && result["git_commit"] != commit {
+                    eprintln!("No executable changes. Kept the active build and its schedules.");
+                }
+                Ok(result)
+            }
+            AppCommand::SnapshotGit { directory } => super::git::package(&directory),
+            AppCommand::Versions { id } => {
+                self.send(Method::GET, &["apps", &id, "versions"], None)
+                    .await
+            }
+            AppCommand::Activate { id, digest } => {
+                self.send(
+                    Method::POST,
+                    &["apps", &id, "active"],
+                    Some(json!({"digest": digest})),
+                )
+                .await
+            }
+            AppCommand::ApproveDeploy { id, token } => {
+                self.send(
+                    Method::POST,
+                    &["apps", &id, "activation-review"],
+                    Some(json!({"token": token})),
+                )
+                .await
+            }
+            AppCommand::Tools { id } => {
+                self.send(Method::GET, &["apps", &id, "manifest"], None)
+                    .await
+            }
+            AppCommand::Call { id, tool, input } => {
+                let mut outcome = self
+                    .send(
+                        Method::POST,
+                        &["apps", &id, "tools", &tool, "dashboard-run"],
+                        Some(serde_json::from_str(&input)?),
+                    )
+                    .await?;
+                if outcome["status"] == "completed" {
+                    return Ok(outcome["result"].take());
+                }
+                if let Some(id) = outcome["approval_id"].as_str() {
+                    let proposal = self
+                        .send(Method::GET, &["mcp", "approvals", id], None)
+                        .await?;
+                    let mut approval = self.origin.join("/connection")?;
+                    approval.query_pairs_mut().append_pair("approval", id);
+                    outcome["approval_url"] = json!(approval.as_str());
+                    outcome["proposal"] = proposal;
+                }
+                Ok(outcome)
+            }
+            AppCommand::Approval { id } => {
+                self.send(Method::GET, &["mcp", "approvals", &id], None)
+                    .await
+            }
+            AppCommand::ApproveCall { id } => {
+                self.send(
+                    Method::POST,
+                    &["mcp", "approvals", &id, "approve"],
+                    Some(json!({})),
+                )
+                .await?;
+                Ok(json!({"status":"running", "approval_id":id}))
+            }
+            AppCommand::DenyCall { id } => {
+                self.send(Method::POST, &["mcp", "approvals", &id, "deny"], None)
+                    .await?;
+                Ok(json!({"status":"denied", "approval_id":id}))
+            }
+            AppCommand::Export { id } => {
+                self.send(Method::GET, &["apps", &id, "source"], None).await
+            }
+            AppCommand::Catalog { feed } => {
+                let mut url = self.endpoint(&["catalog"])?;
+                if let Some(feed) = &feed {
+                    url.query_pairs_mut().append_pair("feed", feed);
+                }
+                self.request(Method::GET, url, None).await
+            }
+            AppCommand::Install(selection) => {
+                self.send(
+                    Method::POST,
+                    &["catalog", "install"],
+                    Some(json!(selection)),
+                )
+                .await
+            }
+            AppCommand::Inspect(selection) => {
+                self.send(
+                    Method::POST,
+                    &["catalog", "inspect"],
+                    Some(json!(selection)),
+                )
+                .await
+            }
+            AppCommand::Update { selection, active } => {
+                let mut body = json!(selection);
+                body["active"] = json!(active);
+                self.send(Method::POST, &["catalog", "update"], Some(body))
+                    .await
+            }
+        }
+    }
+}

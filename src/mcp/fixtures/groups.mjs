@@ -1,0 +1,482 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { createServer } from "node:https";
+import { createServer as tcpServer } from "node:net";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { pathToFileURL } from "node:url";
+import { verifyProfileAdministration } from "../../../tests/fixtures/profile-administration.mjs";
+
+const sdk = process.env.RUNTAP_MCP_SDK_ROOT
+  ? pathToFileURL(resolve(process.env.RUNTAP_MCP_SDK_ROOT) + "/")
+  : new URL("../../../tests/journeys/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/", import.meta.url);
+const { Client } = await import(new URL("client/index.js", sdk));
+const { StreamableHTTPClientTransport } = await import(new URL("client/streamableHttp.js", sdk));
+const { chromium } = await import(pathToFileURL(process.env.RUNTAP_MCP_BROWSER_MODULE));
+const binary = resolve(process.argv[2] ?? "target/debug/runtap");
+const fixture = await mkdtemp("/tmp/runtap-groups.");
+const profile = join(fixture, "profile");
+let daemon, server, browser, client;
+
+async function screenshot(page, name) {
+  const output = process.env.RUNTAP_HOSTED_BROWSER_EVIDENCE;
+  if (!output) return;
+  await mkdir(output, { recursive: true });
+  await page.screenshot({ path: join(output, name + ".png"), fullPage: true,
+    style: "#invite-link, #issued-key, #sign-in-key, #provider-token { visibility: hidden !important; }" });
+}
+
+async function signUp(link, credentials) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  await page.goto(link);
+  await page.getByRole("button", { name: "Accept invitation" }).click();
+  if (credentials) {
+    const key = page.locator("#issued-key");
+    await key.waitFor();
+    credentials.key = await key.inputValue();
+  }
+  await page.getByRole("button", { name: "Continue to sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByText(/^Signed in as/).waitFor();
+  assert.ok((await context.cookies()).find(cookie => cookie.name === "__Host-runtap")?.secure);
+  return page;
+}
+
+async function api(page, origin, path, method, data, status = 200) {
+  const response = await page.request.fetch(origin + path, { method, data, headers: { Origin: origin }, maxRedirects: 0 });
+  assert.equal(response.status(), status, response.status() === status ? undefined : `${method} ${path}: ${await response.text()}`);
+  return response;
+}
+
+async function verifyMemberActivity(operator, member, origin, argument) {
+  const personal = "/api/activity";
+  const instance = "/api/instance/activity";
+  const { subject: memberId } = await (await api(member, origin, "/api/session", "GET")).json();
+  const runs = await (await api(member, origin, personal, "GET")).json();
+  const matching = runs.filter(run => run.app === "ledger" && run.tool === "record" && run.source === "mcp");
+  assert.equal(matching.length, 1, "The fixture made one successful member MCP record call");
+  const [recorded] = matching;
+  assert.equal(recorded.outcome, "completed");
+  const { trace: ownTrace } = await (await api(member, origin, personal + "/" + recorded.id, "GET")).json();
+  assert.equal(ownTrace.caller, memberId);
+  assert.ok(ownTrace.capabilities.some(span => span.operation === "database write" && span.completed));
+
+  const operatorView = await operator.context().newPage();
+  const memberView = await member.context().newPage();
+  try {
+    await operatorView.goto(origin + "/activity");
+    await operatorView.getByRole("link", { name: "Instance activity", exact: true }).click();
+    await operatorView.getByRole("heading", { name: "Instance activity", exact: true }).waitFor();
+    const reference = recorded.id.slice(0, 32);
+    await operatorView.getByLabel("Run or trace reference").fill(reference);
+    const search = operatorView.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === instance && url.searchParams.get("reference") === reference;
+    });
+    await operatorView.getByRole("button", { name: "Search activity", exact: true }).click();
+    const response = await search;
+    assert.equal(response.status(), 200);
+    const listing = await response.json();
+    assert.deepEqual(listing, [{ ...recorded, caller: "other_user" }]);
+    await operatorView.getByText("Searching activity…", { exact: true }).waitFor({ state: "hidden" });
+    const row = operatorView.getByRole("listitem").filter({ hasText: recorded.id });
+    await row.getByText("Another user", { exact: true }).waitFor();
+    await row.getByText("Inspect trace", { exact: true }).click();
+    await row.getByText(/database write · completed/).waitFor();
+    const detail = await api(operator, origin, instance + "/" + recorded.id, "GET");
+    assert.equal(detail.headers()["cache-control"], "no-store");
+    const disclosed = await detail.json();
+    assert.match(ownTrace.trace_id, /^[0-9a-f]{32}$/);
+    assert.deepEqual(disclosed, {
+      run: { ...recorded, caller: "other_user" },
+      trace: { trace_id: ownTrace.trace_id, version: ownTrace.version, capabilities: ownTrace.capabilities, omitted: ownTrace.omitted },
+    });
+    const displayed = await row.textContent();
+    for (const privateValue of [memberId, argument]) {
+      assert.ok(!JSON.stringify(listing).includes(privateValue));
+      assert.ok(!JSON.stringify(disclosed).includes(privateValue));
+      assert.ok(!displayed.includes(privateValue));
+    }
+    await api(operator, origin, personal + "/" + recorded.id, "GET", undefined, 404);
+    await api(member, origin, instance, "GET", undefined, 403);
+    await api(member, origin, instance + "/" + recorded.id, "GET", undefined, 403);
+    await memberView.goto(origin + "/activity?view=instance");
+    await memberView.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+    assert.equal(await memberView.getByRole("link", { name: "Instance activity", exact: true }).count(), 0);
+    assert.equal(await memberView.getByRole("button", { name: "Search activity", exact: true }).count(), 0);
+    const ownRow = memberView.getByRole("listitem").filter({ hasText: recorded.id });
+    await ownRow.getByText("Inspect trace", { exact: true }).click();
+    await ownRow.getByText(/database write · completed/).waitFor();
+    await screenshot(operatorView, "operator-instance-activity");
+    console.log("PASS operator Instance activity finds the real member MCP Ledger run and redacts its metadata; the member can inspect only personal Activity.");
+  } finally {
+    await operatorView.close();
+    await memberView.close();
+  }
+}
+
+async function authorize(page, origin) {
+  const redirect = "http://127.0.0.1:39147/callback";
+  const audience = origin + "/mcp";
+  const registration = await api(page, origin, "/api/oauth/clients", "POST", {
+    name: "Groups fixture MCP", redirect_uri: redirect, tools: [{ app: "ledger", tool: "record" }],
+  }, 201);
+  const { client_id } = await registration.json();
+  const verifier = randomBytes(32).toString("base64url");
+  const options = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect,
+    resource: audience, code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") });
+  const pending = await api(page, origin, "/oauth/authorize?" + options, "GET");
+  const approval = /name="request" value="([a-f0-9]{64})"/.exec(await pending.text())[1];
+  const accepted = await page.request.post(origin + "/oauth/authorize", {
+    form: { request: approval, decision: "allow" }, headers: { Origin: origin }, maxRedirects: 0,
+  });
+  assert.equal(accepted.status(), 303);
+  const code = new URL(accepted.headers().location).searchParams.get("code");
+  const issued = await page.request.post(origin + "/oauth/token", { form: {
+    grant_type: "authorization_code", client_id, redirect_uri: redirect, resource: audience, code_verifier: verifier, code,
+  } });
+  assert.equal(issued.status(), 200);
+  return (await issued.json()).access_token;
+}
+
+try {
+  const key = join(fixture, "key.pem");
+  const cert = join(fixture, "cert.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1", "-subj", "/CN=127.0.0.1",
+    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" });
+  const certificate = await readFile(cert, "utf8");
+  setDefaultCACertificates([...getCACertificates("default"), certificate]);
+  const candidate = tcpServer();
+  candidate.listen(0, "127.0.0.1");
+  await once(candidate, "listening");
+  const upstream = candidate.address().port;
+  await new Promise(resolve => candidate.close(resolve));
+  server = createServer({ key: await readFile(key), cert: certificate }, (incoming, outgoing) => {
+    const backend = request({ host: "127.0.0.1", port: upstream, path: incoming.url, method: incoming.method,
+      headers: incoming.headers }, response => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.pipe(outgoing);
+    });
+    backend.on("error", () => outgoing.destroy());
+    outgoing.on("close", () => backend.destroy());
+    incoming.pipe(backend);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `https://127.0.0.1:${server.address().port}`;
+  const vault = join(fixture, "vault");
+  await writeFile(vault, randomBytes(32).toString("hex"), { mode: 0o600 });
+  daemon = spawn(binary, ["--profile", profile, "host", "--bind", `127.0.0.1:${upstream}`, "--origin", origin], {
+    stdio: ["ignore", "pipe", "inherit"],
+    env: { ...process.env, RUNTAP_VAULT_KEY_FILE: vault },
+  });
+  const lines = createInterface({ input: daemon.stdout });
+  const [ready] = await once(lines, "line", { signal: AbortSignal.timeout(25_000) });
+  assert.equal(ready, "Ready " + origin);
+  const operatorInvite = execFileSync(binary, ["--profile", profile, "operator-invite"], { encoding: "utf8" }).trim();
+  browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
+  const operator = await signUp(operatorInvite);
+  await operator.getByRole("link", { name: "Members & groups" }).click();
+  await operator.getByLabel("Name", { exact: true }).fill("Fixture member");
+  await operator.getByRole("button", { name: "Create invitation" }).click();
+  await operator.locator("#invite-link").filter({ hasText: /^https:\/\// }).waitFor();
+  const member = await signUp(await operator.locator("#invite-link").textContent());
+  await operator.getByLabel("Name", { exact: true }).fill("Expired fixture member");
+  await operator.getByRole("button", { name: "Create invitation" }).click();
+  await operator.getByText("Expired fixture member · Invited").waitFor();
+  const expiredLink = await operator.locator("#invite-link").textContent();
+  const subject = new URLSearchParams(new URL(expiredLink).hash.slice(1)).get("enroll");
+  const db = new DatabaseSync(join(profile, "host.sqlite"));
+  assert.equal(db.prepare("UPDATE hosted_invites SET expires_at=1 WHERE subject=?").run(subject).changes, 1);
+  db.close();
+  const narrow = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 }, isMobile: true });
+  const expired = await narrow.newPage();
+  await expired.goto(expiredLink);
+  await expired.getByRole("button", { name: "Accept invitation" }).click();
+  await expired.getByText(/This invitation has expired.*send a new invitation/).waitFor({ timeout: 5000 });
+  assert.equal(await expired.getByRole("button", { name: "Accept invitation" }).isVisible(), false);
+  assert.equal(await expired.getByRole("button", { name: "Sign in", exact: true }).isVisible(), true);
+  await screenshot(expired, "expired-invitation");
+  const renewal = operator.waitForResponse(response => response.url().endsWith(`/api/members/${subject}/invite`));
+  await operator.getByRole("button", { name: "Renew invitation for Expired fixture member" }).click();
+  assert.equal((await renewal).status(), 201);
+  await operator.waitForFunction(old => document.querySelector("#invite-link").textContent !== old, expiredLink);
+  const editor = await signUp(await operator.locator("#invite-link").textContent());
+  console.log("PASS expired invitation no longer offers Accept and an operator-issued replacement signs in");
+
+  await api(member, origin, "/api/groups", "GET", undefined, 404);
+
+  await operator.getByLabel("Group name").fill("Reviewers");
+  await operator.getByRole("button", { name: "Create group" }).click();
+  await operator.getByLabel("Add a member to Reviewers").selectOption({ label: "Fixture member" });
+  await operator.getByRole("button", { name: "Add member to Reviewers" }).click();
+  await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).waitFor();
+  await api(operator, origin, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
+  await api(operator, origin, "/api/apps", "POST", { id: "draft" }, 201);
+  const deniedCopy = await api(member, origin, "/api/apps/draft/copy", "POST", { id: "private-copy" }, 404);
+  assert.deepEqual(await deniedCopy.json(), { error: "App not found." });
+  await operator.getByRole("link", { name: "Apps" }).click();
+  await operator.getByRole("button", { name: "draft", exact: true }).click();
+  await operator.getByRole("button", { name: "Access", exact: true }).click();
+  await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
+  assert.equal(await operator.locator("#group-share").isVisible(), true);
+  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Access", exact: true }).click();
+  await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
+  await operator.getByLabel("Group role").selectOption("user");
+  await operator.getByRole("button", { name: "Update group access" }).click();
+  await operator.getByText("Group access updated.").waitFor();
+  await member.getByRole("link", { name: "Apps" }).click();
+  await member.getByRole("button", { name: "ledger", exact: true }).click();
+  assert.equal(await member.locator("#deployments").isVisible(), false);
+  assert.equal(await member.getByRole("button", { name: "Make a copy", exact: true }).isVisible(), false);
+  assert.equal(await member.locator("#group-share").isVisible(), false);
+  await api(member, origin, "/api/apps/ledger/groups", "GET", undefined, 404);
+  await api(member, origin, "/api/apps/ledger/copy", "POST", { id: "read-only-copy" }, 404);
+  await api(member, origin, "/api/apps/read-only-copy/source", "GET", undefined, 404);
+  await api(operator, origin, "/api/apps/ledger/tools/record", "POST", { message: "Operator note" });
+
+  const accessToken = await authorize(member, origin);
+  client = new Client({ name: "Groups proof", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+    requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+  }));
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [
+    "__runtap.execute", "__runtap.inspect", "__runtap.resume", "ledger.record",
+  ]);
+  await assert.rejects(client.callTool({ name: "ledger.list", arguments: {} }), /outside the agent grant/);
+  const record = async message => {
+    const result = await client.callTool({ name: "ledger.record", arguments: { message } });
+    assert.equal(result.isError ?? false, false);
+    assert.equal(result.structuredContent.saved, message);
+  };
+  await record("Member note");
+  await verifyMemberActivity(operator, member, origin, "Member note");
+
+  await operator.getByRole("link", { name: "Members & groups" }).click();
+  await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).click();
+  await operator.getByLabel("Add a member to Reviewers").waitFor();
+  assert.deepEqual(await (await api(member, origin, "/api/apps", "GET")).json(), []);
+  await member.bringToFront();
+  await member.getByText(/You no longer have access to ledger/).waitFor({ timeout: 8000 });
+  assert.equal(await member.getByRole("button", { name: "ledger", exact: true }).count(), 0);
+  assert.equal(await member.getByRole("button", { name: "Run tool", exact: true }).isVisible(), false);
+  await screenshot(member, "member-access-removed");
+  console.log("PASS open member view removes Ledger and its tool after operator removes group access");
+  assert.ok(!(await client.listTools()).tools.some(tool => tool.name === "ledger.record"));
+  await assert.rejects(record("Denied after group removal"));
+  await operator.getByLabel("Add a member to Reviewers").selectOption({ label: "Fixture member" });
+  await operator.getByRole("button", { name: "Add member to Reviewers" }).click();
+  await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).waitFor();
+  assert.equal((await (await api(member, origin, "/api/apps", "GET")).json()).length, 1);
+  await assert.rejects(record("Denied on old grant after rejoin"));
+  await operator.getByRole("link", { name: "Apps" }).click();
+  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Access", exact: true }).click();
+  await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
+  await operator.getByLabel("Group role").selectOption("editor");
+  await operator.getByRole("button", { name: "Update group access" }).click();
+  await operator.getByText("Group access updated.").waitFor();
+  await api(member, origin, "/api/apps/ledger/copy", "POST", { id: "draft" }, 404);
+  const scheduled = await api(member, origin, "/api/apps/ledger/jobs", "POST", {
+    tool: "record", input: { message: "Later note" }, due_at: Date.now() + 3_600_000,
+  }, 201);
+  await member.reload();
+  await member.getByRole("button", { name: "ledger", exact: true }).click();
+  await member.getByRole("button", { name: "Deployments", exact: true }).click();
+  await member.getByLabel("New app ID").fill("member-ledger");
+  await member.getByRole("button", { name: "Make a copy", exact: true }).click();
+  await member.getByText("App copied.", { exact: true }).waitFor();
+  await member.getByText("Copied from ledger", { exact: true }).waitFor();
+  const memberApps = await (await api(member, origin, "/api/apps", "GET")).json();
+  assert.deepEqual(memberApps.map(({ id, owned }) => [id, owned]), [["ledger", false], ["member-ledger", true]]);
+  assert.deepEqual(await (await api(member, origin, "/api/apps/member-ledger/tools/list", "POST", {})).json(), { notes: [] });
+  assert.deepEqual(await (await api(member, origin, "/api/apps/member-ledger/jobs", "GET")).json(), []);
+  const sourceJobs = await (await api(member, origin, "/api/apps/ledger/jobs", "GET")).json();
+  assert.deepEqual(sourceJobs.map(job => job.id), [(await scheduled.json()).id]);
+  const copyGroups = await (await api(member, origin, "/api/apps/member-ledger/groups", "GET")).json();
+  assert.deepEqual(copyGroups.map(({ name, role }) => [name, role]), [["Reviewers", null]]);
+  await api(operator, origin, "/api/apps/member-ledger/source", "GET", undefined, 404);
+  const { subject: operatorId } = await (await api(operator, origin, "/api/session", "GET")).json();
+  await api(member, origin, "/api/apps/member-ledger/members/" + operatorId, "PUT", { role: "user" }, 204);
+  const visibleCopy = (await (await api(operator, origin, "/api/apps", "GET")).json())
+    .find(app => app.id === "member-ledger");
+  assert.equal(visibleCopy.editable, false);
+  assert.equal(visibleCopy.copied_from, undefined);
+  await operator.getByRole("link", { name: "Members & groups" }).click();
+  operator.once("dialog", dialog => dialog.accept());
+  await operator.getByRole("button", { name: "Revoke Fixture member", exact: true }).click();
+  await operator.getByText("Fixture member · Revoked").waitFor();
+  await api(member, origin, "/api/session", "GET", undefined, 401);
+  const result = await (await api(operator, origin, "/api/apps/ledger/tools/list", "POST", {})).json();
+  assert.deepEqual(result.notes.map(note => note.message), ["Member note", "Operator note"]);
+  await api(operator, origin, "/api/apps", "POST", {id:"team-handoff"}, 201);
+  const delivery = `import {defineApp} from "@runtap/sdk";
+    export default defineApp({
+      accounts:{workspace:{scope:"app",origin:"https://messages.example.com"}},
+      tools:{post:{approval:true,input:{type:"object",properties:{channel:{type:"string"},message:{type:"string"}},required:["channel","message"],additionalProperties:false},
+        async run(ctx,input){return (await ctx.account("workspace").fetch("https://messages.example.com/post",{method:"POST",body:JSON.stringify(input)})).json()}
+      }}
+    });`;
+  const staged = await api(operator, origin, "/api/apps/team-handoff/source", "PUT",
+    {files:[{path:"app.ts",base64:Buffer.from(delivery).toString("base64")}]});
+  await api(operator, origin, "/api/apps/team-handoff/deploy", "POST", await staged.json());
+  await api(operator, origin, "/api/accounts", "POST", {
+    origin: "https://messages.example.com", label: "Team Messaging fixture", token: "disposable-fixture-only",
+  }, 201);
+  const slot = "/api/apps/team-handoff/accounts/workspace";
+  await api(editor, origin, slot, "GET", undefined, 404);
+  await operator.getByRole("link", { name: "Apps" }).click();
+  await operator.getByRole("button", { name: "team-handoff", exact: true }).click();
+  await operator.getByRole("button", { name: "Access", exact: true }).click();
+  await operator.getByLabel("Connected account", { exact: true }).selectOption({ label: "Team Messaging fixture" });
+  await operator.getByRole("button", { name: "Save account link" }).click();
+  await operator.getByText("Account link updated.").waitFor();
+  await operator.reload();
+  const loadLink = Promise.withResolvers();
+  await operator.route("**" + slot, async route => {
+    if (route.request().method() === "GET") await loadLink.promise;
+    await route.continue();
+  });
+  await operator.getByRole("button", { name: "team-handoff", exact: true }).click();
+  await operator.getByRole("button", { name: "Access", exact: true }).click();
+  const saveLink = operator.getByRole("button", { name: "Save account link" });
+  await saveLink.waitFor();
+  assert.equal(await saveLink.isEnabled(), false);
+  loadLink.resolve();
+  await operator.getByLabel("Connected account", { exact: true }).locator("option[value]:checked").waitFor({ state: "attached" });
+  await operator.unroute("**" + slot);
+  assert.equal(await operator.locator("#account-id option:checked").textContent(), "Team Messaging fixture");
+  await screenshot(operator, "operator-shared-account-reopened");
+
+  await api(operator, origin, `/api/apps/team-handoff/members/${subject}`, "PUT", { role: "user" }, 204);
+  await api(editor, origin, slot, "GET", undefined, 404);
+  await api(operator, origin, `/api/apps/team-handoff/members/${subject}`, "PUT", { role: "editor" }, 204);
+  await editor.getByRole("link", { name: "Apps" }).click();
+  await editor.getByRole("button", { name: "team-handoff", exact: true }).click();
+  await editor.getByRole("button", { name: "Access", exact: true }).click();
+  await editor.waitForFunction(() => document.querySelector("#account-id option:checked")?.text === "Team Messaging fixture");
+  assert.equal(await editor.getByRole("button", { name: "Save account link" }).isEnabled(), false);
+  const saved = await (await api(editor, origin, slot, "GET")).json();
+  assert.deepEqual(Object.keys(saved).sort(), ["id", "label"]);
+  await screenshot(editor, "editor-shared-account-reopened");
+  console.log("PASS operator and delegated editor see the saved shared account after reopening; run-only users cannot read its link");
+  const lockedApp = new DatabaseSync(join(profile, "apps/team-handoff.sqlite3"));
+  const sharedJobs = "/api/apps/team-handoff/jobs";
+  const beforeDowngrade = await (await api(operator, origin, sharedJobs, "GET")).json();
+  lockedApp.exec("BEGIN IMMEDIATE");
+  const pendingJob = editor.request.post(origin + sharedJobs, {
+    headers: { Origin: origin },
+    data: { tool: "post", input: { channel: "C123456789", message: "Must never run" }, due_at: Date.now() + 3600000, run_as: "app" },
+  });
+  try {
+    assert.equal(await Promise.race([pendingJob, new Promise(resolve => setTimeout(resolve, 200))]), undefined);
+    await api(operator, origin, `/api/apps/team-handoff/members/${subject}`, "PUT", { role: "user" }, 204);
+  } finally {
+    lockedApp.exec("ROLLBACK");
+    lockedApp.close();
+  }
+  assert.equal((await pendingJob).status(), 404);
+  assert.deepEqual(await (await api(operator, origin, sharedJobs, "GET")).json(), beforeDowngrade);
+  console.log("PASS a queued shared job rechecks the editor's downgraded access and leaves zero writes");
+  await editor.bringToFront();
+  await editor.getByText("Your permissions for team-handoff changed.").waitFor({ timeout: 8000 });
+  assert.equal(await editor.locator("#deployments").isVisible(), false);
+  assert.equal(await editor.getByRole("button", { name: "Run tool", exact: true }).isVisible(), true);
+  console.log("PASS open editor view switches to run-only after its role changes");
+  const handoff = { channel: "C123456789", message: "Approval audit handoff" };
+  await operator.getByRole("button", { name: "Runs", exact: true }).click();
+  const workflow = operator.locator("#job-controls");
+  async function submitWorkflow(app, step) {
+    const response = await api(operator, origin, "/api/apps/" + app + "/workflows", "POST", {
+      due_at: Date.now(), steps: [step],
+    }, 201);
+    const created = await response.json();
+    assert.equal(created.steps[0].tool, step.tool);
+    assert.equal(created.steps[0].state, "awaiting_approval");
+    await workflow.getByRole("button", { name: "Refresh runs" }).click();
+  }
+  await submitWorkflow("team-handoff", {tool:"post",input:handoff});
+  const review = workflow.getByRole("button", { name: "Review input", exact: true });
+  const approve = workflow.getByRole("button", { name: "Approve", exact: true });
+  await review.waitFor();
+  assert.equal(await approve.isEnabled(), false);
+  await review.click();
+  await workflow.getByText(handoff.message, { exact: false }).waitFor();
+  await workflow.getByText(handoff.channel, { exact: false }).waitFor();
+  await workflow.getByText("Team Messaging fixture", { exact: false }).waitFor();
+  await workflow.getByText("https://messages.example.com", { exact: false }).waitFor();
+  assert.equal(await approve.isEnabled(), true);
+  await screenshot(operator, "handoff-proposal-reviewed");
+
+  const replacement = await (await api(operator, origin, "/api/accounts", "POST", {
+    origin: "https://messages.example.com", label: "Replacement Messaging fixture", token: "disposable-fixture-only",
+  }, 201)).json();
+  await api(operator, origin, slot, "PUT", { account: replacement.id }, 204);
+  const approved = operator.waitForResponse(response => response.url().endsWith("/approve") && response.request().method() === "POST");
+  await approve.click();
+  assert.equal((await approved).status(), 409);
+  await review.waitFor();
+  assert.equal(await approve.isEnabled(), false);
+  await review.click();
+  await workflow.getByText("Replacement Messaging fixture", { exact: false }).waitFor();
+  assert.equal(await approve.isEnabled(), true);
+  await workflow.getByRole("button", { name: "Cancel workflow" }).click();
+  console.log("PASS workflow requires visible exact input, Messaging account and destination; relinking invalidates approval until reviewed again");
+
+  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Runs", exact: true }).click();
+  const localMessage = "Operator approved this exact Ledger entry";
+  await submitWorkflow("ledger", {tool:"record",input:{message:localMessage},approval_required:true});
+  await review.waitFor();
+  assert.equal(await approve.isEnabled(), false);
+  await review.click();
+  await workflow.getByText(localMessage, { exact: false }).waitFor();
+  await approve.click();
+  await operator.waitForFunction(async () => {
+    const response = await fetch("/api/apps/ledger/workflows");
+    return response.ok && (await response.json()).some(run => run.state === "completed");
+  });
+  const savedRecords = await (await api(operator, origin, "/api/apps/ledger/tools/list", "POST", {})).json();
+  assert.equal(savedRecords.notes[0].message, localMessage);
+  console.log("PASS reviewed Ledger workflow completed and persisted the exact approved entry");
+  const reviewMessage = "Keep this reviewed input visible";
+  const jobs = "/api/apps/ledger/jobs";
+  const held = await (await api(operator, origin, jobs, "POST", {
+    tool: "record", input: { message: reviewMessage }, due_at: Date.now(), approval_required: true,
+  }, 201)).json();
+  const other = await (await api(operator, origin, jobs, "POST", {
+    tool: "list", input: {}, due_at: Date.now() + 5500,
+  }, 201)).json();
+  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Runs", exact: true }).click();
+  const heldRow = operator.locator(`#run-${held.id}`);
+  await heldRow.getByRole("button", { name: "Review run input", exact: true }).click();
+  await heldRow.getByText(reviewMessage, { exact: false }).waitFor();
+  const heldApproval = heldRow.getByRole("button", { name: "Approve run", exact: true });
+  await heldApproval.focus();
+  await operator.locator(`#run-${other.id}`).getByText(/completed/).waitFor({ timeout: 14000 });
+  assert.equal(await heldApproval.evaluate(button => button === document.activeElement), true);
+  assert.equal(await heldRow.getByText(reviewMessage, { exact: false }).isVisible(), true);
+  console.log("PASS an unrelated scheduled run can finish while approval input and keyboard focus stay intact");
+  console.log("PASS clean HTTPS Chromium sessions, operator group and member UI, group-only Ledger access and writes by two identities, official HTTP MCP exact-grant revocation after removal and rejoin, and hosted member session revocation.");
+  console.log("PASS hosted app copy: private source and run-only members denied, cross-owner destination denied, shared editor owns a private copy with empty data and group grants.");
+  await verifyProfileAdministration({ browser, operator, origin, api, signUp, profile });
+} finally {
+  await client?.close();
+  await browser?.close();
+  if (daemon?.exitCode === null) {
+    daemon.kill("SIGTERM");
+    await once(daemon, "exit");
+  }
+  server?.closeAllConnections();
+  server?.close();
+  await rm(fixture, { recursive: true, force: true });
+}

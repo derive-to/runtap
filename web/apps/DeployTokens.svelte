@@ -1,0 +1,77 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import { appChange } from "./change.svelte";
+  import { api } from "../api";
+  import type { Failure } from "./model";
+
+  type Token = { id: string; label: string; scope: "stage" | "deploy"; expires_at: number };
+  let { path, onError }: { path: string; onError: Failure } = $props();
+  let open = $state(false);
+  let token = $state("");
+  let tokens = $state<Token[]>([]);
+  let label = $state("");
+  let days = $state<number | undefined>(30);
+  let use = $state("stage");
+  let issued = $state<HTMLInputElement>();
+  const endpoint = $derived(path + "/deploy-tokens");
+  const change = appChange(error => onError(error), async () => { if (open) await load(); });
+  const { signal } = change;
+
+  async function load() {
+    try {
+      const result = await api<Token[]>(endpoint, "GET", undefined, signal);
+      if (!signal.aborted && open) tokens = result;
+    } catch (error) {
+      if (!signal.aborted) onError(error);
+    }
+  }
+
+  $effect(() => {
+    if (open) void load();
+    else token = "";
+  });
+
+  async function create(event: SubmitEvent) {
+    event.preventDefault();
+    await change.run(async () => {
+      const response = await api<{ token: string }>(endpoint, "POST", { label, days, scope: use }, signal);
+      if (!open || signal.aborted) return;
+      label = "";
+      token = response.token;
+      await tick();
+      issued?.select();
+    });
+  }
+
+  function revoke(id: string) {
+    return change.run(async () => {
+      await api(endpoint + "/" + encodeURIComponent(id), "DELETE", undefined, signal);
+      if (!signal.aborted) token = "";
+    });
+  }
+</script>
+
+<details id="deploy-token-panel" class="panel" bind:open>
+  <summary>App tokens</summary>
+  <form id="issue-deploy-token" method="post" onsubmit={create}>
+    <label for="deploy-token-scope">Use token for</label>
+    <select id="deploy-token-scope" bind:value={use}><option value="deploy">CI deployment</option><option value="stage">Stage source only</option></select>
+    <label for="deploy-token-label">Token name</label>
+    <input id="deploy-token-label" required maxlength="80" bind:value={label}>
+    <label for="deploy-token-days">Expires in days</label>
+    <input id="deploy-token-days" type="number" min="1" max="90" required bind:value={days}>
+    <button disabled={change.busy}>Create token</button>
+  </form>
+  {#if token}
+    <div id="issued-deploy-token">
+      <label for="deploy-token-value">Copy this token now. It is shown once.</label>
+      <input id="deploy-token-value" readonly autocomplete="off" spellcheck={false} value={token} bind:this={issued}>
+    </div>
+  {/if}
+  <ul id="deploy-token-list" aria-label="Deploy tokens">
+    {#each tokens as item (item.id)}
+      <li>{item.label} · {item.scope === "stage" ? "Stage source only" : "CI deployment"} · Expires {new Date(item.expires_at).toLocaleString()}
+        <button type="button" disabled={change.busy} onclick={() => revoke(item.id)}>Revoke token</button></li>
+    {/each}
+  </ul>
+</details>

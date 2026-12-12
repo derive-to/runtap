@@ -1,0 +1,67 @@
+import { defineApp, workflow } from "@runtap/sdk";
+
+const note = {
+  type: "object",
+  properties: { text: { type: "string" } },
+  required: ["text"],
+  additionalProperties: false,
+} as const;
+
+export default defineApp({
+  name: "Workflow ledger",
+  migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
+  workflows: {
+    deliver: workflow({ description: "Save a note after review time", input: note, output: note }, async ({ step }, input) => {
+      const prepared = await step.do("prepare", async ({ idempotencyKey }) => {
+        if (!idempotencyKey.startsWith("workflow-")) throw new Error("Missing step key");
+        return { text: input.text.toUpperCase() };
+      });
+      await step.runMutation("save", "record", prepared);
+      await step.sleep("wait", "2 seconds");
+      return step.runQuery("read", "latest", {});
+    }),
+    gated: workflow({ input: note }, async ({ step }, input) =>
+      step.runMutation("requires approval", "restricted", input)),
+    later: workflow({ input: note }, async ({ step }, input) => {
+      await step.sleepUntil("next hour", Date.now() + 3600000);
+      return input;
+    }),
+  },
+  tools: {
+    start: {
+      input: note,
+      run: ({ workflows }, input) => workflows.start({ workflow: "deliver", input, key: "request-1" }),
+    },
+    latest: {
+      readOnly: true,
+      input: { type: "object" },
+      async run({ sql }) {
+        const [record] = await sql.query("SELECT text FROM records ORDER BY rowid DESC LIMIT 1");
+        return record;
+      },
+    },
+    record: {
+      input: note,
+      async run({ sql }, input) {
+        await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
+        return input;
+      },
+    },
+    restricted: {
+      input: note,
+      approval: true,
+      async run({ sql }, input) {
+        await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
+        return input;
+      },
+    },
+    count: {
+      readOnly: true,
+      input: { type: "object" },
+      async run({ sql }) {
+        const [result] = await sql.query("SELECT count(*) AS total FROM records");
+        return result;
+      },
+    },
+  },
+});

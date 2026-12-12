@@ -1,0 +1,255 @@
+use std::{
+    env, fs, io,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use rmcp::{
+    RoleServer, ServiceExt,
+    transport::{async_rw::AsyncRwTransport, stdio_pipes},
+};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, copy},
+    net::{UnixListener, UnixStream},
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
+use zeroize::Zeroizing;
+
+use crate::{
+    access::{Accounts, Transport},
+    service::{Profile, Result},
+};
+
+use super::{Mcp, PublishedTools};
+
+pub const STDIO_AUDIENCE: &str = "runtap:stdio:local";
+pub const STDIO_TOKEN_ENV: &str = "RUNTAP_MCP_STDIO_TOKEN";
+
+pub(super) fn client_launch(profile: &Path) -> Option<Value> {
+    let exe = env::current_exe().ok()?;
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let command = client_command(exe, home.as_deref());
+    Some(json!({
+        "command": command.to_str()?,
+        "args": ["--profile", profile.to_str()?, "stdio"],
+        "token_env": STDIO_TOKEN_ENV,
+    }))
+}
+
+fn client_command(exe: PathBuf, home: Option<&Path>) -> PathBuf {
+    let command = exe
+        .parent()
+        .filter(|directory| directory.ends_with("libexec"))
+        .and_then(Path::parent)
+        .filter(|directory| directory.join("release.json").is_file())
+        .map(|directory| directory.join("runtap"))
+        .filter(|launcher| launcher.is_file())
+        .unwrap_or(exe);
+    let target = command.canonicalize();
+    home.map(|home| home.join(".local/bin/runtap"))
+        .filter(|shim| {
+            target
+                .as_ref()
+                .is_ok_and(|target| shim.canonicalize().is_ok_and(|path| path == *target))
+        })
+        .unwrap_or(command)
+}
+
+const SOCKET_FILE: &str = "mcp.sock";
+const MAX_CONNECTIONS: usize = 32;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+const ACCEPTED: u8 = 1;
+
+pub struct StdioBridge {
+    task: JoinHandle<()>,
+    socket: PathBuf,
+}
+
+impl StdioBridge {
+    /// Start while holding the profile's exclusive service lease.
+    pub fn start(
+        profile: &Path,
+        accounts: Arc<Accounts>,
+        dispatch: Arc<PublishedTools>,
+        origin: Arc<str>,
+    ) -> Result<Self> {
+        if fs::metadata(profile)?.permissions().mode() & 0o077 != 0 {
+            return Err("The stdio socket needs a private Local profile".into());
+        }
+        let socket = profile.join(SOCKET_FILE);
+        remove_socket(&socket)?;
+        let listener = UnixListener::bind(&socket).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Cannot bind Local stdio socket at {}: {error}",
+                    socket.display()
+                ),
+            )
+        })?;
+        if let Err(error) = fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)) {
+            let _ = remove_socket(&socket);
+            return Err(error.into());
+        }
+        let task = tokio::spawn(accept(listener, accounts, dispatch, origin));
+        Ok(Self { task, socket })
+    }
+}
+
+impl Drop for StdioBridge {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = remove_socket(&self.socket);
+    }
+}
+
+fn remove_socket(socket: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(socket) {
+        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(socket),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Path is not a Local stdio socket",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+async fn accept(
+    listener: UnixListener,
+    accounts: Arc<Accounts>,
+    dispatch: Arc<PublishedTools>,
+    origin: Arc<str>,
+) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            result = listener.accept() => {
+                let Ok((socket, _)) = result else { return };
+                if connections.len() < MAX_CONNECTIONS {
+                    connections.spawn(serve(socket, accounts.clone(), dispatch.clone(), origin.clone()));
+                }
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+}
+
+async fn serve(
+    mut socket: UnixStream,
+    accounts: Arc<Accounts>,
+    dispatch: Arc<PublishedTools>,
+    origin: Arc<str>,
+) {
+    let mut token = Zeroizing::new([0; 64]);
+    if !matches!(
+        timeout(HANDSHAKE_TIMEOUT, socket.read_exact(token.as_mut())).await,
+        Ok(Ok(_))
+    ) {
+        return;
+    }
+    let Ok(supplied) = std::str::from_utf8(token.as_ref()) else {
+        return;
+    };
+    let Ok(actor) = accounts.authenticate_agent(supplied, STDIO_AUDIENCE, Transport::Stdio) else {
+        return;
+    };
+    drop(token);
+    if socket.write_all(&[ACCEPTED]).await.is_err() {
+        return;
+    }
+    let (reader, writer) = socket.into_split();
+    let transport = AsyncRwTransport::<RoleServer, _, _>::new(reader, writer)
+        .with_max_line_length(MAX_MESSAGE_BYTES);
+    let server = Mcp {
+        accounts,
+        dispatch,
+        stdio_actor: Some(actor),
+        origin,
+    };
+    if let Ok(service) = server.serve(transport).await {
+        let _ = service.waiting().await;
+    }
+}
+
+pub async fn relay(profile: &Profile) -> Result<()> {
+    let token = Zeroizing::new(
+        env::var(STDIO_TOKEN_ENV)
+            .map_err(|_| "Set RUNTAP_MCP_STDIO_TOKEN to the scoped Local grant")?,
+    );
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Invalid scoped Local stdio grant".into());
+    }
+    let path = profile.dir().join(SOCKET_FILE);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| format!("Cannot find Local stdio. Start the selected profile: {error}"))?;
+    if !metadata.file_type().is_socket() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("The selected profile has no private Local stdio socket".into());
+    }
+    let mut socket = UnixStream::connect(path).await.map_err(|error| {
+        format!("Cannot connect to Local stdio. Start the selected profile: {error}")
+    })?;
+    socket.write_all(token.as_bytes()).await?;
+    drop(token);
+    let mut acknowledgement = [0];
+    if !matches!(
+        timeout(HANDSHAKE_TIMEOUT, socket.read_exact(&mut acknowledgement)).await,
+        Ok(Ok(_))
+    ) || acknowledgement != [ACCEPTED]
+    {
+        return Err("Local service rejected the scoped stdio grant".into());
+    }
+    let (mut stdin, mut stdout) = stdio_pipes();
+    let (mut reader, mut writer) = socket.into_split();
+    let upstream = async {
+        copy(&mut stdin, &mut writer).await?;
+        writer.shutdown().await
+    };
+    let downstream = async {
+        copy(&mut reader, &mut stdout).await?;
+        stdout.flush().await
+    };
+    tokio::pin!(upstream, downstream);
+    tokio::select! {
+        result = &mut upstream => {
+            result?;
+            downstream.await?;
+        }
+        result = &mut downstream => result?,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn detected_launcher_prefers_only_its_matching_installed_shim() {
+        let directory = tempfile::tempdir().unwrap();
+        let install = directory.path().join("archive");
+        let bin = directory.path().join(".local/bin");
+        fs::create_dir_all(install.join("libexec")).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let launcher = install.join("runtap");
+        let exe = install.join("libexec/runtap");
+        for path in [&launcher, &exe, &install.join("release.json")] {
+            fs::write(path, []).unwrap();
+        }
+        let shim = bin.join("runtap");
+        symlink(&exe, &shim).unwrap();
+        assert_eq!(
+            client_command(exe.clone(), Some(directory.path())),
+            launcher
+        );
+        fs::remove_file(&shim).unwrap();
+        symlink(&launcher, &shim).unwrap();
+        assert_eq!(client_command(exe, Some(directory.path())), shim);
+    }
+}

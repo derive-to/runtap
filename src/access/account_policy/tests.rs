@@ -1,0 +1,324 @@
+use std::{sync::Arc, time::Duration};
+
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::access::{
+    AgentPermissions, Caller, EventAccountBinding, GrantScope, Slot, SlotScope, ToolAccess,
+    Transport, VaultKey,
+    grants::RefreshOutcome,
+    oauth::{ClientRegistration, OAuth},
+};
+
+const AUDIENCE: &str = "https://runtap.test/mcp";
+const APP: &str = "repo";
+const PROVIDER: &str = "https://api.github.com";
+const PERSONAL: Slot<'_> = Slot {
+    name: "personal",
+    provider: PROVIDER,
+    scope: SlotScope::Personal,
+    many: false,
+};
+const SHARED: Slot<'_> = Slot {
+    name: "shared",
+    provider: PROVIDER,
+    scope: SlotScope::App,
+    many: false,
+};
+
+#[test]
+fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
+    let profile = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(Accounts::open(profile.path()).unwrap());
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([1; 32])))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(profile.path(), "owner");
+    let other = crate::access::users::fixture_principal(profile.path(), "other");
+    let oauth = OAuth::new(accounts.clone());
+    for app in [APP, "other-app"] {
+        accounts.register_app(app, &owner).unwrap();
+    }
+    let selected = accounts
+        .create_account(&owner, PROVIDER, "Selected", b"first")
+        .unwrap();
+    let alternate = accounts
+        .create_account(&owner, PROVIDER, "Other", b"second")
+        .unwrap();
+    let shared = accounts
+        .create_account(&owner, PROVIDER, "Shared", b"shared")
+        .unwrap();
+    accounts
+        .link(APP, &owner, &PERSONAL, Some(&selected.id))
+        .unwrap();
+    accounts
+        .link("other-app", &owner, &PERSONAL, Some(&selected.id))
+        .unwrap();
+    accounts
+        .link(APP, &owner, &SHARED, Some(&shared.id))
+        .unwrap();
+
+    let register_client = |name: &str| {
+        oauth
+            .register_client(
+                &owner,
+                ClientRegistration {
+                    app_tools: Vec::new(),
+                    name: name.into(),
+                    redirect_uri: "http://127.0.0.1:32891/callback".into(),
+                    tools: vec![ToolAccess {
+                        app: APP.into(),
+                        tool: "lookup".into(),
+                    }],
+                    permissions: AgentPermissions {
+                        subscribe: true,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap()
+    };
+    let client = register_client("Account scope");
+    let other_client = register_client("Independent connection");
+    let tools = [ToolAccess {
+        app: APP.into(),
+        tool: "lookup".into(),
+    }];
+    let grant_scope = || GrantScope {
+        tools: &tools,
+        ..GrantScope::default()
+    };
+    let oauth_grant = accounts
+        .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+        .unwrap();
+    let oauth_agent = accounts
+        .authenticate_agent(oauth_grant.access.token(), AUDIENCE, Transport::Http)
+        .unwrap();
+    let other_grant = accounts
+        .issue_oauth_fixture_grant(&owner, &other_client, AUDIENCE, &[])
+        .unwrap();
+    let other_agent = accounts
+        .authenticate_agent(other_grant.access.token(), AUDIENCE, Transport::Http)
+        .unwrap();
+    let manual_grant = accounts
+        .issue_agent_grant(
+            &owner,
+            AUDIENCE,
+            Transport::Stdio,
+            grant_scope(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    let manual_agent = accounts
+        .authenticate_agent(manual_grant.token(), AUDIENCE, Transport::Stdio)
+        .unwrap();
+    let oauth_caller = Caller::Agent(&oauth_agent);
+    assert_eq!(
+        accounts.oauth_account_policy(&owner, &client).unwrap(),
+        PersonalAccountPolicy::Linked {}
+    );
+    assert_eq!(
+        accounts.resolve(APP, oauth_caller, &PERSONAL).unwrap().id,
+        selected.id
+    );
+    assert!(matches!(
+        accounts.oauth_account_policy(&other, &client),
+        Err(AccountError::Forbidden)
+    ));
+
+    let choose = |app: &str, account: &str| ConnectionAccount {
+        app: app.into(),
+        account: account.into(),
+    };
+    let choices = accounts
+        .oauth_account_settings(&owner, &client)
+        .unwrap()
+        .choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].account, selected.id);
+    assert_eq!(choices[0].label, selected.label);
+    for invalid in [choose(APP, &shared.id), choose("other-app", &selected.id)] {
+        assert!(
+            accounts
+                .replace_oauth_account_policy(&owner, &client, &[invalid])
+                .is_err()
+        );
+        assert_eq!(
+            accounts.oauth_account_policy(&owner, &client).unwrap(),
+            PersonalAccountPolicy::Linked {}
+        );
+    }
+
+    let allowed = choose(APP, &selected.id);
+    accounts
+        .replace_oauth_account_policy(&owner, &client, std::slice::from_ref(&allowed))
+        .unwrap();
+    assert_eq!(
+        accounts.oauth_account_policy(&owner, &client).unwrap(),
+        PersonalAccountPolicy::Selected {
+            accounts: vec![allowed]
+        }
+    );
+    let event = std::collections::BTreeSet::from([EventAccountBinding {
+        account: selected.id.clone(),
+        slot: PERSONAL.name.into(),
+        personal: true,
+    }]);
+    let epoch = accounts
+        .require_agent_event(&oauth_agent, &tools[0], "note.updated", false)
+        .unwrap();
+    assert!(
+        accounts
+            .authorize_event_delivery(
+                &oauth_agent,
+                &tools[0],
+                "note.updated",
+                epoch,
+                false,
+                &event
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        accounts.resolve(APP, oauth_caller, &PERSONAL).unwrap().id,
+        selected.id
+    );
+
+    accounts
+        .link(APP, &owner, &PERSONAL, Some(&alternate.id))
+        .unwrap();
+    assert!(matches!(
+        accounts.resolve(APP, oauth_caller, &PERSONAL),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::User(&owner), &PERSONAL)
+            .unwrap()
+            .id,
+        alternate.id
+    );
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::Agent(&manual_agent), &PERSONAL)
+            .unwrap()
+            .id,
+        alternate.id
+    );
+
+    accounts
+        .link(APP, &owner, &PERSONAL, Some(&selected.id))
+        .unwrap();
+    accounts
+        .replace_oauth_account_policy(&owner, &client, &[])
+        .unwrap();
+    assert_eq!(
+        accounts.oauth_account_policy(&owner, &client).unwrap(),
+        PersonalAccountPolicy::Selected { accounts: vec![] }
+    );
+    assert!(matches!(
+        accounts.resolve(APP, oauth_caller, &PERSONAL),
+        Err(AccountError::OutsideConnection)
+    ));
+    let current_epoch = accounts
+        .require_agent_event(&oauth_agent, &tools[0], "note.updated", false)
+        .unwrap();
+    assert_eq!(current_epoch, epoch + 1);
+    assert!(matches!(
+        accounts.authorize_event_delivery(
+            &oauth_agent,
+            &tools[0],
+            "note.updated",
+            epoch,
+            false,
+            &event
+        ),
+        Err(AccountError::Forbidden)
+    ));
+    assert!(
+        !accounts
+            .authorize_event_delivery(
+                &oauth_agent,
+                &tools[0],
+                "note.updated",
+                current_epoch,
+                false,
+                &event
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        accounts.resolve(APP, oauth_caller, &SHARED).unwrap().id,
+        shared.id
+    );
+    accounts
+        .require_agent_tool(&oauth_agent, APP, "lookup")
+        .unwrap();
+    let reopened = Accounts::open(profile.path()).unwrap();
+    assert_eq!(
+        reopened.oauth_account_policy(&owner, &client).unwrap(),
+        PersonalAccountPolicy::Selected { accounts: vec![] }
+    );
+    assert!(matches!(
+        reopened.resolve(APP, oauth_caller, &PERSONAL),
+        Err(AccountError::OutsideConnection)
+    ));
+    let RefreshOutcome::Issued(rotated) = accounts
+        .rotate_oauth_grant(&client, AUDIENCE, &oauth_grant.refresh)
+        .unwrap()
+    else {
+        panic!("expected the connection to renew");
+    };
+    let rotated_agent = accounts
+        .authenticate_agent(rotated.access.token(), AUDIENCE, Transport::Http)
+        .unwrap();
+    assert!(matches!(
+        accounts.resolve(APP, Caller::Agent(&rotated_agent), &PERSONAL),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::Agent(&other_agent), &PERSONAL)
+            .unwrap()
+            .id,
+        selected.id
+    );
+    accounts
+        .reset_oauth_account_policy(&owner, &client)
+        .unwrap();
+    assert_eq!(
+        accounts.oauth_account_policy(&owner, &client).unwrap(),
+        PersonalAccountPolicy::Linked {}
+    );
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::Agent(&rotated_agent), &PERSONAL)
+            .unwrap()
+            .id,
+        selected.id
+    );
+
+    accounts
+        .replace_oauth_account_policy(&owner, &client, &[choose(APP, &selected.id)])
+        .unwrap();
+    accounts.revoke(&owner, &selected.id).unwrap();
+    assert_eq!(
+        accounts.oauth_account_policy(&owner, &client).unwrap(),
+        PersonalAccountPolicy::Selected { accounts: vec![] }
+    );
+    accounts.revoke_oauth_client(&owner, &client).unwrap();
+    accounts
+        .link(APP, &owner, &PERSONAL, Some(&alternate.id))
+        .unwrap();
+    assert!(matches!(
+        accounts.resolve(APP, Caller::Agent(&rotated_agent), &PERSONAL),
+        Err(AccountError::Forbidden)
+    ));
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::Agent(&other_agent), &PERSONAL)
+            .unwrap()
+            .id,
+        alternate.id
+    );
+}

@@ -1,0 +1,943 @@
+use std::collections::BTreeMap;
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    routing::{delete, get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    access::{Principal, SlotScope},
+    apps::{manifest, runtime::effect},
+    runner::Manifest,
+    service::HostState,
+    service::api::{ApiError, Reply, blocking},
+};
+
+use super::{
+    ApprovalBindings, AuthoredListInput, AuthoredPage, AuthoredRun, AuthoredStartInput, Cadence,
+    JobError, JobStore, JobSummary, RecurringSchedule, RunIdentity, RunMode, Schedule, Webhook,
+    WebhookDelivery, WebhookRequest, WebhookTarget, Workflow, WorkflowOwner, WorkflowRequest,
+    WorkflowStep, cadence::CronTiming, now_millis, recurring::ScheduleAccess, workflows::MAX_STEPS,
+};
+
+pub(super) type JobRequest<P = String> = (State<HostState>, Principal, Path<P>);
+type JobItem = JobRequest<(String, String)>;
+
+pub(crate) fn routes() -> Router<HostState> {
+    Router::new()
+        .merge(super::declared::routes())
+        .route("/api/apps/{id}/schedules", get(schedules).post(recur))
+        .route(
+            "/api/apps/{id}/schedules/{schedule}",
+            delete(cancel_schedule).patch(pause_schedule),
+        )
+        .route(
+            "/api/apps/{id}/schedules/{schedule}/run",
+            post(run_schedule),
+        )
+        .route("/api/apps/{id}/jobs", get(list).post(schedule))
+        .route("/api/apps/{id}/jobs/{job}", get(read_job).delete(cancel))
+        .route("/api/apps/{id}/jobs/{job}/approve", post(approve))
+        .route("/api/apps/{id}/jobs/{job}/approval", get(review_approval))
+        .route(
+            "/api/apps/{id}/workflows",
+            get(workflows).post(create_workflow),
+        )
+        .route(
+            "/api/apps/{id}/workflows/{workflow}",
+            get(workflow).delete(cancel_workflow),
+        )
+        .route(
+            "/api/apps/{id}/workflow-runs",
+            get(authored_runs).post(start_authored),
+        )
+        .route(
+            "/api/apps/{id}/workflow-runs/{run}",
+            get(authored_run).delete(terminate_authored),
+        )
+        .route(
+            "/api/apps/{id}/webhooks",
+            get(webhooks).post(create_webhook),
+        )
+        .route("/api/apps/{id}/webhooks/{webhook}", delete(revoke_webhook))
+        .route(
+            "/webhooks/{webhook}",
+            post(deliver).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+}
+
+async fn list(request: JobRequest) -> Reply<Json<Vec<JobSummary>>> {
+    job_scope(request, |scope| {
+        job_json(scope.store.visible_jobs(
+            scope.app,
+            scope.actor,
+            &scope.state.accounts,
+            scope.shared,
+        ))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleBody {
+    tool: String,
+    input: Value,
+    due_at: Option<i64>,
+    cron: Option<CronTiming>,
+    #[serde(default)]
+    approval_required: bool,
+    every_seconds: Option<u32>,
+    #[serde(default)]
+    run_as: RunMode,
+}
+
+async fn schedule(
+    request: JobRequest,
+    headers: HeaderMap,
+    Json(body): Json<ScheduleBody>,
+) -> Reply<(StatusCode, Json<JobSummary>)> {
+    if body.every_seconds.is_some() || body.cron.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Use the schedules endpoint for recurring jobs.",
+        ));
+    }
+    let due = body
+        .due_at
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, "Choose a run time."))?;
+    let run_as = body.run_as;
+    let enqueue =
+        move |scope: JobScope<'_>, identity: RunIdentity, target: Schedule, review: bool| {
+            let pins = [(scope.app.to_owned(), target.version.clone())];
+            let saved = scope.enqueue(pins, run_as == RunMode::App, || {
+                scope
+                    .store
+                    .schedule_as(target, now_millis(), review, identity)
+            })?;
+            Ok((StatusCode::CREATED, Json(saved)))
+        };
+    let Some(version) = crate::service::api::expected_version(&headers)? else {
+        return job_scope(request, move |scope| {
+            let identity = scope.run_identity(run_as)?;
+            let (target, review) = schedule_target(scope.state, scope.app, body, due, None)?;
+            enqueue(scope, identity, target, review)
+        })
+        .await;
+    };
+    let (State(state), actor, Path(app)) = &request;
+    let identity = job_scope(
+        (State(state.clone()), actor.clone(), Path(app.clone())),
+        move |scope| scope.run_identity(run_as),
+    )
+    .await?;
+    let runtime = state.runtime()?;
+    let call = runtime
+        .prepare_invocation(
+            app,
+            &body.tool,
+            body.input,
+            crate::apps::runtime::InvokeAs::User(actor.clone()),
+            Some(version),
+        )
+        .await?;
+    let (target, review) = runtime
+        .plan_run(call, due, run_as, body.approval_required)
+        .await?;
+    job_scope(request, move |scope| {
+        enqueue(scope, identity, target, review)
+    })
+    .await
+}
+
+async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
+    job_scope(request, |scope| {
+        job_json(
+            scope
+                .store
+                .recurring_visible_to(scope.app, Some(scope.viewer()), 100),
+        )
+    })
+    .await
+}
+
+async fn recur(
+    request: JobRequest,
+    headers: HeaderMap,
+    Json(body): Json<ScheduleBody>,
+) -> Reply<(StatusCode, Json<RecurringSchedule>)> {
+    job_scope(request, move |scope| {
+        let identity = scope.run_identity(body.run_as)?;
+        let JobScope {
+            state, store, app, ..
+        } = scope;
+        let version = crate::service::api::expected_version(&headers)?;
+        let mut body = body;
+        let (cadence, due_at) = match (body.every_seconds, body.cron.take(), body.due_at) {
+            (Some(every_seconds), None, Some(due)) => (Cadence::Interval { every_seconds }, due),
+            (None, Some(cron), None) => (Cadence::Calendar { cron }, 0),
+            _ => {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Choose a starting time and interval, or a cron expression with a time zone.",
+                ));
+            }
+        };
+        let (target, approval_required) = schedule_target(state, app, body, due_at, version)?;
+        let pins = [(app.to_owned(), target.version.clone())];
+        let rule = scope.enqueue(pins, identity.mode() == RunMode::App, || {
+            store.create_recurring_as(target, cadence, approval_required, now_millis(), identity)
+        })?;
+        Ok((StatusCode::CREATED, Json(rule)))
+    })
+    .await
+}
+
+async fn cancel_schedule(request: JobItem) -> Reply<StatusCode> {
+    item_scope(request, |scope, schedule| {
+        scope
+            .store
+            .cancel_recurring_for(scope.app, schedule, now_millis(), Some(scope.viewer()))
+            .map(|()| StatusCode::NO_CONTENT)
+            .map_err(job_error)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseBody {
+    paused: bool,
+}
+
+async fn pause_schedule(
+    request: JobItem,
+    Json(body): Json<PauseBody>,
+) -> Reply<Json<RecurringSchedule>> {
+    schedule_control(request, move |store, access| {
+        store
+            .set_recurring_paused(access, body.paused, now_millis())
+            .map(Json)
+    })
+    .await
+}
+
+async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)> {
+    schedule_control(request, |store, access| {
+        store
+            .run_recurring_now(access, now_millis())
+            .map(|job| (StatusCode::ACCEPTED, Json(job)))
+    })
+    .await
+}
+
+async fn schedule_control<T: Send + 'static>(
+    request: JobItem,
+    control: impl FnOnce(&JobStore, ScheduleAccess<'_>) -> super::Result<T> + Send + 'static,
+) -> Reply<T> {
+    item_scope(request, move |scope, id| {
+        let JobScope {
+            state,
+            store,
+            app,
+            actor,
+            shared,
+        } = scope;
+        state
+            .apps
+            .with_active_version(app, |active_version| {
+                state.accounts.with_job_access([app], actor, shared, || {
+                    control(
+                        store,
+                        ScheduleAccess {
+                            app,
+                            id,
+                            active_version,
+                            subject: actor.subject(),
+                            shared,
+                        },
+                    )
+                })
+            })??
+            .map_err(job_error)
+    })
+    .await
+}
+
+fn schedule_target(
+    state: &HostState,
+    app: &str,
+    body: ScheduleBody,
+    due_at: i64,
+    expected: Option<String>,
+) -> Reply<(Schedule, bool)> {
+    let (version, manifest) = active_target(state, app)?;
+    if expected.is_some_and(|digest| digest != version) {
+        return Err(crate::apps::StoreError::StaleVersion.into());
+    }
+    let requires_approval = validate_tool(&manifest, &body.tool, Some(&body.input))?;
+    let target = Schedule {
+        app_id: app.into(),
+        version,
+        tool: body.tool,
+        input: body.input,
+        due_at,
+        effect: effect(&manifest, body.run_as != RunMode::App),
+    };
+    Ok((target, body.approval_required || requires_approval))
+}
+
+async fn cancel(request: JobItem) -> Reply<StatusCode> {
+    item_scope(request, |scope, id| {
+        scope.job(id)?;
+        scope
+            .store
+            .cancel(id, now_millis())
+            .map(|()| StatusCode::NO_CONTENT)
+            .map_err(job_error)
+    })
+    .await
+}
+
+async fn approve(request: JobItem, Json(decision): Json<ApprovalDecision>) -> Reply<StatusCode> {
+    item_scope(request, move |scope, id| {
+        let run = scope.job(id)?;
+        with_job_review(&scope, &run, true, |review, bindings| {
+            if decision.token != review.token {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "The approval changed. Review the run again.",
+                ));
+            }
+            scope
+                .store
+                .approve_reviewed(scope.app, id, &review.input, &bindings)
+                .map(|()| StatusCode::NO_CONTENT)
+                .map_err(job_error)
+        })
+    })
+    .await
+}
+
+async fn review_approval(request: JobItem) -> Reply<Json<ApprovalReview>> {
+    item_scope(request, |scope, id| {
+        let run = scope.job(id)?;
+        with_job_review(&scope, &run, false, |review, _| Ok(Json(review)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalDecision {
+    token: String,
+}
+
+#[derive(Serialize)]
+struct ApprovalReview {
+    token: String,
+    input: Value,
+    input_json: String,
+    accounts: Vec<ApprovalAccount>,
+    public_origins: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ApprovalAccount {
+    slot: String,
+    origin: String,
+    scope: &'static str,
+    label: Option<String>,
+}
+
+fn with_job_review<T>(
+    scope: &JobScope<'_>,
+    job: &super::Job,
+    pin_version: bool,
+    review: impl FnOnce(ApprovalReview, ApprovalBindings) -> Reply<T>,
+) -> Reply<T> {
+    let JobScope {
+        state,
+        store,
+        actor,
+        ..
+    } = *scope;
+    let app = &job.summary.app_id;
+    let input = store
+        .approval_input(app, &job.summary.id)
+        .map_err(job_error)?;
+    let runtime = state.runtime()?;
+    let (active, manifest) = runtime.active_manifest(app)?;
+    if active != job.summary.version {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "The run targets a different app version.",
+        ));
+    }
+    let manifest: Manifest = serde_json::from_value(manifest).map_err(|_| ApiError::internal())?;
+    let prepare_review = || {
+        runtime.with_job_account_review(job, actor, &manifest, |slots, links| {
+            let mut bindings = ApprovalBindings::new();
+            let mut accounts = Vec::new();
+            for (slot, links) in slots.iter().zip(links) {
+                let origin = &manifest
+                    .accounts
+                    .get(slot.name)
+                    .ok_or_else(ApiError::internal)?
+                    .origin;
+                let scope = if slot.scope == SlotScope::Personal {
+                    "personal"
+                } else {
+                    "app"
+                };
+                let record = |label| ApprovalAccount {
+                    slot: slot.name.into(),
+                    origin: origin.clone(),
+                    scope,
+                    label,
+                };
+                if links.is_empty() {
+                    accounts.push(record(None));
+                }
+                for link in links {
+                    bindings.insert(slot.binding_key(&link.account), link.approval_key);
+                    accounts.push(record(Some(link.label)));
+                }
+            }
+            let scoped = (
+                &job.summary.id,
+                &active,
+                &input,
+                &accounts,
+                &bindings,
+                &manifest.public_origins,
+            );
+            let encoded = serde_json::to_vec(&scoped).map_err(|_| ApiError::internal())?;
+            let token = hex::encode(Sha256::digest(encoded));
+            let input_json =
+                serde_json::to_string_pretty(&input).map_err(|_| ApiError::internal())?;
+            review(
+                ApprovalReview {
+                    token,
+                    input,
+                    input_json,
+                    accounts,
+                    public_origins: manifest.public_origins.clone(),
+                },
+                bindings,
+            )
+        })?
+    };
+    if pin_version {
+        state
+            .apps
+            .pin_versions([(app.clone(), active.clone())], prepare_review)?
+    } else {
+        prepare_review()
+    }
+}
+
+async fn read_job(request: JobItem) -> Reply<Json<Value>> {
+    item_scope(request, |scope, id| {
+        let job = scope.job(id)?;
+        Ok(Json(json!({
+            "job":job.summary,"run_as":job.identity.mode(),"result":job.result,
+            "result_omitted":job.result_omitted,"failure":job.failure,
+        })))
+    })
+    .await
+}
+
+async fn workflows(request: JobRequest) -> Reply<Json<Vec<Workflow>>> {
+    job_scope(request, |scope| {
+        job_json(scope.store.workflows_matching(
+            scope.app,
+            Some((&scope.state.accounts, scope.actor, scope.shared)),
+            100,
+        ))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowBody {
+    due_at: i64,
+    steps: Vec<WorkflowStepBody>,
+    #[serde(default)]
+    run_as: RunMode,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowStepBody {
+    app_id: Option<String>,
+    tool: String,
+    input: Value,
+    #[serde(default)]
+    approval_required: bool,
+    #[serde(default)]
+    from_previous: BTreeMap<String, String>,
+}
+
+async fn create_workflow(
+    request: JobRequest,
+    Json(body): Json<WorkflowBody>,
+) -> Reply<(StatusCode, Json<Workflow>)> {
+    job_scope(request, move |scope| {
+        if !(1..=MAX_STEPS).contains(&body.steps.len()) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "A workflow needs one to sixteen steps.",
+            ));
+        }
+        scope.run_identity(body.run_as)?;
+        let JobScope {
+            state,
+            store,
+            app,
+            actor,
+            ..
+        } = scope;
+        let personal = body.run_as == RunMode::Personal;
+        let mut scoped = personal;
+        let mut steps = Vec::with_capacity(body.steps.len());
+        let mut targets = BTreeMap::new();
+        for step in body.steps {
+            let target = step.app_id.as_deref().unwrap_or(app);
+            if target != app {
+                let permitted = if personal {
+                    state.accounts.can_use(target, actor)?
+                } else {
+                    state.accounts.can_edit(target, actor)?
+                };
+                if !permitted {
+                    return Err(ApiError::not_found());
+                }
+                scoped = true;
+            }
+            let (version, manifest) = match targets.entry(target.to_owned()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(active_target(state, target)?)
+                }
+            };
+            let input = step.from_previous.is_empty().then_some(&step.input);
+            let requires_approval = validate_tool(manifest, &step.tool, input)?;
+            steps.push(WorkflowStep {
+                target: Schedule {
+                    app_id: target.into(),
+                    version: version.clone(),
+                    tool: step.tool,
+                    input: step.input,
+                    effect: effect(manifest, body.run_as != RunMode::App),
+                    due_at: body.due_at,
+                },
+                approval_required: step.approval_required || requires_approval,
+                from_previous: step.from_previous,
+            });
+        }
+        let pins = steps
+            .iter()
+            .map(|step| (step.target.app_id.clone(), step.target.version.clone()))
+            .collect::<Vec<_>>();
+        let workflow = scope.enqueue(pins, !personal, || {
+            store.create_workflow(
+                WorkflowRequest {
+                    app_id: app.into(),
+                    steps,
+                    owner: scoped.then(|| WorkflowOwner {
+                        subject: actor.subject().into(),
+                        personal,
+                    }),
+                },
+                now_millis(),
+            )
+        })?;
+        Ok((StatusCode::CREATED, Json(workflow)))
+    })
+    .await
+}
+
+async fn workflow(request: JobItem) -> Reply<Json<Workflow>> {
+    item_scope(request, |scope, id| scope.workflow(id).map(Json)).await
+}
+
+async fn cancel_workflow(request: JobItem) -> Reply<Json<Workflow>> {
+    item_scope(request, |scope, id| {
+        scope.workflow(id)?;
+        job_json(scope.store.cancel_workflow(scope.app, id, now_millis()))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartAuthoredBody {
+    workflow: String,
+    input: Value,
+    key: Option<String>,
+    #[serde(default = "personal_mode")]
+    run_as: RunMode,
+}
+
+fn personal_mode() -> RunMode {
+    RunMode::Personal
+}
+
+async fn start_authored(
+    request: JobRequest,
+    Json(body): Json<StartAuthoredBody>,
+) -> Reply<(StatusCode, Json<AuthoredRun>)> {
+    job_scope(request, move |scope| {
+        scope.run_identity(body.run_as)?;
+        let runtime = scope.state.runtime()?;
+        let input = AuthoredStartInput {
+            workflow: body.workflow,
+            input: body.input,
+            key: body.key,
+        };
+        let created = runtime.begin_authored_run(
+            scope.store,
+            scope.actor,
+            scope.app,
+            body.run_as == RunMode::App,
+            input,
+        )?;
+        Ok((StatusCode::CREATED, Json(created)))
+    })
+    .await
+}
+
+async fn authored_runs(
+    request: JobRequest,
+    Query(input): Query<AuthoredListInput>,
+) -> Reply<Json<AuthoredPage>> {
+    job_scope(request, move |scope| {
+        job_json(scope.store.authored_page(scope.app, input, |identity| {
+            scope.can_see_authored(identity)
+        }))
+    })
+    .await
+}
+
+async fn authored_run(request: JobItem) -> Reply<Json<AuthoredRun>> {
+    item_scope(request, |scope, id| {
+        job_json(
+            scope
+                .store
+                .authored_run(scope.app, id, |identity| scope.can_see_authored(identity)),
+        )
+    })
+    .await
+}
+
+async fn terminate_authored(request: JobItem) -> Reply<Json<AuthoredRun>> {
+    item_scope(request, |scope, id| {
+        job_json(
+            scope
+                .store
+                .terminate_authored(scope.app, id, |identity| scope.can_see_authored(identity)),
+        )
+    })
+    .await
+}
+
+async fn webhooks(request: JobRequest) -> Reply<Json<Vec<Webhook>>> {
+    job_scope(request, |scope| {
+        scope.require_editor()?;
+        job_json(scope.store.list_webhooks(scope.app, 100))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebhookBody {
+    tool: String,
+}
+
+async fn create_webhook(
+    request: JobRequest,
+    Json(body): Json<WebhookBody>,
+) -> Reply<(StatusCode, Json<Value>)> {
+    job_scope(request, move |scope| {
+        scope.require_editor()?;
+        let JobScope {
+            state, store, app, ..
+        } = scope;
+        let (version, manifest) = active_target(state, app)?;
+        validate_tool(&manifest, &body.tool, None)?;
+        let pins = [(app.to_owned(), version.clone())];
+        let issued = scope.enqueue(pins, true, || {
+            store.create_webhook(
+                WebhookRequest {
+                    app_id: app.into(),
+                    version,
+                    tool: body.tool,
+                    effect: effect(&manifest, false),
+                },
+                now_millis(),
+            )
+        })?;
+        let path = format!("/webhooks/{}", issued.webhook.id);
+        Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "webhook": issued.webhook,
+                "path": path,
+                "key": issued.key.as_str(),
+            })),
+        ))
+    })
+    .await
+}
+
+async fn revoke_webhook(request: JobItem) -> Reply<StatusCode> {
+    item_scope(request, |scope, id| {
+        scope.require_editor()?;
+        scope
+            .store
+            .revoke_webhook(scope.app, id, now_millis())
+            .map(|()| StatusCode::NO_CONTENT)
+            .map_err(job_error)
+    })
+    .await
+}
+
+async fn deliver(
+    State(state): State<HostState>,
+    Path(webhook): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Reply<(StatusCode, Json<WebhookDelivery>)> {
+    blocking(move || {
+        let credential = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, key)| key)
+            .ok_or_else(|| job_error(JobError::Unauthorized))?;
+        let store = state.jobs()?;
+        let target = store
+            .authenticate_webhook(&webhook, credential)
+            .map_err(job_error)?;
+        let delivery = headers
+            .get("idempotency-key")
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ApiError(
+                StatusCode::BAD_REQUEST,
+                "An Idempotency-Key header is required.",
+            ))?;
+        let manifest = state.apps.manifest(&target.app_id, &target.version)?;
+        let tool = manifest::tool(&manifest, &target.tool).ok_or_else(ApiError::not_found)?;
+        validate_input(&tool.definition["input"], &input)?;
+        let approval_required = tool.definition["approval"].as_bool() == Some(true)
+            && tool.definition["approvalPolicy"].is_null();
+        let result = state
+            .apps
+            .with_active_version(&target.app_id, |active_version| {
+                store.deliver_webhook(
+                    &webhook,
+                    credential,
+                    delivery,
+                    input,
+                    now_millis(),
+                    WebhookTarget {
+                        active_version,
+                        approval_required,
+                    },
+                )
+            })?
+            .map_err(job_error)?;
+        Ok((StatusCode::ACCEPTED, Json(result)))
+    })
+    .await
+}
+
+async fn item_scope<T: Send + 'static>(
+    (state, actor, Path((app, id))): JobItem,
+    action: impl FnOnce(JobScope<'_>, &str) -> Reply<T> + Send + 'static,
+) -> Reply<T> {
+    job_scope((state, actor, Path(app)), move |scope| action(scope, &id)).await
+}
+
+pub(super) async fn job_scope<T: Send + 'static>(
+    (State(state), actor, Path(app)): JobRequest,
+    action: impl FnOnce(JobScope<'_>) -> Reply<T> + Send + 'static,
+) -> Reply<T> {
+    blocking(move || {
+        let shared = state.accounts.can_edit(&app, &actor)?;
+        if !shared && !state.accounts.can_use(&app, &actor)? {
+            return Err(ApiError::not_found());
+        }
+        let store = state.jobs()?;
+        action(JobScope {
+            state: &state,
+            store,
+            app: &app,
+            actor: &actor,
+            shared,
+        })
+    })
+    .await
+}
+
+pub(super) struct JobScope<'a> {
+    pub(super) state: &'a HostState,
+    pub(super) store: &'a JobStore,
+    pub(super) app: &'a str,
+    pub(super) actor: &'a Principal,
+    pub(super) shared: bool,
+}
+
+impl JobScope<'_> {
+    pub(super) fn enqueue<T>(
+        &self,
+        pins: impl IntoIterator<Item = (String, String)>,
+        editing: bool,
+        action: impl FnOnce() -> super::Result<T>,
+    ) -> Reply<T> {
+        let pins: Vec<_> = pins.into_iter().collect();
+        self.state
+            .apps
+            .pin_versions(pins.iter().cloned(), || {
+                let apps = std::iter::once(self.app).chain(
+                    pins.iter()
+                        .map(|(app, _)| app.as_str())
+                        .filter(|app| *app != self.app),
+                );
+                self.state
+                    .accounts
+                    .with_job_access(apps, self.actor, editing, action)
+            })??
+            .map_err(job_error)
+    }
+
+    fn viewer(&self) -> (&str, bool) {
+        (self.actor.subject(), self.shared)
+    }
+
+    pub(super) fn run_identity(&self, mode: RunMode) -> Reply<RunIdentity> {
+        match mode {
+            RunMode::App if self.shared => Ok(RunIdentity::App),
+            RunMode::Personal => Ok(RunIdentity::personal(self.actor)),
+            _ => Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Choose your personal identity or ask an app editor to schedule a shared run.",
+            )),
+        }
+    }
+
+    fn require_editor(&self) -> Reply<()> {
+        self.shared.then_some(()).ok_or_else(ApiError::not_found)
+    }
+
+    fn visible(&self, identity: &RunIdentity) -> super::Result<bool> {
+        identity.visible_to(&self.state.accounts, self.actor, self.shared)
+    }
+
+    fn can_see_authored(&self, identity: &RunIdentity) -> bool {
+        self.visible(identity).unwrap_or(false)
+    }
+
+    fn job(&self, id: &str) -> Reply<super::Job> {
+        let job = self.store.get(id).map_err(job_error)?;
+        if job.summary.app_id != self.app || !self.visible(&job.identity).map_err(job_error)? {
+            return Err(ApiError::not_found());
+        }
+        Ok(job)
+    }
+
+    fn workflow(&self, id: &str) -> Reply<Workflow> {
+        let workflow = self.store.workflow(self.app, id).map_err(job_error)?;
+        if !self.visible(&workflow.identity).map_err(job_error)? {
+            return Err(ApiError::not_found());
+        }
+        Ok(workflow)
+    }
+}
+
+fn job_json<T>(result: super::Result<T>) -> Reply<Json<T>> {
+    result.map(Json).map_err(job_error)
+}
+
+pub(super) fn active_target(state: &HostState, app: &str) -> Reply<(String, Manifest)> {
+    state.runtime()?;
+    state.apps.active_manifest(app)?.ok_or(ApiError(
+        StatusCode::CONFLICT,
+        "Deploy the app before scheduling a tool.",
+    ))
+}
+
+pub(super) fn validate_tool(manifest: &Manifest, tool: &str, input: Option<&Value>) -> Reply<bool> {
+    let definition = manifest
+        .tools
+        .iter()
+        .find(|item| item.name == tool)
+        .ok_or_else(ApiError::not_found)?;
+    if let Some(input) = input {
+        validate_input(&definition.input, input)?;
+    }
+    Ok(definition.approval == Some(true) && definition.approval_policy.is_none())
+}
+
+fn validate_input(schema: &Value, input: &Value) -> Reply<()> {
+    let validator = jsonschema::options()
+        .offline()
+        .build(schema)
+        .map_err(|_| ApiError::internal())?;
+    if !validator.is_valid(input) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "The input does not match the tool schema.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn job_error(error: JobError) -> ApiError {
+    match error {
+        JobError::NotFound => ApiError::not_found(),
+        JobError::Unauthorized => ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Webhook authentication is required.",
+        ),
+        JobError::Conflict => ApiError(
+            StatusCode::CONFLICT,
+            "That request conflicts with existing work.",
+        ),
+        JobError::Invalid("workflow input bindings") => ApiError(
+            StatusCode::BAD_REQUEST,
+            "Bind unique input fields to JSON Pointers from the previous step. The first step needs literal input.",
+        ),
+        JobError::ScheduleConflict(message) => ApiError(StatusCode::CONFLICT, message),
+        JobError::Invalid("cron expression")
+        | JobError::Invalid("use a five-field cron expression") => ApiError(
+            StatusCode::BAD_REQUEST,
+            "Enter a valid five-field cron expression, for example 30 9 * * MON-FRI.",
+        ),
+        JobError::Invalid("cron expression has no upcoming occurrence") => ApiError(
+            StatusCode::BAD_REQUEST,
+            "This cron expression has no upcoming occurrence. Check the day and month.",
+        ),
+        JobError::Invalid("use an IANA time zone such as UTC or America/New_York") => ApiError(
+            StatusCode::BAD_REQUEST,
+            "Enter an IANA time zone, for example UTC or America/New_York.",
+        ),
+        JobError::Invalid("recurrence interval") => ApiError(
+            StatusCode::BAD_REQUEST,
+            "Set every_seconds between 60 and 31536000.",
+        ),
+        JobError::Invalid(_) => {
+            ApiError(StatusCode::BAD_REQUEST, "Invalid schedule or tool input.")
+        }
+        _ => ApiError::internal(),
+    }
+}

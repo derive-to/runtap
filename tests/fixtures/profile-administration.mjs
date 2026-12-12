@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const exact = { exact: true };
+const button = (page, name) => page.getByRole("button", { name, ...exact });
+
+export async function verifyProfileAdministration({ browser, operator, origin, api, signUp, profile }) {
+  await operator.goto(origin + "/connection?view=members");
+  await operator.getByLabel("Name", exact).fill("Profile fixture");
+  await operator.getByLabel("Invitation role", exact).selectOption("admin");
+  await button(operator, "Create invitation").click();
+  const invite = operator.locator("#invite-link").filter({ hasText: /^https:\/\// });
+  await invite.waitFor();
+  const credentials = {};
+  const member = await signUp(await invite.textContent(), credentials);
+  const identity = await (await api(member, origin, "/api/session", "GET")).json();
+  const owner = await (await api(operator, origin, "/api/session", "GET")).json();
+  assert.equal(identity.role, "admin");
+  await api(member, origin, "/api/members", "GET");
+  await api(member, origin, `/api/members/${owner.subject}`, "PATCH", { role: "member" }, 403);
+  await api(member, origin, `/api/members/${identity.subject}`, "PATCH", { role: "member" }, 403);
+  await api(member, origin, `/api/members/${identity.subject}`, "DELETE", undefined, 403);
+  const pending = await (await api(member, origin, "/api/members", "POST", {
+    label: "Pending admin invite", role: "admin",
+  }, 201)).json();
+  const protectedGroup = await (await api(operator, origin, "/api/groups", "POST", {
+    name: "Protected release editors",
+  }, 201)).json();
+  const ordinaryGroup = await (await api(member, origin, "/api/groups", "POST", {
+    name: "Ordinary fixture group",
+  }, 201)).json();
+  await api(operator, origin, `/api/apps/ledger/groups/${protectedGroup.id}`, "PUT", { role: "editor" }, 204);
+  await api(member, origin, `/api/groups/${protectedGroup.id}/members/${identity.subject}`, "PUT", undefined, 404);
+  await api(member, origin, `/api/groups/${protectedGroup.id}/members/${owner.subject}`, "PUT", undefined, 404);
+  await api(member, origin, `/api/groups/${protectedGroup.id}`, "DELETE", undefined, 404);
+  await api(member, origin, `/api/groups/${ordinaryGroup.id}/members/${identity.subject}`, "PUT", undefined, 204);
+  await member.goto(origin + "/connection?view=members");
+  const protectedCard = member.locator(".directory-group").filter({ has: member.getByRole("heading", { name: "Protected release editors", ...exact }) });
+  await protectedCard.getByText("An operator manages members of this group because it grants app or account access.", exact).waitFor();
+  assert.equal(await member.getByRole("button", { name: "Delete Protected release editors", ...exact }).count(), 0);
+
+  const db = new DatabaseSync(join(profile, "host.sqlite"));
+  const registration = "ab".repeat(32);
+  try {
+    db.prepare(`INSERT INTO provider_oauth_clients
+      VALUES (?,?,'Retirement fixture','https://fixture.invalid','https://fixture.invalid/authorize',
+        'https://fixture.invalid/token','fixture-public','none','https://fixture.invalid/resource',
+        '[]',NULL,NULL,'everyone',1)`).run(registration, identity.subject);
+  } finally { db.close(); }
+  const clients = async page => (await (await api(page, origin, "/api/provider-oauth/clients", "GET")).json()).clients;
+  assert.ok((await clients(operator)).some(client => client.id === registration));
+  await operator.reload();
+  const role = operator.getByLabel("Role for Profile fixture", exact);
+  await role.waitFor();
+  assert.equal(await role.inputValue(), "admin");
+  const demoted = operator.waitForResponse(response => response.url().endsWith(`/api/members/${identity.subject}`) &&
+    response.request().method() === "PATCH");
+  await role.selectOption("member");
+  assert.equal((await demoted).status(), 204);
+  assert.ok(!(await clients(operator)).some(client => client.id === registration));
+  const ownClient = (await clients(member)).find(client => client.id === registration);
+  assert.equal(ownClient.audience.type, "private");
+  await api(member, origin, "/api/members", "GET", undefined, 403);
+  const oldInvite = new URLSearchParams(new URL(pending.link).hash.slice(1));
+  await api(operator, origin, "/api/enroll", "POST", {
+    subject: oldInvite.get("enroll"), key: oldInvite.get("invite"),
+  }, 401);
+  await api(member, origin, "/api/groups", "GET", undefined, 404);
+  await api(member, origin, "/api/instance", "PUT", { name: "Denied", slug: "denied" }, 403);
+
+  await member.goto(origin + "/connection?view=profile");
+  await member.getByRole("heading", { name: "Your profile", ...exact }).waitFor();
+  await member.getByLabel("Display name", exact).fill("Fixture renamed");
+  await button(member, "Save name").click();
+  await member.getByText("Name saved.", exact).waitFor();
+  await member.reload();
+  await member.getByText("Signed in as Fixture renamed.", exact).waitFor();
+  assert.equal(await member.getByLabel("Display name", exact).inputValue(), "Fixture renamed");
+
+  const otherContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  const other = await otherContext.newPage();
+  async function otherSignIn(key, status) {
+    const response = await other.request.post(origin + "/api/sign-in", {
+      data: { subject: identity.subject, key },
+      headers: { Origin: origin, "User-Agent": "Runtap fixture API client" },
+    });
+    assert.equal(response.status(), status);
+  }
+  try {
+    await otherSignIn(credentials.key, 204);
+    await member.reload();
+    const active = member.getByRole("list", { name: "Active sessions", ...exact });
+    const otherSession = active.getByRole("button", { name: /^Sign out API client session/ });
+    await otherSession.waitFor();
+    const owned = await (await api(member, origin, "/api/profile", "GET")).json();
+    assert.equal(owned.sessions.length, 2);
+    const remote = owned.sessions.find(session => !session.current);
+    assert.ok(remote && remote.device === "API client");
+    const current = owned.sessions.find(session => session.current);
+    await api(operator, origin, `/api/profile/sessions/${remote.id}`, "DELETE", undefined, 403);
+    await api(member, origin, `/api/profile/sessions/${current.id}`, "DELETE", undefined, 403);
+    await otherSession.click();
+    await member.getByText("Session signed out.", exact).waitFor();
+    await api(other, origin, "/api/session", "GET", undefined, 401);
+    await api(member, origin, "/api/session", "GET");
+
+    await otherSignIn(credentials.key, 204);
+    const keyField = member.getByLabel("Current sign-in key", exact);
+    await keyField.fill("0".repeat(64));
+    await button(member, "Create new sign-in key").click();
+    await member.getByText("The current sign-in key did not match.", exact).waitFor();
+    await keyField.fill(credentials.key);
+    await button(member, "Create new sign-in key").click();
+    await member.getByText("New sign-in key created.", exact).waitFor();
+    const replacement = await member.locator("#new-sign-in-key").inputValue();
+    assert.match(replacement, /^[a-f0-9]{64}$/);
+    assert.ok(replacement !== credentials.key);
+    await api(other, origin, "/api/session", "GET");
+    await otherSignIn(credentials.key, 401);
+    await otherSignIn(replacement, 204);
+    await member.reload();
+    await button(member, "Sign out other sessions").click();
+    await member.getByText("Other sessions signed out.", exact).waitFor();
+    await api(other, origin, "/api/session", "GET", undefined, 401);
+    await api(member, origin, "/api/session", "GET");
+  } finally {
+    await otherContext.close();
+  }
+
+  await operator.getByLabel("Instance name", exact).fill("Fixture Research");
+  await operator.getByLabel("URL slug", exact).fill("fixture-research");
+  await button(operator, "Save instance").click();
+  await operator.getByText("Instance settings saved.", exact).waitFor();
+  await operator.getByRole("link", { name: "Fixture Research", ...exact }).waitFor();
+  await api(operator, origin, "/instance/runtap", "GET", undefined, 404);
+  const alias = await api(operator, origin, "/instance/fixture-research", "GET", undefined, 303);
+  assert.equal(alias.headers().location, "/");
+
+  await operator.getByLabel("Upload icon", exact).setInputFiles({
+    name: "icon.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNo0N8AAAKSAWA9PR/lAAAAAElFTkSuQmCC", "base64"),
+  });
+  await button(operator, "Save icon").click();
+  await operator.getByText("Icon saved.", exact).waitFor();
+  await operator.waitForFunction(() => document.querySelector("#instance-icon").naturalWidth === 1);
+  await member.reload();
+  await member.getByRole("link", { name: "Fixture Research", ...exact }).waitFor();
+  await member.locator("#instance-icon").waitFor();
+  const invalidIcon = await operator.request.put(origin + "/api/instance/icon", {
+    headers: { Origin: origin, "Content-Type": "image/png" },
+    data: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe", "base64").subarray(0, 24),
+  });
+  assert.equal(invalidIcon.status(), 400);
+  await api(operator, origin, "/api/instance/icon", "GET");
+  await api(member, origin, "/api/instance/icon", "DELETE", undefined, 403);
+  await button(operator, "Remove icon").click();
+  await operator.getByText("Icon removed.", exact).waitFor();
+  await api(operator, origin, "/api/instance/icon", "GET", undefined, 404);
+  console.log("PASS hosted profiles, member/admin controls, private browser-session revocation, key rotation, instance name, slug and icon with operator and member Chromium views.");
+  console.log("PASS delegated admin can manage regular groups but cannot assign or delete a protected editor group. Role demotion retires shared OAuth audience immediately.");
+
+  const app = "/api/apps/everyone-ledger";
+  await api(operator, origin, "/api/catalog/install", "POST", { entry: "ledger", id: "everyone-ledger" });
+  await api(member, origin, app + "/tools/list", "POST", {}, 404);
+  await operator.goto(origin + "/apps?app=everyone-ledger&view=access");
+  const everyone = operator.getByRole("checkbox", { name: "Everyone on this instance can run tools" });
+  await everyone.check();
+  await button(operator, "Save instance access").click();
+  await operator.getByText("Instance access updated.", exact).waitFor();
+  await api(member, origin, app + "/tools/list", "POST", {});
+  await api(member, origin, app + "/source", "GET", undefined, 404);
+  await api(member, origin, app + "/everyone", "PUT", { enabled: false }, 404);
+
+  await operator.goto(origin + "/connection?view=members");
+  await operator.getByLabel("Name", exact).fill("New instance member");
+  await button(operator, "Create invitation").click();
+  await invite.waitFor();
+  const newMember = await signUp(await invite.textContent());
+  await api(newMember, origin, app + "/tools/list", "POST", {});
+  await api(newMember, origin, app + "/source", "GET", undefined, 404);
+  await operator.goto(origin + "/apps?app=everyone-ledger&view=access");
+  await everyone.uncheck();
+  await button(operator, "Save instance access").click();
+  await operator.getByText("Instance access updated.", exact).waitFor();
+  await api(member, origin, app + "/tools/list", "POST", {}, 404);
+  await api(newMember, origin, app + "/tools/list", "POST", {}, 404);
+  console.log("PASS Everyone grants present and newly enrolled members run-only access, which the app owner can withdraw from both live sessions.");
+}

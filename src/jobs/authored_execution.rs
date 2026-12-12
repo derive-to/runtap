@@ -1,0 +1,345 @@
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    apps::runtime::{AppRuntime, InvocationError, StepAccess},
+    runner::RunnerError,
+};
+
+use super::{
+    Claim, JobError, JobStore, Result,
+    authored::{AuthoredState, MAX_HISTORY_BYTES, MAX_STEPS, Progress},
+    now_millis, payload,
+    scheduler::persist_completion,
+};
+
+const MAX_INTERVAL: u64 = 366 * 24 * 60 * 60 * 1000;
+const MAX_RUNTIME: u64 = 8_000;
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Replay {
+    Next { action: Action },
+    Complete { output: Value },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ExternalReply {
+    Complete { output: Value },
+    Failed { failed: bool, retryable: bool },
+}
+
+#[derive(Deserialize)]
+struct Action {
+    name: String,
+    #[serde(flatten)]
+    kind: Step,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum Step {
+    External {
+        #[serde(default)]
+        options: Options,
+    },
+    Query {
+        tool: String,
+        input: Value,
+        #[serde(default)]
+        options: Options,
+    },
+    Mutation {
+        tool: String,
+        input: Value,
+        #[serde(default)]
+        options: Options,
+    },
+    Sleep {
+        duration: Interval,
+    },
+    SleepUntil {
+        timestamp: i64,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    timeout: Option<Interval>,
+    retries: Option<Retries>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retries {
+    limit: u32,
+    delay: Interval,
+    #[serde(default)]
+    backoff: Backoff,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Backoff {
+    #[default]
+    Constant,
+    Linear,
+    Exponential,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Interval {
+    Milliseconds(f64),
+    Text(String),
+}
+
+impl Interval {
+    fn millis(&self) -> Option<u64> {
+        let value = match self {
+            Self::Milliseconds(value) => *value,
+            Self::Text(value) => {
+                let (amount, unit) = value.split_once(' ')?;
+                let unit = match unit.trim_end_matches('s') {
+                    "millisecond" => 1,
+                    "second" => 1_000,
+                    "minute" => 60_000,
+                    "hour" => 3_600_000,
+                    "day" => 86_400_000,
+                    "week" => 604_800_000,
+                    _ => return None,
+                };
+                amount.parse::<f64>().ok()? * f64::from(unit)
+            }
+        };
+        (value.is_finite() && (0.0..=MAX_INTERVAL as f64).contains(&value))
+            .then_some(value.ceil() as u64)
+    }
+}
+
+impl Options {
+    fn valid(&self) -> bool {
+        self.timeout
+            .as_ref()
+            .is_none_or(|value| value.millis().is_some_and(|time| time > 0))
+            && self
+                .retries
+                .as_ref()
+                .is_none_or(|retries| retries.limit <= 12 && retries.delay.millis().is_some())
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.timeout
+                .as_ref()
+                .and_then(Interval::millis)
+                .unwrap_or(MAX_RUNTIME)
+                .min(MAX_RUNTIME),
+        )
+    }
+
+    fn retry_time(&self, attempts: u32) -> Option<i64> {
+        let retries = self
+            .retries
+            .as_ref()
+            .filter(|retries| attempts < retries.limit)?;
+        let factor = match retries.backoff {
+            Backoff::Constant => 1,
+            Backoff::Linear => u64::from(attempts) + 1,
+            Backoff::Exponential => 1u64 << attempts,
+        };
+        let milliseconds = retries
+            .delay
+            .millis()?
+            .saturating_mul(factor)
+            .min(MAX_INTERVAL);
+        Some(now_millis().saturating_add(milliseconds as i64))
+    }
+}
+
+pub(super) async fn execute(
+    store: JobStore,
+    runtime: AppRuntime,
+    claim: Claim,
+    spec: AuthoredState,
+) -> Result<()> {
+    match store.mark_dispatched(&claim, now_millis()) {
+        Ok(()) => {}
+        Err(JobError::Conflict) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let progress = advance(&store, &runtime, &claim, &spec).await;
+    persist_completion(move || {
+        store.record_authored_progress(&claim, spec.history.len(), &progress)
+    })
+    .await
+}
+
+async fn advance(
+    store: &JobStore,
+    runtime: &AppRuntime,
+    claim: &Claim,
+    spec: &AuthoredState,
+) -> Progress {
+    let execution = match runtime.authored_execution(store.clone(), claim.clone(), spec) {
+        Ok(execution) => execution,
+        Err(error) => return Progress::Fail(reason(&error)),
+    };
+    let replay = match execution.replay(&spec.history, None).await {
+        Ok(value) => serde_json::from_value::<Replay>(value),
+        Err(InvocationError::Runner(RunnerError::Busy | RunnerError::Deadline))
+            if spec.attempts < 3 =>
+        {
+            return Progress::Retry(now_millis().saturating_add(1000));
+        }
+        Err(error) => return Progress::Fail(reason(&error)),
+    };
+    let Action { name, kind } = match replay {
+        Ok(Replay::Next { action }) if spec.history.len() < MAX_STEPS => action,
+        Ok(Replay::Next { .. }) => return Progress::Fail("step limit"),
+        Ok(Replay::Complete { output }) => {
+            return if execution.validate_output(&output).is_ok() && fits(&output, &[]) {
+                Progress::Completed(output)
+            } else {
+                Progress::Fail("output schema or size")
+            };
+        }
+        Err(_) => return Progress::Fail("workflow response"),
+    };
+    if name.is_empty()
+        || name.len() > 200
+        || spec
+            .history
+            .iter()
+            .any(|receipt| receipt["step"]["name"] == name)
+        || store.begin_authored_step(claim, &name).is_err()
+    {
+        return Progress::Fail("workflow step");
+    }
+    let key = || {
+        format!(
+            "workflow-{}-{}",
+            claim.job().summary.id,
+            hex::encode(Sha256::digest(name.as_bytes()))
+        )
+    };
+    let checkpoint = |kind: &str, output: Value, due: i64| {
+        let receipt = json!({"step":{"name":name,"kind":kind},"output":output});
+        if fits(&receipt, &spec.history) {
+            Progress::Checkpoint { due, receipt }
+        } else {
+            Progress::Fail("checkpoint size")
+        }
+    };
+    let retry = |options: &Options, reason| match options.retry_time(spec.attempts) {
+        Some(due) => Progress::Retry(due),
+        None => Progress::Fail(reason),
+    };
+    let (tool, input, options, access, tag) = match kind {
+        Step::Sleep { duration } => {
+            return match duration.millis() {
+                Some(wait) => checkpoint(
+                    "sleep",
+                    Value::Null,
+                    now_millis().saturating_add(wait as i64),
+                ),
+                None => Progress::Fail("sleep duration"),
+            };
+        }
+        Step::SleepUntil { timestamp } => {
+            let now = now_millis();
+            if timestamp < 0 || timestamp.saturating_sub(now) > MAX_INTERVAL as i64 {
+                return Progress::Fail("sleep timestamp");
+            }
+            return checkpoint("sleepUntil", Value::Null, timestamp.max(now));
+        }
+        Step::External { options } => {
+            if !options.valid() {
+                return Progress::Fail("step options");
+            }
+            let key = key();
+            let output = tokio::time::timeout(
+                options.timeout(),
+                execution.replay(&spec.history, Some((&name, &key))),
+            )
+            .await;
+            return match output {
+                Ok(Ok(reply)) => match serde_json::from_value::<ExternalReply>(reply) {
+                    Ok(ExternalReply::Complete { output }) => {
+                        checkpoint("external", output, now_millis())
+                    }
+                    Ok(ExternalReply::Failed { .. })
+                        if store.authored_in_flight(claim).unwrap_or(true) =>
+                    {
+                        Progress::Uncertain
+                    }
+                    Ok(ExternalReply::Failed {
+                        failed: true,
+                        retryable: true,
+                    }) => retry(&options, "external step"),
+                    Ok(ExternalReply::Failed {
+                        failed: true,
+                        retryable: false,
+                    }) => Progress::Fail("external step"),
+                    _ => Progress::Fail("external step response"),
+                },
+                Err(_) | Ok(Err(_)) if store.authored_in_flight(claim).unwrap_or(true) => {
+                    Progress::Uncertain
+                }
+                _ => retry(&options, "external step"),
+            };
+        }
+        Step::Query {
+            tool,
+            input,
+            options,
+        } => (tool, input, options, StepAccess::Query, "query"),
+        Step::Mutation {
+            tool,
+            input,
+            options,
+        } => (tool, input, options, StepAccess::Mutation, "mutation"),
+    };
+    if !options.valid() {
+        return Progress::Fail("step options");
+    }
+    match tokio::time::timeout(
+        options.timeout(),
+        execution.tool(tool, input, access, key()),
+    )
+    .await
+    {
+        Ok(Ok(output)) => checkpoint(tag, output, now_millis()),
+        Ok(Err(
+            error @ (InvocationError::ApprovalRequired
+            | InvocationError::ApprovalDenied
+            | InvocationError::Forbidden
+            | InvocationError::Input),
+        )) => Progress::Fail(reason(&error)),
+        _ => retry(&options, "app operation"),
+    }
+}
+
+fn fits(output: &Value, history: &[Value]) -> bool {
+    payload(output).is_ok_and(|output| {
+        serde_json::to_vec(history)
+            .is_ok_and(|history| history.len().saturating_add(output.len()) <= MAX_HISTORY_BYTES)
+    })
+}
+
+fn reason(error: &InvocationError) -> &'static str {
+    match error {
+        InvocationError::Forbidden => "access denied",
+        InvocationError::Account(_) => "account access changed",
+        InvocationError::Store(_) | InvocationError::Undeployed => "app version unavailable",
+        InvocationError::Input => "invalid input",
+        InvocationError::ApprovalRequired => "approval required",
+        InvocationError::ApprovalDenied => "approval policy denied the input",
+        _ => "workflow execution",
+    }
+}

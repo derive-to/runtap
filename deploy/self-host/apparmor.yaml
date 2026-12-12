@@ -1,0 +1,4 @@
+services:
+  runtap:
+    security_opt:
+      - apparmor:runtap-container

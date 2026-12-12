@@ -1,0 +1,19 @@
+#!/bin/sh
+set +x
+set -eu
+
+launcher=$0
+while [ -L "$launcher" ]; do
+    directory=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd -P)
+    launcher=$(readlink "$launcher")
+    case $launcher in
+        /*) ;;
+        *) launcher=$directory/$launcher ;;
+    esac
+done
+directory=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd -P)
+export RUNTAP_RUNNER_ASSETS=${RUNTAP_RUNNER_ASSETS:-"$directory/libexec/runner"}
+if [ -d "$directory/catalog" ]; then
+    export RUNTAP_CATALOG_DIR=${RUNTAP_CATALOG_DIR:-"$directory/catalog"}
+fi
+exec "$directory/libexec/runtap" "$@"

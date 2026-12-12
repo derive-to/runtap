@@ -1,0 +1,122 @@
+# Develop an app
+
+Use [the SDK](../sdk/README.md) to define tools, accounts and workflows.
+
+## Author and deploy from Git
+
+Create a project with an `app.ts` starter and the SDK types. Check the code,
+commit it, and deploy that commit to a running instance.
+
+```sh
+runtap init my-app
+cd my-app
+runtap check
+git add .
+git commit -m 'Initial app'
+
+runtap app create my-app
+runtap deploy
+runtap app call my-app greet --input '{"name":"Ada"}'
+```
+
+`runtap check` bundles the Git-visible working files and validates the app
+manifest and tool schemas. Run it before the first commit. Run TypeScript's type
+checker separately when you need type diagnostics. After cloning an app
+checkout, run `runtap sdk` to install the bundled editor types.
+
+`runtap deploy` reads a clean checkout and uses the directory name as the app ID.
+Use `runtap deploy my-app` to target a different ID. Your checkout can use any
+Git remote or live entirely on your machine. The app's **Deployments** tab shows
+the active build digest and its Git commit.
+
+### Stage a single file
+
+For a new single-file app, use `runtap app stage my-app app.ts` and pass the
+returned revision to `runtap app publish my-app REVISION`. Staging replaces the
+entire working source. When updating, get the current revision with
+`runtap app export my-app` and pass it as `--base REVISION` to `app stage`.
+Export returns the staged source, or the active source when the app has no
+staged revision. Staging keeps the current source, up to two unused revisions by first upload date and the sources of retained builds. Keep your full history in Git.
+
+### Review a deployment or roll back
+
+A deployment that changes permissions, applies migrations, or affects pinned
+work can require review. The active build continues serving calls while the
+review is pending.
+
+In **Deployments**, choose the build under **Retained build** and select
+**Activate build**. Inspect the changes and affected work before confirming.
+Use the same steps to reactivate an earlier build. Runtap checks that the
+selected build supports the app's current database schema.
+
+From the CLI, use `runtap app versions my-app` to find retained build digests.
+Use `runtap app activate my-app DIGEST` to request activation. When a CLI
+deployment or activation requires review, inspect the proposal in its JSON
+output. Confirm the exact review with
+`runtap app approve-deploy my-app REVIEW_TOKEN`. If the source, active version,
+or affected work changes, request a fresh review. Activating a different
+build invalidates a pending review.
+
+If a new commit produces the same executable, manifest, and served page
+files, the deployment keeps the original build and commit. Pinned work
+continues. The CI deploy response includes `runtap-deployment: unchanged`.
+
+## Stage or deploy from CI
+
+Open **Deployments** and expand **App tokens**. Create a **Stage source only**
+token to read and upload the working revision. Create a **CI deployment** token
+to submit a build for activation. Each token applies to one app and expires on
+its configured date. Save it in your CI secret store when it appears. To cancel
+access sooner, select **Revoke token**.
+
+Set `RUNTAP_ORIGIN` to the instance's HTTPS origin and `RUNTAP_APP` to its app ID.
+Use Bash, curl, jq, and the Runtap CLI in a clean Git checkout. Define this helper
+in your CI job to send the token as a request header.
+
+```bash
+set -euo pipefail
+set +x
+
+endpoint="${RUNTAP_ORIGIN%/}/api/deploy/${RUNTAP_APP}"
+
+request() {
+  local token=$1
+  shift
+  curl --fail-with-body --silent --show-error \
+    --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$@"
+}
+```
+
+With a staging token in `RUNTAP_STAGE_TOKEN`, read the current revision and
+include it in the upload. A concurrent source change returns a conflict.
+
+```bash
+revision=$(request "$RUNTAP_STAGE_TOKEN" "$endpoint/source" | jq -c '.revision')
+
+runtap app snapshot-git . |
+  jq --argjson revision "$revision" '. + {revision: $revision}' |
+  request "$RUNTAP_STAGE_TOKEN" --request PUT --json @- "$endpoint/source"
+```
+
+An editor can deploy the resulting revision from **Deployments**. To build
+and request activation directly from the checkout, use a CI deployment token
+in `RUNTAP_DEPLOY_TOKEN`.
+
+```bash
+result=$(runtap app snapshot-git . |
+  request "$RUNTAP_DEPLOY_TOKEN" --json @- "$endpoint/deploy")
+
+jq . <<<"$result"
+jq -e 'has("review") | not' <<<"$result" >/dev/null
+```
+
+HTTP 200 returns the active build. HTTP 202 returns a review and the candidate
+digest. The final jq check fails the job when a review is pending. An editor
+can select that digest in **Deployments** and confirm activation there.
+
+## Copy an app
+
+Open an app you can edit and select **Make a copy** under **Deployments**, or run
+`runtap app copy notes notes-copy`. The copy starts with its own app ID, private
+access, and empty tables. Configure sharing, account links, and scheduled runs
+for the copy separately.

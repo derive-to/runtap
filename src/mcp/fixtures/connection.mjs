@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const sdk = resolve(process.env.RUNTAP_MCP_SDK_ROOT ?? "tests/journeys/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm");
+const [{ Client }, { StdioClientTransport }, { StreamableHTTPClientTransport }, { chromium }] = await Promise.all([
+  import(pathToFileURL(join(sdk, "client/index.js"))),
+  import(pathToFileURL(join(sdk, "client/stdio.js"))),
+  import(pathToFileURL(join(sdk, "client/streamableHttp.js"))),
+  import(pathToFileURL(process.env.RUNTAP_MCP_BROWSER_MODULE)),
+]);
+
+const binary = resolve(process.argv[2] ?? "target/release/runtap");
+const directory = await mkdtemp("/tmp/rt-mcp-ui.");
+const profile = join(directory, "daily profile");
+const vault = join(directory, "vault");
+await writeFile(vault, randomBytes(32).toString("hex"), { mode: 0o600 });
+const daemon = spawn(binary, ["--profile", profile, "serve"], {
+  stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, RUNTAP_VAULT_KEY_FILE: vault },
+});
+const clients = [];
+const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
+let browser;
+
+try {
+  const pairing = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Local pairing unavailable")), 15000);
+    daemon.once("error", reject);
+    createInterface({ input: daemon.stdout }).on("line", line => {
+      if (!line.startsWith("Pair ")) return;
+      clearTimeout(timer);
+      resolve(new URL(line.slice(5)));
+    });
+  });
+  const origin = pairing.origin;
+  const started = performance.now();
+  browser = await chromium.launch({ executablePath: process.env.RUNTAP_MCP_BROWSER_EXECUTABLE });
+  const context = await browser.newContext({ viewport: { width: 430, height: 900 } });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(pairing.href);
+  await page.getByRole("link", { name: "Catalog", exact: true }).waitFor();
+  await page.goto(origin + "/connection");
+  await page.getByText("Install an app from the", { exact: false }).waitFor();
+  await page.getByText("No tool approvals.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create scoped HTTP token", exact: true }).count(), 0);
+  if (evidence) {
+    await mkdir(evidence, { recursive: true });
+    await page.screenshot({path: join(evidence, "empty.png"), fullPage: true});
+  }
+  for (const id of ["ledger", "ledger-2"]) {
+    await page.goto(origin + "/catalog");
+    await page.getByRole("button", { name: "Install Ledger", exact: true }).click();
+    await page.getByRole("button", { name: "Install app", exact: true }).click();
+    await page.waitForURL(url => url.pathname === "/apps" && url.searchParams.get("app") === id);
+  }
+  await page.route(origin + "/api/apps/ledger-2/manifest", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto(origin + "/connection?app=ledger-2");
+  const connection = page.locator("form").filter({ has: page.getByRole("heading", { name: "Connect with a scoped token" }) });
+  await connection.getByRole("button", { name: "Retry loading tools", exact: true }).click();
+  const picker = connection.getByLabel("Add a tool");
+  await picker.locator('option[value="list"]').waitFor({ state: "attached" });
+  assert.equal(await connection.getByRole("combobox", { name: "App", exact: true }).inputValue(), "ledger-2");
+  await picker.press("l");
+  assert.equal(await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).inputValue(), "ledger-2.list");
+  assert.equal(await picker.locator('option[value="list"]').count(), 0, "A selected tool cannot be added twice");
+
+  async function copyCredentials(button, transport, dismiss = true) {
+    await connection.getByRole("button", { name: button, exact: true }).click();
+    const settings = connection.getByRole("region", { name: "MCP client settings" });
+    const heading = settings.getByRole("heading", { name: transport, exact: true });
+    await heading.waitFor();
+    assert.equal(await heading.evaluate(node => document.activeElement === node), true);
+    await settings.getByText("ledger-2.list", { exact: true }).waitFor();
+    assert.ok(await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).isDisabled());
+    assert.equal(await settings.locator("details").getAttribute("open"), null);
+    await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
+    await settings.getByText("Client settings copied.", { exact: true }).waitFor();
+    const json = await page.evaluate(() => navigator.clipboard.readText());
+    await settings.getByRole("button", { name: "Copy token", exact: true }).click();
+    await settings.getByText("Token copied.", { exact: true }).waitFor();
+    const token = await page.evaluate(() => navigator.clipboard.readText());
+    assert.match(token, /^[a-f0-9]{64}$/);
+    assert.ok(!json.includes(token), "Settings copy must omit the secret");
+    if (evidence) {
+      await mkdir(evidence, { recursive: true });
+      await settings.screenshot({path: join(evidence, transport === "Local stdio settings" ? "stdio.png" : "http.png")});
+    }
+    if (dismiss) {
+      await connection.getByRole("button", { name: "Dismiss credentials", exact: true }).click();
+      assert.equal(await settings.count(), 0);
+    }
+    return { settings: JSON.parse(json), token };
+  }
+
+  async function readLedger(transport) {
+    const client = new Client({ name: "dashboard-connection-fixture", version: "1" });
+    clients.push(client);
+    await client.connect(transport);
+    assert.equal(client.getServerVersion().name, "runtap");
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    assert.ok(names.includes("ledger-2.list"));
+    assert.ok(!names.includes("ledger.list"));
+    assert.ok(!names.includes("ledger-2.record"));
+    assert.deepEqual((await client.callTool({ name: "ledger-2.list" })).structuredContent, { notes: [] });
+    await assert.rejects(client.callTool({ name: "ledger-2.record", arguments: { message: "ungranted" } }), /outside the agent grant/);
+  }
+
+  const stdio = await copyCredentials("Create scoped stdio grant", "Local stdio settings");
+  assert.equal(await realpath(stdio.settings.command), await realpath(binary));
+  if (process.env.RUNTAP_EXPECT_MCP_LAUNCHER) {
+    assert.equal(stdio.settings.command, process.env.RUNTAP_EXPECT_MCP_LAUNCHER);
+  }
+  assert.deepEqual(stdio.settings.args, ["--profile", await realpath(profile), "stdio"]);
+  assert.deepEqual(stdio.settings.env, { RUNTAP_MCP_STDIO_TOKEN: "<scoped token>" });
+  await readLedger(new StdioClientTransport({
+    ...stdio.settings, env: { RUNTAP_MCP_STDIO_TOKEN: stdio.token },
+  }));
+  const stdioElapsedMs = Math.round(performance.now() - started);
+  const http = await copyCredentials("Create scoped HTTP token", "Streamable HTTP settings", false);
+  assert.equal(http.settings.url, origin + "/mcp");
+  assert.deepEqual(http.settings.headers, { Authorization: "Bearer <scoped token>" });
+  await readLedger(new StreamableHTTPClientTransport(new URL(http.settings.url), {
+    requestInit: { headers: { authorization: "Bearer " + http.token } },
+  }));
+  const activeHttpGrant = connection.getByRole("listitem").filter({ hasText: "Unlinked HTTP token" });
+  await activeHttpGrant.getByRole("button", { name: "Revoke grant", exact: true }).click();
+  await connection.getByRole("region", { name: "MCP client settings" }).waitFor({ state: "detached" });
+  const revoked = await page.request.post(http.settings.url, { headers: { authorization: "Bearer " + http.token } });
+  assert.equal(revoked.status(), 401);
+  const stale = await page.request.post(origin + "/api/mcp/stdio-grants", {
+    headers: { origin }, data: { tools: [{ app: "ledger-2", tool: "missing" }] },
+  });
+  assert.equal(stale.status(), 403, "Stdio issuance rejects unpublished tools");
+  console.log(JSON.stringify({ stdioElapsedMs, bothElapsedMs: Math.round(performance.now() - started),
+    viewport: 430, transports: ["stdio", "streamable HTTP"], task: "ledger-2.list", outcome: "verified" }));
+} finally {
+  for (const client of clients.reverse()) await client.close().catch(() => {});
+  await browser?.close();
+  if (daemon.exitCode === null) {
+    daemon.kill("SIGTERM");
+    await once(daemon, "exit", { signal: AbortSignal.timeout(8000) });
+  }
+  await rm(directory, { recursive: true, force: true });
+}

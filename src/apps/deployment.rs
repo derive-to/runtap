@@ -1,0 +1,677 @@
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::jobs::{DeploymentImpact, JobStore};
+
+use super::{
+    AppStore, Editor, MigrationPlan, Result, StoreError, Version, manifest, migration_progress,
+    publish, require_active, sql, stage_activation,
+};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DeploymentBase {
+    pub source: Option<String>,
+    pub staged: bool,
+    pub active: Option<String>,
+}
+
+pub(super) fn set_source(tx: &Connection, revision: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE __runtap_app SET source_revision=?1 WHERE id=1",
+        [revision],
+    )?;
+    tx.execute(
+        "DELETE FROM __runtap_sources WHERE digest IN (SELECT s.digest FROM __runtap_sources AS s
+       WHERE NOT EXISTS (SELECT 1 FROM __runtap_app WHERE source_revision=s.digest)
+         AND NOT EXISTS (SELECT 1 FROM __runtap_builds WHERE revision=s.digest)
+         AND NOT EXISTS (SELECT 1 FROM __runtap_copy_origin WHERE revision=s.digest)
+         ORDER BY s.rowid DESC LIMIT -1 OFFSET 2)",
+        [],
+    )?;
+    Ok(())
+}
+
+impl DeploymentBase {
+    pub(super) fn read(db: &Connection) -> Result<Self> {
+        Ok(db.query_row(
+            "SELECT source_revision,active_digest FROM __runtap_app WHERE id=1",
+            [],
+            |row| {
+                Ok(Self {
+                    source: row.get(0)?,
+                    staged: false,
+                    active: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
+    fn verify(&self, tx: &Connection) -> Result<()> {
+        let current = Self::read(tx)?;
+        if self.source != current.source {
+            return Err(StoreError::StaleSource);
+        }
+        if self.active != current.active {
+            return Err(StoreError::StaleVersion);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Activation {
+    Active(Version),
+    Unchanged(Version),
+    Review { review: Box<ActivationReview> },
+}
+
+#[derive(Serialize)]
+pub(crate) struct ActivationReview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    version: Version,
+    changes: Vec<CapabilityChange>,
+    affected: DeploymentImpact,
+    resumes: DeploymentImpact,
+    migrations: usize,
+}
+
+#[derive(Serialize)]
+struct CapabilityChange {
+    kind: &'static str,
+    name: String,
+    action: &'static str,
+    before: Option<String>,
+    after: Option<String>,
+    previous: Option<Value>,
+    proposed: Option<Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredReview {
+    base: DeploymentBase,
+    digest: String,
+    affected: String,
+    resumes: String,
+}
+
+impl AppStore {
+    pub fn activate_initial(&self, id: &str, digest: &str) -> Result<Version> {
+        self.activate_new(id, digest, self.deployment_base(id)?, None)
+    }
+
+    pub(super) fn activate_new(
+        &self,
+        id: &str,
+        digest: &str,
+        base: DeploymentBase,
+        editor: Option<Editor>,
+    ) -> Result<Version> {
+        if base.active.is_some() {
+            return Err(StoreError::AlreadyExists);
+        }
+        match self.review_activation(id, digest, base, "", None, editor)? {
+            Activation::Active(version) | Activation::Unchanged(version) => Ok(version),
+            Activation::Review { .. } => Err(StoreError::StaleVersion),
+        }
+    }
+
+    pub(crate) fn deployment_base(&self, id: &str) -> Result<DeploymentBase> {
+        DeploymentBase::read(&self.app(id)?)
+    }
+
+    pub(crate) fn pin_versions<T>(
+        &self,
+        targets: impl IntoIterator<Item = (String, String)>,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T> {
+        let mut ordered = BTreeMap::new();
+        for (app, version) in targets {
+            if ordered
+                .insert(app, version.clone())
+                .is_some_and(|earlier| earlier != version)
+            {
+                return Err(StoreError::StaleVersion);
+            }
+        }
+        let mut connections = ordered
+            .keys()
+            .map(|app| self.app(app))
+            .collect::<Result<Vec<_>>>()?;
+        let _locks = connections
+            .iter_mut()
+            .zip(ordered.values())
+            .map(|(db, version)| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                require_active(&tx, version)?;
+                Ok(tx)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(enqueue())
+    }
+
+    pub(crate) fn with_active_version<T>(
+        &self,
+        id: &str,
+        run: impl FnOnce(Option<&str>) -> T,
+    ) -> Result<T> {
+        let mut db = self.app(id)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let base = DeploymentBase::read(&tx)?;
+        Ok(run(base.active.as_deref()))
+    }
+
+    pub(super) fn review_activation(
+        &self,
+        id: &str,
+        digest: &str,
+        base: DeploymentBase,
+        actor: &str,
+        jobs: Option<&JobStore>,
+        editor: Option<Editor>,
+    ) -> Result<Activation> {
+        let mut db = self.app(id)?;
+        let gate = sql::Gate::install(&mut db)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        base.verify(&tx)?;
+        let (version, manifest) = candidate(&tx, digest)?;
+        let Some(active) = base.active.clone() else {
+            let version = activate(&tx, &gate, digest)?;
+            publish(editor, id, || Ok(tx.commit()?))?;
+            return Ok(Activation::Active(version));
+        };
+        if active == digest {
+            if base.staged && base.source.as_ref() != Some(&version.source_revision) {
+                set_source(&tx, &version.source_revision)?;
+            }
+            return publish(editor, id, || {
+                tx.commit()?;
+                Ok(Activation::Unchanged(version))
+            });
+        }
+        let automated = editor.as_ref().is_some_and(|e| e.publication.is_some());
+        let (_, before) = candidate(&tx, &active)?;
+        let changes = capability_changes(&before, &manifest);
+        let plan = MigrationPlan::deserialize(&manifest)?;
+        let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
+        let migrations = hashes.len() - applied;
+        publish(editor, id, || {
+            with_impact(jobs, id, &active, digest, |affected, resumes| {
+                let outcome = if changes.is_empty()
+                    && migrations == 0
+                    && !affected.has_work()
+                    && !resumes.has_work()
+                {
+                    Activation::Active(activate(&tx, &gate, digest)?)
+                } else {
+                    let token = if automated {
+                        None
+                    } else {
+                        let mut nonce = [0; 24];
+                        getrandom::fill(&mut nonce).map_err(std::io::Error::other)?;
+                        let token = hex::encode(nonce);
+                        let record = StoredReview {
+                            base,
+                            digest: digest.to_owned(),
+                            affected: affected.fingerprint.clone(),
+                            resumes: resumes.fingerprint.clone(),
+                        };
+                        tx.execute(
+                            "INSERT INTO __runtap_activation_review(id,token,actor,review)
+                     VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
+                     token=excluded.token,actor=excluded.actor,review=excluded.review",
+                            params![token, actor, serde_json::to_string(&record)?],
+                        )?;
+                        Some(token)
+                    };
+                    Activation::Review {
+                        review: Box::new(ActivationReview {
+                            token,
+                            version,
+                            changes,
+                            affected,
+                            resumes,
+                            migrations,
+                        }),
+                    }
+                };
+                tx.commit()?;
+                Ok(outcome)
+            })?
+        })
+    }
+
+    pub(super) fn approve_activation(
+        &self,
+        id: &str,
+        token: &str,
+        actor: &str,
+        jobs: Option<&JobStore>,
+        editor: Option<Editor>,
+    ) -> Result<Version> {
+        if token.len() != 48 {
+            return Err(StoreError::StaleReview);
+        }
+        let mut db = self.app(id)?;
+        let gate = sql::Gate::install(&mut db)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let record: String = tx
+            .query_row(
+                "SELECT review FROM __runtap_activation_review WHERE id=1 AND token=?1 AND actor=?2",
+                params![token, actor],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::StaleReview)?;
+        let review: StoredReview = serde_json::from_str(&record)?;
+        review.base.verify(&tx)?;
+        let active = review
+            .base
+            .active
+            .as_deref()
+            .ok_or(StoreError::StaleReview)?;
+        let version = activate(&tx, &gate, &review.digest)?;
+        publish(editor, id, || {
+            with_impact(jobs, id, active, &review.digest, |affected, resumes| {
+                if affected.fingerprint != review.affected || resumes.fingerprint != review.resumes
+                {
+                    return Err(StoreError::StaleReview);
+                }
+                tx.commit()?;
+                Ok(version)
+            })?
+        })
+    }
+}
+
+fn activate(tx: &Connection, gate: &sql::Gate, digest: &str) -> Result<Version> {
+    let version = stage_activation(tx, gate, digest)?;
+    tx.execute("DELETE FROM __runtap_activation_review WHERE id=1", [])?;
+    Ok(version)
+}
+
+fn candidate(db: &Connection, digest: &str) -> Result<(Version, Value)> {
+    let (version, manifest): (Version, String) = db
+        .query_row(
+            "SELECT b.digest,b.revision,b.runtime,g.commit_id,b.manifest FROM __runtap_builds b
+             LEFT JOIN __runtap_sources g ON g.digest=b.revision WHERE b.digest=?1",
+            [digest],
+            |row| Ok((Version::read(row, 0)?, row.get(4)?)),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound("build"))?;
+    Ok((version, serde_json::from_str(&manifest)?))
+}
+
+fn with_impact<T>(
+    jobs: Option<&JobStore>,
+    app: &str,
+    active: &str,
+    candidate: &str,
+    decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> T,
+) -> Result<T> {
+    if let Some(jobs) = jobs {
+        return jobs
+            .with_deployment_impact(app, active, candidate, decide)
+            .map_err(|error| std::io::Error::other(error).into());
+    }
+    Ok(decide(
+        DeploymentImpact::default(),
+        DeploymentImpact::default(),
+    ))
+}
+
+fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Value>> {
+    let mut capabilities = BTreeMap::new();
+    for (field, kind) in [
+        ("accounts", "Account slot"),
+        ("skills", "Skill"),
+        ("events", "App event"),
+        ("webhooks", "Managed webhook"),
+        ("schedules", "App schedule"),
+        ("workflows", "Workflow"),
+    ] {
+        if let Some(entries) = manifest[field].as_object() {
+            capabilities.extend(
+                entries
+                    .iter()
+                    .map(|(name, spec)| ((kind, name.as_str()), Cow::Borrowed(spec))),
+            );
+        }
+    }
+    if let Some(origins) = manifest["publicOrigins"].as_array() {
+        for origin in origins.iter().filter_map(Value::as_str) {
+            capabilities.insert(("HTTPS origin", origin), Cow::Owned(Value::Bool(true)));
+        }
+    }
+    for tool in manifest::tools(manifest) {
+        let input = tool.definition;
+        capabilities.insert(
+            ("Tool", tool.name),
+            Cow::Owned(json!({
+                "input": input["input"],
+                "approval": input["approval"].as_bool().unwrap_or(false),
+                "approvalPolicy": input["approvalPolicy"],
+                "readOnly": tool.read_only(),
+            })),
+        );
+    }
+    capabilities
+}
+
+fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
+    let before = capabilities(before);
+    let after = capabilities(after);
+    let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    keys.into_iter()
+        .filter_map(|key @ (kind, name)| {
+            let old = before.get(key);
+            let new = after.get(key);
+            if old == new {
+                return None;
+            }
+            let action = match (old, new) {
+                (None, _) => "added",
+                (_, None) => "removed",
+                _ => "changed",
+            };
+            let details = |value: &Value| match *kind {
+                "Account slot" => {
+                    let mut description = format!(
+                        "{} access at {}",
+                        value["scope"].as_str().unwrap_or_default(),
+                        value["origin"].as_str().unwrap_or_default()
+                    );
+                    if let Some(scopes) = value["oauth"]["scopes"].as_array() {
+                        let scopes = scopes.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+                        if scopes.is_empty() {
+                            description.push_str(" with default OAuth access");
+                        } else {
+                            description.push_str(" with OAuth scopes ");
+                            description.push_str(&scopes.join(", "));
+                        }
+                    }
+                    if let Some(authorization) = value["authorization"].as_str() {
+                        if let Some(prefix) = authorization.strip_prefix("path:") {
+                            description
+                                .push_str(&format!(" with a URL path token (prefix {prefix})"));
+                        } else {
+                            description.push_str(&format!(" with {authorization} authorization"));
+                        }
+                    }
+                    Some(description)
+                }
+                "Tool" => {
+                    let call = if value["approvalPolicy"] == "input" {
+                        "input-based approval"
+                    } else if value["approval"] == true {
+                        "approval required"
+                    } else {
+                        "direct call"
+                    };
+                    Some(if value["readOnly"] == true {
+                        format!("read-only, {call}")
+                    } else {
+                        call.to_owned()
+                    })
+                }
+                "Managed webhook" => Some(format!(
+                    "{} registration with account slot {}",
+                    if value.get("setup").is_some() {
+                        "manual"
+                    } else {
+                        "provider"
+                    },
+                    value["account"].as_str().unwrap_or_default()
+                )),
+                _ => None,
+            };
+            Some(CapabilityChange {
+                kind,
+                name: (*name).to_owned(),
+                action,
+                before: old.and_then(|value| details(value)),
+                after: new.and_then(|value| details(value)),
+                previous: old.map(|v| v.as_ref().clone()),
+                proposed: new.map(|v| v.as_ref().clone()),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apps::{Build, SourceFile};
+
+    fn stage(apps: &AppStore, input: Value) -> Version {
+        let bytes = serde_json::to_vec(&input).unwrap();
+        let revision = apps
+            .save_source(
+                "notes",
+                &[SourceFile {
+                    path: "app.ts".into(),
+                    bytes: bytes.clone(),
+                }],
+            )
+            .unwrap();
+        apps.stage_build(
+            "notes",
+            &Build {
+                source_revision: revision,
+                runtime: "test".into(),
+                artifact: bytes,
+                manifest: input,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn only_the_reviewing_editor_can_activate_after_reopening_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        apps.create("notes").unwrap();
+        let first = stage(&apps, json!({"migrations":[]}));
+        apps.activate_initial("notes", &first.digest).unwrap();
+        let next = stage(
+            &apps,
+            json!({
+                "migrations":[], "publicOrigins":["https://api.example.invalid"]
+            }),
+        );
+        let base = apps.deployment_base("notes").unwrap();
+        let Activation::Review { review } = apps
+            .review_activation("notes", &next.digest, base, "first-editor", None, None)
+            .unwrap()
+        else {
+            panic!("expected permission review");
+        };
+        drop(apps);
+
+        let apps = AppStore::open(dir.path()).unwrap();
+        assert!(matches!(
+            apps.approve_activation(
+                "notes",
+                review.token.as_deref().unwrap(),
+                "different-editor",
+                None,
+                None
+            ),
+            Err(StoreError::StaleReview)
+        ));
+        assert_eq!(apps.active("notes").unwrap(), Some(first));
+        assert_eq!(
+            apps.approve_activation(
+                "notes",
+                review.token.as_deref().unwrap(),
+                "first-editor",
+                None,
+                None
+            )
+            .unwrap(),
+            next
+        );
+        assert!(matches!(
+            apps.approve_activation(
+                "notes",
+                review.token.as_deref().unwrap(),
+                "first-editor",
+                None,
+                None
+            ),
+            Err(StoreError::StaleReview)
+        ));
+    }
+
+    #[test]
+    fn rollback_previews_jobs_that_can_resume_and_rejects_stale_enqueues() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        let jobs = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+        apps.create("notes").unwrap();
+        let first = stage(&apps, json!({"migrations":[]}));
+        apps.activate_initial("notes", &first.digest).unwrap();
+        let job = jobs
+            .schedule(
+                crate::jobs::Schedule {
+                    app_id: "notes".into(),
+                    version: first.digest.clone(),
+                    tool: "write".into(),
+                    input: json!({}),
+                    due_at: 300,
+                    effect: crate::jobs::Effect::Local,
+                },
+                0,
+            )
+            .unwrap();
+        let next = stage(&apps, json!({"migrations":[], "name":"New app"}));
+        let proposal = |version: &Version| {
+            let base = apps.deployment_base("notes").unwrap();
+            let Activation::Review { review } = apps
+                .review_activation("notes", &version.digest, base, "editor", Some(&jobs), None)
+                .unwrap()
+            else {
+                panic!("expected job review");
+            };
+            review
+        };
+        let update = proposal(&next);
+        assert!(update.changes.is_empty());
+        assert_eq!(update.affected.jobs.sample[0].id, job.id);
+        apps.approve_activation(
+            "notes",
+            update.token.as_deref().unwrap(),
+            "editor",
+            Some(&jobs),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            apps.pin_versions([("notes".into(), first.digest.clone())], || panic!(
+                "stale enqueue"
+            )),
+            Err(StoreError::StaleVersion)
+        ));
+        let rollback = proposal(&first);
+        assert!(rollback.changes.is_empty());
+        assert_eq!(rollback.affected.jobs.count, 0);
+        assert_eq!(rollback.resumes.jobs.sample[0].id, job.id);
+        apps.approve_activation(
+            "notes",
+            rollback.token.as_deref().unwrap(),
+            "editor",
+            Some(&jobs),
+            None,
+        )
+        .unwrap();
+        assert_eq!(apps.active("notes").unwrap(), Some(first));
+    }
+
+    #[test]
+    fn workflow_contract_changes_require_review_even_without_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        apps.create("notes").unwrap();
+        let first = stage(&apps, json!({"migrations":[]}));
+        apps.activate_initial("notes", &first.digest).unwrap();
+        for (spec, action) in [
+            (json!({"sync":{"input":{"type":"number"}}}), "added"),
+            (json!({"sync":{"input":{"type":"string"}}}), "changed"),
+            (json!({}), "removed"),
+        ] {
+            let next = stage(&apps, json!({"migrations":[],"workflows":spec}));
+            let base = apps.deployment_base("notes").unwrap();
+            let Activation::Review { review } = apps
+                .review_activation("notes", &next.digest, base, "editor", None, None)
+                .unwrap()
+            else {
+                panic!("missing workflow review")
+            };
+            assert_eq!(review.changes.len(), 1);
+            let change = &review.changes[0];
+            assert_eq!(
+                (change.kind, change.name.as_str(), change.action),
+                ("Workflow", "sync", action)
+            );
+            apps.approve_activation(
+                "notes",
+                review.token.as_deref().unwrap(),
+                "editor",
+                None,
+                None,
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn app_event_and_migration_changes_are_reviewed_before_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        apps.create("notes").unwrap();
+        let first = stage(
+            &apps,
+            json!({"migrations":[], "events":{"saved":{"type":"string"}}}),
+        );
+        apps.activate_initial("notes", &first.digest).unwrap();
+        let next = stage(
+            &apps,
+            json!({
+                "migrations":["CREATE TABLE notes (id INTEGER PRIMARY KEY)"],
+                "events":{"saved":{"type":"number"}}
+            }),
+        );
+        let base = apps.deployment_base("notes").unwrap();
+        let Activation::Review { review } = apps
+            .review_activation("notes", &next.digest, base, "editor", None, None)
+            .unwrap()
+        else {
+            panic!("expected event and migration review");
+        };
+        assert_eq!(review.migrations, 1);
+        assert_eq!(review.changes[0].kind, "App event");
+        assert_eq!(review.changes[0].name, "saved");
+        assert_eq!(review.changes[0].action, "changed");
+        apps.approve_activation(
+            "notes",
+            review.token.as_deref().unwrap(),
+            "editor",
+            None,
+            None,
+        )
+        .unwrap();
+        let base = apps.deployment_base("notes").unwrap();
+        assert!(matches!(
+            apps.review_activation("notes", &first.digest, base, "editor", None, None),
+            Err(StoreError::IncompatibleMigrations)
+        ));
+    }
+}

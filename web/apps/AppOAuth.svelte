@@ -1,0 +1,92 @@
+<script lang="ts">
+  import { onDestroy, untrack } from "svelte";
+  import { api } from "../api";
+  import type { Failure } from "./model";
+  import type { OAuth } from "./account";
+
+  let { path, name, options, onConnected, onError }: {
+    path: string; name: string; options: OAuth;
+    onConnected: () => Promise<void>; onError: Failure;
+  } = $props();
+  const machine = $derived(options.grant === "client_credentials");
+  const scope = $derived(options.scopes.join(", ") || "the provider’s default access");
+  let authentication = $state(untrack(() => machine ? "client_secret_basic" : "none"));
+  let client = $state(untrack(() => machine ? "" : options.clients?.[0]?.id ?? (options.automatic ? "automatic" : "")));
+  let target = $state("");
+  let label = $state("");
+  let clientId = $state("");
+  let secret = $state("");
+  let busy = $state(false);
+  const life = new AbortController();
+  const { signal } = life;
+  onDestroy(() => life.abort());
+
+  async function connect(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    try {
+      const result = await api<{ authorization_url?: string }>(path, "POST", {
+        version: options.version,
+        configuration: options.configuration,
+        ...(target ? { account_id: target } : { label }),
+        client: client === "automatic" ? { automatic: true } : client ? { id: client } : {
+          client_id: clientId, client_secret: authentication === "none" ? undefined : secret, authentication,
+        },
+      }, signal);
+      if (signal.aborted) return;
+      if (result.authorization_url) location.assign(result.authorization_url);
+      else await onConnected();
+    } catch (error) { if (!signal.aborted) onError(error); }
+    finally { secret = ""; busy = false; }
+  }
+</script>
+
+<form id="connect-custom-provider" class="panel" method="post" onsubmit={connect}>
+  <h3>Connect with OAuth</h3>
+  <p id="custom-oauth-details">
+    {#if machine}{name} requests {scope} at {options.token_endpoint ?? ""} for {options.origin}.
+    {:else}{name} requests {scope} at {options.server?.authorizationEndpoint ?? ""} for {options.origin}. Token exchange uses {options.server?.tokenEndpoint ?? ""}.{/if}
+    {#if client === "automatic" && options.registration_endpoint} Client registration uses {options.registration_endpoint}.{/if}
+    {#if options.profile_endpoint} Identity is checked at {options.profile_endpoint}.{/if}
+  </p>
+  <label for="custom-oauth-target">Account</label>
+  <select id="custom-oauth-target" bind:value={target}>
+    <option value="">Connect a new account</option>
+    {#each options.accounts as account (account.id)}
+      <option value={account.id}>{account.grants?.includes(options.provider) ? "Reconnect" : "Authorize access for"} {account.label}</option>
+    {/each}
+  </select>
+  {#if !target}
+    <label for="custom-oauth-label">New account name</label>
+    <input id="custom-oauth-label" maxlength="160" required bind:value={label}>
+  {/if}
+  {#if !machine}
+    <label for="custom-oauth-client">OAuth client</label>
+    <select id="custom-oauth-client" bind:value={client}>
+      {#each options.clients ?? [] as entry (entry.id)}<option value={entry.id}>{entry.label}</option>{/each}
+      {#if options.automatic}<option value="automatic">Register automatically</option>{/if}
+      <option value="">Enter a client</option>
+    </select>
+  {/if}
+  {#if !client}
+    <fieldset id="custom-oauth-credentials">
+      <label for="custom-oauth-id">Client ID</label>
+      <input id="custom-oauth-id" autocomplete="off" required bind:value={clientId}>
+      <label for="custom-oauth-auth">Token endpoint authentication</label>
+      <select id="custom-oauth-auth" bind:value={authentication}>
+        <option value="none" disabled={machine}>Public client</option>
+        <option value="client_secret_basic">Client secret (Basic)</option>
+        <option value="client_secret_post">Client secret (request body)</option>
+      </select>
+      <label for="custom-oauth-secret">Client secret</label>
+      <input id="custom-oauth-secret" type="password" autocomplete="off" bind:value={secret}
+        disabled={authentication === "none"} required={authentication !== "none"}>
+    </fieldset>
+  {/if}
+  {#if !machine}
+    <label for="custom-oauth-redirect">Provider callback URL</label>
+    <input id="custom-oauth-redirect" readonly value={options.redirect_uri ?? ""}>
+  {/if}
+  <button class="primary" disabled={busy}>{machine ? "Connect service account" : "Continue to provider"}</button>
+</form>

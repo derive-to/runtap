@@ -1,0 +1,27 @@
+<script lang="ts">
+  import { appPath } from "../api";
+  import type { App, Failure, Slot } from "./model";
+  import AccountSlot from "./AccountSlot.svelte";
+  import Sharing from "./Sharing.svelte";
+
+  let { app, accounts, onError }: { app: App; accounts: Record<string, Slot>; onError: Failure } = $props();
+  let selected = $state("");
+  let locked = $state(false);
+  const slots = $derived(Object.entries(accounts).filter(([, slot]) => slot.scope === "personal" || app.editable));
+  const slot = $derived(slots.find(([name]) => name === selected) ?? slots[0]);
+</script>
+
+<div class="card-stack" data-app-pane="access">
+  {#if slot}
+    {#key JSON.stringify([slot[0], app.active?.digest])}
+      <AccountSlot path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
+        name={slot[0]} definition={slot[1]} bind:locked {onError}>
+        <label for="slot-name">Slot</label>
+        <select id="slot-name" required value={slot[0]} disabled={locked} onchange={event => selected = event.currentTarget.value}>
+          {#each slots as [name, definition] (name)}<option value={name}>{name} ({definition.scope})</option>{/each}
+        </select>
+      </AccountSlot>
+    {/key}
+  {/if}
+  {#if app.owned}<Sharing path={appPath(app.id)} {onError} />{/if}
+</div>

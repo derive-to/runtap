@@ -1,0 +1,11 @@
+{
+	admin off
+	skip_install_trust
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$RUNTAP_ORIGIN} {
+	reverse_proxy runtap:8080
+}

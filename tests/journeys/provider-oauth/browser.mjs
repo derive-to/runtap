@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
+import { pathToFileURL } from "node:url";
+
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const fixture = JSON.parse(Buffer.concat(chunks).toString());
+const { chromium } = await import(pathToFileURL(process.env.RUNTAP_PROVIDER_PLAYWRIGHT));
+const ca = await readFile(process.env.RUNTAP_PROVIDER_FIXTURE_CA);
+const browser = await chromium.launch({ executablePath: process.env.RUNTAP_PROVIDER_CHROMIUM });
+try {
+  const context = await browser.newContext();
+  await context.addCookies([{
+    name: "__Host-runtap",
+    value: fixture.cookie,
+    url: fixture.origin,
+    secure: true,
+    httpOnly: true,
+    sameSite: "Strict",
+  }]);
+
+  await context.route("**/*", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === fixture.origin) {
+      const { connection, ...headers } = await request.allHeaders();
+      const response = await new Promise((resolve, reject) => {
+        const upstream = http.request(`${fixture.local}${url.pathname}${url.search}`, {
+          method: request.method(),
+          headers: { ...headers, host: url.host },
+        }, reply => {
+          const parts = [];
+          reply.on("data", part => parts.push(part));
+          reply.on("end", () => resolve({
+            status: reply.statusCode,
+            headers: reply.headers,
+            body: Buffer.concat(parts),
+          }));
+          reply.on("error", reject);
+        });
+        upstream.on("error", reject);
+        upstream.end(request.postDataBuffer() ?? undefined);
+      });
+      delete response.headers["transfer-encoding"];
+      return route.fulfill(response);
+    }
+    if (url.origin === fixture.provider && url.pathname === "/authorize/custom") {
+      const consent = await new Promise((resolve, reject) => {
+        https.get({
+          hostname: "127.0.0.1",
+          port: url.port,
+          servername: url.hostname,
+          headers: { host: url.host },
+          path: url.pathname + url.search,
+          ca,
+        }, response => {
+          const parts = [];
+          response.on("data", part => parts.push(part));
+          response.on("end", () => {
+            try {
+              assert.equal(response.statusCode, 200);
+              resolve(JSON.parse(Buffer.concat(parts).toString()));
+            } catch (error) {
+              reject(error);
+            }
+          });
+        }).on("error", reject);
+      });
+      const callback = new URL(url.searchParams.get("redirect_uri"));
+      assert.equal(callback.origin, fixture.origin);
+      callback.search = new URLSearchParams(consent);
+      return route.fulfill({ contentType: "text/html",
+        body: `<a href="${callback.href.replaceAll("&", "&amp;")}">Authorize fixture account</a>` });
+    }
+    return route.abort();
+  });
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(12_000);
+  page.on("pageerror", error => console.error("Runtap dashboard error:", error.message));
+  if (fixture.slotsApp === "path-credential") {
+    await page.goto(`${fixture.origin}/apps?app=path-credential&view=access`);
+    await page.getByText("The provider may record it in URL logs.", { exact: false }).waitFor();
+    await page.getByLabel("Account name", { exact: true }).fill("Browser URL token");
+    await page.getByLabel("Provider access token", { exact: true }).fill("browser-fixture-token");
+    await page.getByRole("button", { name: "Save token account" }).click();
+    await page.getByRole("button", { name: "Save account link" }).click();
+    await page.getByRole("button", { name: "Tools", exact: true }).click();
+    await page.getByRole("button", { name: "Run tool", exact: true }).click();
+    await page.getByText("path-token fixture", { exact: true }).waitFor();
+    console.log("Chromium saved and linked a URL path token and ran its provider tool.");
+  } else if (fixture.slotsApp) {
+    const access = `${fixture.origin}/apps?app=${fixture.slotsApp}&view=access`;
+    await page.goto(access);
+    await page.getByLabel("Slot", { exact: true }).selectOption({ label: "personal (personal)" });
+    const accounts = page.getByRole("list", { name: "Linked accounts" });
+    await accounts.getByText("Signed in as Owner A", { exact: true }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
+    await page.getByLabel("Add a connected account").selectOption({ label: "Browser" });
+    await page.getByRole("button", { name: "Link account", exact: true }).click();
+    await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
+    await page.goto(access);
+    await page.getByLabel("Slot", { exact: true }).selectOption({ label: "personal (personal)" });
+    await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).click();
+    await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).waitFor({ state: "detached" });
+    await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
+    console.log("Chromium added a third personal link, showed its authenticated identity, reopened the app and removed that link while keeping the other two.");
+  } else {
+    const accountsPage = await page.goto(`${fixture.origin}/accounts`);
+    assert.equal(accountsPage.status(), 200);
+    await page.getByText("Register an OAuth client", { exact: true }).click();
+    const registration = page.locator("#provider-client-form");
+    await registration.getByLabel("Client name", { exact: true }).fill("Browser fixture client");
+    await registration.getByLabel("OAuth issuer", { exact: true }).fill(`${fixture.provider}/tenant`);
+    await registration.getByLabel("Approved API origin", { exact: true }).fill(fixture.provider);
+    await registration.getByLabel("Approved scopes, separated by spaces", { exact: true }).fill("work:read");
+    await registration.getByLabel("Client ID", { exact: true }).fill("public-custom");
+    await registration.getByRole("button", { name: "Save OAuth client" }).click();
+    await page.getByText("OAuth client saved.", { exact: true }).waitFor();
+
+    await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access`);
+    const connect = page.locator("#connect-custom-provider");
+    await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
+    await connect.getByLabel("OAuth client", { exact: true }).selectOption({ label: "Browser fixture client" });
+    await connect.getByLabel("New account name", { exact: true }).fill("Browser fixture account");
+    await connect.getByRole("button", { name: "Continue to provider" }).click();
+    await page.getByRole("link", { name: "Authorize fixture account" }).click();
+    await page.getByText("Your account is connected.", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "Return to app access" }).click();
+    const account = page.getByLabel("Connected account", { exact: true });
+    await page.waitForFunction(() => document.getElementById("account-id")?.selectedOptions[0]?.textContent === "Browser fixture account");
+    assert.notEqual(await account.inputValue(), "");
+    await page.getByRole("button", { name: "Tools", exact: true }).click();
+    await page.getByRole("button", { name: "Run tool", exact: true }).click();
+    await page.getByText("first-fixture-user", { exact: true }).waitFor();
+    console.log("Chromium registered a client, finished signed consent, reopened the linked app slot and ran its provider tool.");
+  }
+} finally {
+  await browser.close();
+}

@@ -1,0 +1,238 @@
+use std::{
+    env,
+    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+use super::{Connection, Error, Result};
+
+#[derive(Clone)]
+pub struct Profile(PathBuf);
+
+impl Profile {
+    pub fn open(path: Option<PathBuf>) -> Result<Self> {
+        let path = profile_path(path)?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)?;
+        Self::private(path)
+    }
+
+    pub fn open_existing(path: Option<PathBuf>) -> Result<Self> {
+        Self::private(profile_path(path)?)
+    }
+
+    fn private(path: PathBuf) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let mode = path.metadata()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(format!("Profile must be private (mode 0700): {}", path.display()).into());
+        }
+        Ok(Self(path))
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn name(&self) -> String {
+        self.dir().file_name().map_or_else(
+            || "Local profile".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    fn lock_file(&self, name: &str) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.dir().join(name))
+    }
+
+    pub fn lifecycle_lock(&self) -> io::Result<File> {
+        let file = self.lock_file("lifecycle.lock")?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub(crate) fn claim(&self) -> io::Result<Option<File>> {
+        let file = self.lock_file("service.lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(err)) => Err(err),
+        }
+    }
+
+    pub(super) fn local_port(&self) -> Result<Option<u16>> {
+        match fs::read_to_string(self.dir().join("port")) {
+            Ok(value) => Ok(Some(value.parse()?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn vault_key(&self, initialized: bool) -> Result<PathBuf> {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Set HOME to an absolute path or provide RUNTAP_VAULT_KEY_FILE.")?;
+        let root = home.join(".runtap-keys");
+        match fs::read_to_string(self.dir().join("vault-id")) {
+            Ok(id) => {
+                if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("Invalid vault ID. Restore the original profile.".into());
+                }
+                let keys = Self::open_existing(Some(root))
+                    .map_err(|_| "Restore the private ~/.runtap-keys directory with mode 0700.")?;
+                return Ok(keys.dir().join(id));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if initialized {
+            return Err(
+                "Restore the profile's vault-id or set RUNTAP_VAULT_KEY_FILE to the original key."
+                    .into(),
+            );
+        }
+        let keys = Self::open(Some(root))?;
+        let mut random = zeroize::Zeroizing::new([0u8; 48]);
+        getrandom::fill(&mut *random).map_err(|_| "Could not generate the local account key")?;
+        let id = hex::encode(&random[..16]);
+        let key = zeroize::Zeroizing::new(hex::encode(&random[16..]));
+        let path = keys.dir().join(&id);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(key.as_bytes())?;
+        file.sync_all()?;
+        File::open(keys.dir())?.sync_all()?;
+        self.write_durable("vault-id", id.as_bytes())?;
+        Ok(path)
+    }
+
+    fn read_mode(&self) -> Result<Option<String>> {
+        match fs::read_to_string(self.dir().join("instance-mode")) {
+            Ok(mode) => Ok(Some(mode)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn bind_mode(&self, origin: Option<&str>) -> Result<()> {
+        let expected = origin.unwrap_or("local");
+        if let Some(recorded) = self.read_mode()? {
+            if recorded != expected {
+                return Err(
+                    "This profile belongs to a different instance mode or HTTPS origin".into(),
+                );
+            }
+        } else {
+            self.write_durable("instance-mode", expected.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_durable(&self, name: &str, data: &[u8]) -> io::Result<()> {
+        let stage = self.dir().join(format!(".{name}.tmp"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&stage)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        fs::rename(stage, self.dir().join(name))?;
+        File::open(self.dir())?.sync_all()
+    }
+
+    pub fn write_cli_credentials(&self, data: &[u8]) -> io::Result<()> {
+        self.write_durable("cli-credentials.json", data)
+    }
+
+    pub fn credential_lock(&self) -> io::Result<File> {
+        let file = self.lock_file("cli-credentials.lock")?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub fn hosted_origin(&self) -> Result<String> {
+        self.read_mode()?
+            .filter(|mode| mode.starts_with("https://"))
+            .ok_or_else(|| {
+                "Start the self-hosted service before issuing an operator invitation".into()
+            })
+    }
+
+    pub fn is_active(&self) -> io::Result<bool> {
+        match self.lock_file("service.lock")?.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(err)) => Err(err),
+        }
+    }
+
+    pub(crate) fn clear_registration(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir().join("service.json")) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    pub fn connection(&self) -> Result<Option<Connection>> {
+        if !self.is_active()? {
+            return Ok(None);
+        }
+        match fs::read(self.dir().join("service.json")) {
+            Ok(data) => serde_json::from_slice::<Connection>(&data)
+                .map(|connection| Some(connection.in_profile(self)))
+                .map_err(Error::from),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub(crate) fn publish(&self, connection: &Connection) -> Result<Registration> {
+        let stage = self.dir().join(".service.json.tmp");
+        let target = self.dir().join("service.json");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&stage)?;
+        file.write_all(&serde_json::to_vec(connection)?)?;
+        fs::rename(stage, &target)?;
+        Ok(Registration(target))
+    }
+}
+
+fn profile_path(path: Option<PathBuf>) -> Result<PathBuf> {
+    path.or_else(|| env::var_os("RUNTAP_PROFILE").map(PathBuf::from))
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".runtap"))
+        })
+        .ok_or_else(|| "Pass --profile or set RUNTAP_PROFILE".into())
+}
+
+pub(crate) struct Registration(PathBuf);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
