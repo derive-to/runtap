@@ -285,7 +285,7 @@ async fn install_source(
     .ok_or_else(ApiError::internal)
 }
 
-async fn catalog(client: &PublicHttp, feed: Option<&str>) -> Reply<Catalog> {
+pub(crate) async fn catalog(client: &PublicHttp, feed: Option<&str>) -> Reply<Catalog> {
     let Some(feed) = feed else {
         return Catalog::bundled().map_err(catalog_issue);
     };

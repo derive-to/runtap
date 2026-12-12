@@ -54,6 +54,28 @@ try {
     await mkdir(evidence, { recursive: true });
     await page.screenshot({path: join(evidence, "empty.png"), fullPage: true});
   }
+  const issued = page.waitForResponse(response => response.url().endsWith("/api/mcp/http-tokens") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Connect agent over HTTP" }).press("Enter");
+  const { token } = await (await issued).json();
+  const workspace = new Client({ name: "empty-workspace", version: "1" });
+  clients.push(workspace);
+  await workspace.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+    requestInit: { headers: { authorization: "Bearer " + token } },
+  }));
+  const names = (await workspace.listTools()).tools.map(tool => tool.name);
+  assert.ok(names.includes("runtap_search"));
+  assert.ok(!names.includes("__runtap.schedule"));
+  const catalog = async query => (await workspace.callTool({ name: "runtap_search", arguments: { query } })).structuredContent.integrations;
+  assert.ok((await catalog("ledger")).some(entry => entry.id === "ledger"));
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));
+  }
+  await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
+  const grant = page.getByRole("listitem").filter({ hasText: "Workspace discovery" });
+  await grant.getByRole("button", { name: "Revoke grant" }).click();
+  await grant.waitFor({ state: "detached" });
+  assert.equal((await page.request.post(origin + "/mcp", { headers: { authorization: "Bearer " + token } })).status(), 401);
+  console.log("PASS empty workspace discovered the catalog and started with no app access. Revocation ended access.");
   for (const id of ["ledger", "ledger-2"]) {
     await page.goto(origin + "/catalog");
     const builtIn = page.getByRole("button", { name: "Built-in apps", exact: true });
@@ -138,6 +160,8 @@ try {
     assert.equal(client.getServerVersion().name, "runtap");
     const names = (await client.listTools()).tools.map(tool => tool.name);
     assert.ok(names.includes("ledger-2.list"));
+    assert.ok(!names.includes("runtap_search"));
+    await assert.rejects(client.callTool({ name: "runtap_search", arguments: {} }), /outside the agent grant/);
     assert.ok(!names.includes("ledger.list"));
     assert.ok(!names.includes("ledger-2.record"));
     assert.deepEqual((await client.callTool({ name: "ledger-2.list" })).structuredContent, { notes: [] });

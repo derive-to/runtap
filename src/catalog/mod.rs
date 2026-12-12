@@ -1,5 +1,5 @@
 mod directory;
-mod web;
+pub(crate) mod web;
 pub(crate) use directory::suggested;
 
 use crate::apps::{
@@ -55,7 +55,7 @@ pub struct Entry {
     pub id: String,
     pub title: String,
     icon: Option<Icon>,
-    capabilities: Vec<String>,
+    pub(crate) capabilities: Vec<String>,
     pub description: String,
     pub onboarding: Option<String>,
     pub release: semver::Version,

@@ -1,6 +1,7 @@
 mod approvals;
 mod events;
 mod form_input;
+mod workspace;
 pub use approvals::Approvals;
 mod grants;
 mod http_input;
@@ -439,6 +440,14 @@ impl ServerHandler for Mcp {
                 tools.push(runs::status_tool());
             }
         }
+        if after.is_none()
+            && self
+                .accounts
+                .workspace_allowed(actor)
+                .map_err(|_| outside_grant())?
+        {
+            tools.push(workspace::search_tool());
+        }
         let mut result = ListToolsResult::with_all_items(tools).with_ttl_ms(0);
         result.next_cursor = next;
         Ok(result)
@@ -461,6 +470,7 @@ impl ServerHandler for Mcp {
         let name = request.name.as_ref();
         let arguments = request.arguments.unwrap_or_default();
         let result = match name {
+            workspace::SEARCH => self.search_workspace(actor, arguments).await?,
             programs::EXECUTE | programs::RESUME => {
                 let result = tokio::select! {
                     biased;

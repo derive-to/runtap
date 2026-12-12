@@ -116,6 +116,7 @@ impl ToolInfo {
 }
 
 pub struct PublishedTools {
+    pub(super) public_http: PublicHttp,
     runtime: Option<AppRuntime>,
     jobs: Option<JobStore>,
     remote: Remote,
@@ -136,8 +137,14 @@ impl PublishedTools {
         public_http: PublicHttp,
     ) -> rusqlite::Result<Self> {
         let approvals = Arc::new(Approvals::open(profile, accounts.clone(), runtime.clone())?);
-        let events = Arc::new(Subscriptions::open(profile, apps, accounts, public_http)?);
+        let events = Arc::new(Subscriptions::open(
+            profile,
+            apps,
+            accounts,
+            public_http.clone(),
+        )?);
         Ok(Self {
+            public_http,
             runtime,
             jobs,
             remote,

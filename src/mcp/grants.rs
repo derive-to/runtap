@@ -63,6 +63,8 @@ const STDIO_TOKEN_TTL: u64 = 12 * 60 * 60;
 
 #[derive(Deserialize)]
 struct GrantRequest {
+    #[serde(default)]
+    workspace: bool,
     tools: Vec<ToolAccess>,
     #[serde(default)]
     permissions: AgentPermissions,
@@ -136,8 +138,14 @@ fn issue(
     let launch = (transport == Transport::Stdio)
         .then(|| super::stdio::client_launch(host.profile_dir()))
         .flatten();
-    let grant = accounts
-        .issue_agent_grant(
+    let grant = if request.workspace {
+        let permissions = request.permissions;
+        if !tools.is_empty() || permissions.read || permissions.schedule || permissions.subscribe {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        accounts.issue_workspace(caller, audience, transport, Duration::from_secs(ttl))
+    } else {
+        accounts.issue_agent_grant(
             caller,
             audience,
             transport,
@@ -149,7 +157,8 @@ fn issue(
             },
             Duration::from_secs(ttl),
         )
-        .map_err(error_status)?;
+    }
+    .map_err(error_status)?;
     let mut credentials = json!({"id": grant.id, "token": grant.token(), "expires_in": ttl});
     if let Some(launch) = launch {
         credentials["launch"] = launch;
