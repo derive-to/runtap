@@ -859,7 +859,10 @@ impl AppRuntime {
         let local_job = receipt_key.is_some();
         let form_input = forms.map(FormInput::new);
         let input_clock = form_input.as_ref().map(|input| input.clock.clone());
-        let transaction = if local_job || !manifest.events.is_empty() {
+        // A local write tool can update several related tables. Commit them
+        // together. Do not extend the write lock across external requests.
+        let local_write = !tool.read_only && matches!(effect(manifest, true), Effect::Local);
+        let transaction = if local_job || local_write || !manifest.events.is_empty() {
             let (store, app, version) = (self.apps.clone(), app.clone(), version.clone());
             let pinned = workflow.is_some();
             let opened = tokio::task::spawn_blocking(move || {

@@ -1,6 +1,7 @@
 //! One daemon serves one profile. SQLite remains the app SQL engine. Its durable
 //! pages live either on the local filesystem or in a Postgres schema.
 mod pages;
+pub(crate) mod tables;
 
 use std::{
     env, fs,
@@ -170,16 +171,21 @@ impl Store {
     pub(crate) fn remove(&self, path: &Path, stage: Option<&str>) -> io::Result<()> {
         let name = self.name(path).ok_or_else(|| failure("path"))?;
         wait(async {
-            self.client()
-                .await?
-                .execute(
+            let mut db = self.client().await?;
+            let tx = db.transaction().await.map_err(failure)?;
+            if let Some(row) = tx
+                .query_opt(
                     "DELETE FROM runtap.databases
-                WHERE profile=$1 AND name=$2 AND ($3::text IS NULL OR stage=$3)",
+                WHERE profile=$1 AND name=$2 AND ($3::text IS NULL OR stage=$3)
+                RETURNING id, reporting",
                     &[&self.profile, &name, &stage],
                 )
                 .await
-                .map_err(failure)?;
-            Ok(())
+                .map_err(failure)?
+            {
+                tables::clear(&*tx, row.get(0), row.get(1)).await?;
+            }
+            tx.commit().await.map_err(failure)
         })
     }
 
@@ -300,16 +306,19 @@ pub(crate) fn configure(profile: &Profile, initialize: bool, migrate: bool) -> R
     let store = if marker.try_exists()? {
         let store = Store::init(root, fs::read_to_string(marker)?, url)?;
         let found = wait(async {
-            Ok(store
-                .client()
-                .await?
-                .query_opt(
-                    "SELECT 1 FROM runtap.profiles WHERE id=$1 AND version=1",
-                    &[&store.profile],
-                )
-                .await
-                .map_err(failure)?
-                .is_some())
+            let db = store.client().await?;
+            let Some(row) = db.query_opt(
+                "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='runtap.databases'::regclass
+                  AND attname='reporting' AND NOT attisdropped)
+                 FROM runtap.profiles WHERE id=$1 AND version=1",
+                &[&store.profile],
+            ).await.map_err(failure)? else { return Ok(false) };
+            if !row.get::<_, bool>(0) {
+                db.batch_execute(include_str!("schema.sql"))
+                    .await
+                    .map_err(failure)?;
+            }
+            Ok(true)
         })?;
         if !found {
             return Err(

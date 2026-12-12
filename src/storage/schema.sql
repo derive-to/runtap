@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS runtap.databases (
     bytes bigint NOT NULL DEFAULT 0 CHECK (bytes >= 0),
     UNIQUE (profile, name)
 );
+-- A new profile may share a database initialized by a previous release.
+ALTER TABLE runtap.databases ADD COLUMN IF NOT EXISTS reporting text;
 CREATE TABLE IF NOT EXISTS runtap.pages (
     database_id bigint NOT NULL REFERENCES runtap.databases(id) ON DELETE CASCADE,
     block bigint NOT NULL CHECK (block >= 0),
