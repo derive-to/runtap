@@ -263,6 +263,9 @@ async fn print_link(connection: Connection) -> Result<()> {
 }
 
 async fn await_ready(profile: &Profile, mut child: Option<process::Child>) -> Result<Connection> {
+    if child.is_none() && !profile.is_active()? {
+        return Err("Runtap is stopped. Run runtap start in your terminal, then try again.".into());
+    }
     let deadline = Instant::now()
         + if child.is_some() {
             Duration::from_secs(25)
@@ -286,18 +289,21 @@ async fn await_ready(profile: &Profile, mut child: Option<process::Child>) -> Re
                 .into());
         }
         if let Some(connection) = profile.connection()?
-            && connection.is_ready().await
+            && connection.is_ready().await?
         {
             return Ok(connection);
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
-    Err("Service did not become ready. Run runtap serve to see startup errors.".into())
+    Err(
+        "Runtap did not respond. Run runtap status in your terminal to check the selected profile."
+            .into(),
+    )
 }
 
 async fn status(profile: &Profile) -> Result<()> {
     if let Some(connection) = profile.connection()?
-        && connection.is_ready().await
+        && connection.is_ready().await?
     {
         println!("Ready {} (pid {})", connection.origin(), connection.pid);
     } else if profile.is_active()? {

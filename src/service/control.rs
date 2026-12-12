@@ -66,10 +66,24 @@ impl Connection {
             .build()?)
     }
 
-    pub async fn is_ready(&self) -> bool {
-        self.request(Method::GET, "status", StatusCode::NO_CONTENT)
+    pub async fn is_ready(&self) -> Result<bool> {
+        let Err(error) = self
+            .request(Method::GET, "status", StatusCode::NO_CONTENT)
             .await
-            .is_ok()
+        else {
+            return Ok(true);
+        };
+        let mut cause: Option<&dyn std::error::Error> = Some(error.as_ref());
+        while let Some(err) = cause {
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+            {
+                return Err("This process cannot access the running Runtap profile. Use a scoped Runtap MCP connection or ask the user to run the command in their terminal. Restarting Runtap will not grant access.".into());
+            }
+            cause = err.source();
+        }
+        Ok(false)
     }
 
     pub async fn pair(&self) -> Result<String> {
