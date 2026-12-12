@@ -29,6 +29,10 @@ Use `runtap deploy my-app` to target a different ID. Your checkout can use any
 Git remote or live entirely on your machine. The app's **Deployments** tab shows
 the active build digest and its Git commit.
 
+On a fresh machine, check `git var GIT_AUTHOR_IDENT` before committing.
+If Git needs your name or email, set them for this checkout with
+`git config user.name` and `git config user.email` using your chosen values.
+
 ### Build a dashboard
 
 Run `runtap init updates --page` to start with a working dashboard. In

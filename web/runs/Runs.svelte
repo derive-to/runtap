@@ -72,8 +72,8 @@
   const recurringRows = $derived((recurring.data ?? []).filter(schedule => !declaredIds.has(schedule.id)));
 
   function scheduleState(s: Schedule) {
-    if (!current(s)) return "Retired version";
     if (s.suspended) return "Suspended";
+    if (!current(s)) return s.manually_paused ? "Paused" : "Retired version";
     if (s.manually_paused || s.paused) return "Paused";
     if (s.last_state === "awaiting_approval") return "Awaiting approval";
     return busy(s) ? "Run active" : "Enabled";
@@ -95,9 +95,10 @@
   }
 
   function scheduleDetail(s: Schedule) {
+    if (s.last_state === "uncertain") return "The last action may have completed. Check the destination before retrying.";
+    if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     const blocked = s.steps?.find(step => step.retired);
     if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
-    if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     if (s.next_due !== null && scheduleState(s) === "Enabled") return `Next ${new Date(s.next_due).toLocaleString()}`;
   }
 
@@ -150,8 +151,8 @@
       <button type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</button>
       <button type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</button>
     {:else}
-      {#if fromDeclared || (current(s) && !s.suspended)}
-        {#if fromDeclared || (!paused && !busy(s))}
+      {#if fromDeclared || (!s.suspended && (current(s) || !paused))}
+        {#if fromDeclared || (current(s) && !paused && !busy(s))}
           <button type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</button>
         {/if}
         <button type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</button>

@@ -66,7 +66,8 @@
           <span><strong>{step.app_id}</strong> · {step.tool}</span>
           {#if step.retired}
             <span class="problem">Retired version</span>
-          {:else if job && !waiting}
+          {/if}
+          {#if job && !waiting}
             <span class="step-state" class:problem={["failed","uncertain"].includes(job.state)}>{job.state.replaceAll("_", " ")}</span>
           {:else if step.approval_required}
             <span>Approval required</span>
