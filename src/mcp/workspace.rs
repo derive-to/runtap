@@ -376,8 +376,12 @@ impl Mcp {
             .map_err(|_| outside_grant())?;
         let mut needs_review = BTreeSet::new();
         granted.retain(|tool| installed.binary_search(&tool.app).is_ok());
+        let mut unverified = BTreeSet::new();
         for app in granted.iter().map(|t| &t.app).collect::<BTreeSet<_>>() {
-            let active = host.apps.active_digest(app).ok().flatten();
+            let Ok(active) = host.apps.active_digest(app) else {
+                unverified.insert(app.clone());
+                continue;
+            };
             if installed.len() == 1
                 && let Some((digest, _, _)) = &preview
                 && active.as_ref() != Some(digest)
@@ -387,16 +391,21 @@ impl Mcp {
                     None,
                 ));
             }
-            if !active.is_some_and(|version| {
-                self.accounts
-                    .check_workspace_version(actor, app, &version)
-                    .is_ok()
-            }) {
-                needs_review.insert(app.clone());
+            if let Some(version) = active {
+                match self.accounts.check_workspace_version(actor, app, &version) {
+                    Ok(()) => continue,
+                    Err(crate::access::AccountError::Forbidden) => {}
+                    Err(_) => {
+                        unverified.insert(app.clone());
+                        continue;
+                    }
+                }
             }
+            needs_review.insert(app.clone());
         }
         granted.retain(|tool| {
-            !needs_review.contains(&tool.app)
+            !unverified.contains(&tool.app)
+                && !needs_review.contains(&tool.app)
                 && (browse || matched_tools[&tool.app].contains(&tool.tool))
         });
         let next = if browse {
@@ -410,7 +419,7 @@ impl Mcp {
         } else if installed.is_empty() {
             "Inspect via runtap_read topic app, then runtap_request install with app and bare tool names."
         } else if matched_tools.values().all(Vec::is_empty) {
-            "No installed tools matched. Use runtap_read topic app without tool to see the active version, or inspect a catalog integration."
+            "No installed tools matched. Try a different task or check whether the app has been deployed."
         } else {
             "Inspect a match with runtap_read topic app and tool. Use runtap_request access only for missing grants."
         };
@@ -438,6 +447,12 @@ impl Mcp {
                     ))
                 };
             }
+        }
+        if !unverified.is_empty() {
+            response["unverified"] = json!(unverified);
+            response["next"] = json!(
+                "Retry search for unverified apps before requesting access. Other matches are available."
+            );
         }
         Ok(response)
     }

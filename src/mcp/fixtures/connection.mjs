@@ -116,6 +116,9 @@ try {
   await page.getByRole("link", { name: /Install journal/ }).click();
   await page.getByRole("button", { name: "Approve request" }).waitFor();
   assert.equal(page.url(), proposed.approval_url);
+  const scope = page.getByRole("heading", { name: "Agent access", exact: true }).locator("..");
+  assert.deepEqual(await scope.locator("code").allInnerTexts(), ["journal.list"]);
+  assert.match(await scope.innerText(), /Read only/);
   const preview = await (await page.request.get(url(proposed.request_id))).json();
   assert.equal(preview.review.app, "journal");
   assert.deepEqual(preview.review.tools, ["list"]);

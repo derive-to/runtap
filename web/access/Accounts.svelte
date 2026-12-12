@@ -10,7 +10,8 @@
 
   let services = $state<Installation[]>();
   let grants = $state<Grant[]>([]);
-  let accessFailed = $state(false);
+  let grantsFailed = $state(false);
+  let servicesFailed = $state(false);
   const access = $derived(serviceAccess(grants));
   const installed = $derived(new Map(services?.map(service => [service.id, service])));
   const listed = $derived(new Set([
@@ -49,20 +50,15 @@
   let revision = 0;
   async function loadAccess() {
     const current = ++revision;
-    try {
-      const [apps, active] = await Promise.all([
-        api<Installation[]>("/api/apps?connections=true"),
-        api<Grant[]>("/api/mcp/grants"),
-      ]);
-      if (current !== revision) return;
-      services = apps;
-      grants = active;
-      accessFailed = false;
-    } catch (error) {
-      if (current !== revision) return;
-      accessFailed = true;
-      fail(error);
-    }
+    const [apps, active] = await Promise.allSettled([
+      api<Installation[]>("/api/apps?connections=true"),
+      api<Grant[]>("/api/mcp/grants"),
+    ]);
+    if (current !== revision) return;
+    servicesFailed = apps.status === "rejected";
+    grantsFailed = active.status === "rejected";
+    services = apps.status === "fulfilled" ? apps.value : [];
+    grants = active.status === "fulfilled" ? active.value : [];
   }
 
   async function reload() {
@@ -93,9 +89,14 @@
 
 <AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
 <section id="accounts" class="stack">
-  {#if accessFailed}
-    <button onclick={loadAccess}>Retry loading service access</button>
-  {:else if !services}
+  {#if servicesFailed || grantsFailed}
+    <div role="alert">
+      {servicesFailed ? "Service details unavailable." : ""}
+      {grantsFailed ? "Agent access unavailable." : ""}
+      <button onclick={loadAccess}>Retry loading service access</button>
+    </div>
+  {/if}
+  {#if !services}
     <p role="status">Loading services…</p>
   {:else if listed.size}
     <section class="panel">
@@ -121,7 +122,7 @@
                 <span class="muted">{scopes.join(", ")}</span>
               </a>
             {:else}
-              <small>No active agent grants</small>
+              <small>{grantsFailed ? "Access unknown" : "No active agent grants"}</small>
             {/each}
           </li>
         {/each}
