@@ -111,7 +111,7 @@ try {
       headers: {
         Authorization: "Bearer " + token, "Content-Type": "application/json",
         Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28",
-        "Mcp-Method": "tools/call", "Mcp-Name": "form-tool.collect",
+        "Mcp-Method": "tools/call", "Mcp-Name": fields.name ?? "form-tool.collect",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: {
         name: "form-tool.collect", arguments: { label: "http" }, ...fields,
@@ -152,7 +152,24 @@ try {
   };
   assert.deepEqual((await rpc(http.token, 8, badResponse)).result.structuredContent, { error: "invalid_response" });
   assert.ok((await rpc(http.token, 9, badResponse)).error);
+  const workspace = await api("/api/mcp/http-tokens", "POST", { workspace:true, tools:[] }, 201);
+  const proposal = await rpc(workspace.token, 10, { name:"runtap_request", arguments:{
+    action:"access", app:"form-tool", tools:["collect"],
+  } });
+  const {request_id} = proposal.result.structuredContent;
+  await api("/api/mcp/requests/" + request_id, "POST", {approve:true}, 200);
+  const wrapped = { name:"runtap_call", arguments:{tool:"form-tool.collect", input:{label:"wrapped"}} };
+  const form = (await rpc(workspace.token, 11, wrapped)).result;
+  assert.equal(form.resultType, "input_required");
+  const reply = { ...wrapped, requestState:form.requestState, inputResponses:{
+    [Object.keys(form.inputRequests)[0]]:{action:"accept",content:{reason:"reviewed", count:2}},
+  } };
+  assert.ok((await rpc(workspace.token, 12, { ...reply, arguments:{ ...wrapped.arguments, input:{label:"changed"} } })).error);
+  const completed = await rpc(workspace.token, 13, reply);
+  assert.deepEqual(completed.result?.structuredContent, {action:"accept",reason:"reviewed",count:2}, JSON.stringify(completed));
+  assert.ok((await rpc(workspace.token, 14, reply)).error);
   const rows = await api("/api/apps/form-tool/tools/records", "POST", {}, 200);
+  assert.deepEqual(rows.records.filter(record => record.includes(":wrapped")), ["before:wrapped", "after:wrapped:reviewed"]);
   assert.deepEqual(rows.records.filter(record => record.includes(":http")), ["before:http", "after:http:reviewed"]);
   assert.deepEqual(rows.records.filter(record => record.includes(":invalid-http")), ["before:invalid-http"]);
   console.log("PASS stateless MCP HTTP returned a form continuation, refused cross-grant and invalid responses, and resumed exactly once");

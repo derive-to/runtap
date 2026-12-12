@@ -456,10 +456,24 @@ impl ServerHandler for Mcp {
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let actor = self.actor(&context)?;
+        let wrapped = request.name == workspace::CALL;
+        if wrapped {
+            self.workspace(actor)?;
+            let call: workspace::Call =
+                serde_json::from_value(Value::Object(request.arguments.take().unwrap_or_default()))
+                    .map_err(|_| {
+                        ErrorData::invalid_params(
+                            "Provide tool as app.tool and input as an object.",
+                            None,
+                        )
+                    })?;
+            request.name = call.tool.into();
+            request.arguments = Some(call.input);
+        }
         if request.request_state.is_some() || request.input_responses.is_some() {
             self.tool(actor, &request.name)?;
             return self
@@ -470,23 +484,15 @@ impl ServerHandler for Mcp {
         }
         let name = request.name.as_ref();
         let arguments = request.arguments.unwrap_or_default();
+        if wrapped {
+            return self
+                .call_published_tool(actor, name, arguments, &context)
+                .await;
+        }
         let result = match name {
             workspace::READ => self.read_workspace(actor, arguments).await?,
             workspace::REQUEST => self.request_workspace(actor, arguments).await?,
             workspace::STATUS => self.workspace_status(actor, arguments)?,
-            workspace::CALL => {
-                self.workspace(actor)?;
-                let call: workspace::Call = serde_json::from_value(Value::Object(arguments))
-                    .map_err(|_| {
-                        ErrorData::invalid_params(
-                            "Provide tool as app.tool and input as an object.",
-                            None,
-                        )
-                    })?;
-                return self
-                    .call_published_tool(actor, &call.tool, call.input, &context)
-                    .await;
-            }
             workspace::SEARCH => self.search_workspace(actor, arguments).await?,
             programs::EXECUTE | programs::RESUME => {
                 let result = tokio::select! {
