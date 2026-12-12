@@ -50,6 +50,7 @@ impl From<StoreError> for ApiError {
                 StatusCode::CONFLICT,
                 "The activation review changed. Open a new review.",
             ),
+            StoreError::ScheduleConflict(reason) => Self(StatusCode::CONFLICT, reason),
             StoreError::Invalid(_) => {
                 Self(StatusCode::BAD_REQUEST, "Invalid app source or identity.")
             }

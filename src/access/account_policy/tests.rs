@@ -398,13 +398,7 @@ fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
     assert_eq!(settings().choices[0].account, linked.id);
     let tools = accounts.agent_tools(&first).unwrap();
     let enqueue = |actor: &AuthorizedAgent| {
-        accounts.with_job_access(
-            [(APP, &[PERSONAL][..])],
-            &owner,
-            false,
-            Some(actor),
-            |_| (),
-        )
+        accounts.with_job_access([(APP, &[PERSONAL][..])], &owner, false, Some(actor), |_| ())
     };
     assert!(matches!(
         enqueue(&first),

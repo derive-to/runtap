@@ -84,6 +84,7 @@ pub(crate) struct ActivationReview {
     affected: DeploymentImpact,
     resumes: DeploymentImpact,
     migrations: usize,
+    continues_schedules: bool,
 }
 
 #[derive(Serialize)]
@@ -103,6 +104,7 @@ struct StoredReview {
     digest: String,
     affected: String,
     resumes: String,
+    continues_schedules: bool,
 }
 
 impl AppStore {
@@ -206,7 +208,7 @@ impl AppStore {
         let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
         let migrations = hashes.len() - applied;
         publish(editor, id, || {
-            with_impact(jobs, id, &active, digest, |affected, resumes| {
+            with_impact(jobs, id, &active, digest, false, |affected, resumes| {
                 let outcome = if changes.is_empty()
                     && migrations == 0
                     && !affected.has_work()
@@ -214,6 +216,8 @@ impl AppStore {
                 {
                     Activation::Active(activate(&tx, &gate, digest)?)
                 } else {
+                    let continues_schedules =
+                        affected.schedules.count > 0 && stored_page_update(&tx, &active, digest)?;
                     let token = if automated {
                         None
                     } else {
@@ -223,6 +227,7 @@ impl AppStore {
                         let record = StoredReview {
                             base,
                             digest: digest.to_owned(),
+                            continues_schedules,
                             affected: affected.fingerprint.clone(),
                             resumes: resumes.fingerprint.clone(),
                         };
@@ -242,12 +247,13 @@ impl AppStore {
                             affected,
                             resumes,
                             migrations,
+                            continues_schedules,
                         }),
                     }
                 };
                 tx.commit()?;
                 Ok(outcome)
-            })?
+            })
         })
     }
 
@@ -311,8 +317,19 @@ impl AppStore {
         let (affected, resumes) = if active == version.digest {
             Default::default()
         } else {
-            with_impact(Some(jobs), id, active, &version.digest, |a, b| (a, b))?
+            with_impact(Some(jobs), id, active, &version.digest, false, |a, b| {
+                Ok((a, b))
+            })?
         };
+        let continues_schedules = affected.schedules.count > 0
+            && page_update(
+                &tx,
+                active,
+                build,
+                files
+                    .iter()
+                    .map(|(path, text)| (path.as_str(), text.as_bytes())),
+            )?;
         Ok(ReviewedUpdate {
             base,
             removed,
@@ -323,6 +340,7 @@ impl AppStore {
                 affected,
                 resumes,
                 migrations: hashes.len() - applied,
+                continues_schedules,
             },
         })
     }
@@ -351,6 +369,7 @@ impl Build {
             changes: capability_changes(&Value::Null, &self.manifest),
             affected: DeploymentImpact::default(),
             resumes: DeploymentImpact::default(),
+            continues_schedules: false,
             migrations: MigrationPlan::deserialize(&self.manifest)?.migrations.len(),
         })
     }
@@ -389,6 +408,7 @@ impl ReviewedUpdate {
         let review = StoredReview {
             base: self.base,
             digest: version.digest,
+            continues_schedules: self.activation.continues_schedules,
             affected: self.activation.affected.fingerprint,
             resumes: self.activation.resumes.fingerprint,
         };
@@ -429,15 +449,26 @@ impl StoredReview {
                 Ok(version)
             });
         }
+        if self.continues_schedules && !stored_page_update(&tx, active, &self.digest)? {
+            return Err(StoreError::StaleReview);
+        }
         let version = activate(&tx, gate, &self.digest)?;
         publish(editor, id, || {
-            with_impact(jobs, id, active, &self.digest, |affected, resumes| {
-                if affected.fingerprint != self.affected || resumes.fingerprint != self.resumes {
-                    return Err(StoreError::StaleReview);
-                }
-                tx.commit()?;
-                Ok(version)
-            })?
+            with_impact(
+                jobs,
+                id,
+                active,
+                &self.digest,
+                self.continues_schedules,
+                |affected, resumes| {
+                    if affected.fingerprint != self.affected || resumes.fingerprint != self.resumes
+                    {
+                        return Err(StoreError::StaleReview);
+                    }
+                    tx.commit()?;
+                    Ok(version)
+                },
+            )
         })
     }
 }
@@ -461,22 +492,76 @@ fn candidate(db: &Connection, digest: &str) -> Result<(Version, Value)> {
     Ok((version, serde_json::from_str(&manifest)?))
 }
 
+fn stored_page_update(db: &Connection, active: &str, digest: &str) -> Result<bool> {
+    let build = super::read_build(db, digest)?;
+    if build.authored_version()?.digest != digest {
+        return Ok(false);
+    }
+    let files = super::read_source(db, &build.source_revision)?;
+    page_update(
+        db,
+        active,
+        &build,
+        files.iter().map(|f| (f.path.as_str(), f.bytes.as_slice())),
+    )
+}
+
+fn page_update<'a>(
+    db: &Connection,
+    active: &str,
+    build: &Build,
+    files: impl Iterator<Item = (&'a str, &'a [u8])>,
+) -> Result<bool> {
+    let prior = super::read_verified_build(db, active)?;
+    if prior.runtime != build.runtime
+        || prior.artifact != build.artifact
+        || prior.manifest != build.validated_manifest()?
+        || super::build_digest(
+            &prior.source_revision,
+            &prior.runtime,
+            &prior.artifact,
+            &prior.manifest,
+            None,
+        ) != active
+    {
+        return Ok(false);
+    }
+    let mut next = files.filter(|(path, _)| !is_page(path));
+    for file in super::read_source(db, &prior.source_revision)? {
+        if !is_page(&file.path)
+            && !next
+                .next()
+                .is_some_and(|(path, bytes)| path == file.path && bytes == file.bytes)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(next.next().is_none())
+}
+
+fn is_page(path: &str) -> bool {
+    path == super::page::ENTRY_FILE || path.starts_with("page-assets/")
+}
+
 fn with_impact<T>(
     jobs: Option<&JobStore>,
     app: &str,
     active: &str,
     candidate: &str,
-    decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> T,
+    continues_schedules: bool,
+    decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> Result<T>,
 ) -> Result<T> {
     if let Some(jobs) = jobs {
         return jobs
-            .with_deployment_impact(app, active, candidate, decide)
-            .map_err(|error| std::io::Error::other(error).into());
+            .with_deployment_impact(app, active, candidate, continues_schedules, decide)
+            .map_err(|e| match e {
+                crate::jobs::JobError::ScheduleConflict(reason) => {
+                    StoreError::ScheduleConflict(reason)
+                }
+                other => StoreError::Io(std::io::Error::other(other)),
+            })?;
     }
-    Ok(decide(
-        DeploymentImpact::default(),
-        DeploymentImpact::default(),
-    ))
+    decide(DeploymentImpact::default(), DeploymentImpact::default())
 }
 
 fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Value>> {
@@ -623,6 +708,140 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn reviewed_page_changes_continue_recurring_work_but_not_queued_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        let jobs = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+        apps.create("notes").unwrap();
+        let page = |html: &str, script: &str, manifest: Value| {
+            let revision = apps
+                .save_source(
+                    "notes",
+                    &[
+                        SourceFile {
+                            path: "app.ts".into(),
+                            bytes: script.as_bytes().into(),
+                        },
+                        SourceFile {
+                            path: "page.html".into(),
+                            bytes: html.as_bytes().into(),
+                        },
+                    ],
+                )
+                .unwrap();
+            apps.stage_build(
+                "notes",
+                &Build {
+                    source_revision: revision,
+                    runtime: "test".into(),
+                    artifact: b"same bytecode".to_vec(),
+                    manifest,
+                },
+            )
+            .unwrap()
+        };
+        let manifest = json!({"migrations":[]});
+        let first = page("v1", "one", manifest.clone());
+        apps.activate_initial("notes", &first.digest).unwrap();
+        let target = crate::jobs::Schedule {
+            app_id: "notes".into(),
+            version: first.digest.clone(),
+            tool: "read".into(),
+            input: json!({}),
+            due_at: 600,
+            effect: crate::jobs::Effect::Local,
+        };
+        let live = jobs.create_recurring(target.clone(), 60, true, 0).unwrap();
+        let waiting = jobs.schedule_waiting(target.clone(), 0).unwrap();
+        let review = |v: &Version| {
+            let base = apps.deployment_base("notes").unwrap();
+            let Activation::Review { review } = apps
+                .review_activation("notes", &v.digest, base, "editor", Some(&jobs), None)
+                .unwrap()
+            else {
+                panic!("expected schedule review")
+            };
+            review
+        };
+        let approve = |r: &ActivationReview| {
+            apps.approve_activation(
+                "notes",
+                r.token.as_deref().unwrap(),
+                "editor",
+                Some(&jobs),
+                None,
+            )
+        };
+        for changed in [
+            page("v2", "other", manifest.clone()),
+            page(
+                "v2",
+                "one",
+                json!({"migrations":[],"publicOrigins":["https://example.org"]}),
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(&*review(&changed)).unwrap()["continues_schedules"],
+                false
+            );
+        }
+        let next = page("v2", "one", manifest);
+        let pending = review(&next);
+        assert_eq!(
+            serde_json::to_value(&*pending).unwrap()["continues_schedules"],
+            true
+        );
+        jobs.create_recurring(target, 120, false, 0).unwrap();
+        assert!(matches!(approve(&pending), Err(StoreError::StaleReview)));
+        assert_eq!(
+            jobs.deployment_impact("notes", &first.digest)
+                .unwrap()
+                .schedules
+                .count,
+            2
+        );
+        approve(&review(&next)).unwrap();
+        assert_eq!(apps.active("notes").unwrap(), Some(next.clone()));
+        let rules = jobs.list_recurring("notes", 10).unwrap();
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().all(|rule| rule.version == next.digest));
+        let continued = rules.iter().find(|r| r.id == live.id).unwrap();
+        assert!(continued.approval_required);
+        assert_eq!(continued.next_due, live.next_due);
+        assert_eq!(
+            jobs.deployment_impact("notes", &first.digest)
+                .unwrap()
+                .jobs
+                .sample[0]
+                .id,
+            waiting.id
+        );
+
+        let broken = Connection::open(dir.path().join("jobs.sqlite")).unwrap();
+        broken.execute_batch("
+            CREATE TABLE reject_pin(id TEXT REFERENCES recurring_schedules(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER reject_move AFTER UPDATE OF version ON recurring_schedules BEGIN
+                INSERT INTO reject_pin VALUES ('missing');
+            END;
+        ").unwrap();
+        let change = page("v3", "one", json!({"migrations":[]}));
+        let error = approve(&review(&change)).unwrap_err();
+        assert!(
+            matches!(error, StoreError::ScheduleConflict(message) if message.contains("Restore"))
+        );
+        assert_eq!(apps.active("notes").unwrap(), Some(change));
+        assert!(
+            jobs.list_recurring("notes", 10)
+                .unwrap()
+                .iter()
+                .all(|rule| rule.version == next.digest)
+        );
+        broken.execute_batch("DROP TRIGGER reject_move").unwrap();
+        approve(&review(&next)).unwrap();
+        assert_eq!(apps.active("notes").unwrap(), Some(next));
     }
 
     #[test]

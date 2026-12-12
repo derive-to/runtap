@@ -50,6 +50,8 @@ pub enum StoreError {
     #[error("the activation review is stale")]
     StaleReview,
     #[error("{0}")]
+    ScheduleConflict(&'static str),
+    #[error("{0}")]
     Io(#[from] io::Error),
     #[error("{0}")]
     Sql(#[from] rusqlite::Error),

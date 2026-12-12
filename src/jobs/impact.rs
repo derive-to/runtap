@@ -41,22 +41,65 @@ impl JobStore {
         read_impact(&db, app, version)
     }
 
-    pub(crate) fn with_deployment_impact<T>(
+    pub(crate) fn with_deployment_impact<T, E>(
         &self,
         app: &str,
         old: &str,
         next: &str,
-        decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> T,
-    ) -> Result<T> {
+        continues_schedules: bool,
+        decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> std::result::Result<T, E>,
+    ) -> Result<std::result::Result<T, E>> {
         let mut db = self.connect(false)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = read_impact(&tx, app, old)?;
+        let affected = read_impact(&tx, app, old)?;
         let resumed = read_impact(&tx, app, next)?;
-        let outcome = decide(old, resumed);
-        drop(tx);
+        if continues_schedules {
+            move_schedule_pins(&tx, app, old, next)?;
+        }
+        let outcome = decide(affected, resumed);
+        if continues_schedules && outcome.is_ok() {
+            tx.commit().map_err(|_| JobError::ScheduleConflict(
+                "The page changed, but recurring schedules are still pinned to the previous build. Restore that build in Deployments, then retry the update.",
+            ))?;
+        } else {
+            drop(tx);
+        }
         self.notify();
         Ok(outcome)
     }
+}
+
+const PINNED: &str = "((series.app_id=?1 AND series.version=?2) OR EXISTS (
+    SELECT 1 FROM json_each(plan.steps) AS step
+    WHERE step.value->>'app_id'=?1 AND step.value->>'version'=?2
+))";
+
+fn move_schedule_pins(db: &Connection, app: &str, old: &str, next: &str) -> Result<()> {
+    let ids = db
+        .prepare(&format!(
+            "SELECT series.id FROM {JOIN} WHERE {RESUMABLE} AND {PINNED}"
+        ))?
+        .query_map(params![app, old], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut anchor = db.prepare(
+        "UPDATE recurring_schedules SET version=?4 WHERE id=?1 AND app_id=?2 AND version=?3",
+    )?;
+    let mut matches = db.prepare(
+        "SELECT step.key FROM recurring_workflows, json_each(steps) AS step
+        WHERE recurring_workflows.id=?1 AND step.value->>'app_id'=?2 AND step.value->>'version'=?3",
+    )?;
+    let mut step =
+        db.prepare("UPDATE recurring_workflows SET steps=json_replace(steps,?2,?3) WHERE id=?1")?;
+    for id in ids {
+        anchor.execute(params![id, app, old, next])?;
+        let indexes = matches
+            .query_map(params![id, app, old], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for index in indexes {
+            step.execute(params![id, format!("$[{index}].version"), next])?;
+        }
+    }
+    Ok(())
 }
 
 fn read_impact(db: &Connection, app: &str, version: &str) -> Result<DeploymentImpact> {
@@ -65,10 +108,7 @@ fn read_impact(db: &Connection, app: &str, version: &str) -> Result<DeploymentIm
              WHERE app_id=?1 AND version=?2 AND state IN ('awaiting_approval','pending','claimed','dispatched')
              UNION ALL
              SELECT 'schedule',series.id,series.tool FROM {JOIN}
-             WHERE {RESUMABLE} AND ((series.app_id=?1 AND series.version=?2) OR EXISTS (
-                 SELECT 1 FROM json_each(plan.steps) AS step
-                 WHERE step.value->>'app_id'=?1 AND step.value->>'version'=?2
-             ))
+             WHERE {RESUMABLE} AND {PINNED}
              UNION ALL
              SELECT 'webhook',id,tool FROM webhooks
              WHERE app_id=?1 AND version=?2 AND revoked_at IS NULL
@@ -114,6 +154,98 @@ mod tests {
     use super::*;
     use crate::jobs::{Effect, Schedule, WebhookRequest};
     use serde_json::json;
+
+    #[test]
+    fn page_updates_only_move_live_matching_workflow_pins() {
+        use crate::jobs::{
+            Cadence, WorkflowOwner, WorkflowRequest, WorkflowStep, recurring::ScheduleAccess,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+        let old = "b".repeat(64);
+        let next = "c".repeat(64);
+        let owner_version = "a".repeat(64);
+        let workflow = |version: &str| {
+            let steps = [
+                ("dashboard", &owner_version[..]),
+                ("notes", version),
+                ("notes", version),
+            ]
+            .into_iter()
+            .map(|(app, version)| WorkflowStep {
+                target: Schedule {
+                    app_id: app.into(),
+                    version: version.into(),
+                    tool: "read".into(),
+                    input: json!({"n":i64::MAX,"version":old}),
+                    due_at: 120,
+                    effect: Effect::Local,
+                },
+                approval_required: true,
+                from_previous: Default::default(),
+            })
+            .collect();
+            jobs.schedule_workflow(
+                WorkflowRequest {
+                    app_id: "dashboard".into(),
+                    owner: Some(WorkflowOwner {
+                        subject: "member".into(),
+                        personal: true,
+                    }),
+                    steps,
+                },
+                &owner_version,
+                Cadence::Interval { every_seconds: 60 },
+                0,
+            )
+            .unwrap()
+            .id
+        };
+        let live = workflow(&old);
+        let paused = workflow(&old);
+        jobs.set_recurring_paused(
+            ScheduleAccess {
+                app: "dashboard",
+                id: &paused,
+                active_version: Some(&owner_version),
+                subject: "member",
+                shared: false,
+            },
+            true,
+            10,
+        )
+        .unwrap();
+        let cancelled = workflow(&old);
+        jobs.cancel_recurring("dashboard", &cancelled, 11).unwrap();
+        let stale = workflow(&owner_version);
+        jobs.with_deployment_impact("notes", &old, &next, true, |a, _| {
+            assert_eq!(a.schedules.count, 1);
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+        let db = jobs.connect(false).unwrap();
+        for (id, version) in [
+            (&live, &next),
+            (&stale, &owner_version),
+            (&paused, &old),
+            (&cancelled, &old),
+        ] {
+            let steps: Vec<WorkflowStep> = db
+                .query_row(
+                    "SELECT steps FROM recurring_workflows WHERE id=?1",
+                    [id],
+                    |row| crate::sqlite::json(row, 0),
+                )
+                .unwrap();
+            assert_eq!(steps[0].target.version, owner_version);
+            for step in &steps[1..] {
+                assert_eq!(&step.target.version, version);
+                assert_eq!(step.target.input, json!({"n":i64::MAX,"version":old}));
+                assert!(step.approval_required);
+            }
+        }
+    }
 
     #[test]
     fn impact_hashes_every_live_id_without_exposing_provider_input() {

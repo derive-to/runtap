@@ -9,4 +9,5 @@ export type Review = {
   affected: Impact;
   resumes: Impact;
   migrations: number;
+  continues_schedules: boolean;
 };

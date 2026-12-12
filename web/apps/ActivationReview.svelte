@@ -9,10 +9,10 @@
   const kinds = [["jobs", "Scheduled runs and workflow steps"], ["schedules", "Recurring schedules"], ["webhooks", "Webhooks"]] as const;
 </script>
 
-{#snippet work(impact: Impact, consequence: string)}
+{#snippet work(impact: Impact, consequence: string, continues = false)}
   {#each kinds as [kind, label] (kind)}
     {#if impact[kind].count}
-      <li><span>{label} {consequence} ({impact[kind].count})</span>
+      <li><span>{label} {kind === "schedules" && continues ? "continuing" : consequence} ({impact[kind].count})</span>
         <ul>{#each impact[kind].sample as item (item.id)}<li>{item.tool} · {item.id}</li>{/each}</ul>
       </li>
     {/if}
@@ -40,8 +40,15 @@
   {#if review.migrations}<p id="activation-migrations">Applies {review.migrations} database {review.migrations === 1 ? "migration" : "migrations"}.</p>{/if}
   {#if kinds.some(([kind]) => review.affected[kind].count)}
     <div id="activation-impact">
-      <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
-      <ul id="affected-work" aria-label="Affected work">{@render work(review.affected, "affected")}</ul>
+      {#if review.continues_schedules}
+        <p>Only the app page changes. Future runs of the listed schedules will use this build with the same tools and permissions.</p>
+        {#if review.affected.jobs.count || review.affected.webhooks.count}
+          <p>Existing jobs and webhooks stay on the previous build and may stop working.</p>
+        {/if}
+      {:else}
+        <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
+      {/if}
+      <ul id="affected-work" aria-label="Affected work">{@render work(review.affected, "affected", review.continues_schedules)}</ul>
     </div>
   {/if}
   {#if kinds.some(([kind]) => review.resumes[kind].count)}
