@@ -12,7 +12,8 @@
   };
   type Agent = keyof typeof callbacks;
   type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
-  let { clients, hosted, url, added }: {
+  let { clients, hosted, url, added, showTokens }: {
+    showTokens: () => void;
     clients: Registration[]; added: (client: Registration) => void; hosted: boolean; url: string;
   } = $props();
 
@@ -69,7 +70,7 @@
   {#if selected}
     <h3 tabindex="-1" bind:this={heading}>{selected} setup</h3>
     {#if selected === "Claude Desktop" && !hosted}
-      <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); document.getElementById("workspace-stdio")?.focus()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
+      <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); showTokens()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
     {:else if matches.length && !registration}
       <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
       <div class="actions">

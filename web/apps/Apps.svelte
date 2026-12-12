@@ -14,6 +14,7 @@
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   let apps = $state<App[]>();
+  let requestedCatalog = false;
   let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
@@ -23,6 +24,13 @@
   let newId = $state("");
   let refreshInFlight: Promise<boolean> | undefined;
   const app = $derived(apps?.find(item => item.id === selected));
+
+  function entryFor(item: App) {
+    return item.catalog?.feed === "local" ? catalog.find(e => e.id === item.catalog?.entry) : undefined;
+  }
+  const visibleApps = $derived((apps ?? []).filter(item =>
+    [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
+  ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
 
   function refresh() {
     if (signal.aborted) return Promise.resolve(false);
@@ -34,7 +42,8 @@
     try {
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
       if (signal.aborted) return false;
-      if (!apps && current.some(item => item.catalog?.feed === "local")) {
+      if (!requestedCatalog && current.some(item => item.catalog?.feed === "local")) {
+        requestedCatalog = true;
         void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
           .then(entries => catalog = entries).catch(() => {});
       }
@@ -156,6 +165,10 @@
       <Starter/>
     {:else if !app && apps}
       <Automations compact {apps}/>
+      <div class="row justify-between">
+        <h2>{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
+        <a class="row min-h-11" href="/catalog"><Plus size={16}/>Add integration</a>
+      </div>
     {:else if !apps}
       <p>Loading apps…</p>
     {/if}
@@ -163,21 +176,27 @@
       <label class="find-app"><Search size={16}/><input aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter}></label>
     {/if}
     <ul id="app-list" aria-label="Apps">
-      {#each apps?.filter(item => [item.name,item.id].some(value => value?.toLowerCase().includes(filter.toLowerCase()))) ?? [] as item (item.id)}
-          {@const entry = item.catalog?.feed === "local" && catalog.find(e => e.id === item.catalog?.entry)}
-        <li><button type="button" aria-label={item.name ?? item.id} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
+      {#each visibleApps as item (item.id)}
+        {@const entry = entryFor(item)}
+        {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
+        <li class="flex items-center gap-2"><button type="button" class="min-w-0" aria-label={name} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
           {#if entry}<Mark {entry} compact={!!app}/>{:else}
           <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
-          <span class="min-w-0 [overflow-wrap:anywhere]">{item.name ?? item.id}
-            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.catalog ? "Catalog integration" : "Custom app"}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>{/if}
+          <span class="min-w-0 [overflow-wrap:anywhere]">{name}
+            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>{/if}
           </span>
-          {#if !app}
+          {#if !app && !item.page}
             <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
             <ChevronRight size={15}/>
           {/if}
-        </button></li>
+        </button>
+          {#if !app && item.page}
+            <a class="button-link" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</a>
+          {/if}
+        </li>
       {/each}
     </ul>
+    {#if filter && !visibleApps.length}<p role="status">No matching apps. <button onclick={() => filter = ""}>Clear search</button></p>{/if}
     <details id="create-app-options">
       <summary><Plus size={16}/>New app</summary>
       <form id="create-app" method="post" onsubmit={create}>

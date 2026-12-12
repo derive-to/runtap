@@ -478,8 +478,65 @@ async fn decide(
     ws.with_request(&id, &user, |r| Ok(Json(display(r))))
 }
 
+async fn pending(
+    Extension(ws): Extension<Arc<Workspace>>,
+    Extension(approvals): Extension<Arc<crate::mcp::approvals::Approvals>>,
+    user: Principal,
+) -> Reply<impl axum::response::IntoResponse> {
+    if user.cli.is_some() {
+        return Err(missing());
+    }
+    crate::service::api::blocking(move || {
+        let jobs = ws
+            .host
+            .jobs()?
+            .pending_reviews(&user, &ws.host.accounts)
+            .map_err(|_| ApiError::internal())?;
+        let tools =
+            crate::mcp::approvals::waiting(&approvals, &user).map_err(|_| ApiError::internal())?;
+        let mut requests = Vec::new();
+        let mut candidates: Vec<_> = ws
+            .requests
+            .lock()
+            .map_err(|_| ApiError::internal())?
+            .iter()
+            .filter(|(_, r)| {
+                r.change.is_some()
+                    && r.expires > Instant::now()
+                    && r.actor.principal().subject() == user.subject()
+            })
+            .map(|(id, r)| {
+                (
+                    r.expires,
+                    r.actor.clone(),
+                    json!({"id":id,"action":r.review["action"],"app":r.review["app"]}),
+                )
+            })
+            .collect();
+        candidates.sort_by_key(|(expires, _, _)| *expires);
+        let mut allowed = std::collections::HashMap::new();
+        for (_, actor, entry) in candidates {
+            let current = match allowed.entry(actor.grant_id().to_owned()) {
+                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    *e.insert(ws.host.accounts.workspace_allowed(&actor)?)
+                }
+            };
+            if current {
+                requests.push(entry);
+            }
+        }
+        Ok((
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(json!({"tools":tools,"requests":requests,"jobs":jobs})),
+        ))
+    })
+    .await
+}
+
 pub(in crate::mcp) fn routes(workspace: Arc<Workspace>) -> Router<HostState> {
     Router::new()
+        .route("/api/mcp/pending", get(pending))
         .route("/api/mcp/requests/{id}", get(get_request).post(decide))
         .layer(Extension(workspace))
 }

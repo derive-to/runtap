@@ -200,7 +200,7 @@ pub(super) async fn login(profile: &Profile, origin: Url) -> Result<()> {
     if let Some(previous) = replaced
         && revoke(&client, &origin, &previous).await.is_err()
     {
-        eprintln!("Revoke the previous device from Connection → CLI sign-ins.");
+        eprintln!("Revoke the previous device from Connections → Agents → CLI sign-ins.");
     }
     println!("Signed in to {host}");
     Ok(())
@@ -309,7 +309,7 @@ pub(super) async fn logout(profile: &Profile, origin: Url) -> Result<()> {
     if let Some(credentials) = credentials
         && revoke(&http()?, &origin, &credentials).await.is_err()
     {
-        return Err(format!("Removed this device’s saved sign-in for {host}. Revoke the server session in Connection → CLI sign-ins.").into());
+        return Err(format!("Removed this device’s saved sign-in for {host}. Revoke the server session in Connections → Agents → CLI sign-ins.").into());
     }
     println!("Signed out of {host}");
     Ok(())

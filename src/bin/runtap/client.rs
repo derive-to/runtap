@@ -34,8 +34,8 @@ pub enum AppCommand {
     Activate { id: String, digest: String },
     /// Approve the exact staged build shown by a deployment review
     ApproveDeploy { id: String, token: String },
-    /// Read the published tool definitions
-    Tools { id: String },
+    /// Read one published tool definition, or list the full app manifest
+    Tools { id: String, tool: Option<String> },
     /// Call a native tool as the current identity
     Call {
         id: String,
@@ -312,9 +312,21 @@ impl AppClient {
                 )
                 .await
             }
-            AppCommand::Tools { id } => {
-                self.send(Method::GET, &["apps", &id, "manifest"], None)
-                    .await
+            AppCommand::Tools { id, tool } => {
+                let mut manifest = self
+                    .send(Method::GET, &["apps", &id, "manifest"], None)
+                    .await?;
+                let Some(name) = tool else {
+                    return Ok(manifest);
+                };
+                manifest["tools"]
+                    .as_array_mut()
+                    .and_then(|tools| tools.iter_mut().find(|t| t["name"] == name))
+                    .map(Value::take)
+                    .ok_or_else(|| {
+                        format!("Unknown tool. Run runtap app tools {id} to list available names.")
+                            .into()
+                    })
             }
             AppCommand::Call { id, tool, input } => {
                 let mut outcome = self

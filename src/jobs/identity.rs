@@ -146,6 +146,45 @@ impl JobStore {
         }
     }
 
+    pub(crate) fn pending_reviews(
+        &self,
+        actor: &Principal,
+        accounts: &Accounts,
+    ) -> Result<Vec<serde_json::Value>> {
+        let db = self.connect(false)?;
+        let mut query = db.prepare(
+            "SELECT id,app_id,tool,subject,grant_id,workflow FROM scheduled_jobs
+             WHERE state='awaiting_approval' AND (subject IS NULL OR subject=?1)
+               AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)
+             ORDER BY created_at,id",
+        )?;
+        let mut rows = query.query([actor.subject()])?;
+        let mut reviews = Vec::new();
+        let mut access = std::collections::BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let app: String = row.get(1)?;
+            if !access.contains_key(&app) {
+                let edit = accounts.can_edit(&app, actor)?;
+                access.insert(app.clone(), (edit, edit || accounts.can_use(&app, actor)?));
+            }
+            let (edit, allowed) = access[&app];
+            if !allowed {
+                continue;
+            }
+            let identity = match row.get::<_, Option<String>>(5)? {
+                Some(workflow) => RunIdentity::workflow(&db, &workflow)?,
+                None => RunIdentity::from_row(row)?,
+            };
+            if identity.visible_to(accounts, actor, edit)? {
+                reviews.push(serde_json::json!({"id": row.get::<_,String>(0)?, "app":app, "tool":row.get::<_,String>(2)?}));
+                if reviews.len() == 100 {
+                    break;
+                }
+            }
+        }
+        Ok(reviews)
+    }
+
     pub(super) fn visible_jobs(
         &self,
         app: &str,

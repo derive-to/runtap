@@ -45,7 +45,7 @@ try {
     assert.match(pairing, /^Pair http:\/\/127\.0\.0\.1:/);
     await page.goto(pairing.slice(5));
   }
-  await byLink("Catalog").waitFor();
+  await byLink(baseline ? "Catalog" : "Connect an agent").waitFor();
   if (!baseline) await byButton("Install Ledger").waitFor();
   await screenshot(page, "01-overview");
 
@@ -120,7 +120,7 @@ try {
     await byButton("Toggle navigation").click();
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#menu").getAttribute("aria-expanded"), "false");
-    await byLink("Connection").click();
+    await byLink("Connections").click();
     await byButton("Manage clients").click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
   }

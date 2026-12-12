@@ -582,7 +582,9 @@ pub fn routes(
 ) -> Router<HostState> {
     let mut approval_routes = approvals::routes(dispatch.approvals().clone());
     if let Some(workspace) = &dispatch.workspace {
-        approval_routes = approval_routes.merge(workspace::routes(workspace.clone()));
+        approval_routes = approval_routes.merge(
+            workspace::routes(workspace.clone()).layer(Extension(dispatch.approvals().clone())),
+        );
     }
     let handler = Mcp {
         accounts: accounts.clone(),

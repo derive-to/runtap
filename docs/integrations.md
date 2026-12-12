@@ -1,6 +1,6 @@
 # Install and manage integrations
 
-The standard distribution includes a snapshot of the independent catalog. Open **Catalog** to search it. Choose **Built-in apps** for the offline Ledger example. The standalone runtime ships Ledger alone.
+The standard distribution includes a snapshot of the independent catalog. Open **Connections → Catalog** to search it. Choose **Built-in apps** for the offline Ledger example. The standalone runtime ships Ledger alone.
 
 Search for a task like **send email** or an exact tool name. If you can edit an
 installed integration, **Connect account** opens Access. For an app someone
@@ -10,15 +10,15 @@ binding. Check its current health in Access when a provider rejects a call.
 
 ## Use personal and work accounts
 
-Give each account a recognizable name in **Accounts**. Open the integration’s
+Give each account a recognizable name in **Connections → Services**. Open the integration’s
 **Access** tab to link the right identity. For a tool that accepts one account,
 changing the link changes which account other allowed clients can use.
 For an integration that supports several, link the accounts you need and use
-**Connection → Personal accounts** on each registered client to limit its selection.
+**Connections → Agents → Personal accounts** on each registered client to limit its selection.
 Shared app accounts are separate. Ask the app editor to change those links.
 
 If a call fails, check the exact account in **Access**. A dated result describes
-the last check for that app. Replace an expired token in **Accounts** only for the
+the last check for that app. Replace an expired token in **Connections → Services** only for the
 same identity. For a different identity, connect another account and review the
 link before saving. For OAuth, return to **Access** to authorize the same identity.
 
@@ -43,7 +43,7 @@ runtap app inspect github | jq '.tools[] | select(.name == "get_public_repositor
 ```
 
 This lookup takes `owner` and `repo` and needs no GitHub account. After
-installing GitHub, grant just that tool in **Connection** and ask your agent
+installing GitHub, grant just that tool in **Connections → Agents** and ask your agent
 “What's the default branch of rust-lang/rust?” For a recurring log, install
 Ledger too and use a [scheduled workflow](agent.md#connect-apps-on-a-schedule).
 Pass `/defaultBranch` from the lookup to the Ledger `record` tool’s `message`
@@ -58,7 +58,7 @@ app's feed from Catalog, inspect a newer version and review its permissions.
 
 Select an integration to see its actual tools, approval rules, destination and
 account requirements. Install it, then use **Access** in the app to connect.
-Open **Accounts** to manage saved identities and import remote MCP servers.
+Open **Connections → Services** to manage saved identities and import remote MCP servers.
 Remove an app from its settings. Disconnect saved accounts separately.
 
 For the CLI, use the index digest printed by the first command and the reviewed
@@ -84,7 +84,7 @@ native accounts. No integration repository is required to build or run Runtap.
 Run `runtap --host https://runtap.example login` and open the printed browser
 link. Enter the terminal code, select the device's app access, and choose where
 to review its tool approvals. Query the selected instance with `whoami` or
-`app list` and revoke the device with `logout` or **Connection → CLI sign-ins**.
+`app list` and revoke the device with `logout` or **Connections → Agents → CLI sign-ins**.
 
 The CLI remembers the approved hosted instance. Use `--host` or `RUNTAP_HOST`
 to select a different host. To deploy from a hosted checkout, sign in with app
@@ -93,7 +93,7 @@ returned approval URL. With terminal approvals enabled, use
 `runtap app approval ID`, `runtap app approve-call ID`, or
 `runtap app deny-call ID`.
 
-Use **Connection** to give agents scoped access over MCP HTTP or Local stdio.
-Use **Accounts** to connect provider accounts or import a remote MCP connector.
+Use **Connections → Agents** to give agents scoped access over MCP HTTP or Local stdio.
+Use **Connections → Services** to connect provider accounts or import a remote MCP connector.
 See [agent connections](mcp-connections.md) and
 [provider OAuth setup](provider-oauth.md).

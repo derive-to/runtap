@@ -227,7 +227,8 @@ try {
   const remoteResult = { structuredContent: { count: 0 }, total: 42, isError: true, label: "0", enabled: "false", quoted: '"0"' };
   await page.route("**/api/remote/remote_fixture/tools/echo", route =>
     route.fulfill({ json: remoteResult }));
-  await page.getByRole("link", { name: "Accounts", ...exact }).click();
+  await page.getByRole("link", { name: "Connections", ...exact }).click();
+  await page.getByRole("link", { name: "Services", ...exact }).click();
   await button(remote.url).click();
   assert.equal(await field("Count").inputValue(), "0");
   const remoteCall = page.waitForRequest(request => request.url().endsWith("/remote_fixture/tools/echo"));

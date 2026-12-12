@@ -1,33 +1,44 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, Blocks, BookOpen, Cable, CircleUserRound, KeyRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
+  import { CalendarClock, Activity, Blocks, Cable, CircleUserRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
   import { api, RequestError } from "./api";
-  import { session, report, type Identity, type Instance } from "./session.svelte";
+  import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
   const path = location.pathname === "/" ? "/apps" : location.pathname;
   const params = new URLSearchParams(location.search);
   const review = path === "/connection" && !params.has("request") && (params.has("approval") || params.get("view") === "approvals");
   const view = review ? "approvals" : params.get("view");
+  const inbox = "/connection?view=approvals";
+  const request = path === "/connection" && params.has("request");
   const links = [
-    ["/apps", "Apps", Blocks], ["/catalog", "Catalog", BookOpen],
-    ["/automations", "Automations", CalendarClock], ["/connection?view=approvals", "Approvals", ListChecks],
-    ["/activity", "Activity", Activity], ["/accounts", "Accounts", KeyRound],
-    ["/connection", "Connection", Cable], ["/connection?view=members", "Members & groups", Users],
+    ["/apps", "Apps", Blocks], ["/automations", "Automations", CalendarClock],
+    ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
+    [inbox, "Approvals", ListChecks],
+    ["/connection?view=members", "Members & groups", Users],
     ["/connection?view=profile", "Your profile", CircleUserRound],
   ] as const;
+  const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
   const nav = $derived(links.filter(([url]) => session.operator || !url.endsWith("=members")));
-  const current = $derived(nav.find(([url]) => url === path + "?view=" + view) ?? nav.find(([url]) => url === path));
+  const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
+    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));
   const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
     : path === "/activity" && session.operator && view === "instance" ? "Instance activity"
-    : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
-  const intro:Record<string,string> = {
-    Catalog:"Install a ready-to-run app or bring your own catalog.",
-    Accounts:"Connect the services your apps use. Personal accounts stay with you.",
-    Connection:"Connect an AI client and choose which tools it can use.",
-    "Members & groups":"Manage the people and groups who share this instance.",
-    Activity:"Inspect tool calls, results and timing.",
-  };
+    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
+  const count = $derived(session.inbox ? session.inbox.tools + session.inbox.requests.length + session.inbox.jobs.length : 0);
+
+  $effect(() => {
+    if (!session.user || request || review) return;
+    const update = () => { if (!document.hidden) void refreshInbox(); };
+    update();
+    document.addEventListener("visibilitychange", update);
+    const timer = setInterval(update, 30000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  });
+
   let invitation = $state<{subject: string; key: string}>();
   let subject = $state("");
   let key = $state("");
@@ -44,6 +55,7 @@
     busy = true;
     try {
       session.user = undefined;
+      session.inbox = undefined;
       invitation = undefined;
       const instance = session.instance = await api<Instance>("/api/instance");
       sso = instance.hosted && (await api<{configured: boolean}>("/api/sso")).configured;
@@ -154,10 +166,11 @@
       <button id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
         {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
       </button>
-      <nav class:expanded={menu} id="navigation" aria-label="Profile navigation">
+      <nav class:expanded={menu} id="navigation" aria-label="Workspace">
         {#each nav as [href, label, Icon]}
-          <a {href} title={label} aria-label={label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
+          <a {href} title={label} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
             <Icon size={17} strokeWidth={1.8}/><span>{label}</span>
+            {#if href === inbox && count}<strong class="badge" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</strong>{/if}
           </a>
         {/each}
       </nav>
@@ -167,9 +180,15 @@
   <main id="workspace" tabindex="-1">
     <div class="page-title row justify-between">
       <h1 id="heading">{title}</h1>
-      {#if session.user && path === "/connection"}<button id="leave" hidden={review || view === "members" || view === "profile"} disabled={busy} onclick={leave}>Sign out</button>{/if}
+      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<button id="leave" disabled={busy} onclick={leave}>Sign out</button>{/if}
     </div>
-    {#if session.user && intro[title]}<p class="intro">{intro[title]}</p>{/if}
+    {#if session.user && title === "Connections"}
+      <nav class="tabs" aria-label="Connections">
+        {#each tabs as [href, label]}
+          <a {href} aria-current={path === href ? "page" : undefined}>{label}</a>
+        {/each}
+      </nav>
+    {/if}
     <p id="message" role="status" class="muted" class:quiet={session.user && session.message === `Signed in as ${session.user.label}.`}>{session.message}</p>
     {#if session.user}
       {#await (path === "/apps" ? import("./apps/Apps.svelte")

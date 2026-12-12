@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { api } from "../api";
-  import { report, session } from "../session.svelte";
+  import { api, appUrl } from "../api";
+  import { report, session, refreshInbox } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
@@ -15,6 +15,7 @@
   let drafts = $state<Record<string, string>>({});
   let pending = $state<Record<string, boolean>>({});
   let active = $state<string>();
+  const actions: Record<string,string> = { install:"Install", access:"Change access to", deploy:"Deploy", workflow:"Schedule work in", control:"Update automation in" };
   const requested = new URLSearchParams(location.search).get("approval");
   let generation = 0;
   let controller: AbortController | undefined;
@@ -26,6 +27,7 @@
 
   async function load() {
     const current = ++generation;
+    void refreshInbox();
     void api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.timeout(5000))
       .catch(() => [])
       .then(items => { if (current === generation) grants = items; });
@@ -45,8 +47,16 @@
   }
 
   onMount(() => {
-    void load().catch(report);
-    return () => { controller?.abort(); generation++; };
+    const refresh = () => { if (!document.hidden) void load().catch(report); };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    const timer = setInterval(refresh, 30000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      controller?.abort();
+      generation++;
+    };
   });
 
   async function follow(id: string) {
@@ -90,6 +100,33 @@
   }
 </script>
 
+{#if session.inbox === null}
+  <p role="alert">Couldn’t load requests and scheduled runs. Refresh approvals to try again.</p>
+{:else if session.inbox?.requests.length}
+  <section class="panel mb-5">
+    <h2>Agent requests</h2>
+    <ul class="record-list">
+      {#each session.inbox.requests as item (item.id)}
+        <li><a class="row justify-between" href={"/connection?request=" + item.id}>
+          <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span>Review →</span>
+        </a></li>
+      {/each}
+    </ul>
+  </section>
+{/if}
+{#if session.inbox?.jobs.length}
+  <section class="panel mb-5">
+    <h2>Scheduled runs</h2>
+    <ul class="record-list">
+      {#each session.inbox.jobs as job (job.id)}
+        <li><a class="row justify-between" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
+          <bdi>{job.app}.{job.tool}</bdi><span>Review →</span>
+        </a></li>
+      {/each}
+    </ul>
+    {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
+  </section>
+{/if}
 <section id="agent-approvals" class="panel">
   <div class="row justify-between">
     <h2>Tool approvals</h2>

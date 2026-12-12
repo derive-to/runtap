@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { api, errorMessage, RequestError } from "./api";
+  import { RefreshCw } from "@lucide/svelte";
+  import { api, appUrl, errorMessage, RequestError } from "./api";
   import { session } from "./session.svelte";
 
   type Run = {app:string; tool:string; id:string; outcome:string; source:string; duration_ms:number; started_at:number; caller?:string};
@@ -9,11 +10,13 @@
   type Diagnostic = {trace_id:string; run_id?:string} & (
     {method:string; route:string; status?:number; duration_ms:number; started_at:number; span_id:string; parent_span_id?:string} |
     {target:string; result:string; level:string; event:string; recorded_at:number});
-  const callers:Record<string,string> = {current_user:"Your user",other_user:"Another user",shared_app:"Shared app",unknown:"Unknown caller"};
+  const origins:Record<string,string> = {user:"Direct",mcp:"Agent",job:"Background"};
+  const callers:Record<string,string> = {current_user:"You",other_user:"Another user",shared_app:"Shared app",unknown:"Unknown caller"};
   const query = new URLSearchParams(location.search);
   const instance = $derived(session.operator && query.get("view")==="instance");
   const diagnostics = $derived(session.operator && query.get("view")==="diagnostics");
   const views = [["","My activity"],["?view=instance","Instance activity"],["?view=diagnostics","Diagnostics"]];
+  const active = $derived(diagnostics ? views[2][0] : instance ? views[1][0] : "");
   let hours = $state(["24","168"].includes(query.get("hours") ?? "") ? query.get("hours")! : "1");
   let signal = $state(query.get("signal")==="logs" ? "logs" : "requests");
   let reference = $state(query.get("reference") ?? "");
@@ -26,8 +29,13 @@
   let unavailable = $state(false);
   let records = $state.raw<(Run | Diagnostic)[]>([]);
   let filter = $state("");
-  const visible = $derived(records.filter(row => !filter || !("tool" in row)
-    || [row.app + "." + row.tool, row.outcome, row.source, row.id].some(value => value.toLowerCase().includes(filter.trim().toLowerCase()))));
+  const term = $derived(filter.trim().toLowerCase());
+  const failures = $derived(records.filter(row => "tool" in row && row.outcome === "failed").length);
+  const visible = $derived(instance || diagnostics ? records : records.filter(row => {
+    if (!("tool" in row) || (outcome && row.outcome !== outcome)) return false;
+    return !term || [row.app + "." + row.tool, row.outcome, row.source, origins[row.source], row.id]
+      .some(value => value?.toLowerCase().includes(term));
+  }));
   let traces = $state<Record<string,Trace|null>>({});
   let search = $state(new URLSearchParams());
   let generation = 0;
@@ -61,7 +69,7 @@
       status = rows.length===100 && (instance || diagnostics) ? "Showing the 100 most recent matches." : "";
 
     } catch (e) {
-      if (current === generation) unavailable = true;
+      if (current === generation) { unavailable = true; records = []; traces = {}; }
       fail(e,current);
     } finally { if (current === generation) pending = false; }
   }
@@ -91,11 +99,8 @@
   {#if session.operator}
     <nav id="activity-views" class="actions" aria-label="Activity views">
       {#each views as [suffix,label]}
-        <a class="button-link" class:primary={suffix===(diagnostics ? views[2][0] : instance ? views[1][0] : "")} href={"/activity"+suffix}>{label}</a>
+        <a aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</a>
       {/each}
-      {#if !instance && !diagnostics}
-        <button id="refresh-activity" class="ml-auto" onclick={load} disabled={pending}>Refresh activity</button>
-      {/if}
     </nav>
   {/if}
   {#if instance || diagnostics}
@@ -119,11 +124,19 @@
       <button class="primary">{diagnostics ? "Search diagnostics" : "Search activity"}</button>
     </form>
   {/if}
-  {#if !instance && !diagnostics && !session.operator}
-    <button id="refresh-activity" onclick={load}>Refresh activity</button>
-  {/if}
-  {#if !instance && !diagnostics && records.length}
-    <input type="search" aria-label="Filter recent runs" placeholder="Filter recent runs by app, tool, outcome or run ID" bind:value={filter}/>
+  {#if !instance && !diagnostics}
+    <div class="actions">
+      {#if records.length}
+        <input type="search" aria-label="Filter recent runs" placeholder="Search by app, tool, origin or run ID" bind:value={filter}/>
+        <select aria-label="Run outcome" bind:value={outcome}>
+          <option value="">Recent runs ({records.length})</option>
+          <option value="failed">Failed ({failures})</option>
+          <option value="completed">Completed</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+      {/if}
+      <button id="refresh-activity" aria-label="Refresh activity" onclick={load} disabled={pending}><RefreshCw size={16}/></button>
+    </div>
   {/if}
   <p role="status" id="activity-status">{status}</p>
   {#key records}
@@ -135,13 +148,14 @@
             <details ontoggle={e => inspect(row.id,e.currentTarget.open)}>
               <summary class="run-line">
                 <span class="operation"><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
-                <small>{row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
+                <small>{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
                 <small>{row.duration_ms} ms</small>
                 <small>{new Date(row.started_at).toLocaleString()}</small>
                 <span class="inspect">Inspect trace</span>
               </summary>
               <p>Run ID · <code>{row.id}</code></p>
               {#if trace}
+                {#if trace.job}<a class="button-link" href={appUrl(row.app) + "&view=runs&run=" + encodeURIComponent(trace.job)}>Open scheduled run</a>{/if}
                 <p>Build {trace.version}</p>
                 {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
                   {#if value}<p>{label} · {value}</p>{/if}
@@ -170,25 +184,32 @@
       {:else}
         {#if pending}<li>Loading activity…</li>
         {:else if unavailable}<li>Activity could not load. Check the connection and try again.</li>
-        {:else if records.length}<li>No matching runs. <button onclick={() => filter = ""}>Clear filter</button></li>
+        {:else if records.length}<li>No matching runs. <button onclick={() => {filter = ""; outcome = ""}}>Clear filter</button></li>
         {:else}<li id="empty-activity">{diagnostics ? "No diagnostic records match these filters." : instance ? "No tool runs match these filters." : "No tool runs yet."}
-          {#if !instance && !diagnostics}<p class="mt-2"><a href="/apps">Open an app</a> and run a tool to see its timing and trace here.</p>{/if}</li>{/if}
+          {#if !instance && !diagnostics}<p class="mt-2"><a href="/apps">Open an app</a> or ask your agent to run a tool. You’ll see what ran and whether it worked.</p>{/if}</li>{/if}
       {/each}
     </ul>
   {/key}
 </section>
 
 <style>
+  #activity-views {gap:16px;border-bottom:1px solid var(--color-line)}
+  #activity-views a {display:flex;align-items:center;min-height:44px;color:var(--color-subtle);font-size:14px}
+  #activity-views a[aria-current] {color:var(--accent);box-shadow:inset 0 -2px}
+  .actions input {flex:1 1 16rem}
+  .actions select {width:auto;flex:auto;max-width:16rem}
+  #refresh-activity {min-width:44px}
   #run-list > li:first-child {border-top:none;padding-top:0}
   #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
-  #run-list small {color:var(--color-subtle);font-size:12px}
+  #run-list small {color:var(--color-subtle);font-size:13px}
   #activity-status:empty {display:none}
   #run-list > li:has(.run-line) {padding:5px 0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr .65fr 1.6fr auto;text-align:left}
+  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr .65fr 1.8fr auto;text-align:left}
   .run-line::before {display:none}
   .inspect {color:var(--accent);font-size:13px}
   details[open] .inspect {text-decoration:underline}
   @media(max-width:800px) {
+    .actions select {max-width:none}
     .run-line {grid-template-columns:1fr auto}
     .operation {grid-column:1/-1}
     .run-line > :nth-child(odd):not(.operation) {text-align:right}

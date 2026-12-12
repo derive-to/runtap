@@ -6,7 +6,7 @@ Install an app and open **Access** to connect the accounts its tools use. Person
 2. Select a saved **OAuth client** or choose **Enter a client**. Check the requested scopes and provider endpoints, then choose **Continue to provider**. Complete consent in the same browser session.
 3. Use **Return to app access** to open the linked slot. If permission expires, choose **Reconnect** for the same provider identity.
 
-Disconnect the account under **Accounts** to remove its Runtap links. Use the
+Disconnect the account under **Connections → Services** to remove its Runtap links. Use the
 provider's consent settings to invalidate its token.
 
 ## Declare OAuth in an app
@@ -50,7 +50,7 @@ If several service origins share an authorization server and account identity, u
 
 Use `authorizationParameters` for additional provider parameters such as an offline-access request. Set `scopeSeparator` to a comma for comma-delimited scopes, `tokenRequestFormat` to `"json"` for JSON token requests, `tokenType` to `"bot"` for bot token responses, and `tokenHeaders` for provider headers whose names end in `-Version`. An OAuth client’s authentication method is selected when it is registered or entered. Use `optionalScopes` for explicitly requested permissions that the provider may omit from the token response, such as a scope that requests offline access. Enable `tokenRequestScopes` when the provider requires the non-optional access scopes on authorization-code and refresh requests.
 
-To keep a client for reuse, register it under **Accounts → OAuth clients** with its approved scopes, primary API origin, and any additional trusted API or profile origins. Operators can make it available to selected groups or everyone. Sharing a client lets others connect their own accounts. Each person’s provider account stays private. App editors can link an account they own to a shared app slot.
+To keep a client for reuse, register it under **Connections → Services → OAuth clients** with its approved scopes, primary API origin, and any additional trusted API or profile origins. Operators can make it available to selected groups or everyone. Sharing a client lets others connect their own accounts. Each person’s provider account stays private. App editors can link an account they own to a shared app slot.
 
 When the issuer advertises dynamic client registration on the API origin, **Register automatically** requests a personalized registration for the signed-in user and reuses it on later connections to the same provider. Automatic clients stay private and request tokens scoped to that resource. Use an entered or registered client when the provider uses separate issuer and API origins or a multi-origin account. With saved clients, the profile endpoint must be on an approved origin or share an origin with the issuer or token endpoint.
 

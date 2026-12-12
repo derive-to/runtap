@@ -102,6 +102,7 @@ pub(super) struct Call {
     pub input: JsonObject,
 }
 
+const INLINE_TOOL_BYTES: usize = 2048;
 const MAX_QUERY: usize = 64 + 1 + 128;
 
 fn search_tool() -> Tool {
@@ -111,7 +112,7 @@ fn search_tool() -> Tool {
     });
     Tool::new(
         SEARCH,
-        "Find connected services, saved data sources and available integrations. Check granted before requesting access.",
+        "Find services and saved data. One installed match includes its input schema when small. Follow next.",
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))
@@ -269,7 +270,9 @@ impl Mcp {
         let mut results = Vec::new();
         for index in catalogs {
             for entry in index.entries() {
-                if !include(&entry.id) {
+                if !include(&entry.id)
+                    || (qualified.is_some() && accessible.iter().any(|app| app.id == entry.id))
+                {
                     continue;
                 }
                 let name = format!("{} {}", entry.id, entry.title);
@@ -283,7 +286,11 @@ impl Mcp {
                         .cloned()
                         .collect();
                     let tools = catalog_tools(&name, candidates);
-                    if tools.is_empty() && (!entry.capabilities.is_empty() || !matches(&context)) {
+                    if tools.is_empty()
+                        && (qualified.is_some()
+                            || !entry.capabilities.is_empty()
+                            || !matches(&context))
+                    {
                         continue;
                     }
                     result["description"] = json!(entry.description);
@@ -302,15 +309,25 @@ impl Mcp {
             .collect::<BTreeSet<_>>();
         let mut installed = Vec::new();
         let mut matched_tools = BTreeMap::new();
+        let mut preview = None;
         for app in accessible {
             if !include(&app.id) {
                 continue;
             }
             if !browse {
                 let name = format!("{} {}", app.id, app.name.as_deref().unwrap_or_default());
-                let active = host.apps.active_manifest::<Value>(&app.id).ok().flatten();
+                let active = match host.apps.active_manifest::<Value>(&app.id) {
+                    Ok(active) => active,
+                    Err(_) if qualified.is_some() => {
+                        return Err(ErrorData::internal_error(
+                            "Cannot inspect the installed app. Retry the search.",
+                            None,
+                        ));
+                    }
+                    Err(_) => None,
+                };
                 let mut tools = Vec::new();
-                if let Some((_, manifest)) = active {
+                if let Some((digest, manifest)) = active {
                     for tool in crate::apps::manifest::tools(&manifest) {
                         let description =
                             tool.definition["description"].as_str().unwrap_or_default();
@@ -318,11 +335,29 @@ impl Mcp {
                             || matches(&format!("{name} {} {description}", tool.name)),
                             |(_, key)| tool.name == key,
                         ) {
+                            if matched_tools.is_empty()
+                                && tools.is_empty()
+                                && after.is_empty()
+                                && serde_json::to_writer(
+                                    &mut [0u8; INLINE_TOOL_BYTES][..],
+                                    tool.definition,
+                                )
+                                .is_ok()
+                            {
+                                preview = Some((
+                                    digest.clone(),
+                                    tool.read_only(),
+                                    tool.definition.clone(),
+                                ));
+                            }
                             tools.push(tool.name.to_owned());
                         }
                     }
                 }
-                if tools.is_empty() && !ids.contains(&app.id) && !matches(&name) {
+                if tools.is_empty()
+                    && !ids.contains(&app.id)
+                    && (qualified.is_some() || !matches(&name))
+                {
                     continue;
                 }
                 matched_tools.insert(app.id.clone(), tools);
@@ -343,6 +378,15 @@ impl Mcp {
         granted.retain(|tool| installed.binary_search(&tool.app).is_ok());
         for app in granted.iter().map(|t| &t.app).collect::<BTreeSet<_>>() {
             let active = host.apps.active_digest(app).ok().flatten();
+            if installed.len() == 1
+                && let Some((digest, _, _)) = &preview
+                && active.as_ref() != Some(digest)
+            {
+                return Err(ErrorData::internal_error(
+                    "The app changed. Retry the search.",
+                    None,
+                ));
+            }
             if !active.is_some_and(|version| {
                 self.accounts
                     .check_workspace_version(actor, app, &version)
@@ -351,7 +395,10 @@ impl Mcp {
                 needs_review.insert(app.clone());
             }
         }
-        granted.retain(|tool| !needs_review.contains(&tool.app));
+        granted.retain(|tool| {
+            !needs_review.contains(&tool.app)
+                && (browse || matched_tools[&tool.app].contains(&tool.tool))
+        });
         let next = if browse {
             "Search by task or app.tool. Inspect with runtap_read topic app, or use topic starter to build a dashboard with storage."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
@@ -363,7 +410,7 @@ impl Mcp {
         } else if installed.is_empty() {
             "Inspect via runtap_read topic app, then runtap_request install with app and bare tool names."
         } else {
-            "Use matches for installed tools. If not granted, runtap_request access if installed or install if absent."
+            "Inspect a match with runtap_read topic app and tool. Use runtap_request access only for missing grants."
         };
         let mut response = json!({
             "integrations":results,"next_after":next_after,"needs_review":needs_review,
@@ -371,6 +418,24 @@ impl Mcp {
         });
         if !browse {
             response["matches"] = json!(matched_tools);
+            if next_after.is_none()
+                && let [app] = installed.as_slice()
+                && let [name] = matched_tools[app].as_slice()
+                && let Some((_, read_only, definition)) = preview
+                && (dotted.is_none() || qualified.is_some())
+            {
+                response["tool"] = definition;
+                response["next"] = if granted.is_empty() {
+                    json!(format!(
+                        "Use {REQUEST} with action access, app {app} and tools [\"{name}\"]."
+                    ))
+                } else {
+                    let method = if read_only { QUERY } else { CALL };
+                    json!(format!(
+                        "Use {method} with tool {app}.{name} and input matching tool.input."
+                    ))
+                };
+            }
         }
         Ok(response)
     }

@@ -84,6 +84,8 @@ try {
       assetReplies.push([path, response.status()]);
     }
   });
+  await page.goto(origin + "/apps");
+  assert.equal(await page.getByRole("link", { name: "Open board", exact: true }).getAttribute("href"), "/apps/board/page");
   await page.goto(origin + "/apps?app=board");
   await page.getByRole("link", { name: "Open app page" }).click();
   const inside = page.frameLocator("iframe");

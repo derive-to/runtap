@@ -76,6 +76,10 @@ pub struct IssuedGrant {
 
 #[derive(Serialize)]
 pub(crate) struct GrantSummary {
+    #[serde(skip)]
+    versions: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    needs_review: BTreeSet<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     workspace: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -91,6 +95,18 @@ pub(crate) struct GrantSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     app_tools: Vec<AppToolScope>,
     permissions: AgentPermissions,
+}
+
+impl GrantSummary {
+    pub(crate) fn check_versions(&mut self, mut active: impl FnMut(&str) -> Option<String>) {
+        for (app, version) in &self.versions {
+            if active(app).as_ref() != Some(version) {
+                self.needs_review.insert(app.clone());
+            }
+        }
+        self.tools
+            .retain(|tool| !self.needs_review.contains(&tool.app));
+    }
 }
 
 impl IssuedGrant {
@@ -429,11 +445,12 @@ impl Accounts {
         }
         let mut query = db.prepare(
             "SELECT g.id,g.transport,g.audience,g.expires_at,t.app,t.tool,
-                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id),c.id
+                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id),c.id,wa.version
              FROM agent_grants g
              LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
              LEFT JOIN oauth_clients c ON c.id=s.client_id
              LEFT JOIN agent_tool_scope t ON t.grant_id=g.id AND EXISTS(SELECT 1 FROM app_permissions AS allowed WHERE allowed.app=t.app AND allowed.subject=g.subject)
+             LEFT JOIN workspace_apps wa ON wa.grant_id=g.id AND wa.app=t.app
              WHERE g.subject=?1 AND g.expires_at>?2
              ORDER BY g.expires_at DESC,g.id,t.app,t.tool",
         )?;
@@ -443,6 +460,8 @@ impl Accounts {
             let id: String = row.get(0)?;
             if grants.last().is_none_or(|grant| grant.id != id) {
                 grants.push(GrantSummary {
+                    versions: Default::default(),
+                    needs_review: Default::default(),
                     workspace: row.get(11)?,
                     maintenance: if row.get(11)? {
                         db.prepare_cached("SELECT w.app FROM workspace_apps w WHERE w.grant_id=?1 AND w.maintenance=1
@@ -467,6 +486,9 @@ impl Accounts {
             if let Some(app) = row.get::<_, Option<String>>(4)?
                 && let Some(grant) = grants.last_mut()
             {
+                if let Some(version) = row.get(13)? {
+                    grant.versions.insert(app.clone(), version);
+                }
                 if let Some(mode) = row.get(10)? {
                     grant.app_tools.push(AppToolScope {
                         app,

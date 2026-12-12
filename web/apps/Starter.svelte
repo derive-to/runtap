@@ -29,13 +29,13 @@
 <section class="welcome">
   <div class="agent">
     <Cable size={24}/>
-    <div><h2>Start with your agent</h2>
-      <p>Connect Codex or Claude and ask it to build a weekly report. You choose which tools and accounts it can use.</p>
+    <div><h2>Connect your agent</h2>
+      <p>Ask Codex or Claude to track a project and save a report every Monday. You decide what it can access.</p>
     </div>
     <a class="button-link primary start" href="/connection">Connect an agent <ArrowRight size={16}/></a>
   </div>
   <div>
-    <h2>Find an integration</h2>
+    <h2>Explore services</h2>
     {#if session.user?.catalog}
       <form action="/catalog" class="finder">
         <Search size={20}/>
@@ -54,7 +54,7 @@
         {/each}
       </div>
     {/if}
-    <a class="button-link browse" class:primary={!session.user?.catalog} href="/catalog"><BookOpen size={17}/>Browse catalog{entries?.length ? " · " + entries.length + " apps" : ""}</a>
+    <a class="button-link browse" class:primary={!session.user?.catalog} href="/catalog"><BookOpen size={17}/>Browse catalog{entries?.length ? " · " + entries.length + " integrations" : ""}</a>
   {:catch}
     <a class="button-link browse" href="/catalog"><BookOpen size={17}/>Browse catalog</a>
   {/await}

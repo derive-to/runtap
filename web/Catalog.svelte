@@ -24,8 +24,8 @@
 
   import Mark from "./catalog/Mark.svelte";
   import { searchCatalog } from "./catalog/search";
+  import { connectionLabel, type Installation } from "./apps/account";
 
-  type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
   type Preview = Omit<Manifest,"accounts"|"tools"> & {
     reviewed?: string; publicOrigins?: string[];
     events?: Record<string,unknown>; skills?: Record<string,unknown>; migrations: string[];
@@ -60,13 +60,6 @@
   let trigger: HTMLElement | undefined;
   let finder = $state<HTMLInputElement>();
   const filtered = $derived(searchCatalog(entries, search));
-
-  function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
-    if (reconnect) return reconnect === 1 ? "Reconnect account" : "Reconnect " + reconnect + " accounts";
-    if (!linked) return total === 1 ? "Connect account" : "Connect accounts";
-    if (linked < total) return linked + " of " + total + " linked";
-    return linked === 1 ? "Account linked" : linked + " accounts linked";
-  }
 
   const sources = $derived([...new Set([session.user?.catalog, ...installed.map(app => app.catalog?.feed)].filter((value): value is string => !!value))]);
   const byEntry = $derived.by(() => {

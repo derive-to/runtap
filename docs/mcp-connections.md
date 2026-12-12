@@ -2,7 +2,7 @@
 
 ## Connect your agent
 
-1. Open **Connection** and choose **Connect Codex** or **Connect Claude Code**.
+1. Open **Connections → Agents** and choose **Connect Codex** or **Connect Claude Code**.
 2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
 3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
 
@@ -47,7 +47,7 @@ account credential into the conversation.
 ## Grant a fixed list of tools
 
 1. Install a Runtap app or connect a remote MCP server. Link any provider accounts the tools need.
-2. Open **Connection**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
+2. Open **Connections → Agents**. Choose **Scoped tokens**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
 3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
 4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
 

@@ -137,6 +137,7 @@ try {
   const saved = await (await api(operator, "/api/apps/ledger/tools/record", "POST", { message: operatorMessage })).json();
   const connection = await member.context().newPage();
   await connection.goto(origin + "/connection");
+  await connection.getByRole("button", { name: "Scoped tokens" }).click();
   await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).fill("ledger.record");
   const issued = connection.waitForResponse(response => response.url() === origin + "/api/mcp/stdio-grants");
   await button(connection, "Create scoped stdio grant").click();

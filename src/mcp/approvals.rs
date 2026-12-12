@@ -437,6 +437,19 @@ pub(super) fn status_tool() -> Tool {
     .annotate(ToolAnnotations::new().read_only(true))
 }
 
+pub(super) fn waiting(store: &Approvals, owner: &Principal) -> Reply<i64> {
+    store
+        .db
+        .lock()
+        .map_err(internal)?
+        .query_row(
+            "SELECT count(*) FROM mcp_approvals WHERE owner=?1 AND state='waiting'",
+            [owner.subject()],
+            |row| row.get(0),
+        )
+        .map_err(internal)
+}
+
 pub(super) fn routes(approvals: Arc<Approvals>) -> Router<HostState> {
     Router::new()
         .route("/api/mcp/approvals", get(list))

@@ -404,6 +404,15 @@ try {
     await workflow.getByRole("button", { name: "Refresh runs" }).click();
   }
   await submitWorkflow("team-handoff", {tool:"post",input:handoff});
+  const inbox = "/api/mcp/pending";
+  const {jobs} = await (await api(operator, origin, inbox, "GET")).json();
+  assert.ok(jobs.some(job => job.app === "team-handoff" && job.tool === "post"));
+  assert.ok(!(await (await api(editor, origin, inbox, "GET")).json()).jobs.some(job => job.app === "team-handoff"));
+  const reviews = await operator.context().newPage();
+  await reviews.goto(origin + "/connection?view=approvals");
+  await reviews.getByRole("link", { name: /team-handoff.post/ }).click();
+  await reviews.locator("#jobs").getByRole("button", { name: "Review input" }).waitFor();
+  await reviews.close();
   const review = workflow.getByRole("button", { name: "Review input", exact: true });
   const approve = workflow.getByRole("button", { name: "Approve", exact: true });
   await review.waitFor();

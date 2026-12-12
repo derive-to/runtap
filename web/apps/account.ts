@@ -1,3 +1,14 @@
+import type { App } from "./model";
+
+export type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
+
+export function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
+  if (reconnect) return reconnect === 1 ? "Reconnect account" : "Reconnect " + reconnect + " accounts";
+  if (!linked) return total === 1 ? "Connect account" : "Connect accounts";
+  if (linked < total) return linked + " of " + total + " linked";
+  return linked === 1 ? "Account linked" : linked + " accounts linked";
+}
+
 export type AccountLink = { id: string; label: string };
 export type Account = AccountLink & { provider: string; oauth: boolean; grants?: string[] };
 export type OAuth = {

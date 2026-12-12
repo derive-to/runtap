@@ -47,12 +47,14 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   await page.goto(pairing.href);
-  await page.getByRole("link", { name: "Catalog", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Connect an agent", exact: true }).waitFor();
   await page.getByRole("link", { name: "Approvals", exact: true }).press("Enter");
   await page.getByRole("heading", { name: "Approvals", exact: true }).waitFor();
   await page.getByText("No tool approvals.", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Toggle navigation" }).click();
-  await page.getByRole("link", { name: "Connection", exact: true }).click();
+  await page.getByRole("link", { name: "Connections", exact: true }).click();
+  const tokens = page.getByRole("button", { name: "Scoped tokens" });
+  await tokens.click();
   await page.getByText("Install an app from the", { exact: false }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create scoped HTTP token", exact: true }).count(), 0);
   if (evidence) {
@@ -60,6 +62,7 @@ try {
     await page.screenshot({path: join(evidence, "empty.png"), fullPage: true});
   }
   await verifyWorkspaceOAuth({ page, origin, Client, StreamableHTTPClientTransport, evidence });
+  await tokens.click();
   const issued = page.waitForResponse(response => response.url().endsWith("/api/mcp/http-tokens") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Connect agent over HTTP" }).press("Enter");
   const { token, id: grantId } = await (await issued).json();
@@ -108,11 +111,17 @@ try {
   assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
   assert.equal((await decide(denied.request_id, true)).status(), 409);
   const proposed = await install();
+  await page.goto(origin + "/apps");
+  await page.getByRole("link", { name: "Approvals, 1 pending", exact: true }).click();
+  await page.getByRole("link", { name: /Install journal/ }).click();
+  await page.getByRole("button", { name: "Approve request" }).waitFor();
+  assert.equal(page.url(), proposed.approval_url);
   const preview = await (await page.request.get(url(proposed.request_id))).json();
   assert.equal(preview.review.app, "journal");
   assert.deepEqual(preview.review.tools, ["list"]);
   const accepted = await (await decide(proposed.request_id, true)).json();
   assert.equal(accepted.status, "approved", accepted.error);
+  assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { tools: 0, requests: [], jobs: [] });
   assert.equal((await decide(proposed.request_id, true)).status(), 409);
   assert.equal((await call("runtap_status", { request_id: proposed.request_id })).status, "approved");
   assert.deepEqual(await call("runtap_call", { tool: "journal.list" }), { notes: [] });
@@ -137,7 +146,17 @@ try {
     assert.deepEqual(integrations.find(entry => entry.id === "ledger").tools, ["record"]);
   }
   assert.deepEqual((await catalog("ledger.list")).find(entry => entry.id === "ledger").tools, ["list"]);
-  assert.deepEqual((await call("runtap_search", {query:"journal.list"})).matches.journal, ["list"]);
+  const lookup = await call("runtap_search", {query:"journal.list"});
+  assert.deepEqual(lookup.matches.journal, ["list"]);
+  assert.equal((await call("runtap_search", {query:"journal.list", after:"a"})).tool, undefined);
+  assert.deepEqual(lookup.tool, (await call("runtap_read", {topic:"app", app:"journal", tool:"list"})).tool);
+  assert.match(lookup.next, /runtap_query.*journal.list/);
+  assert.deepEqual(await call("runtap_query", {tool:"journal." + lookup.tool.name}), {notes:[]});
+  const write = await call("runtap_search", {query:"journal.record"});
+  assert.deepEqual(write.granted, []);
+  assert.ok(write.tool.input.required.includes("message"));
+  assert.match(write.next, /runtap_request.*access.*journal.*record/);
+  assert.equal((await call("runtap_search", {query:"journal"})).tool, undefined);
   assert.deepEqual(await catalog("ledger.cord"), []);
   assert.match((await call("runtap_search", {query:"journal.missing"})).next, /No matching tool.*runtap_read.*omitting tool/);
   const split = await call("runtap_search", {query:"find record list"});
@@ -145,6 +164,11 @@ try {
   assert.ok(!split.matches.journal?.length);
   await maintainApp({ call, connect, context, evidence, workspace });
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
+  await page.getByRole("link", { name: "Connections", exact: true }).click();
+  await page.getByRole("link", { name: "Services", exact: true }).click();
+  await page.getByRole("list", { name: "Service access" }).getByRole("listitem")
+    .filter({ hasText: "journal" }).getByRole("link", { name: /Unlinked HTTP token/ }).click();
+  await page.waitForFunction(id => document.activeElement?.id === "grant-" + id, grantId);
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });
   await grant.getByRole("button", { name: "Revoke grant" }).click();
   await grant.waitFor({ state: "detached" });
@@ -265,7 +289,7 @@ try {
   await readLedger(new StreamableHTTPClientTransport(new URL(http.settings.url), {
     requestInit: { headers: { authorization: "Bearer " + http.token } },
   }));
-  const activeHttpGrant = connection.getByRole("listitem").filter({ hasText: "Unlinked HTTP token" });
+  const activeHttpGrant = page.locator("#agent-grants").getByRole("listitem").filter({ hasText: "Unlinked HTTP token" });
   await activeHttpGrant.getByRole("button", { name: "Revoke grant", exact: true }).click();
   await connection.getByRole("region", { name: "MCP client settings" }).waitFor({ state: "detached" });
   const revoked = await page.request.post(http.settings.url, { headers: { authorization: "Bearer " + http.token } });

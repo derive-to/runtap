@@ -1,9 +1,23 @@
-import { errorMessage, RequestError } from "./api";
+import { api, errorMessage, RequestError } from "./api";
 
 export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; origin: string};
 export type Instance = {name: string; slug: string; hosted: boolean; icon_version: string | null};
 
+type Inbox = { tools: number; jobs: {id:string; app:string; tool:string}[]; requests: {id: string; app: string; action: string}[] };
+let revision = 0;
+export async function refreshInbox() {
+  const identity = session.user;
+  const current = ++revision;
+  try {
+    const result = await api<Inbox>("/api/mcp/pending", "GET", undefined, AbortSignal.timeout(5000));
+    if (identity === session.user && current === revision) session.inbox = result;
+  } catch {
+    if (identity === session.user && current === revision) session.inbox = null;
+  }
+}
+
 export const session = $state({
+  inbox: undefined as Inbox | null | undefined,
   user: undefined as Identity | undefined,
   instance: undefined as Instance | undefined,
   message: "Checking your connection…",

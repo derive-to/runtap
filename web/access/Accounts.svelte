@@ -1,11 +1,22 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api } from "../api";
+  import { api, appUrl } from "../api";
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
-  import { accountNames, type Account } from "../apps/account";
+  import { accountNames, connectionLabel, type Account, type Installation } from "../apps/account";
   import AccountEditor from "./AccountEditor.svelte";
+  import { grantName, serviceAccess, type Grant } from "./client-scope";
+
+  let services = $state<Installation[]>();
+  let grants = $state<Grant[]>([]);
+  let accessFailed = $state(false);
+  const access = $derived(serviceAccess(grants));
+  const installed = $derived(new Map(services?.map(service => [service.id, service])));
+  const listed = $derived(new Set([
+    ...(services ?? []).filter(service => service.connection?.total).map(service => service.id),
+    ...access.keys(),
+  ]));
 
   let editor: AccountEditor;
   let accounts = $state<Account[]>([]);
@@ -26,7 +37,32 @@
     } catch (error) { accounts = []; unavailable = true; throw error; }
   }
 
-  onMount(() => { void load().catch(fail); });
+  let revision = 0;
+  async function loadAccess() {
+    const current = ++revision;
+    try {
+      const [apps, active] = await Promise.all([
+        api<Installation[]>("/api/apps?connections=true"),
+        api<Grant[]>("/api/mcp/grants"),
+      ]);
+      if (current !== revision) return;
+      services = apps;
+      grants = active;
+      accessFailed = false;
+    } catch (error) {
+      if (current !== revision) return;
+      accessFailed = true;
+      fail(error);
+    }
+  }
+
+  onMount(() => {
+    void load().catch(fail);
+    void loadAccess();
+    const refresh = () => { if (!document.hidden) { void loadAccess(); void load().catch(fail); } };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  });
 
   async function connectToken(event: SubmitEvent) {
     event.preventDefault();
@@ -43,15 +79,50 @@
   }
 </script>
 
-<AccountEditor bind:this={editor} onSaved={load} onError={fail} />
+<AccountEditor bind:this={editor} onSaved={async () => { await Promise.all([load(), loadAccess()]); }} onError={fail} />
 <section id="accounts" class="stack">
+  {#if accessFailed}
+    <button onclick={loadAccess}>Retry loading service access</button>
+  {:else if !services}
+    <p role="status">Loading services…</p>
+  {:else if listed.size}
+    <section class="panel">
+      <h2>Service access</h2>
+      {#if access.size}<p class="muted">Select an agent to review its tools and permissions. Personal account access is separate.</p>{/if}
+      <ul class="record-list" aria-label="Service access">
+        {#each listed as id (id)}
+          {@const app = installed.get(id)}
+          {@const connection = app?.connection}
+          {@const agents = access.get(id)}
+          <li>
+            <div class="section-heading">
+              <strong>{app?.name || id}{#if app?.name && app.name.toLowerCase() !== id}<small class="ml-1">· {id}</small>{/if}</strong>
+              {#if connection?.total}
+                <a class="inline-flex min-h-11 items-center" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</a>
+              {:else if app}
+                <a class="inline-flex min-h-11 items-center" href={appUrl(id)}>Open app</a>
+              {/if}
+            </div>
+            {#each agents ?? [] as [grant, scopes] (grant.id)}
+              <a class="grant-link" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
+                <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
+                <span class="muted">{scopes.join(", ")}</span>
+              </a>
+            {:else}
+              <small>No active agent grants</small>
+            {/each}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
   <div class="panel">
     <h2>Connected accounts</h2>
     {#if unavailable}<button onclick={() => load().catch(fail)}>Retry account lookup</button>
     {:else if !ready}<p role="status">Loading accounts…</p>
     {:else if !accounts.length}
-      <p id="empty-accounts" class="muted">No accounts connected yet. Open an app’s Access tab to sign in or link an account.</p>
-      <a class="button-link" href="/apps">Open apps</a> <a class="button-link" href="/catalog">Browse catalog</a>
+      <p id="empty-accounts" class="muted">No accounts connected yet. Choose a service to sign in.</p>
+      <a class="button-link" href="/catalog">Browse services</a>
     {/if}
     <ul id="account-list" class="record-list" aria-label="Connected accounts">
       {#each accounts as account (account.id)}
@@ -74,23 +145,30 @@
       {/each}
     </ul>
   </div>
-  <form id="connect-account" class="panel" method="post" onsubmit={connectToken}>
-    <h2>Connect with an access token</h2>
-    <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>
-    <label for="provider-label">Account name</label>
-    <input id="provider-label" placeholder="Work or personal" required maxlength="160" bind:value={label} />
-    <label for="provider-origin">Provider HTTPS origin</label>
-    <input id="provider-origin" placeholder="https://api.example.com" type="url" required bind:value={origin} />
-    <label for="provider-token">Provider access token</label>
-    <input id="provider-token" type="password" autocomplete="off" required bind:value={token} />
-    <details>
-      <summary>Token in the request URL</summary>
-      <p class="muted" id="provider-path-risk">Use this only when the provider requires it. The provider may record the token in its URL logs.</p>
-      <label for="provider-path-prefix">Path token prefix</label>
-      <input id="provider-path-prefix" autocomplete="off" maxlength="32" pattern="[A-Za-z0-9]+" bind:value={pathPrefix} aria-describedby="provider-path-risk" />
-    </details>
-    <button disabled={pending.token}>Connect account</button>
-  </form>
+  <details class="panel">
+    <summary>Connect with an access token</summary>
+    <form id="connect-account" method="post" onsubmit={connectToken}>
+      <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>
+      <label for="provider-label">Account name</label>
+      <input id="provider-label" placeholder="Work or personal" required maxlength="160" bind:value={label} />
+      <label for="provider-origin">Provider HTTPS origin</label>
+      <input id="provider-origin" placeholder="https://api.example.com" type="url" required bind:value={origin} />
+      <label for="provider-token">Provider access token</label>
+      <input id="provider-token" type="password" autocomplete="off" required bind:value={token} />
+      <details>
+        <summary>Token in the request URL</summary>
+        <p class="muted" id="provider-path-risk">Use this only when the provider requires it. The provider may record the token in its URL logs.</p>
+        <label for="provider-path-prefix">Path token prefix</label>
+        <input id="provider-path-prefix" autocomplete="off" maxlength="32" pattern="[A-Za-z0-9]+" bind:value={pathPrefix} aria-describedby="provider-path-risk" />
+      </details>
+      <button disabled={pending.token}>Connect account</button>
+    </form>
+  </details>
   <ProviderClients />
   <RemoteConnectors />
 </section>
+
+<style>
+  .grant-link {display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; min-height:44px; font-size:14px}
+  .grant-link .muted {font-weight:400}
+</style>

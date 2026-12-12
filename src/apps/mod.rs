@@ -120,6 +120,8 @@ impl Version {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AppSummary {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub page: bool,
     pub id: String,
     pub source_revision: Option<String>,
     pub active: Option<Version>,
@@ -267,6 +269,7 @@ impl AppStore {
             return Err(StoreError::AlreadyExists);
         }
         Ok(AppSummary {
+            page: false,
             id: id.into(),
             source_revision: None,
             active: None,
@@ -309,12 +312,13 @@ impl AppStore {
     pub fn get(&self, id: &str) -> Result<AppSummary> {
         let db = self.app(id)?;
         db.query_row(
-            "SELECT a.source_revision,b.digest,b.revision,b.runtime,g.commit_id,c.app,c.revision,cg.commit_id,b.catalog
+            "SELECT a.source_revision,b.digest,b.revision,b.runtime,g.commit_id,c.app,c.revision,cg.commit_id,b.catalog,
+                    EXISTS(SELECT 1 FROM __runtap_files WHERE revision=b.revision AND path=?1)
              FROM __runtap_app a LEFT JOIN __runtap_builds b ON b.digest=a.active_digest
              LEFT JOIN __runtap_sources g ON g.digest=b.revision
              LEFT JOIN __runtap_copy_origin c ON c.id=a.id
              LEFT JOIN __runtap_sources cg ON cg.digest=c.revision WHERE a.id=1",
-            [],
+            [page::ENTRY_FILE],
             |row| {
                 let active = (!matches!(row.get_ref(1)?, ValueRef::Null))
                     .then(|| Version::read(row, 1))
@@ -334,6 +338,7 @@ impl AppStore {
                     active,
                     copied_from,
                     catalog: crate::sqlite::optional_json(row, 8)?,
+                    page: row.get(9)?,
                 })
             },
         )
