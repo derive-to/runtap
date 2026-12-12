@@ -89,8 +89,8 @@
     display:flex; flex-wrap:wrap; gap:10px; align-items:center;
   }
   .section-heading,.app-heading {justify-content:space-between}
-  .skip-link {position:fixed;z-index:5; top:8px; left:8px; transform:translateY(-150%); padding:10px; background:white}
-  .skip-link:focus {transform:none}
+  .skip-link {position:fixed;z-index:5; top:8px; left:8px; padding:10px; background:white}
+  .skip-link:not(:focus) {clip-path:inset(50%);pointer-events:none}
   .bar {background:var(--color-paper);border-bottom:1px solid var(--color-line)}
   .rail,#workspace {width:min(1080px,91%);margin:auto}
   .rail {min-height:64px;justify-content:space-between}
@@ -115,10 +115,11 @@
   @media(min-width:961px) {
     .shell:not(.guest) {display:grid;grid-template-columns:212px minmax(0,1fr);align-items:start}
     .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;overflow:auto;border:0;border-right:1px solid var(--color-line)}
-    .shell:not(.guest) .rail {display:grid;gap:26px;padding:24px 12px 64px;width:auto}
+    .shell:not(.guest) .rail {display:grid;grid-template-rows:auto 1fr auto;align-items:start;gap:20px;padding:24px 12px 64px;width:auto;min-height:100%}
     .brand {padding-left:9px}
-    #navigation {display:grid}
-    #navigation a:is([href="/accounts"],[href$="members"]) {margin-top:20px}
+    #navigation {display:flex;flex-direction:column;align-items:stretch;align-self:stretch;flex-wrap:nowrap}
+    #navigation a[href$="profile"] {margin-top:auto}
+    #navigation a[href="/accounts"] {margin-top:18px}
     #workspace {margin-block:0}
     #message.quiet {position:fixed;bottom:0;left:0;width:211px;background:var(--color-paper);padding:16px 22px}
     .app-directory {display:flex;align-items:center;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--color-line)}
@@ -174,9 +175,6 @@
   .run-feedback {padding:20px; border-radius:12px; background:var(--color-paper)}
   #tool-feedback h3 {display:flex; align-items:center; gap:9px}
   #tool-feedback .success { display:grid; place-items:center; border-radius:50%; font-size:14px; width:22px; height:22px; color:white; background:oklch(49% .105 163)}
-  #tool-result-summary dl {margin-top:16px}
-  #tool-result-summary dl > div {display:grid; grid-template-columns:minmax(66px,22%) 1fr; gap:12px; padding-block:6px}
-  #tool-result-summary dt {text-transform:capitalize}
   #tool-approval,.approval-proposal {background:oklch(97% .035 83); padding:18px; border-radius:10px}
   .tool-error {color:oklch(45% .18 24)}
   .app-heading h2 {font-size:25px; letter-spacing:-.03em}
@@ -186,7 +184,6 @@
   .panel form, .panel fieldset {max-width:680px}
   .panel:has(>h2) > h2 {margin-bottom:8px}
   .panel dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}
-  #approval-list textarea {margin:12px 0}
   #delete-app,.danger {color:oklch(48% .17 25)}
   @media (hover:hover) and (pointer:fine) {
     #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 264); color:var(--color-ink); text-decoration:none}

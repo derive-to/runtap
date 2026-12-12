@@ -224,14 +224,22 @@ try {
     }],
   };
   await page.route("**/api/remote", route => route.fulfill({ json: [remote] }));
+  const remoteResult = { structuredContent: { count: 0 }, total: 42, isError: true };
   await page.route("**/api/remote/remote_fixture/tools/echo", route =>
-    route.fulfill({ json: { structuredContent: { count: 0 } } }));
+    route.fulfill({ json: remoteResult }));
   await page.getByRole("link", { name: "Accounts", ...exact }).click();
   await button(remote.url).click();
   assert.equal(await field("Count").inputValue(), "0");
   const remoteCall = page.waitForRequest(request => request.url().endsWith("/remote_fixture/tools/echo"));
   await button("Run remote tool").click();
   assert.deepEqual((await remoteCall).postDataJSON(), { count: 0 });
+  const response = page.getByRole("region", { name: "Remote tool result" });
+  await response.getByText("Tool response", exact).waitFor();
+  await response.getByText("42", exact).waitFor();
+  await response.getByText("Count", exact).waitFor();
+  await response.getByText("0", exact).waitFor();
+  await response.getByText("JSON response", exact).click();
+  assert.deepEqual(JSON.parse(await page.locator("#remote-result").textContent()), remoteResult);
   await page.locator("#remote-result").getByText(/"count": 0/).waitFor();
   assert.deepEqual(errors, []);
   console.log(`PASS Chromium ${browser.version()} clean profile at 390px. Authored and deployed a native app, ran and scheduled typed inputs, saw server schema rejection, ran raw JSON fallback, and sent typed arguments to a remote MCP connector API fixture.`);

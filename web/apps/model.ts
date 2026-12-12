@@ -9,7 +9,7 @@ export type App = {
   owned: boolean;
   copied_from?: { app: string; git_commit?: string };
 };
-export type Tool = { name: string; description?: string; input: unknown };
+export type Tool = { name: string; description?: string; input: unknown; readOnly?: boolean };
 export type Slot = {
   authorization?: string;
   scope: "app" | "personal";

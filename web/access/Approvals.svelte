@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, type Snippet } from "svelte";
+  import { onMount, tick } from "svelte";
   import { api } from "../api";
   import { report, session } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
@@ -7,7 +7,8 @@
   import { isRecord } from "../apps/model";
   import ToolPrompt from "../apps/ToolPrompt.svelte";
 
-  let { children, grants }: { children: Snippet; grants: { id: string; client?: string; transport: string }[] } = $props();
+  type Grant = { id: string; client?: string; transport: string };
+  let grants = $state<Grant[]>([]);
   type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
   let approvals = $state<Approval[]>([]);
   let loaded = $state(false);
@@ -15,7 +16,6 @@
   let pending = $state<Record<string, boolean>>({});
   let active = $state<string>();
   const requested = new URLSearchParams(location.search).get("approval");
-  let priority = $state(!!requested);
   let generation = 0;
   let controller: AbortController | undefined;
   function requestedBy(id: string) {
@@ -26,10 +26,12 @@
 
   async function load() {
     const current = ++generation;
+    void api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.timeout(5000))
+      .catch(() => [])
+      .then(items => { if (current === generation) grants = items; });
     const listed = await api<Approval[]>("/api/mcp/approvals");
     if (current !== generation) return;
     approvals = listed;
-    if (listed.some(item => item.state === "waiting")) priority = true;
     const next: Record<string, string> = {};
     for (const approval of listed) {
       if (approval.state === "waiting") next[approval.id] = drafts[approval.id] ?? JSON.stringify(approval.input, null, 2);
@@ -88,49 +90,62 @@
   }
 </script>
 
-{#snippet panel()}
-  <section id="agent-approvals" tabindex="-1" class="panel">
-    <div class="row justify-between">
-      <h2>Tool approvals</h2>
-      <button id="refresh-approvals" type="button" onclick={() => load().catch(report)}>Refresh approvals</button>
-    </div>
-    {#if loaded && !approvals.length}<p class="muted">No tool approvals.</p>{/if}
-    <ul id="approval-list" class="record-list" aria-label="Tool approvals">
-      {#each approvals as approval (approval.id)}
-        <li id={`approval-${approval.id}`} tabindex="-1">
-          <p><strong>{approval.app}.{approval.tool}</strong> · {approval.state}</p>
-          {#if approval.state === "waiting"}
-            {@const editable = isRecord(approval.input) && !needsExact(approval.input)}
-            {@const draft = editable ? parseDraft(drafts[approval.id]) : approval.input}
-            <p class="muted"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
-            {#if !editable || draft}
-              <ActionPreview input={draft} exact={approval.input_json} destinations={approval.destinations} />
-            {:else}
-              <p role="alert">Use a JSON object with valid numbers. Put large identifiers in quotes.</p>
-            {/if}
-            {#if editable}
-              <details open>
-                <summary>Edit input as JSON</summary>
-                <textarea rows="3" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]}></textarea>
-              </details>
-            {/if}
-            <div class="actions">
-              <button type="button" class="primary" disabled={(editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
-              <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</button>
-            </div>
+<section id="agent-approvals" class="panel">
+  <div class="row justify-between">
+    <h2>Tool approvals</h2>
+    <button id="refresh-approvals" type="button" onclick={() => load().catch(report)}>Refresh approvals</button>
+  </div>
+  {#if loaded && requested && !approvals.some(item => item.id === requested)}
+    <p role="status">This request is no longer in your approval list.</p>
+  {:else if loaded && !approvals.length}
+    <p class="muted"><strong>No tool approvals.</strong> Calls that need your permission will appear here.</p>
+  {/if}
+  <ul id="approval-list" class="record-list" aria-label="Tool approvals">
+    {#each approvals as approval (approval.id)}
+      <li id={`approval-${approval.id}`} tabindex="-1">
+        <p><strong>{approval.app}.{approval.tool}</strong> · {approval.state === "waiting" ? "Needs review" : approval.state}</p>
+        <p class="muted"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
+        {#if approval.state === "waiting"}
+          {@const editable = isRecord(approval.input) && !needsExact(approval.input)}
+          {@const draft = editable ? parseDraft(drafts[approval.id]) : undefined}
+          {#if !editable || draft}
+            <ActionPreview input={draft ?? approval.input} exact={approval.input_json} destinations={approval.destinations}
+              disabled={pending[approval.id]}
+              edit={draft ? (key, value) => drafts[approval.id] = JSON.stringify({ ...draft, [key]: value }, null, 2) : undefined} />
+          {:else}
+            <p role="alert">Use a JSON object with valid numbers. Put large identifiers in quotes.</p>
           {/if}
-        </li>
-      {/each}
-    </ul>
-    {#if active}
-      {#key active}<div id="connection-tool-input"><ToolPrompt id={active} /></div>{/key}
-    {/if}
-  </section>
-{/snippet}
-
-{#if priority}{@render panel()}{/if}
-{@render children()}
-{#if !priority}{@render panel()}{/if}
+          {#if editable}
+            {@const original = JSON.stringify(approval.input, null, 2)}
+            {#if drafts[approval.id] !== original}
+              <div class="actions">
+                <strong>Edited input</strong>
+                <button type="button" disabled={pending[approval.id]} onclick={() => drafts[approval.id] = original}>Restore original input</button>
+              </div>
+            {/if}
+            <details>
+              <summary>Edit input as JSON</summary>
+              <textarea rows="5" spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]}></textarea>
+            </details>
+          {/if}
+          <div class="actions">
+            <button type="button" class="primary" disabled={(editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
+            <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</button>
+          </div>
+        {:else}
+          <details>
+            <summary>Reviewed input</summary>
+            <ActionPreview input={approval.input} exact={approval.input_json} destinations={approval.destinations} />
+          </details>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+  {#if active}
+    {#key active}<div id="connection-tool-input"><ToolPrompt id={active} /></div>{/key}
+  {/if}
+  <p class="muted">For scheduled work, open <strong>Runs</strong> in the app. Find recurring schedules in <a href="/automations">Automations</a>.</p>
+</section>
 
 <style>
   #approval-list > li { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }

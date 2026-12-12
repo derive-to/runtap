@@ -48,9 +48,12 @@ try {
   page.setDefaultTimeout(10000);
   await page.goto(pairing.href);
   await page.getByRole("link", { name: "Catalog", exact: true }).waitFor();
-  await page.goto(origin + "/connection");
-  await page.getByText("Install an app from the", { exact: false }).waitFor();
+  await page.getByRole("link", { name: "Approvals", exact: true }).press("Enter");
+  await page.getByRole("heading", { name: "Approvals", exact: true }).waitFor();
   await page.getByText("No tool approvals.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Toggle navigation" }).click();
+  await page.getByRole("link", { name: "Connection", exact: true }).click();
+  await page.getByText("Install an app from the", { exact: false }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create scoped HTTP token", exact: true }).count(), 0);
   if (evidence) {
     await mkdir(evidence, { recursive: true });
@@ -136,6 +139,7 @@ try {
   assert.deepEqual((await catalog("ledger.list")).find(entry => entry.id === "ledger").tools, ["list"]);
   assert.deepEqual((await call("runtap_search", {query:"journal.list"})).matches.journal, ["list"]);
   assert.deepEqual(await catalog("ledger.cord"), []);
+  assert.match((await call("runtap_search", {query:"journal.missing"})).next, /No matching tool.*runtap_read.*omitting tool/);
   const split = await call("runtap_search", {query:"find record list"});
   assert.ok(!split.integrations.some(entry => entry.id === "ledger"));
   assert.ok(!split.matches.journal?.length);

@@ -356,6 +356,8 @@ impl Mcp {
             "Search by task or app.tool. Inspect with runtap_read topic app, or use topic starter to build a dashboard with storage."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
             "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
+        } else if ids.is_empty() && qualified.is_some() && after.is_empty() {
+            "No matching tool. Use runtap_read with topic app and the app ID, omitting tool to list available names."
         } else if ids.is_empty() {
             "Try fewer words or omit query to browse. For custom apps use runtap_read topic starter."
         } else if installed.is_empty() {

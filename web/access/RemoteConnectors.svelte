@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import { api, errorMessage } from "../api";
   import { report } from "../session.svelte";
@@ -16,7 +17,7 @@
   let clientId = $state("");
   let input = $state<ToolInput>();
   let failure = $state("");
-  let result = $state("");
+  let result = $state.raw<unknown>();
   let saving = $state(false);
   let connecting = $state(false);
   let running = $state(false);
@@ -31,7 +32,8 @@
 
   function chooseTool(name: string) {
     toolName = name;
-    failure = result = "";
+    failure = "";
+    result = undefined;
     generation++;
     running = false;
   }
@@ -78,7 +80,8 @@
     if (!input || !remotePath || !tool || running) return;
     const path = remotePath + "/tools/" + encodeURIComponent(tool.name);
     const current = generation;
-    failure = result = "";
+    failure = "";
+    result = undefined;
     try {
       const submitted = input.read();
       if (!submitted) return;
@@ -87,7 +90,7 @@
       }
       running = true;
       const response = await api<unknown>(path, "POST", submitted.value);
-      if (current === generation) result = JSON.stringify(response, null, 2);
+      if (current === generation) result = response;
     } catch (error) {
       if (current === generation) failure = errorMessage(error);
     } finally {
@@ -144,7 +147,12 @@
       </div>
       <button id="remote-run-button" disabled={running}>{running ? "Running…" : "Run remote tool"}</button>
       <p id="remote-error" class="tool-error" role="status">{failure}</p>
-      <pre id="remote-result" aria-live="polite">{result}</pre>
+      {#if result !== undefined}
+        <section aria-label="Remote tool result">
+          <h3 role="status">Tool response</h3>
+          <ToolResult id="remote-result" {result} />
+        </section>
+      {/if}
     </form>
   {/if}
 {/if}

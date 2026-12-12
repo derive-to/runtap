@@ -8,7 +8,6 @@
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
   import AgentSetup from "./AgentSetup.svelte";
-  import Approvals from "./Approvals.svelte";
   import ClientScope from "./ClientScope.svelte";
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
@@ -192,17 +191,15 @@
   {:else}
     <div id="connection-setup" class="stack">
       <nav class="actions" aria-label="Connection shortcuts">
-        {#each [["agent-approvals","Tool approvals"],["mcp-clients","Manage clients"],["token-setup","Scoped tokens"],["agent-client","Custom OAuth"]] as [id,label]}
+        {#each [["mcp-clients","Manage clients"],["token-setup","Scoped tokens"],["agent-client","Custom OAuth"]] as [id,label]}
           <button onclick={() => document.getElementById(id)?.focus()}>{label}</button>
         {/each}
       </nav>
-      <Approvals {grants}>
-        {#if clientsFailed}
-          <button onclick={() => loadClients().catch(fail)}>Retry agent setup</button>
-        {:else if clientsLoaded && !grantResult}
-          <AgentSetup {clients} {added} {hosted} url={mcpUrl} />
-        {/if}
-      </Approvals>
+      {#if clientsFailed}
+        <button onclick={() => loadClients().catch(fail)}>Retry agent setup</button>
+      {:else if clientsLoaded && !grantResult}
+        <AgentSetup {clients} {added} {hosted} url={mcpUrl} />
+      {/if}
       <section id="mcp-clients" tabindex="-1" class="panel">
         <h2>Registered HTTP clients</h2>
         {#if clientsLoaded && !clients.length}<p>No clients registered.</p>{/if}

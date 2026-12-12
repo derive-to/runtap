@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "../api";
+  import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import type { Manifest } from "../apps/model";
   import { panel } from "./panel.svelte";
@@ -57,7 +58,7 @@
       <summary>{run.workflow} · {labels[run.status] ?? run.status}</summary>
       <p>{new Date(run.created_at).toLocaleString()}</p>
       {#if run.step}<p>Step: {run.step}</p>{/if}
-      {#if "output" in run}<h4>Result</h4><pre>{JSON.stringify(run.output,null,2)}</pre>{/if}
+      {#if "output" in run}<h4>Result</h4><ToolResult result={run.output}/>{/if}
       {#if run.error}<p>Failure reason: {run.error}</p>{/if}
       {#if active(run)}
         <button disabled={runs.busy} onclick={() => runs.change(() => api(path + "/" + encodeURIComponent(run.id), "DELETE"))}>Terminate run</button>

@@ -111,7 +111,7 @@
       if (signal.aborted) return;
       if (outcome.status === "approval_required") {
         const proposal = await api<Review>(approvalPath(outcome.approval_id), "GET", undefined, signal)
-          .catch(() => { throw new Error("Open Connection → Tool approvals to review or decline this pending call."); });
+          .catch(() => { throw new Error("Open Approvals to review or decline this pending call."); });
         if (signal.aborted) return;
         if (proposal.state !== "waiting") return await track(proposal.id, signal, true);
         run = { state: "review", proposal, deciding: false };
@@ -203,7 +203,7 @@
         value={selected} onchange={event => choose(event.currentTarget.value)}>
         {#each choices as choice (choice.name)}<option value={choice.name}>{choice.label}</option>{/each}
       </select>
-      {#if tool.description}<p class="tool-description">{tool.description}</p>{/if}
+      <small class="tool-description">{tool.readOnly ? "Read only" : "May write"}{tool.description ? " · " + tool.description : ""}</small>
       <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
       <button id="run-tool-button" class="primary" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</button>
       {#if run.state === "unknown"}
@@ -249,12 +249,7 @@
           <p>Approval confirmed. The form still shows your original inputs.</p>
           <details open><summary>Inputs used for this run</summary><pre>{run.approvedInput}</pre></details>
         {/if}
-        <div id="tool-result-summary">
-          {#if run.state === "complete"}<ToolResult result={run.result} />{/if}
-        </div>
-        <details>
-          <summary>JSON response</summary><pre id="tool-result">{run.state === "complete" ? JSON.stringify(run.result, null, 2) : ""}</pre>
-        </details>
+        <ToolResult id="tool-result" result={run.state === "complete" ? run.result : undefined} />
       </section>
       </div>
     </form>
@@ -290,7 +285,6 @@
   .tool-description {font-size:14px; line-height:1.45}
   #tool-feedback {padding:16px 22px; background:none}
   #tool-feedback button {padding:0; width:44px; background:none; box-shadow:none}
-  #tool-result-summary {overflow:auto; max-height:420px}
   #tool-feedback pre {padding:12px; background:white; font-size:12px}
   @media(max-width:1060px) {
     #run-tool {grid-template-columns: minmax(0,1fr)}

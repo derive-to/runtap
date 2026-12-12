@@ -1,15 +1,18 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, Blocks, BookOpen, Cable, CircleUserRound, KeyRound, Users, Menu, X } from "@lucide/svelte";
+  import { CalendarClock, Activity, Blocks, BookOpen, Cable, CircleUserRound, KeyRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
   const path = location.pathname === "/" ? "/apps" : location.pathname;
-  const view = new URLSearchParams(location.search).get("view");
+  const params = new URLSearchParams(location.search);
+  const review = path === "/connection" && !params.has("request") && (params.has("approval") || params.get("view") === "approvals");
+  const view = review ? "approvals" : params.get("view");
   const links = [
     ["/apps", "Apps", Blocks], ["/catalog", "Catalog", BookOpen],
-    ["/automations", "Automations", CalendarClock], ["/activity", "Activity", Activity], ["/accounts", "Accounts", KeyRound],
+    ["/automations", "Automations", CalendarClock], ["/connection?view=approvals", "Approvals", ListChecks],
+    ["/activity", "Activity", Activity], ["/accounts", "Accounts", KeyRound],
     ["/connection", "Connection", Cable], ["/connection?view=members", "Members & groups", Users],
     ["/connection?view=profile", "Your profile", CircleUserRound],
   ] as const;
@@ -21,7 +24,7 @@
   const intro:Record<string,string> = {
     Catalog:"Install a ready-to-run app or bring your own catalog.",
     Accounts:"Connect the services your apps use. Personal accounts stay with you.",
-    Connection:"Connect an AI client, choose its tools and review approval requests.",
+    Connection:"Connect an AI client and choose which tools it can use.",
     "Members & groups":"Manage the people and groups who share this instance.",
     Activity:"Inspect tool calls, results and timing.",
   };
@@ -164,12 +167,13 @@
   <main id="workspace" tabindex="-1">
     <div class="page-title row justify-between">
       <h1 id="heading">{title}</h1>
-      {#if session.user && path === "/connection"}<button id="leave" hidden={view === "members" || view === "profile"} disabled={busy} onclick={leave}>Sign out</button>{/if}
+      {#if session.user && path === "/connection"}<button id="leave" hidden={review || view === "members" || view === "profile"} disabled={busy} onclick={leave}>Sign out</button>{/if}
     </div>
     {#if session.user && intro[title]}<p class="intro">{intro[title]}</p>{/if}
     <p id="message" role="status" class="muted" class:quiet={session.user && session.message === `Signed in as ${session.user.label}.`}>{session.message}</p>
     {#if session.user}
       {#await (path === "/apps" ? import("./apps/Apps.svelte")
+        : review ? import("./access/Approvals.svelte")
         : path === "/connection" ? import("./access/Connection.svelte")
         : path === "/device" && session.instance?.hosted ? import("./access/Device.svelte")
         : path === "/accounts" ? import("./access/Accounts.svelte")
