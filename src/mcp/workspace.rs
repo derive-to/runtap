@@ -307,7 +307,7 @@ impl Mcp {
             .filter_map(|row| row["id"].as_str())
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
-        let mut incomplete = false;
+        let mut unreadable = BTreeSet::new();
         let mut installed = Vec::new();
         let mut matched_tools = BTreeMap::new();
         let mut preview = None;
@@ -326,8 +326,8 @@ impl Mcp {
                         ));
                     }
                     Err(_) => {
-                        incomplete = true;
-                        continue;
+                        unreadable.insert(app.id.clone());
+                        None
                     }
                 };
                 let mut tools = Vec::new();
@@ -380,8 +380,15 @@ impl Mcp {
             .map_err(|_| outside_grant())?;
         let mut needs_review = BTreeSet::new();
         granted.retain(|tool| installed.binary_search(&tool.app).is_ok());
-        let mut unverified = BTreeSet::new();
+        let mut unverified = unreadable
+            .iter()
+            .filter(|id| installed.binary_search(id).is_ok())
+            .cloned()
+            .collect::<BTreeSet<_>>();
         for app in granted.iter().map(|t| &t.app).collect::<BTreeSet<_>>() {
+            if unverified.contains(app) {
+                continue;
+            }
             let Ok(active) = host.apps.active_digest(app) else {
                 unverified.insert(app.clone());
                 continue;
@@ -456,7 +463,7 @@ impl Mcp {
             response["unverified"] = json!(unverified);
             response["next"] = json!("Retry search for unverified apps before requesting access.");
         }
-        if incomplete {
+        if !unreadable.is_empty() {
             response["warning"] =
                 json!("Some installed apps could not be inspected. Retry if a tool is missing.");
         }

@@ -46,9 +46,10 @@
   }
 
   let revision = 0;
-  async function loadAccess() {
-    const current = ++revision;
-    async function read<T>(path: string, update: (data: T[] | null) => void) {
+  async function loadAccess(retry = false) {
+    const current = retry ? revision : ++revision;
+    async function read<T>(path: string, update: (data: T[] | null | undefined) => void) {
+      update(undefined);
       try {
         const data = await api<T[]>(path, "GET", undefined, AbortSignal.timeout(15000));
         if (current === revision) update(data);
@@ -59,8 +60,8 @@
       }
     }
     await Promise.all([
-      read<Installation>("/api/apps?connections=true", data => services = data),
-      read<Grant>("/api/mcp/grants", data => grants = data),
+      (!retry || services === null) && read<Installation>("/api/apps?connections=true", data => services = data),
+      (!retry || grants === null) && read<Grant>("/api/mcp/grants", data => grants = data),
     ]);
   }
 
@@ -96,7 +97,7 @@
     <div role="alert">
       {services === null ? "Service details unavailable." : ""}
       {grants === null ? "Agent access unavailable." : ""}
-      <button onclick={loadAccess}>Retry loading service access</button>
+      <button onclick={() => loadAccess(true)}>Retry loading service access</button>
     </div>
   {/if}
   {#if services === undefined || grants === undefined}
