@@ -11,7 +11,7 @@
   import ToolPrompt from "./ToolPrompt.svelte";
 
   type Outcome = { status: "completed"; result: unknown } | { status: "approval_required"; approval_id: string };
-  type Review = { id: string; input: unknown; input_json: string; destinations?: Destinations };
+  type Review = { state: string; id: string; input: unknown; input_json: string; destinations?: Destinations };
   type Run =
     | { state: "idle" }
     | { state: "running"; form: string }
@@ -113,12 +113,27 @@
         const proposal = await api<Review>(approvalPath(outcome.approval_id), "GET", undefined, signal)
           .catch(() => { throw new Error("Open Connection → Tool approvals to review or decline this pending call."); });
         if (signal.aborted) return;
+        if (proposal.state !== "waiting") return await track(proposal.id, signal);
         run = { state: "review", proposal, deciding: false };
         await tick();
         reviewHeading?.focus();
       } else {
         finish(outcome.result);
       }
+    } catch (failure) {
+      failed(failure, signal);
+    }
+  }
+
+  async function track(id: string, signal: AbortSignal) {
+    run = { state: "running", form: id };
+    announcement = "Checking the outcome of this tool call.";
+    try {
+      const outcome = await followApproval(id, signal, 300);
+      if (signal.aborted) return;
+      if (outcome.state === "succeeded") finish(outcome.result ?? "Tool call completed.");
+      else if (outcome.state === "denied") failed(new Error("Tool call declined."), signal);
+      else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
     } catch (failure) {
       failed(failure, signal);
     }
@@ -138,14 +153,12 @@
         error = "Tool call declined.";
         return;
       }
-      run = { state: "running", form: proposal.id };
-      announcement = "Tool call approved and running.";
-      const outcome = await followApproval(proposal.id, signal, 300);
-      if (signal.aborted) return;
-      if (outcome.state === "succeeded") finish(outcome.result ?? "Tool call completed.");
-      else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
+      await track(proposal.id, signal);
     } catch (failure) {
-      if (approved && !signal.aborted && failure instanceof RequestError && failure.status === 409 && failure.reason !== "approval_closed") {
+      if (signal.aborted) return;
+      if (failure instanceof RequestError && failure.reason === "approval_closed") {
+        await track(proposal.id, signal);
+      } else if (approved && failure instanceof RequestError && failure.status === 409) {
         run = { state: "review", proposal, deciding: false, blocked: true };
         error = errorMessage(failure);
       } else failed(failure, signal);

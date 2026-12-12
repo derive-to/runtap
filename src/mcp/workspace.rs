@@ -259,7 +259,7 @@ impl Mcp {
             for tool in tools {
                 let text = normalize(&tool);
                 let mut score = (0, 0);
-                for &word in &words {
+                for &word in required {
                     if !name.contains(word) && text.contains(word) {
                         score.0 += 1;
                         if text.split_whitespace().any(|token| token.starts_with(word)) {

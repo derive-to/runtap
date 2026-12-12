@@ -134,9 +134,8 @@
             {@const trace = traces[row.id]}
             <details ontoggle={e => inspect(row.id,e.currentTarget.open)}>
               <summary class="run-line">
-                <strong>{row.app}.{row.tool}</strong>
-                <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span>
-                <small>{row.source}{row.caller ? " · " + callers[row.caller] : ""}</small>
+                <span class="operation"><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
+                <small>{row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
                 <small>{row.duration_ms} ms</small>
                 <small>{new Date(row.started_at).toLocaleString()}</small>
                 <span class="inspect">Inspect trace</span>
@@ -185,13 +184,14 @@
   #run-list small {color:var(--color-subtle);font-size:12px}
   #activity-status:empty {display:none}
   #run-list > li:has(.run-line) {padding:5px 0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2fr 1fr 1fr .65fr 1.6fr auto;text-align:left}
+  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr .65fr 1.6fr auto;text-align:left}
   .run-line::before {display:none}
   .inspect {color:var(--accent);font-size:13px}
   details[open] .inspect {text-decoration:underline}
   @media(max-width:800px) {
     .run-line {grid-template-columns:1fr auto}
-    .run-line :nth-child(even) {text-align:right}
+    .operation {grid-column:1/-1}
+    .run-line > :nth-child(odd):not(.operation) {text-align:right}
   }
   .outcome {font-weight:550}
   .success {color:#116446}
