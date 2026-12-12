@@ -1,24 +1,24 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import ToolInput from "./ToolInput.svelte";
 
   type Prompt = { id: string; form: { message: string; requestedSchema: unknown } };
-  let { id }: { id: string } = $props();
+  let { id, paused = false }: { id: string; paused?: boolean } = $props();
   let current = $state<Prompt>();
   let heading = $state<HTMLHeadingElement>();
   let input = $state<ToolInput>();
   let answering = $state(false);
   let status = $state("");
-  let lifetime: AbortController | undefined;
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+  let seen: string | undefined;
 
   $effect(() => {
+    if (paused) return;
     const path = "/api/mcp/forms/" + encodeURIComponent(id);
     const controller = new AbortController();
     const { signal } = controller;
-    lifetime = controller;
-    current = undefined;
-    let seen: string | undefined;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
@@ -41,8 +41,8 @@
 
   async function answer(action: "accept" | "decline" | "cancel") {
     const prompt = current;
-    const signal = lifetime?.signal;
-    if (!prompt || !signal || signal.aborted || answering) return;
+    const { signal } = lifetime;
+    if (!prompt || signal.aborted || answering) return;
     try {
       const content = action === "accept" ? input?.read() : undefined;
       if (action === "accept" && !content) return;

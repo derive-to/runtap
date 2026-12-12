@@ -14,7 +14,7 @@
   type Run =
     | { state: "idle" }
     | { state: "running"; form: string }
-    | { state: "unknown"; retry: () => void }
+    | { state: "unknown"; form: string; retry: () => void }
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
     | { state: "complete"; result: unknown; approvedInput?: string };
 
@@ -146,7 +146,7 @@
         return;
       }
       error = "Couldn’t confirm the outcome. Check the existing run before trying again.";
-      run = { state: "unknown", retry: () => track(id, begin(), showInputs) };
+      run = { state: "unknown", form: id, retry: () => track(id, begin(), showInputs) };
     }
   }
 
@@ -258,7 +258,9 @@
       </section>
       </div>
     </form>
-    {#if run.state === "running"}{#key run.form}<ToolPrompt id={run.form} />{/key}{/if}
+    {#if run.state === "running" || run.state === "unknown"}
+      {#key run.form}<ToolPrompt id={run.form} paused={run.state === "unknown"} />{/key}
+    {/if}
     {#if !stale}
     {#await import("../runs/ScheduleTool.svelte") then { default: ScheduleTool }}
       {#key tool.name}

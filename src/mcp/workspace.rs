@@ -248,7 +248,7 @@ impl Mcp {
             let text = normalize(keywords);
             required.iter().all(|word| text.contains(*word))
         };
-        let select_tools = |name: &str, mut tools: Vec<String>| {
+        let catalog_tools = |name: &str, mut tools: Vec<String>| {
             if let Some((_, key)) = qualified {
                 tools.retain(|tool| tool == key);
                 return tools;
@@ -282,7 +282,7 @@ impl Mcp {
                         .filter(|tool| qualified.is_some() || matches(&format!("{context} {tool}")))
                         .cloned()
                         .collect();
-                    let tools = select_tools(&name, candidates);
+                    let tools = catalog_tools(&name, candidates);
                     if tools.is_empty() && (!entry.capabilities.is_empty() || !matches(&context)) {
                         continue;
                     }
@@ -314,14 +314,14 @@ impl Mcp {
                     for tool in crate::apps::manifest::tools(&manifest) {
                         let description =
                             tool.definition["description"].as_str().unwrap_or_default();
-                        if qualified.is_some()
-                            || matches(&format!("{name} {} {description}", tool.name))
-                        {
+                        if qualified.map_or_else(
+                            || matches(&format!("{name} {} {description}", tool.name)),
+                            |(_, key)| tool.name == key,
+                        ) {
                             tools.push(tool.name.to_owned());
                         }
                     }
                 }
-                let tools = select_tools(&name, tools);
                 if tools.is_empty() && !ids.contains(&app.id) && !matches(&name) {
                     continue;
                 }
