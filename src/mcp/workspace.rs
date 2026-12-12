@@ -102,10 +102,12 @@ pub(super) struct Call {
     pub input: JsonObject,
 }
 
+const MAX_QUERY: usize = 64 + 1 + 128;
+
 fn search_tool() -> Tool {
     let schema = json!({
         "type":"object", "additionalProperties":false,
-        "properties":{"query":{"type":"string","maxLength":160,"description":"Service, task or tool. Omit for a catalog overview."},"after":{"type":"string","maxLength":160,"description":"Continue from next_after with the same query."}}
+        "properties":{"query":{"type":"string","maxLength":MAX_QUERY,"description":"Service, task or tool. Omit for a catalog overview."},"after":{"type":"string","maxLength":160,"description":"Continue from next_after with the same query."}}
     });
     Tool::new(SEARCH, "Find services and tools by task or app.tool, including installed apps. Check granted before requesting access.", Arc::new(schema.as_object().unwrap().clone()))
         .annotate(ToolAnnotations::new().read_only(true))
@@ -182,7 +184,7 @@ impl Mcp {
         }
         let Search { query, after } = serde_json::from_value(Value::Object(args))
             .ok()
-            .filter(|s: &Search| s.query.len() <= 160 && s.after.len() <= 160)
+            .filter(|s: &Search| s.query.chars().count() <= MAX_QUERY && s.after.len() <= 160)
             .ok_or_else(|| {
                 ErrorData::invalid_params("Provide a short query and optional after cursor.", None)
             })?;
@@ -194,7 +196,7 @@ impl Mcp {
         let query = query.to_lowercase().replace(['_', '-', '.'], " ");
         let browse = query.trim().is_empty();
         let matches = |keywords: &str| {
-            let text = keywords.to_lowercase();
+            let text = keywords.to_lowercase().replace(['_', '-', '.'], " ");
             query.split_whitespace().all(|word| text.contains(word))
         };
         let mut results = Vec::new();
@@ -205,9 +207,10 @@ impl Mcp {
                 continue;
             };
             for entry in index.entries() {
-                if entry.id <= after || qualified.is_some_and(|(app, _)| entry.id != app) {
+                if entry.id <= after {
                     continue;
                 }
+                let exact = qualified.filter(|(app, _)| entry.id == *app);
                 let name = format!("{} {}", entry.id, entry.title);
                 if !matches(&format!(
                     "{name} {} {}",
@@ -222,13 +225,13 @@ impl Mcp {
                         .capabilities
                         .iter()
                         .filter(|tool| {
-                            qualified.map_or_else(
+                            exact.map_or_else(
                                 || matches(&format!("{name} {tool}")),
                                 |(_, key)| tool.as_str() == key,
                             )
                         })
                         .collect::<Vec<_>>();
-                    if qualified.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
+                    if exact.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
                         continue;
                     }
                     result["description"] = json!(entry.description);
@@ -256,10 +259,11 @@ impl Mcp {
             .app_access(actor.principal(), None)
             .map_err(|_| outside_grant())?
         {
-            if app.id <= after || qualified.is_some_and(|(id, _)| app.id != id) {
+            if app.id <= after {
                 continue;
             }
             if !browse {
+                let exact = qualified.filter(|(id, _)| app.id == *id);
                 let name = format!("{} {}", app.id, app.name.as_deref().unwrap_or_default());
                 let active = host.apps.active_manifest::<Value>(&app.id).ok().flatten();
                 let mut tools = Vec::new();
@@ -267,7 +271,7 @@ impl Mcp {
                     for tool in crate::apps::manifest::tools(&manifest) {
                         let description =
                             tool.definition["description"].as_str().unwrap_or_default();
-                        if qualified.map_or_else(
+                        if exact.map_or_else(
                             || matches(&format!("{name} {} {description}", tool.name)),
                             |(_, key)| tool.name == key,
                         ) {
@@ -282,6 +286,12 @@ impl Mcp {
             }
             ids.insert(app.id.clone());
             installed.push(app.id);
+        }
+        if let Some((id, _)) = qualified.filter(|(id, _)| ids.contains(*id)) {
+            results.retain(|row| row["id"] == id);
+            installed.retain(|app| app == id);
+            matched_tools.retain(|app, _| app == id);
+            ids.retain(|app| app == id);
         }
         let next_after = (ids.len() > 30).then(|| ids.iter().nth(29).unwrap());
         let visible = |id: &str| next_after.is_none_or(|end| id <= end.as_str());

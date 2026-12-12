@@ -595,6 +595,7 @@ fn schedule_target(
     if expected.is_some_and(|digest| digest != version) {
         return Err(crate::apps::StoreError::StaleVersion.into());
     }
+    check_input_numbers(&body.input)?;
     let requires_approval = validate_tool(&manifest, &body.tool, Some(&body.input))?;
     let target = Schedule {
         app_id: app.into(),
@@ -773,6 +774,9 @@ async fn create_workflow(
     Json(body): Json<WorkflowBody>,
 ) -> Reply<(StatusCode, Json<Value>)> {
     job_scope(request, move |scope| {
+        for step in &body.steps {
+            check_input_numbers(&step.input)?;
+        }
         let workflow = submit_workflow(scope, body, None)?;
         Ok((StatusCode::CREATED, Json(workflow)))
     })
@@ -1271,6 +1275,16 @@ pub(super) fn validate_tool(manifest: &Manifest, tool: &str, input: Option<&Valu
         validate_input(&definition.input, input)?;
     }
     Ok(definition.approval == Some(true) && definition.approval_policy.is_none())
+}
+
+pub(crate) fn check_input_numbers(input: &Value) -> Reply<()> {
+    if !crate::apps::runtime::exact_numbers(input) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Use strings for large identifiers. Tool numbers must be within the JavaScript safe integer range.",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_input(schema: &Value, input: &Value) -> Reply<()> {

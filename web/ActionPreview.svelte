@@ -37,7 +37,7 @@
     <dl>
       {#each fields as [name, value]}
         <div>
-          <dt><bdi>{name}</bdi></dt>
+          <dt><bdi>{name}</bdi>{#if typeof value === "string"} <small>Text</small>{/if}</dt>
           <dd dir="auto">{typeof value === "string" && value.trim() ? value : JSON.stringify(value, null, 2)}</dd>
         </div>
       {/each}

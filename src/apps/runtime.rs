@@ -788,10 +788,7 @@ impl AppRuntime {
             .ok_or(InvocationError::Forbidden)?;
         let tool_definition = &manifest.tools[tool_index];
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
-        validate_schema(&tool_definition.input, &input)?;
-        if !exact_numbers(&input) {
-            return Err(InvocationError::Input);
-        }
+        validate_tool_input(&tool_definition.input, &input)?;
         Ok(PreparedInvocation {
             app,
             version,
@@ -1008,7 +1005,7 @@ impl OfflineApp {
             .enumerate()
             .find(|(_, tool)| tool.name == name)
             .ok_or(RunnerError::Invalid("tool name"))?;
-        validate_schema(&tool.input, &input)?;
+        validate_tool_input(&tool.input, &input)?;
         if runtime.requires_approval(&self.build, tool, &input).await? {
             return Err(InvocationError::ApprovalRequired);
         }
@@ -1058,7 +1055,14 @@ impl Capabilities for OfflineSql {
     }
 }
 
-fn exact_numbers(input: &Value) -> bool {
+fn validate_tool_input(schema: &Value, input: &Value) -> Result<()> {
+    if !exact_numbers(input) {
+        return Err(InvocationError::Input);
+    }
+    validate_schema(schema, input)
+}
+
+pub(crate) fn exact_numbers(input: &Value) -> bool {
     match input {
         Value::Number(number) => number
             .as_f64()
