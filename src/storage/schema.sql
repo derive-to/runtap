@@ -1,4 +1,12 @@
-CREATE SCHEMA IF NOT EXISTS runtap;
+-- Serialize first use across profiles. If an operator provisioned the schema,
+-- the runtime role needs no CREATE privilege on the database.
+SELECT pg_advisory_xact_lock(hashtextextended('runtap.schema.v1', 0));
+DO $$
+BEGIN
+    IF to_regnamespace('runtap') IS NULL THEN
+        CREATE SCHEMA runtap;
+    END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS runtap.profiles (
     id text PRIMARY KEY,
     version integer NOT NULL CHECK (version = 1)
