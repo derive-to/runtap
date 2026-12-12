@@ -27,5 +27,6 @@ On an AppArmor host, load the policy using the deployment instructions and
 run the proof with the named profile. [Host deployment](../../../SELF-HOST.md)
 
 ```sh
-RUNTAP_TEST_APPARMOR=runtap-container deploy/self-host/runner/prove.sh
+policy=$(sha256sum deploy/self-host/runner/apparmor | cut -c1-16)
+RUNTAP_TEST_APPARMOR="runtap-container-$policy" deploy/self-host/runner/prove.sh
 ```

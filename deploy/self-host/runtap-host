@@ -196,6 +196,9 @@ case "$1" in
     ;;
   *)
     validate_data "$data"
+    if [[ -e $data/upgrade.env && $1 != upgrade && $1 != status && $1 != stop ]]; then
+      fail 'Upgrade interrupted. Run upgrade from the new release directory before continuing.'
+    fi
     case "$1" in
       status) compose ps --all ;;
       start)
@@ -233,6 +236,8 @@ case "$1" in
         sed -E '/^[[:space:]]*RUNTAP_IMAGE[[:space:]]*=/d' "$settings" >> "$archive_tmp"
         settings=$archive_tmp
         [[ $(compose config --images runtap) == "$image" ]] || fail 'Unexpected deployment image. Check runtap.env.'
+        mv -T -- "$settings" "$data/upgrade.env"
+        settings=$data/upgrade.env
         compose up -d --no-build --force-recreate
         mv -T -- "$settings" "$data/runtap.env"
         ;;

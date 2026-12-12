@@ -22,7 +22,10 @@ installer restarts the selected profile on the new release. Other running
 profiles switch on their next restart. Installed apps stay on their active
 builds until an editor reviews an update in **Catalog**.
 
-Run the same installer again to repair damaged files. If the installed
+Run the same installer again to repair damaged files. If the launcher points
+at a release missing its metadata, the installer refuses to replace it.
+Stop all profiles, check `readlink ~/.local/bin/runtap` and move just the
+launcher aside before reinstalling. If the installed
 release matches, Runtap reuses it and leaves a running service uninterrupted.
 Use `runtap restart` to apply changes to environment variables. If startup
 fails and the service is stopped, the installer restores the previous

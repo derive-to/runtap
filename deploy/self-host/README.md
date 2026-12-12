@@ -35,6 +35,5 @@ sudo env RUNTAP_TEST_HTTP_PORT=18080 RUNTAP_TEST_HTTPS_PORT=18443 \
 ```
 
 Omit the release variable for a standalone source build without the independent
-catalog. The source proof requires the AppArmor profile to be installed in advance
-on AppArmor hosts. Run the [Linux runner proof](runner/README.md) on the Docker host.
+catalog. Both paths load the AppArmor profile on hosts that use it. Run the [Linux runner proof](runner/README.md) on the Docker host.
 Public HTTPS and remote clients require a separate deployment test.

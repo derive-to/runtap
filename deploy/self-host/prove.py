@@ -299,7 +299,12 @@ def prove(data):
         assert scheduled["state"] == "pending"
         with (deployment / "runtap.env").open("a") as settings:
             settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        shutil.copyfile(deployment / "runtap.env", deployment / "upgrade.env")
+        refusal = operator("backup", str(backup), capture=True, check=False)
+        assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
+        assert not backup.exists()
         operator("upgrade")
+        assert not (deployment / "upgrade.env").exists()
         assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
