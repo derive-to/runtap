@@ -286,7 +286,7 @@ impl AppStore {
         let continuing = review.continues_schedules;
         let version = review.commit(id, tx, &gate, jobs, editor)?;
         if continuing {
-            clear_predecessor(&db, &version.digest)?;
+            clear_predecessor(&db, &version.digest);
         }
         Ok(version)
     }
@@ -430,40 +430,45 @@ impl ReviewedUpdate {
             }),
         )?;
         if continuing {
-            clear_predecessor(&db, &version.digest)?;
+            clear_predecessor(&db, &version.digest);
         }
         Ok((version, changed))
     }
 }
 
-fn clear_predecessor(db: &Connection, active: &str) -> Result<()> {
-    db.execute(
+fn clear_predecessor(db: &Connection, active: &str) {
+    if let Err(error) = db.execute(
         "UPDATE __runtap_app SET schedule_predecessor=NULL WHERE active_digest=?1",
         [active],
-    )?;
-    Ok(())
+    ) {
+        eprintln!("Schedule update committed. Cleanup will retry on restart: {error}");
+    }
 }
 
 impl AppStore {
     pub(crate) fn recover_page_updates(&self, jobs: &JobStore) -> Result<()> {
         for id in self.database_ids()? {
-            let db = match self.app(&id) {
-                Err(StoreError::NotFound("app")) => continue,
-                other => other?,
-            };
-            let pending = db.query_row(
-                "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            ).optional()?;
-            if let Some((old, active)) = pending {
-                if !stored_page_update(&db, &old, &active)? {
-                    return Err(StoreError::StaleReview);
-                }
-                jobs.recover_page_schedules(&id, &old, &active)
-                    .map_err(|error| StoreError::Io(std::io::Error::other(error)))?;
-                clear_predecessor(&db, &active)?;
+            if let Err(error) = self.recover_page_update(&id, jobs) {
+                eprintln!("Cannot reconcile schedules for {id}: {error}");
             }
+        }
+        Ok(())
+    }
+
+    fn recover_page_update(&self, id: &str, jobs: &JobStore) -> Result<()> {
+        let db = self.app(id)?;
+        let pending = db.query_row(
+            "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        ).optional()?;
+        if let Some((old, active)) = pending {
+            if !stored_page_update(&db, &old, &active)? {
+                return Err(StoreError::StaleReview);
+            }
+            jobs.recover_page_schedules(id, &old, &active)
+                .map_err(|error| StoreError::Io(std::io::Error::other(error)))?;
+            clear_predecessor(&db, &active);
         }
         Ok(())
     }
@@ -886,6 +891,15 @@ mod tests {
                 .iter()
                 .all(|rule| rule.version == next.digest)
         );
+        let newer = page("v4", "one", json!({"migrations":[]}));
+        let base = apps.deployment_base("notes").unwrap();
+        assert!(matches!(
+            apps.review_activation("notes", &newer.digest, base, "editor", Some(&jobs), None),
+            Err(StoreError::ScheduleConflict(_))
+        ));
+        assert_eq!(apps.active("notes").unwrap(), Some(change.clone()));
+        std::fs::write(dir.path().join("apps/broken.sqlite3"), b"invalid").unwrap();
+        apps.recover_page_updates(&jobs).unwrap();
         broken.execute_batch("DROP TRIGGER reject_move").unwrap();
         let reopened = AppStore::open(dir.path()).unwrap();
         let recovered = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();

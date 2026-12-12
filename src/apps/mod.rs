@@ -738,10 +738,16 @@ fn stage_activation(tx: &Connection, gate: &sql::Gate, digest: &str) -> Result<V
             params![index as i64, hashes[index]],
         )?;
     }
-    tx.execute(
-        "UPDATE __runtap_app SET active_digest=?1, schedule_predecessor=NULL WHERE id=1",
+    if tx.execute(
+        "UPDATE __runtap_app SET active_digest=?1, schedule_predecessor=NULL
+         WHERE id=1 AND (schedule_predecessor IS NULL OR schedule_predecessor=?1)",
         [digest],
-    )?;
+    )? != 1
+    {
+        return Err(StoreError::ScheduleConflict(
+            "Restart Runtap to finish the previous schedule update before deploying.",
+        ));
+    }
     deployment::set_source(tx, &version.source_revision)?;
     Ok(version)
 }

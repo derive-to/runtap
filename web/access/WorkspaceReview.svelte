@@ -51,6 +51,7 @@
   let busy = $state(false);
   let result = $state<HTMLElement>();
   let failure = $state("");
+  let stale = $state(false);
   const heading = { install: "Install", access: "Grant access to", deploy: "Deploy", workflow: "Start a workflow in" };
   const controls = { pause: "Pause the schedule in", resume: "Resume the schedule in", cancel: "Cancel the schedule in", run: "Run the schedule now in" };
 
@@ -64,11 +65,13 @@
     }
     busy = true;
     failure = "";
+    stale = false;
     try {
       const path = "/api/mcp/requests/" + id;
       request = approve === undefined ? await api<Request>(path) : await api<Request>(path, "POST", { approve });
     } catch (error) {
       request = undefined;
+      stale = error instanceof RequestError && error.status === 409 && approve === undefined;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Sign in again to review this request.";
@@ -90,7 +93,10 @@
 <section class="panel stack review" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
     <p role="alert" tabindex="-1" bind:this={result}>{failure}</p>
-    <button onclick={() => load()}>Refresh status</button>
+    <div class="actions">
+      {#if stale}<button disabled={busy} onclick={() => load(false)}>Deny request</button>{/if}
+      <button disabled={busy} onclick={() => load()}>Refresh status</button>
+    </div>
   {:else if !request}
     <p role="status">Loading request…</p>
   {:else if request.status !== "pending"}
