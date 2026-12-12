@@ -294,12 +294,18 @@ def prove(data):
         print(f"Completed the first Ledger MCP task in {time.monotonic() - started:.3f}s", flush=True)
         _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
             "tool": "record", "input": {"message": "job survived Compose recreation"},
-            "due_at": int(time.time() * 1000) + 6000, "run_as": "app",
+            "due_at": int(time.time() * 1000) + 18000, "run_as": "app",
         })
         assert scheduled["state"] == "pending"
         with (deployment / "runtap.env").open("a") as settings:
             settings.write("RUNTAP_NO_UPDATE_CHECK=1")
-        shutil.copyfile(deployment / "runtap.env", deployment / "upgrade.env")
+        pending = deployment / "upgrade.env"
+        wrong_image = (deployment / "runtap.env").read_text() + "\nRUNTAP_IMAGE=runtap:other\n"
+        pending.write_text(wrong_image)
+        refusal = operator("upgrade", capture=True, check=False)
+        assert refusal.returncode != 0 and "same release" in refusal.stderr
+        assert pending.read_text() == wrong_image
+        shutil.copyfile(deployment / "runtap.env", pending)
         refusal = operator("backup", str(backup), capture=True, check=False)
         assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
         assert not backup.exists()
@@ -316,7 +322,9 @@ def prove(data):
             {"id": 2, "message": "job survived Compose recreation"},
             *RECORD["notes"],
         ]}
-        expires = time.monotonic() + 16
+        _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
+        assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "pending"
+        expires = time.monotonic() + 30
         while time.monotonic() < expires:
             _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
             state = next(job["state"] for job in jobs if job["id"] == scheduled["id"])

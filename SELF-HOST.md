@@ -8,7 +8,7 @@ pinned Caddy image from Docker Hub and Caddy obtains a certificate.
 ## Prepare a server
 
 - Use a Linux server matching the release architecture with a local filesystem,
-  [Docker Engine and Compose](https://docs.docker.com/engine/install/) in the
+  [Docker Engine 25+ and Compose 2.20.2+](https://docs.docker.com/engine/install/) in the
   default rootful context, and unprivileged user namespaces. Enable Docker at boot.
 - The host tools use Bash, GNU coreutils, GNU tar, gzip, sed, grep, flock
   and OpenSSL. If Docker uses AppArmor, install the `apparmor` package.

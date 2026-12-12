@@ -25,11 +25,11 @@ builds until an editor reviews an update in **Catalog**.
 Run the same installer again to repair damaged files. If the launcher points
 at a release missing its metadata, the installer refuses to replace it.
 Stop all profiles, check `readlink ~/.local/bin/runtap` and move just the
-launcher aside before reinstalling. If the installed
+launcher aside. Keep it until the replacement starts. If the installed
 release matches, Runtap reuses it and leaves a running service uninterrupted.
 Use `runtap restart` to apply changes to environment variables. If startup
 fails and the service is stopped, the installer restores the previous
-launcher. Fix the reported problem and run `runtap start`.
+launcher if it was still in place. Fix the reported problem and run `runtap start`.
 
 Older releases remain available to other profiles. To reclaim space,
 stop all profiles and run `readlink ~/.local/bin/runtap`. Keep the release
