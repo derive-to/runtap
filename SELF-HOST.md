@@ -196,5 +196,55 @@ Changes made after that backup will not be present.
 
 Postgres stores SQLite pages for the host and apps. Existing SQL, migrations
 and app isolation stay intact. Access app records through Runtap.
-The tables in Postgres do not expose app columns for SQL joins.
+Use the optional reporting tables below for direct SQL joins.
 Use a nearby database. Large writes use memory for dirty pages and rollback data.
+
+### Reporting tables
+
+A profile operator can expose selected app tables to trusted SQL readers.
+This publishes every row and column in those tables. Direct database access
+does not apply Runtap grants or workspace permissions. Use a separate reader
+role. Give it schema usage and SELECT on only the approved tables or restricted
+views. Keep the writer role and raw page tables private. Review default grants
+before publishing. Do not give agents database credentials.
+
+Stop the host. Keep the same profile and Postgres settings. For an app called
+`pipeline` with two related tables, run these commands.
+
+```sh
+runtap tables pipeline accounts opportunities
+runtap tables pipeline
+```
+
+The first command creates and fills the tables. The second lists their names.
+Start the host again. Use the returned names in queries. Replace 53 below with
+the actual database ID. Different profiles and app copies have different IDs.
+
+```sql
+SELECT a.name, sum(o.amount_cents) AS open_cents
+FROM runtap.r_53_accounts a
+JOIN runtap.r_53_opportunities o ON o.account_id = a.id
+WHERE o.stage = 'open'
+GROUP BY a.id, a.name;
+```
+
+Write through the app. Treat the Postgres tables as read-only. Each commit reads
+the app database and compares the selected rows. Postgres applies inserts,
+updates and deletes in the same transaction as the app data. Use this feature
+for small datasets. A type mismatch, schema change or limit violation blocks
+the app commit. The host reports a storage error to the caller.
+
+- Use up to 16 ordinary tables with up to 64 columns each. Use lowercase ASCII
+  names starting with a letter, followed by letters, digits or underscores.
+  Keep names within 40 characters. Internal tables and views are excluded.
+- Use INTEGER or INT, finite REAL and UTF-8 TEXT without NUL. Each table needs
+  one non-null primary key column. Reference an explicit parent primary key.
+  Include each parent table. The adapter copies nullability and keys.
+  Other indexes, defaults and checks stay in the app.
+- Keep the whole app file within 16 MiB, including app metadata. Keep the selected
+  tables within 25,000 rows combined and 16 MiB of JSON per table.
+
+Before a schema change or a downgrade, stop the host and remove dependent
+views. Run `runtap tables pipeline --clear`. This drops only the reporting
+tables for this app. The app keeps its records. After migration, publish
+again and restore reader grants. Older hosts cannot refresh these tables.

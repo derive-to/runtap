@@ -300,12 +300,16 @@ impl DatabaseHandle for File {
                 }
                 put(&**db, self.id, &indexes, &data).await?;
             }
-            db.execute(
-                "UPDATE runtap.databases SET bytes=$2 WHERE id=$1",
-                &[&self.id, &size],
-            )
-            .await
-            .map_err(failure)?;
+            let row = db
+                .query_one(
+                    "UPDATE runtap.databases SET bytes=$2 WHERE id=$1 RETURNING reporting",
+                    &[&self.id, &size],
+                )
+                .await
+                .map_err(failure)?;
+            if let Some(config) = row.get::<_, Option<&str>>(0) {
+                super::tables::refresh(&**db, self.id, size, config).await?;
+            }
             db.batch_execute("COMMIT").await.map_err(failure)
         });
         if result.is_err() {

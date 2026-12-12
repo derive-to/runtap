@@ -85,6 +85,16 @@ enum Command {
     },
     /// Copy a stopped profile into RUNTAP_DATABASE_URL and select Postgres
     MigratePostgres,
+    /// Manage read-only Postgres tables for a stopped app profile
+    Tables {
+        app: String,
+        /// Publish these app tables together, including referenced parents
+        #[arg(conflicts_with = "clear")]
+        names: Vec<String>,
+        /// Drop this app's reporting tables and stop publishing
+        #[arg(long)]
+        clear: bool,
+    },
     /// Print the operator's one-use hosted enrollment link
     OperatorInvite {
         #[arg(long, default_value = "Operator")]
@@ -159,7 +169,7 @@ async fn run(cli: Cli) -> Result<()> {
         _ => {}
     }
     let profile = match &cli.command {
-        Command::MigratePostgres | Command::Diagnostics { .. } => {
+        Command::Tables { .. } | Command::MigratePostgres | Command::Diagnostics { .. } => {
             Profile::open_existing(cli.profile)?
         }
         _ => Profile::open(cli.profile)?,
@@ -178,6 +188,11 @@ async fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::MigratePostgres => profile.migrate_postgres(),
+        Command::Tables { app, names, clear } => {
+            let tables = profile.reporting_tables(&app, names, clear)?;
+            println!("{}", serde_json::to_string_pretty(&tables)?);
+            Ok(())
+        }
         Command::Diagnostics { command } => diagnostics::run(&profile, command),
         Command::Init { .. } | Command::Guide { .. } | Command::Check | Command::Sdk => {
             unreachable!("offline project command")

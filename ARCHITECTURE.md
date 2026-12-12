@@ -129,6 +129,15 @@ SQLite keeps rollback data in memory and disables early page spills.
 At sync, Postgres commits changed blocks and file length in one transaction.
 Unlock without sync rolls back. A disconnected write is never retried by the adapter.
 
+For [reporting tables](src/storage/tables.rs), the operator selects an app
+and a closed set of related tables. The adapter records the schema on the
+database row. At sync it reads the pending pages into a bounded, read-only
+SQLite connection. It checks column types, keys and references, then reconciles
+rows by primary key in the same Postgres transaction. Deferred foreign keys
+allow parent and child writes in either order. A failure aborts the commit.
+The profile and app share one database ID per logical file. The ID namespaces
+each reporting table. A new app copy starts with no reporting tables.
+
 App publication imports a checkpointed staging database as a new logical file.
 An interrupted publication can remove only its own stage. Temporary build databases
 and the local control socket stay on the host. Keep one daemon per profile.
