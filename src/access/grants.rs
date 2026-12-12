@@ -98,14 +98,18 @@ pub(crate) struct GrantSummary {
 }
 
 impl GrantSummary {
-    pub(crate) fn check_versions(&mut self, mut active: impl FnMut(&str) -> Option<String>) {
+    pub(crate) fn check_versions<E>(
+        &mut self,
+        mut active: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
+    ) -> std::result::Result<(), E> {
         for (app, version) in &self.versions {
-            if active(app).as_ref() != Some(version) {
+            if active(app)?.as_ref() != Some(version) {
                 self.needs_review.insert(app.clone());
             }
         }
         self.tools
             .retain(|tool| !self.needs_review.contains(&tool.app));
+        Ok(())
     }
 }
 

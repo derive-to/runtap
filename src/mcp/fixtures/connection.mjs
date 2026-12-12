@@ -121,7 +121,8 @@ try {
   assert.deepEqual(preview.review.tools, ["list"]);
   const accepted = await (await decide(proposed.request_id, true)).json();
   assert.equal(accepted.status, "approved", accepted.error);
-  assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { tools: 0, requests: [], jobs: [] });
+  const user = await (await page.request.get(origin + "/api/session")).json();
+  assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { subject:user.subject, tools: 0, requests: [], jobs: [] });
   assert.equal((await decide(proposed.request_id, true)).status(), 409);
   assert.equal((await call("runtap_status", { request_id: proposed.request_id })).status, "approved");
   assert.deepEqual(await call("runtap_call", { tool: "journal.list" }), { notes: [] });

@@ -528,7 +528,7 @@ async fn pending(
         }
         Ok((
             [(axum::http::header::CACHE_CONTROL, "no-store")],
-            Json(json!({"tools":tools,"requests":requests,"jobs":jobs})),
+            Json(json!({"subject":user.subject(),"tools":tools,"requests":requests,"jobs":jobs})),
         ))
     })
     .await

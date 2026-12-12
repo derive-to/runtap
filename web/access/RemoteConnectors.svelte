@@ -5,6 +5,7 @@
   import { api, errorMessage } from "../api";
   import { report } from "../session.svelte";
 
+  let { onSaved }: { onSaved: () => Promise<void> } = $props();
   type Tool = { name: string; description?: string; inputSchema: unknown };
   type Connector = { id: string; url: string; oauth?: unknown; tools: Tool[] };
   let connectors = $state<Connector[]>([]);
@@ -51,7 +52,7 @@
     saving = true;
     try {
       const updated = await api<Connector>(path, method, data);
-      await load();
+      await Promise.all([load(), onSaved()]);
       if (current === selection) open(updated);
     } catch (error) {
       report(error);

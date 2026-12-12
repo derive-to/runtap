@@ -56,10 +56,13 @@
     }
   }
 
+  async function reload() {
+    await Promise.all([load(), loadAccess()]);
+  }
+
   onMount(() => {
-    void load().catch(fail);
-    void loadAccess();
-    const refresh = () => { if (!document.hidden) { void loadAccess(); void load().catch(fail); } };
+    void reload().catch(fail);
+    const refresh = () => { if (!document.hidden) void reload().catch(fail); };
     document.addEventListener("visibilitychange", refresh);
     return () => document.removeEventListener("visibilitychange", refresh);
   });
@@ -79,7 +82,7 @@
   }
 </script>
 
-<AccountEditor bind:this={editor} onSaved={async () => { await Promise.all([load(), loadAccess()]); }} onError={fail} />
+<AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
 <section id="accounts" class="stack">
   {#if accessFailed}
     <button onclick={loadAccess}>Retry loading service access</button>
@@ -165,7 +168,7 @@
     </form>
   </details>
   <ProviderClients />
-  <RemoteConnectors />
+  <RemoteConnectors onSaved={reload} />
 </section>
 
 <style>

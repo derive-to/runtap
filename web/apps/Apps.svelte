@@ -191,7 +191,7 @@
           {/if}
         </button>
           {#if !app && item.page}
-            <a class="button-link" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</a>
+            <a class="button-link shrink-0 whitespace-nowrap" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</a>
           {/if}
         </li>
       {/each}

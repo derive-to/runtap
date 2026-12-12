@@ -155,7 +155,7 @@
               </summary>
               <p>Run ID · <code>{row.id}</code></p>
               {#if trace}
-                {#if trace.job}<a class="button-link" href={appUrl(row.app) + "&view=runs&run=" + encodeURIComponent(trace.job)}>Open scheduled run</a>{/if}
+                {#if trace.job}<a class="button-link" href={appUrl(row.app) + "&view=runs"}>Open app runs</a>{/if}
                 <p>Build {trace.version}</p>
                 {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
                   {#if value}<p>{label} · {value}</p>{/if}

@@ -133,9 +133,9 @@
               </div>
               <ChevronRight size={17}/>
             </a>
-            {#if !duplicate && !rule.suspended && (!retired || !rule.manually_paused) && (rule.run_as === "personal" || app.editable)}
+            {#if !rule.suspended && (!retired || !rule.manually_paused) && (rule.run_as === "personal" || app.editable)}
               <button disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)}
-                aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label}>
+                aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label + (duplicate ? " " + rule.id.slice(0,8) : "")}>
                 {#if rule.manually_paused}<Play size={14}/>Resume{:else}<Pause size={14}/>Pause{/if}
               </button>
             {/if}

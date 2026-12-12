@@ -64,6 +64,13 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.equal((await ownSchedules()).schedules[0].paused, false);
   const limited = await next("runtap_request", {action:"workflow", app, plan});
   const scheduled = await approve(next, limited, "workflow-only");
+  await page.getByRole("link", { name: "Automations", exact: true }).click();
+  const similar = page.getByRole("button", { name: new RegExp("^Pause .*" + scheduled.id.slice(0,8) + "$") });
+  await similar.click();
+  await page.getByRole("button", { name: /^Resume / }).waitFor();
+  const separate = (await ownSchedules()).schedules;
+  assert.equal(separate.find(rule => rule.id === scheduled.id).paused, true);
+  assert.equal(separate.find(rule => rule.id === flow.id).paused, false);
   await assert.rejects(invoke(next, "record", {message:"no interactive access"}));
   await approve(next, await next("runtap_request", {action:"control",app,schedule:scheduled.id,command:"cancel"}), "cancel");
   const source = () => next("runtap_read", { topic:"source", app });

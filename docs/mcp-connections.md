@@ -18,7 +18,7 @@ On a Mac running Runtap locally, choose **Connect agent over stdio** and select 
 
 ### Other clients
 
-Choose **Connect agent over HTTP** for a client with
+Choose **Scoped tokens → Connect agent over HTTP** for a client with
 Streamable HTTP, or **Connect agent over stdio** for a client on this Mac.
 Copy the connection settings and store the token privately in the client.
 Reload it and ask “What could you do with GitHub here?”
@@ -87,7 +87,7 @@ Open `/mcp` in Codex to check the connection and available tools. [Codex MCP con
 
 ## Register an OAuth client
 
-For renewable access, use **Register an OAuth client** with the callback URL and name supplied by your client. Set the tool scope and complete authorization from the client using the displayed client ID and MCP URL.
+For renewable access, open **Custom OAuth** and use **Register an OAuth client** with the callback URL and name supplied by your client. Set the tool scope and complete authorization from the client using the displayed client ID and MCP URL.
 
 For each app, list **specific tools** or use **App-wide access, including future tools**. **All tools** includes every tool published by the app. **Read-only tools** uses the publisher's declaration. Native tools declare `readOnly: true` in the active app build. For remote tools Runtap verifies the connector descriptor and its `readOnlyHint: true` annotation in the caller's MCP session before dispatch.
 

@@ -181,7 +181,6 @@
   {#if active}
     {#key active}<div id="connection-tool-input"><ToolPrompt id={active} /></div>{/key}
   {/if}
-  <p class="muted">For scheduled work, open <strong>Runs</strong> in the app. Find recurring schedules in <a href="/automations">Automations</a>.</p>
 </section>
 
 <style>

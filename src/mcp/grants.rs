@@ -52,9 +52,14 @@ async fn list(State(state): State<HostState>, caller: Principal) -> Result<Respo
             grant.check_versions(|app| {
                 versions
                     .entry(app.to_owned())
-                    .or_insert_with(|| state.apps.active_digest(app).ok().flatten())
+                    .or_insert_with(|| {
+                        state
+                            .apps
+                            .active_digest(app)
+                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+                    })
                     .clone()
-            });
+            })?;
         }
         Ok::<_, StatusCode>(grants)
     })
