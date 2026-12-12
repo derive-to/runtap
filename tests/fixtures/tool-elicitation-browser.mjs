@@ -83,6 +83,9 @@ try {
   await retry.waitFor();
   assert.equal(await count.inputValue(), "2");
   assert.ok(await count.evaluate(el => document.activeElement === el));
+  for (const name of ["Continue", "Decline input", "Cancel input"]) {
+    assert.ok(await input.getByRole("button", { name, exact: true }).isDisabled());
+  }
   await retry.click();
   assert.equal(await count.inputValue(), "2");
   await input.getByRole("button", { name: "Decline input" }).click();

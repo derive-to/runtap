@@ -9,6 +9,7 @@
   let heading = $state<HTMLHeadingElement>();
   let input = $state<ToolInput>();
   let answering = $state(false);
+  let unavailable = $derived(paused || answering);
   let status = $state("");
   const lifetime = new AbortController();
   onDestroy(() => lifetime.abort());
@@ -42,7 +43,7 @@
   async function answer(action: "accept" | "decline" | "cancel") {
     const prompt = current;
     const { signal } = lifetime;
-    if (!prompt || signal.aborted || answering) return;
+    if (!prompt || signal.aborted || unavailable) return;
     try {
       const content = action === "accept" ? input?.read() : undefined;
       if (action === "accept" && !content) return;
@@ -70,11 +71,11 @@
         <ToolInput schema={current.form.requestedSchema} disabled={answering} bind:this={input} />
       {/key}
       <div class="actions">
-        <button class="primary" disabled={answering}>Continue</button>
-        <button type="button" disabled={answering} onclick={() => answer("decline")}>Decline input</button>
-        <button type="button" disabled={answering} onclick={() => answer("cancel")}>Cancel input</button>
+        <button class="primary" disabled={unavailable}>Continue</button>
+        <button type="button" disabled={unavailable} onclick={() => answer("decline")}>Decline input</button>
+        <button type="button" disabled={unavailable} onclick={() => answer("cancel")}>Cancel input</button>
       </div>
-      <p role="status">{status}</p>
+      <p role="status">{paused ? "Check run status before answering." : status}</p>
     </form>
   </section>
 {/if}
