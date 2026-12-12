@@ -304,8 +304,8 @@ impl AppStore {
         let plan = MigrationPlan::deserialize(&build.manifest)?;
         let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
         let mut removed = tx
-            .prepare("SELECT path FROM __runtap_files WHERE revision=?1 ORDER BY path")?
-            .query_map([revision], |row| row.get::<_, String>(0))?
+            .prepare("SELECT DISTINCT path FROM __runtap_files WHERE revision=?1 OR revision=(SELECT revision FROM __runtap_builds WHERE digest=?2) ORDER BY path")?
+            .query_map([revision,active], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         removed.retain(|path| !files.contains_key(path));
         let (affected, resumes) = if active == version.digest {

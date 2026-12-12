@@ -933,13 +933,19 @@ pub(crate) struct OfflineApp {
     storage: Arc<OfflineSql>,
 }
 
-struct OfflineSql(Arc<Mutex<(rusqlite::Connection, super::sql::Gate)>>);
+struct OfflineSql(Arc<tokio::sync::Mutex<tempfile::NamedTempFile>>);
+
+fn offline_connection(file: &tempfile::NamedTempFile) -> super::Result<rusqlite::Connection> {
+    let db = super::app_connection(crate::sqlite::connect(file.path(), false)?)?;
+    db.execute_batch("PRAGMA max_page_count=2048;")?;
+    Ok(db)
+}
 
 impl OfflineApp {
     pub(crate) fn new(build: Build, files: &[super::SourceFile]) -> Result<Self> {
         let create = || -> super::Result<_> {
-            let mut db = super::app_connection(rusqlite::Connection::open_in_memory()?)?;
-            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA max_page_count=2048;")?;
+            let file = tempfile::NamedTempFile::new_in(std::env::temp_dir().canonicalize()?)?;
+            let mut db = offline_connection(&file)?;
             db.execute_batch(super::SCHEMA)?;
             db.execute("INSERT INTO __runtap_app(id) VALUES (1)", [])?;
             let gate = super::sql::Gate::install(&mut db)?;
@@ -949,7 +955,10 @@ impl OfflineApp {
             super::stage_activation(&tx, &gate, &version.digest)?;
             let verified = super::read_verified_build(&tx, &version.digest)?;
             tx.commit()?;
-            Ok((verified, OfflineSql(Arc::new(Mutex::new((db, gate))))))
+            Ok((
+                verified,
+                OfflineSql(Arc::new(tokio::sync::Mutex::new(file))),
+            ))
         };
         let (verified, sql) = create()?;
         Ok(Self {
@@ -993,22 +1002,31 @@ impl Capabilities for OfflineSql {
     fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
         let storage = self.0.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let storage = storage.lock().map_err(|_| RunnerError::CapabilityRefused)?;
-                let (db, gate) = &*storage;
-                gate.restricted(db, super::sql::Access::Data, |db| match request {
-                    CapabilityRequest::SqlExecute { statement, params } => {
-                        query::execute(AppData(db), &statement, &params)
-                    }
-                    CapabilityRequest::SqlQuery { statement, params } => {
-                        query::query(AppData(db), &statement, &params)
-                    }
-                    _ => Err(rusqlite::Error::InvalidQuery),
-                })
+            let file = storage.lock_owned().await;
+            let mut query_task = tokio::task::JoinSet::new();
+            query_task.spawn_blocking(move || -> super::Result<Value> {
+                let mut db = offline_connection(&file)?;
+                let gate = super::sql::Gate::install(&mut db)?;
+                let tx = db.transaction()?;
+                let output =
+                    gate.restricted(&tx, super::sql::Access::Data, |db| match request {
+                        CapabilityRequest::SqlExecute { statement, params } => {
+                            query::execute(AppData(db), &statement, &params)
+                        }
+                        CapabilityRequest::SqlQuery { statement, params } => {
+                            query::query(AppData(db), &statement, &params)
+                        }
+                        _ => Err(rusqlite::Error::InvalidQuery),
+                    })?;
+                tx.commit()?;
+                Ok(output)
+            });
+            query_task
+                .join_next()
+                .await
+                .ok_or(RunnerError::CapabilityRefused)?
+                .map_err(|_| RunnerError::CapabilityRefused)?
                 .map_err(|_| RunnerError::CapabilityRefused)
-            })
-            .await
-            .map_err(|_| RunnerError::CapabilityRefused)?
         })
     }
 }

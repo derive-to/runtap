@@ -30,7 +30,7 @@ pub(super) fn guide() -> Value {
             "app.ts":include_str!("../../../catalog/ledger/app.ts").replace("name: \"Ledger\"", "name: \"Updates\""),
             "page.html":include_str!("../../bin/runtap/starter/page.html"),
         },
-        "instructions":"Send a complete UTF-8 files object, including app.ts. Use the existing page bridge for dashboard calls, never network credentials. Keep applied migrations unchanged and append new ones. To update, read the current files and provide the returned source revision as base. Check compiles without publishing. Optionally pass tests:[{tool,input}] to run up to 8 calls in order on fresh in-memory SQL storage (8 migrations, 15 seconds, 64 KiB of results). No real app data, network, accounts, events or approvals are available.",
+        "instructions":"Send a complete UTF-8 files object, including app.ts. Use the existing page bridge for dashboard calls, never network credentials. Keep applied migrations unchanged and append new ones. To update, read the current files and provide the returned source revision as base. Check compiles without publishing. Optionally pass tests:[{tool,input}] to run up to 8 calls in order on fresh disposable SQL storage (8 migrations, 15 seconds, 64 KiB of results). No real app data, network, accounts, events or approvals are available.",
     })
 }
 
@@ -80,11 +80,31 @@ fn validate_build(build: &Build) -> Reply<()> {
     Ok(())
 }
 
+fn test_error(err: InvocationError) -> String {
+    match err {
+        InvocationError::Runner(RunnerError::Invalid(_))
+        | InvocationError::Input
+        | InvocationError::ApprovalRequired
+        | InvocationError::ApprovalDenied => err.to_string(),
+        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::CapabilityRefused) => {
+            "Tool failed. Offline tests allow only local SQL and no external side effects."
+                .to_owned()
+        }
+        _ => ApiError::from(err).1.to_owned(),
+    }
+}
+
 pub(super) async fn check(
     state: &HostState,
     files: BTreeMap<String, String>,
     tests: Vec<TestCall>,
 ) -> Reply<Value> {
+    if tests.iter().any(|call| call.tool.len() > 256) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Use a declared tool name of at most 256 bytes.",
+        ));
+    }
     if tests.len() > 8 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -119,25 +139,24 @@ pub(super) async fn check(
             return json!({"valid":false,"error":"Could not initialize the test database. Check your migrations."});
         };
         let mut results = Vec::new();
-        let mut bytes = 0;
         for TestCall { tool, input } in tests {
             let output = match app.call(runtime, &tool, input).await {
                 Ok(value) => value,
                 Err(err) => {
-                    let message=match err {
-                        InvocationError::Runner(RunnerError::Invalid(_)) | InvocationError::Input | InvocationError::ApprovalRequired | InvocationError::ApprovalDenied => err.to_string(),
-                        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::CapabilityRefused) => "Tool failed. Offline tests allow only local SQL and no external side effects.".to_owned(),
-                        _ => ApiError::from(err).1.to_owned()
-                    };
-                    return json!({"valid":false,"tool":tool,"error":message,"results":results});
+                    let message = test_error(err);
+                    let failure =
+                        json!({"valid":false,"tool":tool,"error":message,"results":results});
+                    if failure.to_string().len() > 64 * 1024 {
+                        return json!({"valid":false,"tool":tool,"error":"Test failed. Reduce output below 64 KiB for details."});
+                    }
+                    return failure;
                 }
             };
             let result = json!({"tool":tool,"output":output});
-            bytes += result.to_string().len() + 1;
-            if bytes >= 64 * 1024 {
+            results.push(result);
+            if serde_json::to_vec(&results).map_or(true, |bytes| bytes.len() > 64 * 1024) {
                 return json!({"valid":false,"error":"Reduce test output to 64 KiB."});
             }
-            results.push(result);
         }
         json!({"valid":true,"manifest":manifest,"results":results})
     };
@@ -310,6 +329,14 @@ mod tests {
             json!([{"id":1,"message":"offline"}]),
             "{result}"
         );
+        let mut update = files.clone();
+        let code = update.get_mut("app.ts").unwrap();
+        *code = code.replace(
+            "return { saved, id: result.lastInsertRowId };",
+            r#"return await ctx.sql.execute("UPDATE notes SET message=message");"#,
+        );
+        let changed = check(&host, update, vec![record()]).await.ok().unwrap();
+        assert_eq!(changed["results"][0]["output"], json!({"changes":1}));
         let mut guarded = files.clone();
         let code = guarded.get_mut("app.ts").unwrap();
         *code = code.replace("record: {", "record: { approval:true,");
@@ -342,10 +369,18 @@ mod tests {
         let initial = host.apps.get(app).unwrap();
         let mut staged = files.clone();
         staged.insert("old.md".into(), "not deployed".into());
+        staged.remove("page.html");
         let revision = host
             .apps
             .save_source(app, &source(&staged).ok().unwrap())
             .unwrap();
+        let mut code_only = files.clone();
+        code_only.remove("page.html");
+        let removed = preview(&host, &owner, app, code_only, Some(revision.clone()))
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(removed.review["removed"], json!(["old.md", "page.html"]));
         let restore = preview(&host, &owner, app, files.clone(), Some(revision))
             .await
             .ok()
