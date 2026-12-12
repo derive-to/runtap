@@ -12,7 +12,9 @@ your shell profile if needed. No Node installation is required.
 To upgrade, back up your profile and keys, then run the new distribution’s
 installer. Installed apps stay on their active builds until an editor reviews
 an update in **Catalog**. Installing the same distribution over a running
-copy returns a fresh pairing link and leaves jobs running. Use `runtap restart`
+copy returns a fresh pairing link and leaves jobs running. The launcher
+selects the installed release for all profiles. Other running profiles keep
+their existing release until you restart them. Use `runtap restart`
 to apply changes to environment variables. If startup fails and the daemon
 is stopped, the installer restores the previous launcher. Fix the reported
 issue, then run `runtap start`.

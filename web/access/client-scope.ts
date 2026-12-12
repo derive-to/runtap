@@ -34,3 +34,7 @@ export function appToolSelection(tools: ToolName[], app_tools: AppScope[]) {
   }
   return { tools, app_tools };
 }
+
+export function clientAlias(id: string) {
+  return "runtap-" + id.slice(0, 8);
+}

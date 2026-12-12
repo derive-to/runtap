@@ -156,7 +156,15 @@ async fn schedule(
     .await
 }
 
+#[derive(Default, Deserialize)]
+struct AutomationQuery {
+    #[serde(default)]
+    after: String,
+    id: Option<String>,
+}
+
 async fn automations(
+    Query(query): Query<AutomationQuery>,
     State(state): State<HostState>,
     actor: Principal,
 ) -> Reply<Json<Vec<RecurringSchedule>>> {
@@ -167,20 +175,28 @@ async fn automations(
             .into_iter()
             .map(|app| (app.id, app.editable))
             .collect();
-        let store = state.jobs()?;
-        let mut rows = store
-            .active_schedules(actor.subject(), |rule| {
-                let Some(&shared) = apps.get(&rule.app_id) else {
+        let mut rows = state
+            .jobs()?
+            .active_schedules(actor.subject(), &query.after, query.id.as_deref(), |rule| {
+                let Some(&editor) = apps.get(&rule.app_id) else {
                     return Ok(false);
                 };
-                let scope = JobScope {
-                    state: &state,
-                    store,
-                    actor: &actor,
-                    app: &rule.app_id,
-                    shared,
-                };
-                visible_schedule(&scope, rule, shared)
+                let shared = rule.run_as == RunMode::App;
+                if shared && !editor {
+                    let Some(name) = &rule.declaration else {
+                        return Ok(false);
+                    };
+                    return Ok(rule.steps.is_empty()
+                        && active_target(&state, &rule.app_id).is_ok_and(
+                            |(version, manifest)| {
+                                version == rule.version && manifest.schedules.contains_key(name)
+                            },
+                        ));
+                }
+                Ok(rule.steps.iter().all(|step| {
+                    apps.get(&step.app_id)
+                        .is_some_and(|can_edit| !shared || *can_edit)
+                }))
             })
             .map_err(job_error)?;
         mark_retired(&state, &mut rows)?;
@@ -1441,15 +1457,25 @@ mod tests {
                 Path(("digest".into(), id.clone())),
             ))
         };
-        let overview = || automations(State(host.clone()), editor.clone());
+        let overview = || {
+            automations(
+                Query(AutomationQuery::default()),
+                State(host.clone()),
+                editor.clone(),
+            )
+        };
         assert_eq!(overview().await.ok().unwrap().0.len(), 101);
         assert!(
-            automations(State(host.clone()), operator.clone())
-                .await
-                .ok()
-                .unwrap()
-                .0
-                .is_empty()
+            automations(
+                Query(AutomationQuery::default()),
+                State(host.clone()),
+                operator.clone()
+            )
+            .await
+            .ok()
+            .unwrap()
+            .0
+            .is_empty()
         );
         assert_eq!(list().await.ok().unwrap().0.len(), 100);
         accounts

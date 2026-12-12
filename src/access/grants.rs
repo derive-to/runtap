@@ -85,6 +85,8 @@ pub(crate) struct GrantSummary {
     audience: String,
     expires_at: i64,
     client: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
     tools: Vec<ToolAccess>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     app_tools: Vec<AppToolScope>,
@@ -427,7 +429,7 @@ impl Accounts {
         }
         let mut query = db.prepare(
             "SELECT g.id,g.transport,g.audience,g.expires_at,t.app,t.tool,
-                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id)
+                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id),c.id
              FROM agent_grants g
              LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
              LEFT JOIN oauth_clients c ON c.id=s.client_id
@@ -452,6 +454,7 @@ impl Accounts {
                     audience: row.get(2)?,
                     expires_at: row.get(3)?,
                     client: row.get(9)?,
+                    client_id: row.get(12)?,
                     tools: Vec::new(),
                     app_tools: Vec::new(),
                     permissions: AgentPermissions {
@@ -737,6 +740,7 @@ mod tests {
             .unwrap();
         let metadata = serde_json::to_value(accounts.active_grants(&member).unwrap()).unwrap();
         assert_eq!(metadata[0]["id"], member_grant.id);
+        assert!(metadata[0].get("client_id").is_none());
         assert_eq!(metadata[0]["tools"][0]["tool"], "read");
         assert!(metadata[0].get("token").is_none());
         assert!(metadata[0].get("token_hash").is_none());

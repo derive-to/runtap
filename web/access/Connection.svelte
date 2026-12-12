@@ -12,11 +12,11 @@
   import ClientScope from "./ClientScope.svelte";
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
-  import { appToolSelection, qualifiedNames, toolScopeLabel, type AccessScope, type AppScope, type Inventory } from "./client-scope";
+  import { appToolSelection, clientAlias, qualifiedNames, toolScopeLabel, type AccessScope, type AppScope, type Inventory } from "./client-scope";
 
   type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
   type Client = AccessScope & { id: string; name: string; redirect_uri: string; workspace?: boolean };
-  type Grant = AccessScope & { workspace?: boolean; maintenance?: string[]; id: string; client?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
+  type Grant = AccessScope & { workspace?: boolean; maintenance?: string[]; id: string; client?: string; client_id?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
@@ -86,7 +86,13 @@
   async function loadCliSessions() { cliSessions = await api<CliSession[]>("/api/cli/sessions"); }
 
   onMount(() => {
-    if (setup) void Promise.all([loadClients(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
+    if (!setup) return;
+    void Promise.all([loadClients(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
+    const refresh = () => {
+      if (!document.hidden) void loadGrants().catch(fail);
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
   });
 
   function toolSelection(allowed: string) {
@@ -140,7 +146,8 @@
 
   function grantLabel(grant: Grant) {
     const credential = grant.client || (grant.transport === "stdio" ? "Local stdio" : "Unlinked HTTP token");
-    return [grant.workspace ? credential + " · " + grant.id.slice(0, 12) : credential, ...scopeLabels(grant), `expires ${new Date(grant.expires_at).toLocaleString()}`].join(" · ");
+    const client = grant.workspace && grant.client_id ? credential + " · " + clientAlias(grant.client_id) : credential;
+    return [grant.workspace ? client + " · " + grant.id.slice(0, 12) : client, ...scopeLabels(grant), `expires ${new Date(grant.expires_at).toLocaleString()}`].join(" · ");
   }
 </script>
 
@@ -271,7 +278,7 @@
           {#each clients as client (client.id)}
             {@const path = `/api/oauth/clients/${encodeURIComponent(client.id)}`}
             <li>
-              <strong>{client.name}</strong>
+              <strong>{client.name}{client.workspace ? " · " + clientAlias(client.id) : ""}</strong>
               <p>{client.id} · {client.workspace ? "Discovery and reviewed requests" : toolScopeLabel(client)}</p>
               {#if !client.workspace}
                 <ClientScope path={path + "/scope"} {inventory} onsave={scope => {

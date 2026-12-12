@@ -164,7 +164,7 @@
         <li><button type="button" aria-label={item.name ?? item.id} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
           <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>
           <span class="min-w-0 [overflow-wrap:anywhere]">{item.name ?? item.id}
-            {#if !app}<small class="block">{item.catalog ? "Catalog" : "Custom app"}{!item.owned ? " · Shared with you" : ""}{item.name && item.name !== item.id ? " · " + item.id : ""}</small>{/if}
+            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.catalog ? "Catalog integration" : "Custom app"}{item.name && item.name !== item.id ? " · " + item.id : ""}</small>{/if}
           </span>
           {#if !app}
             <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>

@@ -37,10 +37,17 @@
     return Number.isFinite(due) ? Math.min(60_000, Math.max(1000, due - Date.now())) : undefined;
   }
 
-  const jobs = panel(() => api<Job[]>(base + "/jobs"), rows => {
+  const jobs = panel(async () => {
+    const rows = await api<Job[]>(base + "/jobs");
+    if (target && /^[a-f0-9]{32}$/.test(target) && rows.length === 100 && !rows.some(job => job.id === target)) {
+      const result = await api<{job: Job}>(base + "/jobs/" + target).catch(() => undefined);
+      if (result) rows.unshift(result.job);
+    }
+    return rows;
+  }, rows => {
     if (target && !foundTarget && rows.some(job => job.id === target)) {
       foundTarget = true;
-      void tick().then(() => document.getElementById("run-" + target)?.scrollIntoView({ block: "nearest" }));
+      void tick().then(() => document.getElementById("run-" + target)?.focus());
     }
     return nextRefresh(rows.filter(job => dueJob(job.state)).map(job => job.due_at));
   }, recheckPermissions);
@@ -55,7 +62,7 @@
   const recurring = panel(async () => {
     const rows = (await api<Schedule[]>(base + "/schedules")).filter(s => !s.cancelled_at);
     if (selected && rows.length === 100 && !rows.some(s => s.id === selected)) {
-      const match = (await api<(Schedule & {app_id:string})[]>("/api/automations"))
+      const match = (await api<(Schedule & {app_id:string})[]>("/api/automations?id=" + encodeURIComponent(selected)))
         .find(s => s.id === selected && s.app_id === app.id);
       if (match) rows.unshift(match);
     }
@@ -203,7 +210,7 @@
       {#each jobRows as job (job.id)}
         {@const path = base + "/jobs/" + encodeURIComponent(job.id)}
         {@const date = new Date(job.due_at)}
-        <li id={"run-" + job.id}>
+        <li id={"run-" + job.id} tabindex="-1">
           <div class="run-row">
             <div class="run-summary"><strong>{job.tool}</strong><time class="muted" datetime={date.toISOString()}>{date.toLocaleString()}</time></div>
             {@render stateLabel(job.state.replaceAll("_", " "))}

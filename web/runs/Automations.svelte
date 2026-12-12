@@ -6,10 +6,27 @@
   import { panel } from "./panel.svelte";
 
   let { compact = false, apps }: { compact?: boolean; apps?: App[] } = $props();
-  type Rule = Schedule & { app_id: string };
+  type Rule = Schedule & { app_id: string; last_job?: string };
+
+  function destination(rule: Rule) {
+    const target: Record<string,string> = !rule.steps && rule.last_job && rule.last_state === "awaiting_approval"
+      ? { run: rule.last_job } : { schedule: rule.id };
+    return appUrl(rule.app_id) + "&" + new URLSearchParams({ view: "runs", ...target });
+  }
+  async function loadRules() {
+    const rules: Rule[] = [];
+    let after = "";
+    while (true) {
+      const page = await api<Rule[]>("/api/automations?after=" + encodeURIComponent(after));
+      rules.push(...page);
+      if (page.length < 200) return rules;
+      after = page[page.length - 1].id;
+    }
+  }
+
   const schedules = panel(async () => {
     const [rules, directory] = await Promise.all([
-      api<Rule[]>("/api/automations"), apps ?? api<App[]>("/api/apps")
+      loadRules(), apps ?? api<App[]>("/api/apps")
     ]);
     const byId = new Map(directory.map(app => [app.id, app]));
     return rules.flatMap(rule => {
@@ -24,7 +41,8 @@
         : rule.last_state === "failed" ? "Last run failed" : "";
       const action = rule.steps?.map(step => step.app_id + "." + step.tool).join(" → ") ?? rule.tool;
       return [{ rule, app, issue, action }];
-    }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue) || Number(a.rule.paused) - Number(b.rule.paused));
+    }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue) || Number(a.rule.paused) - Number(b.rule.paused)
+      || (a.rule.next_due ?? Infinity) - (b.rule.next_due ?? Infinity));
   }, () => 15000);
   let filter = $state("");
   let limit = $state(40);
@@ -71,7 +89,7 @@
       <ul>
         {#each visible.slice(0, limit) as {rule, app, issue, action} (rule.id)}
           <li>
-            <a class="rule" href={appUrl(app.id) + "&view=runs&schedule=" + encodeURIComponent(rule.id)}>
+            <a class="rule" href={destination(rule)}>
               <div>
                 <strong>{app.name ?? app.id}</strong>
                 <small>{action}</small>

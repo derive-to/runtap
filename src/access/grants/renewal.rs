@@ -324,6 +324,10 @@ mod tests {
         let first = accounts
             .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
             .unwrap();
+        let metadata = serde_json::to_value(accounts.active_grants(&owner).unwrap()).unwrap();
+        assert_eq!(metadata[0]["client"], "Fixture");
+        assert_eq!(metadata[0]["client_id"], client);
+        assert_eq!(metadata[0]["id"], first.access.id);
         accounts
             .db()
             .unwrap()

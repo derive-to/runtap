@@ -68,7 +68,7 @@ const READY: &str = "(last.id IS NULL OR last.state IN ('completed','cancelled',
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
-    coalesce(plan.steps,'[]'),anchor.workflow";
+    coalesce(plan.steps,'[]'),anchor.workflow,series.declaration";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -97,6 +97,8 @@ pub struct RecurringSchedule {
     pub steps: Vec<ScheduledStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_workflow: Option<String>,
+    #[serde(skip)]
+    pub(super) declaration: Option<String>,
     pub last_state: Option<State>,
     pub last_failure: Option<Failure>,
     pub run_as: RunMode,
@@ -137,6 +139,7 @@ impl RecurringSchedule {
             last_job: row.get(9)?,
             steps: crate::sqlite::json(row, 14)?,
             last_workflow: row.get(15)?,
+            declaration: row.get(16)?,
             last_state,
             last_failure,
             run_as: if row.get(12)? {
@@ -276,15 +279,17 @@ impl JobStore {
     pub(super) fn active_schedules(
         &self,
         subject: &str,
+        after: &str,
+        id: Option<&str>,
         visible: impl Fn(&RecurringSchedule) -> Result<bool>,
     ) -> Result<Vec<RecurringSchedule>> {
         let db = self.connect(false)?;
         let mut query = db.prepare(&format!(
             "SELECT {FIELDS} FROM {JOIN}
              WHERE series.cancelled_at IS NULL AND (series.subject IS NULL OR series.subject=?1)
-             ORDER BY series.next_due,series.id"
+             AND series.id>?2 AND (?3 IS NULL OR series.id=?3) ORDER BY series.id"
         ))?;
-        Self::collect_schedules(query.query([subject])?, usize::MAX, visible)
+        Self::collect_schedules(query.query(params![subject, after, id])?, 200, visible)
     }
 
     pub(super) fn recurring_matching(
@@ -336,7 +341,7 @@ impl JobStore {
         version: &str,
     ) -> Result<std::collections::BTreeMap<String, RecurringSchedule>> {
         let db = self.connect(false)?;
-        let mut rows=db.prepare(&format!("SELECT {FIELDS},series.declaration FROM {JOIN}
+        let mut rows=db.prepare(&format!("SELECT {FIELDS} FROM {JOIN}
             WHERE series.app_id=?1 AND (series.subject IS NULL OR series.subject=?2)
             AND series.version=?3 AND series.cancelled_at IS NULL AND series.declaration IS NOT NULL"))?;
         Ok(rows

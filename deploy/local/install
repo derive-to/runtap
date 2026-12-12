@@ -29,7 +29,6 @@ mkdir "$stage/runtap/catalog"
 tar -xzf catalog.tar.gz -C "$stage/runtap/catalog"
 cd "$caller"
 if [ -n "$previous" ]; then
-    current=${previous%/runtap}
     state=$("$stage/runtap/runtap" status)
     if [ "$state" != Stopped ]; then
         pid=$(printf '%s\n' "$state" | sed -n 's/^Ready .* (pid \([0-9][0-9]*\))$/\1/p')
@@ -37,15 +36,17 @@ if [ -n "$previous" ]; then
             echo "Could not confirm the running release. Check $target status and try again." >&2
             exit 1
         fi
-    fi
-    if [ "$state" != Stopped ] && [ "$daemon" -ef "$current/libexec/runtap" ]; then
-        /usr/sbin/mtree -cn -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
-        changes=$(/usr/sbin/mtree -e -f "$stage/new" -p "$current") || [ "$?" -eq 2 ]
-        if [ -z "$changes" ]; then
+        for current in "$store"/release.*; do
+            [ ! -L "$current" ] && [ "$daemon" -ef "$current/libexec/runtap" ] || continue
+            /usr/sbin/mtree -cn -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
+            changes=$(/usr/sbin/mtree -e -f "$stage/new" -p "$current") || [ "$?" -eq 2 ]
+            [ -z "$changes" ] || break
+            ln -s "$current/runtap" "$stage/current"
+            mv -fh "$stage/current" "$target"
             echo 'This release is already running. Open the pairing link to reconnect.'
             "$target" pair
             exit 0
-        fi
+        done
     fi
 fi
 release=$(mktemp -d "$store/release.XXXXXXXX")

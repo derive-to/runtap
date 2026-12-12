@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
   import { Copy, Check } from "@lucide/svelte";
   import { api } from "../api";
@@ -10,7 +11,6 @@
     "Claude Desktop": "https://claude.ai/api/mcp/auth_callback",
   };
   type Agent = keyof typeof callbacks;
-  import type { AccessScope } from "./client-scope";
   type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
   let { clients = $bindable(), hosted, url }: {
     clients: Registration[]; hosted: boolean; url: string;
@@ -24,7 +24,7 @@
   const matches = $derived(clients.filter(client => selected && client.workspace
     && client.name === selected && client.redirect_uri === callbacks[selected]));
   const registration = $derived(matches.find(client => client.id === selectedId));
-  const alias = $derived("runtap-" + registration?.id.slice(0, 8));
+  const alias = $derived(registration && clientAlias(registration.id));
   const shellUrl = $derived("'" + url.replaceAll("'", "'\\''") + "'");
   const command = $derived(selected === "Codex"
     ? `codex -c mcp_oauth_callback_port=36296 mcp add ${alias} --url ${shellUrl} --oauth-client-id ${registration?.id}`
@@ -74,7 +74,7 @@
       <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
       <div class="actions">
         {#each matches as match}
-          <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue runtap-{match.id.slice(0, 8)}</button>
+          <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue {clientAlias(match.id)}</button>
         {/each}
         <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, "")}>New connection</button>
       </div>
