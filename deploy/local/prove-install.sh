@@ -26,6 +26,13 @@ if ./install --invalid 2>/dev/null; then exit 1; fi
 test ! -e "$HOME/.local"
 ./install >/dev/null
 original=$(readlink "$cli")
+"$cli" app catalog get_public_repository | grep -q '"github"'
+"$cli" app inspect github >preview.json
+index=$(plutil -extract install.index_digest raw -o - preview.json)
+build=$(plutil -extract install.reviewed raw -o - preview.json)
+if "$cli" app install github --index-digest "$index" --reviewed "${build}0" >/dev/null 2>&1; then exit 1; fi
+"$cli" app install github --index-digest "$index" --reviewed "$build" >/dev/null
+echo 'PASS GitHub installed from the default catalog only after matching review'
 "$cli" app install ledger notes >/dev/null
 "$cli" app call notes record --input '{"message":"saved"}' >/dev/null
 "$cli" stop
@@ -45,6 +52,10 @@ test ! -L "$cli"
 test -s "$HOME/.runtap/vault-id"
 test -s second/vault-id
 ln -s "$HOME/.local/share/runtap/custom/runtap" "$cli"
+if ./install --uninstall 2>error; then exit 1; fi
+test -L "$cli"
+unlink "$cli"
+ln -s "$HOME/.local/share/runtap/release.personal/runtap" "$cli"
 if ./install --uninstall 2>error; then exit 1; fi
 test -L "$cli"
 unlink "$cli"

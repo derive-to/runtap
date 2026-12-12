@@ -229,6 +229,27 @@ impl AppClient {
         )?)
     }
 
+    async fn catalog_body(&mut self, selection: CatalogSelection, inspect: bool) -> Result<Value> {
+        let mut body = selection.body();
+        let pinned = selection.index_digest.is_some();
+        if (pinned && selection.feed.is_some()) || (!pinned && !inspect) {
+            return Ok(body);
+        }
+        let mut entries = self.catalog(selection.feed.as_deref()).await?;
+        if selection.feed.is_none() && !entries.iter().any(|app| app["id"] == selection.entry) {
+            entries = self.suggested().await?;
+        }
+        let entry = entries.iter().find(|app| app["id"] == selection.entry)
+            .ok_or("Integration not found. Run runtap app catalog or specify --feed for a custom catalog.")?;
+        if selection.feed.is_none() {
+            body["feed"] = entry["feed"].clone();
+        }
+        if !pinned {
+            body["index_digest"] = entry["index_digest"].clone();
+        }
+        Ok(body)
+    }
+
     async fn run(&mut self, command: AppCommand) -> Result<Value> {
         match command {
             AppCommand::List => self.send(Method::GET, &["apps"], None).await,
@@ -408,33 +429,12 @@ impl AppClient {
                 Ok(Value::Array(entries))
             }
             AppCommand::Install(selection) => {
-                self.send(
-                    Method::POST,
-                    &["catalog", "install"],
-                    Some(selection.body()),
-                )
-                .await
+                let body = self.catalog_body(selection, false).await?;
+                self.send(Method::POST, &["catalog", "install"], Some(body))
+                    .await
             }
             AppCommand::Inspect(selection) => {
-                let mut body = selection.body();
-                if selection.index_digest.is_none() {
-                    let mut entries = self.catalog(selection.feed.as_deref()).await?;
-                    if selection.feed.is_none()
-                        && !entries.iter().any(|app| app["id"] == selection.entry)
-                    {
-                        entries = self.suggested().await?;
-                    }
-                    let entry = entries
-                        .iter()
-                        .find(|app| app["id"] == selection.entry)
-                        .ok_or(
-                            "Integration not found. Run runtap app catalog to see available IDs.",
-                        )?;
-                    if selection.feed.is_none() {
-                        body["feed"] = entry["feed"].clone();
-                    }
-                    body["index_digest"] = entry["index_digest"].clone();
-                }
+                let mut body = self.catalog_body(selection, true).await?;
                 let mut manifest = self
                     .send(Method::POST, &["catalog", "inspect"], Some(body.clone()))
                     .await?;
@@ -443,7 +443,7 @@ impl AppClient {
                 Ok(manifest)
             }
             AppCommand::Update { selection, active } => {
-                let mut body = selection.body();
+                let mut body = self.catalog_body(selection, false).await?;
                 body["active"] = json!(active);
                 self.send(Method::POST, &["catalog", "update"], Some(body))
                     .await

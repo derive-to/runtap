@@ -62,8 +62,9 @@ To change configuration, edit `/srv/runtap/runtap.env` and run
   before failing to start, fix the problem and run `sudo ./runtap-host start`.
 - **Lost operator key** — Run `sudo ./runtap-host reset`. This revokes
   the operator's previous access and prints a fresh enrollment URL.
-- **Additional catalog** — Set `RUNTAP_CATALOG_URL` to a trusted public
-  HTTPS index. The official catalog ships inside the release.
+- **Custom catalog** — Set `RUNTAP_CATALOG_URL` to a trusted public
+  HTTPS index to replace the bundled feed in default discovery. Unset it
+  to return to the official catalog.
 - **Update notices** — Set `RUNTAP_RELEASE_FEED` to a trusted public HTTPS
   JSON URL serving a document such as
   `{"latest":{"version":"0.2.0","notes":"/releases/0.2.0"}}`.
@@ -98,7 +99,8 @@ sudo ./runtap-host status
 ```
 
 Repeat the public health check, sign in and read the earlier Ledger entry.
-To roll back, restore the pre-upgrade backup with its matching release.
+If the upgrade is interrupted, rerun it from the new directory before
+backing up again. To roll back, restore the pre-upgrade backup with its matching release.
 
 ## Restore on a fresh server
 

@@ -2,6 +2,7 @@
 """Exercise the production Compose services through a locally trusted HTTPS edge."""
 
 import base64
+import gzip
 import hashlib
 import http.client
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -16,8 +18,6 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 RELEASE = os.environ.get("RUNTAP_TEST_RELEASE")
-HERE = Path(RELEASE).resolve() if RELEASE else Path(__file__).resolve().parent
-HOST = HERE / "runtap-host"
 HTTPS_PORT = int(os.environ.get("RUNTAP_TEST_HTTPS_PORT", "443"))
 HTTP_PORT = int(os.environ.get("RUNTAP_TEST_HTTP_PORT", "80"))
 ORIGIN = "https://localhost" + (f":{HTTPS_PORT}" if HTTPS_PORT != 443 else "")
@@ -203,8 +203,34 @@ class Edge:
         return call
 
 
-def prove(data):
+def release_directory(data):
+    if RELEASE:
+        if "RUNTAP_TEST_SKIP_BUILD" in os.environ or "RUNTAP_TEST_IMAGE" in os.environ:
+            raise ValueError("Use the release alone, without image overrides.")
+        return Path(RELEASE).resolve()
+
+    source = Path(__file__).resolve().parent
     image = os.environ.get("RUNTAP_TEST_IMAGE", "runtap:compose-proof")
+    if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
+        docker("build", "-f", source / "Dockerfile", "-t", image, source.parents[1])
+    release = shutil.copytree(source, data / "release")
+    platform = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image, capture=True)
+    (release / "IMAGE").write_text(image)
+    (release / "PLATFORM").write_text(platform)
+    archive = release / "image.tar.gz"
+    with gzip.open(archive, "wb", compresslevel=1) as output:
+        with subprocess.Popen(["docker", "--context", "default", "save", image], stdout=subprocess.PIPE) as proc:
+            shutil.copyfileobj(proc.stdout, output)
+            if proc.wait():
+                raise RuntimeError("Could not save proof image")
+    with archive.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    (release / "SHA256SUMS").write_text(f"{checksum}  image.tar.gz\n")
+    return release
+
+
+def prove(data):
+    release = release_directory(data)
     deployment = data / "instance"
     recovered = data / "recovered"
     backup = data / "backup.tgz"
@@ -212,7 +238,7 @@ def prove(data):
 
     def operator(*args, capture=False, check=True, **options):
         return subprocess.run(
-            [HOST, *args], check=check, text=True, capture_output=capture,
+            [release / "runtap-host", *args], check=check, text=True, capture_output=capture,
             env={**os.environ, "RUNTAP_DATA": str(deployment), **options},
         )
 
@@ -221,39 +247,27 @@ def prove(data):
         env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "RUNTAP_DATA": str(deployment)}
         return docker(
             "compose", "-p", f"runtap-{digest}",
-            "-f", str(HERE / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
+            "-f", str(release / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
             *args, capture=capture, env=env,
         )
 
     started = time.monotonic()
     edge = Edge(compose, operator)
     try:
-        if RELEASE:
-            if "RUNTAP_TEST_SKIP_BUILD" in os.environ or "RUNTAP_TEST_IMAGE" in os.environ:
-                raise ValueError("Use the release alone, without image overrides.")
-            operator("install", ORIGIN, RUNTAP_HTTP_PORT=str(HTTP_PORT))
-        else:
-            operator("init", ORIGIN, image)
-            with (deployment / "runtap.env").open("a") as settings:
-                settings.write(
-                    "RUNTAP_LISTEN_IP=127.0.0.1\n"
-                    f"RUNTAP_HTTP_PORT={HTTP_PORT}\n"
-                    "RUNTAP_NO_UPDATE_CHECK=1\n"
-                )
-            if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
-                operator("build")
-            operator("start")
+        operator("install", ORIGIN, RUNTAP_HTTP_PORT=str(HTTP_PORT))
         old_id = compose("ps", "--all", "-q", "runtap", capture=True).strip()
         inspect = json.loads(docker("inspect", old_id, capture=True))[0]
         if apparmor:
-            assert inspect["AppArmorProfile"] == "runtap-container", {
+            policy = hashlib.sha256((release / "runner/apparmor").read_bytes()).hexdigest()
+            profile = "runtap-container-" + policy[:16]
+            assert inspect["AppArmorProfile"] == profile, {
                 "container_profile": inspect["AppArmorProfile"],
                 "engine_security": docker("info", "--format", "{{json .SecurityOptions}}", capture=True).strip(),
             }
         print(f"Trusted HTTPS responded in {edge.ready():.3f}s after Compose start", flush=True)
         if apparmor:
             label = compose("exec", "-T", "runtap", "cat", "/proc/1/attr/current", capture=True).strip()
-            assert label == "runtap-container (enforce)", label
+            assert label == f"{profile} (enforce)", label
         host = inspect["HostConfig"]
         assert host["ReadonlyRootfs"] and not host["Privileged"] and host["CapDrop"] == ["ALL"]
         assert not host["PortBindings"] and host["PidsLimit"] == 128
@@ -283,10 +297,10 @@ def prove(data):
             "due_at": int(time.time() * 1000) + 6000, "run_as": "app",
         })
         assert scheduled["state"] == "pending"
-        if RELEASE:
-            operator("upgrade")
-        else:
-            operator("redeploy", image)
+        with (deployment / "runtap.env").open("a") as settings:
+            settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        operator("upgrade")
+        assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != new_id

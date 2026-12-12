@@ -1,4 +1,4 @@
 services:
   runtap:
     security_opt:
-      - apparmor:runtap-container
+      - apparmor:${RUNTAP_APPARMOR:?Missing AppArmor profile}

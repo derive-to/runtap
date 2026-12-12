@@ -31,7 +31,8 @@ If the linked accounts changed, decline the old request and ask for a new one.
 On the command line, `runtap app catalog` includes the configured catalog and
 built-in apps. Try `runtap app catalog "pull requests"` or
 `runtap app inspect github`. Inspect returns the install arguments for the
-reviewed build. The packaged catalog uses `--feed local`. Built-in apps
+reviewed build. For the default catalog, inspect and install infer the feed.
+Use `--feed local` to explicitly select the packaged catalog. Built-in apps
 have a null feed. Use `runtap app inspect ledger` without a feed for Ledger.
 
 To check one tool before installing, inspect the preview’s `tools` array by

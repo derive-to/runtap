@@ -23,9 +23,9 @@ and revocation. The local MCP package pins the official client for these tests
 and the remote connector fixture.
 
 - [MCP transport and permission checks](../../src/mcp/fixtures/README.md)
-- [Provider sign-in and webhook fixtures](../../docs/provider-oauth.md)
-- [Company sign-in](../../docs/company-sso.md)
+- [Provider sign-in and webhook fixtures](provider-oauth/README.md)
+- [Company sign-in](sso/README.md)
 - [Trace and metric checks](../../docs/tracing.md)
 - [macOS package and persistence](../../docs/local-package.md)
 - [Linux runner isolation](../../deploy/self-host/runner/README.md)
-- [Linux deployment and recovery](../../SELF-HOST.md)
+- [Linux deployment and recovery](../../deploy/self-host/README.md)

@@ -38,7 +38,8 @@ if [ -e "$target" ] || [ -L "$target" ]; then
     folder=${previous%/runtap}
     case "$previous" in
         "$store"/release.????????/runtap)
-            [ "${folder%/*}" = "$store" ] && [ ! -L "$folder" ] || previous= ;;
+            [ "${folder%/*}" = "$store" ] && [ ! -L "$folder" ] &&
+                [ -f "$folder/release.json" ] && [ -f "$folder/SHA256SUMS" ] || previous= ;;
         *) previous= ;;
     esac
     if [ -z "$previous" ]; then
