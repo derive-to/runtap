@@ -915,7 +915,7 @@ impl Accounts {
         caller: Caller<'_>,
         slots: &[Slot<'_>],
         origin: Option<&str>,
-        use_links: impl FnOnce(BTreeMap<String, String>) -> T,
+        use_links: impl FnOnce(BTreeMap<String, String>, BTreeMap<String, String>) -> T,
     ) -> Result<T> {
         self.write(|db| {
             if let Some(actor) = actor {
@@ -931,13 +931,16 @@ impl Accounts {
                     Some(false),
                 )?;
             }
-            let mut bindings = BTreeMap::new();
+            let mut identities = BTreeMap::new();
+            let mut credentials = BTreeMap::new();
             for slot in slots {
                 for binding in Self::read_bindings(db, app, caller, slot, None)? {
-                    bindings.insert(slot.binding_key(&binding.account), binding.account);
+                    let key = slot.binding_key(&binding.account);
+                    credentials.insert(key.clone(), binding.approval_key());
+                    identities.insert(key, binding.account);
                 }
             }
-            Ok(use_links(bindings))
+            Ok(use_links(identities, credentials))
         })
     }
 

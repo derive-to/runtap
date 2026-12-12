@@ -624,7 +624,7 @@ async fn approve(
         return Err(rejection(
             StatusCode::CONFLICT,
             "account_changed",
-            "The linked accounts changed. Deny this request and ask for a new one to review the current accounts.",
+            "The linked accounts changed. This includes renamed accounts. Deny this request and ask for a new one to review the current accounts.",
         ));
     }
     let reviewed = runtime

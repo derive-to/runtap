@@ -79,6 +79,24 @@ pub(crate) struct AuthoredExecution {
     bindings: ApprovalBindings,
 }
 
+enum WorkflowApproval {
+    Credentials(ApprovalBindings),
+    Identities(ApprovalBindings),
+}
+
+impl WorkflowApproval {
+    fn check(&self, identities: &ApprovalBindings, credentials: &ApprovalBindings) -> Result<()> {
+        let current = match self {
+            Self::Credentials(expected) => expected == credentials,
+            Self::Identities(expected) => expected == identities,
+        };
+        if !current {
+            return Err(AccountError::StaleApproval.into());
+        }
+        Ok(())
+    }
+}
+
 impl AppRuntime {
     pub(crate) fn with_jobs(mut self, jobs: Option<JobStore>) -> Self {
         self.jobs = jobs;
@@ -112,6 +130,7 @@ impl AppRuntime {
             None,
             input,
             None,
+            None,
         )
     }
 
@@ -126,13 +145,14 @@ impl AppRuntime {
         actor: Option<&Principal>,
         origin_tool: Option<&str>,
         request: AuthoredStartInput,
+        approval: Option<&WorkflowApproval>,
         transaction: Option<&InvocationTransaction>,
     ) -> Result<AuthoredRun> {
         let definition = manifest
             .workflows
             .get(&request.workflow)
             .ok_or(InvocationError::Forbidden)?;
-        validate_schema(&definition.input, &request.input)?;
+        validate_tool_input(&definition.input, &request.input)?;
         let identity = match caller {
             InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => RunIdentity::agent(agent),
             _ => caller
@@ -147,7 +167,10 @@ impl AppRuntime {
                 caller.account_caller(),
                 &slots,
                 origin_tool,
-                |bindings| {
+                |bindings, credentials| {
+                    if let Some(review) = approval {
+                        review.check(&bindings, &credentials)?;
+                    }
                     let due_at = now_millis();
                     store
                         .start_authored(
@@ -222,7 +245,7 @@ impl AppRuntime {
             caller.account_caller(),
             &review_slots(manifest, &caller),
             spec.origin_tool.as_deref(),
-            |links| links == spec.bindings,
+            |links, _| links == spec.bindings,
         )? {
             return Err(AccountError::StaleApproval.into());
         }
@@ -326,7 +349,7 @@ impl AuthoredExecution {
         if definition.read_only != matches!(access, StepAccess::Query) {
             return Err(InvocationError::Forbidden);
         }
-        validate_schema(&definition.input, &input)?;
+        validate_tool_input(&definition.input, &input)?;
         let app = summary.app_id.clone();
         let version = summary.version.clone();
         let store = self.runtime.apps.clone();
@@ -379,6 +402,13 @@ impl ApplicationContext {
             _ => None,
         };
         let source = origin.unwrap_or(&self.tool).clone();
+        let approval = self
+            .approved_bindings
+            .clone()
+            .map(|pins| match self.authority {
+                ExecutionAuthority::Active => WorkflowApproval::Credentials(pins),
+                _ => WorkflowApproval::Identities(pins),
+            });
         let transaction = match action {
             WorkflowAction::Start { .. } => self.data_transaction().await?,
             _ => None,
@@ -434,6 +464,7 @@ impl ApplicationContext {
                             input,
                             key: Some(key),
                         },
+                        approval.as_ref(),
                         transaction.as_deref(),
                     )?)
                 }
@@ -468,5 +499,28 @@ fn workflow_error(error: crate::jobs::JobError) -> InvocationError {
         crate::jobs::JobError::NotFound => InvocationError::Forbidden,
         crate::jobs::JobError::ScheduleConflict(_) => StoreError::AlreadyExists.into(),
         _ => StoreError::Invalid("workflow store").into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegated_work_cannot_adopt_an_unreviewed_identity_or_rotated_token() {
+        let pins = |id: &str| ApprovalBindings::from([("calendar".into(), id.into())]);
+        let direct = WorkflowApproval::Credentials(pins("home:1"));
+        let nested = WorkflowApproval::Identities(pins("home"));
+        assert!(direct.check(&pins("home"), &pins("home:1")).is_ok());
+        assert!(direct.check(&pins("home"), &pins("home:2")).is_err());
+        assert!(nested.check(&pins("home"), &pins("home:2")).is_ok());
+        for review in [direct, nested] {
+            assert!(review.check(&pins("team"), &pins("team:1")).is_err());
+            assert!(
+                review
+                    .check(&ApprovalBindings::new(), &ApprovalBindings::new())
+                    .is_err()
+            );
+        }
     }
 }

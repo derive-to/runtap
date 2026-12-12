@@ -178,7 +178,7 @@ fn configure(host: &Host, actor: &Principal, app: &str, input: Create) -> Reply<
                 caller,
                 std::slice::from_ref(&slot),
                 None,
-                |bindings| {
+                |bindings, _| {
                     let account = bindings
                         .get(slot.name)
                         .cloned()

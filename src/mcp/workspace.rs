@@ -188,11 +188,27 @@ impl Mcp {
             .ok_or_else(|| {
                 ErrorData::invalid_params("Provide a short query and optional after cursor.", None)
             })?;
+        let accessible = self
+            .accounts
+            .app_access(actor.principal(), None)
+            .map_err(|_| outside_grant())?;
+        let mut catalogs = Vec::new();
+        let mut unavailable = false;
+        for feed in std::iter::once(None).chain(catalog::suggested().map(Some)) {
+            match catalog::web::catalog(&host.public_http, feed.as_deref()).await {
+                Ok(index) => catalogs.push(index),
+                Err(_) => unavailable = true,
+            }
+        }
         let qualified = query.trim().split_once('.').filter(|(app, tool)| {
-            crate::apps::valid_app_id(app)
-                && !tool.is_empty()
+            !tool.is_empty()
                 && !tool.contains(char::is_whitespace)
+                && (accessible.iter().any(|entry| entry.id == *app)
+                    || catalogs
+                        .iter()
+                        .any(|index| index.entries().iter().any(|entry| entry.id == *app)))
         });
+        let include = |id: &str| id > after.as_str() && qualified.is_none_or(|(app, _)| id == app);
         let query = query.to_lowercase().replace(['_', '-', '.'], " ");
         let browse = query.trim().is_empty();
         let matches = |keywords: &str| {
@@ -200,17 +216,11 @@ impl Mcp {
             query.split_whitespace().all(|word| text.contains(word))
         };
         let mut results = Vec::new();
-        let mut unavailable = false;
-        for feed in std::iter::once(None).chain(catalog::suggested().map(Some)) {
-            let Ok(index) = catalog::web::catalog(&host.public_http, feed.as_deref()).await else {
-                unavailable = true;
-                continue;
-            };
+        for index in catalogs {
             for entry in index.entries() {
-                if entry.id <= after {
+                if !include(&entry.id) {
                     continue;
                 }
-                let exact = qualified.filter(|(app, _)| entry.id == *app);
                 let name = format!("{} {}", entry.id, entry.title);
                 if !matches(&format!(
                     "{name} {} {}",
@@ -225,13 +235,13 @@ impl Mcp {
                         .capabilities
                         .iter()
                         .filter(|tool| {
-                            exact.map_or_else(
+                            qualified.map_or_else(
                                 || matches(&format!("{name} {tool}")),
                                 |(_, key)| tool.as_str() == key,
                             )
                         })
                         .collect::<Vec<_>>();
-                    if exact.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
+                    if qualified.is_some() && tools.is_empty() && !entry.capabilities.is_empty() {
                         continue;
                     }
                     result["description"] = json!(entry.description);
@@ -254,16 +264,11 @@ impl Mcp {
             .collect::<BTreeSet<_>>();
         let mut installed = Vec::new();
         let mut matched_tools = BTreeMap::new();
-        for app in self
-            .accounts
-            .app_access(actor.principal(), None)
-            .map_err(|_| outside_grant())?
-        {
-            if app.id <= after {
+        for app in accessible {
+            if !include(&app.id) {
                 continue;
             }
             if !browse {
-                let exact = qualified.filter(|(id, _)| app.id == *id);
                 let name = format!("{} {}", app.id, app.name.as_deref().unwrap_or_default());
                 let active = host.apps.active_manifest::<Value>(&app.id).ok().flatten();
                 let mut tools = Vec::new();
@@ -271,7 +276,7 @@ impl Mcp {
                     for tool in crate::apps::manifest::tools(&manifest) {
                         let description =
                             tool.definition["description"].as_str().unwrap_or_default();
-                        if exact.map_or_else(
+                        if qualified.map_or_else(
                             || matches(&format!("{name} {} {description}", tool.name)),
                             |(_, key)| tool.name == key,
                         ) {
@@ -286,12 +291,6 @@ impl Mcp {
             }
             ids.insert(app.id.clone());
             installed.push(app.id);
-        }
-        if let Some((id, _)) = qualified.filter(|(id, _)| ids.contains(*id)) {
-            results.retain(|row| row["id"] == id);
-            installed.retain(|app| app == id);
-            matched_tools.retain(|app, _| app == id);
-            ids.retain(|app| app == id);
         }
         let next_after = (ids.len() > 30).then(|| ids.iter().nth(29).unwrap());
         let visible = |id: &str| next_after.is_none_or(|end| id <= end.as_str());

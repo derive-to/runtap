@@ -161,6 +161,7 @@ async fn enable(
             .ok_or_else(ApiError::not_found)?;
         let identity = scope.run_identity(declaration.run_as)?;
         let effect = effect(&manifest, declaration.run_as != RunMode::App);
+        super::web::check_input_numbers(&declaration.input)?;
         validate_tool(&manifest, &declaration.tool, Some(&declaration.input))?;
         let registration = Registration {
             name: &request.name,
