@@ -8,6 +8,26 @@ shared with you, open **Apps**, select the shared app and link your own
 account in **Access**. Installing from Catalog creates a separate copy. A linked account is a saved
 binding. Check its current health in Access when a provider rejects a call.
 
+## Use personal and work accounts
+
+Give each account a recognizable name in **Accounts**. Open the integration’s
+**Access** tab to link the right identity. For a tool that accepts one account,
+changing the link changes which account other allowed clients can use.
+For an integration that supports several, link the accounts you need and use
+**Connection → Personal accounts** on each registered client to limit its selection.
+Shared app accounts are separate. Ask the app editor to change those links.
+
+If a call fails, check the exact account in **Access**. A dated result describes
+the last check for that app. Replace an expired token in **Accounts** only for the
+same identity. For a different identity, connect another account and review the
+link before saving. For OAuth, return to **Access** to authorize the same identity.
+
+Before approving a call, check the requester, available accounts and destinations.
+These are the app’s declared options. Check the recipient and content in the input.
+If the linked accounts changed, decline the old request and ask for a new one.
+
+## Install from a terminal
+
 On the command line, `runtap app catalog` includes the configured catalog and
 built-in apps. Try `runtap app catalog "pull requests"` or
 `runtap app inspect github`. Inspect returns the install arguments for the

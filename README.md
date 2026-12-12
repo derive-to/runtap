@@ -18,16 +18,21 @@ expires, run `~/.local/bin/runtap pair`.
 1. Choose **Connect an agent**, then **Connect Codex** or **Connect Claude Code**.
    Run the displayed command and approve the connection in your browser.
    For [Claude Desktop and other clients](docs/mcp-connections.md), follow the appropriate setup in **Connection**.
-2. Ask “Track rust-lang/rust every Monday at 9am UTC. Save stars and open
-   issues separately and show me the history on a dashboard.”
-3. Review the GitHub installation, app code and weekly plan in the links
-   your agent returns. Public repository counts work without a GitHub login.
-   Open the app to see its history. Open **Automations** to inspect or pause the schedule.
+2. Ask “Compare rust-lang/rust and rust-lang/cargo on GitHub. Which has
+   more stars and more open issues, excluding pull requests?”
+3. Review the GitHub installation and allow just `get_public_repository`.
+   Public repository counts work without a GitHub login.
 
-You can close the agent. Keep Runtap running for scheduled work. To try
-a single read first, ask for the default branch and URL of rust-lang/rust.
+For private work, link a service in **Apps → Access**. Connect another agent
+to the same instance and grant it the tools and personal accounts it needs.
+You can reuse an existing login without giving every agent the same access.
+Use [one hosted instance](SELF-HOST.md) to work across devices.
 
-For private tools, open the app’s **Access** tab and link your account.
+Want a history? Ask “Track rust-lang/rust every Monday at 9am UTC. Save
+stars and open issues separately and show me the history on a dashboard.”
+Review the app code and weekly plan. Close the chat and keep Runtap running.
+Open **Automations** to check or pause the schedule.
+
 [Connect services](docs/integrations.md) · [Configure MCP](docs/mcp-connections.md)
 
 ### Come back to your work

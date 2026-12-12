@@ -7,7 +7,10 @@ the fields the user needs. Never ask for a provider credential in chat.
 ## Work through MCP alone
 
 When `runtap_search` is listed, use it with a short service or task query.
-Omit the query to find existing apps. Continue with `after` if the result
+An exact name like `github.get_public_repository` also works. Omit the query
+to browse. For an installed app consult `matches` on a targeted search and
+inspect the active tool with `runtap_read`. Catalog tools can differ from an
+installed version. Only `granted` lists current interactive access. Continue with `after` if the result
 includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
 an optional bare tool name to inspect its schema. If configuration is
 required, ask which service origin to use and supply it when inspecting
