@@ -34,7 +34,7 @@ pub use tool_scope::{AppToolMode, AppToolScope};
 pub(crate) mod web;
 
 fn initialize(db: &mut rusqlite::Connection) -> rusqlite::Result<()> {
-    db.pragma_update(None, "journal_mode", "WAL")?;
+    crate::storage::journal(db)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for schema in [users::SCHEMA, users::profile::SCHEMA, groups::SCHEMA]
         .into_iter()

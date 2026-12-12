@@ -258,7 +258,7 @@ pub(super) const SCHEMAS: &[&str] = &[
 
 impl Accounts {
     pub fn open(profile: &Path) -> Result<Self> {
-        let mut db = Connection::open(profile.join("host.sqlite"))?;
+        let mut db = crate::storage::open_profile(&profile.join("host.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.pragma_update(None, "foreign_keys", true)?;
         super::initialize(&mut db)?;

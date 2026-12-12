@@ -212,6 +212,7 @@ async fn serve_instance(
         sleep(Duration::from_millis(5)).await;
     });
     profile.bind_mode(public.as_ref().map(|(origin, _)| origin.as_str()))?;
+    crate::storage::configure(&profile, true, false)?;
     profile.clear_registration()?;
     let terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     let mut bind = bind;

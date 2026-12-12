@@ -161,3 +161,40 @@ To use a loaded release image, pass `RUNTAP_TEST_SKIP_BUILD=1` and
 verify sign-in, MCP discovery and invocation, account links, permissions, and
 a scheduled run across a restart. Run the isolation proof on the target Docker
 host. [Linux runner proof](deploy/self-host/runner/README.md)
+
+## Postgres storage
+
+Use one Postgres database for Runtap and the workspace if desired.
+Set `RUNTAP_DATABASE_URL` in the private server environment or the self-hosted
+`runtap.env` file. Use a direct Postgres URL with `sslmode=require`.
+Use `sslmode=disable` only for an isolated local database.
+Keep the URL out of app settings, browser code and logs.
+The host uses up to 12 connections per process.
+
+Use a separate database role with permission to create and own the `runtap`
+schema. An operator can pre-create that schema for the role. Runtap uses
+schema-qualified tables. It does not need access to Derive's tables.
+Use one daemon per profile. Keep the profile and vault volumes.
+
+- For a new profile, start normally. The host initializes Postgres on first use.
+- For an existing SQLite profile, stop the host and back up the profile and vault.
+  Set the URL. Run `runtap migrate-postgres` with the same profile, then start the host.
+  With the deployment helper, use `deploy/self-host/runtap-host migrate-postgres`
+  after stopping the old host and building the new image.
+- Allow enough local space for a temporary database copy. Migration checks each
+  copy and imports the databases in one transaction. Rerunning after success
+  verifies the binding. Keep the original SQLite files as a pre-migration backup.
+  They receive no further changes. Never switch back by deleting the marker.
+- Verify with `runtap diagnostics health`. Confirm the app inventory after restart.
+
+The `postgres-profile` file identifies the matching Postgres profile. A missing
+URL or unmatched database stops startup. When taking a backup, stop the service.
+Save the database, profile, settings and vault together. The local archive alone
+cannot restore a Postgres profile. Restore matching copies before starting.
+To roll back to SQLite, restore the complete pre-migration backup.
+Changes made after that backup will not be present.
+
+Postgres stores SQLite pages for the host and apps. Existing SQL, migrations
+and app isolation stay intact. Access app records through Runtap.
+The tables in Postgres do not expose app columns for SQL joins.
+Use a nearby database. Large writes use memory for dirty pages and rollback data.

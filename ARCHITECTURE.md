@@ -113,3 +113,23 @@ first interactively, then as a scheduled job.
 | `src/catalog`, `catalog`, and `web` | Catalog loading, bundled Ledger source, and the browser dashboard |
 
 [Run Runtap locally](README.md) · [Self-host one instance](SELF-HOST.md)
+
+## Storage
+
+The [storage adapter](src/storage/mod.rs) selects a backend before opening a profile.
+Without a database URL the existing files, WAL and SQLite locking stay in use.
+For Postgres, [the virtual filesystem](src/storage/pages.rs) maps a logical database
+to a row in `runtap.databases` and its 4 KiB blocks to `runtap.pages`.
+The profile ID scopes database names. App SQL never becomes server SQL.
+
+A read pins a repeatable-read snapshot. Before writing, the adapter must lock the
+database row in that snapshot. A stale snapshot cannot upgrade. Postgres readers
+can finish on their original snapshots while a writer commits.
+SQLite keeps rollback data in memory and disables early page spills.
+At sync, Postgres commits changed blocks and file length in one transaction.
+Unlock without sync rolls back. A disconnected write is never retried by the adapter.
+
+App publication imports a checkpointed staging database as a new logical file.
+An interrupted publication can remove only its own stage. Temporary build databases
+and the local control socket stay on the host. Keep one daemon per profile.
+See [deployment and backup](SELF-HOST.md#postgres-storage).

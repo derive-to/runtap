@@ -142,7 +142,7 @@ impl Approvals {
         accounts: Arc<Accounts>,
         runtime: Option<AppRuntime>,
     ) -> rusqlite::Result<Self> {
-        let db = Connection::open(profile.join("host.sqlite"))?;
+        let db = crate::storage::open_profile(&profile.join("host.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS mcp_approvals (

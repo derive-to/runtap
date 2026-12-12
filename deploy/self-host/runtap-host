@@ -13,6 +13,7 @@ Usage: runtap-host COMMAND
 
   init HTTPS_ORIGIN IMAGE   Create deployment settings, directories and vault key
   build                    Build the configured image from this checkout
+  migrate-postgres         Import the stopped profile into RUNTAP_DATABASE_URL
   start                    Start the configured image and HTTPS edge
   invite                   Print a one-use operator enrollment URL
   reset                    Revoke the operator's access and print a new enrollment URL
@@ -29,7 +30,7 @@ case "${1:-help}" in
   help|-h|--help) usage; exit ;;
   init) expected=3 ;;
   backup|restore|redeploy) expected=2 ;;
-  build|start|invite|reset|stop) expected=1 ;;
+  build|start|invite|reset|stop|migrate-postgres) expected=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [[ $# == "$expected" ]] || { usage >&2; exit 2; }
@@ -164,6 +165,10 @@ case "$1" in
         require_local_image "$(compose config --images runtap)"
         compose up -d --no-build
         ;;
+      migrate-postgres)
+        require_local_image "$(compose config --images runtap)"
+        compose run --rm --no-deps runtap migrate-postgres
+        ;;
       invite) compose exec -T runtap runtap operator-invite ;;
       reset) compose exec -T runtap runtap operator-reset ;;
       stop) compose down ;;
@@ -180,6 +185,9 @@ case "$1" in
         compose stop
         tar -C "$data" -czf "$archive_tmp" -- runtap.env vault.key profile tls
         ln -T -- "$archive_tmp" "$destination"
+        if [[ -f "$data/profile/postgres-profile" ]]; then
+          printf 'Also back up the Postgres database. The archive contains only the local state.\n' >&2
+        fi
         printf 'Saved backup to %s\n' "$destination"
         ;;
       redeploy)

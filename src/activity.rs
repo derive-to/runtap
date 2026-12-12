@@ -118,10 +118,11 @@ pub(crate) struct Span {
 
 impl Activity {
     pub(crate) fn open(profile: &Path) -> rusqlite::Result<Self> {
-        let db = Connection::open(profile.join("activity.sqlite"))?;
+        let db = crate::storage::open_profile(&profile.join("activity.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
+        crate::storage::journal(&db)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS tool_runs (
                 id TEXT NOT NULL PRIMARY KEY,

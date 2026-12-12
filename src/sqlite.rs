@@ -17,7 +17,7 @@ pub(crate) fn connect_with_timeout(
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let db = Connection::open_with_flags(path, flags)?;
+    let db = crate::storage::open(path, flags)?;
     db.busy_timeout(timeout)?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)?;

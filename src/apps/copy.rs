@@ -112,6 +112,15 @@ impl PreparedApp {
     }
 
     fn link(&self) -> Result<()> {
+        if let Some(store) = crate::storage::for_path(&self.destination) {
+            let staged = self.database();
+            Connection::open(&staged)?.pragma_update(None, "journal_mode", "DELETE")?;
+            return if store.publish(&self.destination, &staged, self.stage())? {
+                Ok(())
+            } else {
+                Err(StoreError::AlreadyExists)
+            };
+        }
         if path_is_occupied(&self.destination)? {
             return Err(StoreError::AlreadyExists);
         }
@@ -125,6 +134,9 @@ impl PreparedApp {
     }
 
     pub(super) fn discard(&self) -> io::Result<()> {
+        if let Some(store) = crate::storage::for_path(&self.destination) {
+            return store.remove(&self.destination, Some(self.stage()));
+        }
         discard_link(&self.database(), &self.destination)
     }
 
@@ -141,7 +153,11 @@ impl AppStore {
                 "invalid app ID",
             ));
         }
-        path_is_occupied(&self.root.join(format!("{app}.sqlite3")))
+        let path = self.root.join(format!("{app}.sqlite3"));
+        if let Some(store) = crate::storage::for_path(&path) {
+            return store.exists(&path);
+        }
+        path_is_occupied(&path)
     }
 
     pub(crate) fn discard_interrupted_app(&self, app: &str, stage: &str) -> io::Result<()> {
@@ -155,6 +171,10 @@ impl AppStore {
             ));
         }
         let file = format!("{app}.sqlite3");
+        let path = self.root.join(&file);
+        if let Some(store) = crate::storage::for_path(&path) {
+            return store.remove(&path, Some(stage));
+        }
         discard_link(&self.root.join(stage).join(&file), &self.root.join(file))
     }
 

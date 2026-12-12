@@ -83,6 +83,8 @@ enum Command {
         #[arg(long, default_value = "0.0.0.0:8080")]
         bind: SocketAddrV4,
     },
+    /// Copy a stopped profile into RUNTAP_DATABASE_URL and select Postgres
+    MigratePostgres,
     /// Print the operator's one-use hosted enrollment link
     OperatorInvite {
         #[arg(long, default_value = "Operator")]
@@ -157,7 +159,9 @@ async fn run(cli: Cli) -> Result<()> {
         _ => {}
     }
     let profile = match &cli.command {
-        Command::Diagnostics { .. } => Profile::open_existing(cli.profile)?,
+        Command::MigratePostgres | Command::Diagnostics { .. } => {
+            Profile::open_existing(cli.profile)?
+        }
         _ => Profile::open(cli.profile)?,
     };
     if cli.host.is_some()
@@ -173,6 +177,7 @@ async fn run(cli: Cli) -> Result<()> {
         return Err("--host applies to app, deploy, login, whoami and logout.".into());
     }
     match cli.command {
+        Command::MigratePostgres => profile.migrate_postgres(),
         Command::Diagnostics { command } => diagnostics::run(&profile, command),
         Command::Init { .. } | Command::Guide { .. } | Command::Check | Command::Sdk => {
             unreachable!("offline project command")
@@ -250,6 +255,8 @@ async fn dispatch_app(
 
 fn operator_invite(profile: &Profile, label: Option<&str>) -> Result<()> {
     use runtap::access::users::{Users, now_secs};
+    let _guard = profile.lifecycle_lock()?;
+    profile.open_storage()?;
     let origin = profile.hosted_origin()?;
     let users = Users::open(profile.dir())?;
     let invite = match label {

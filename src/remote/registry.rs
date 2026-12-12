@@ -31,7 +31,7 @@ impl From<Stored> for Connector {
 
 impl Registry {
     pub fn open(profile: &Path) -> Result<Self> {
-        let db = sql(Connection::open(profile.join("host.sqlite")))?;
+        let db = sql(crate::storage::open_profile(&profile.join("host.sqlite")))?;
         sql(db.busy_timeout(Duration::from_secs(2)))?;
         sql(db.execute_batch(
             "PRAGMA foreign_keys=ON;
