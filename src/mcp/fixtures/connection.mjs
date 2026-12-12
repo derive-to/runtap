@@ -56,7 +56,11 @@ try {
   }
   for (const id of ["ledger", "ledger-2"]) {
     await page.goto(origin + "/catalog");
-    await page.getByRole("button", { name: "Install Ledger", exact: true }).click();
+    const builtIn = page.getByRole("button", { name: "Built-in apps", exact: true });
+    const install = page.getByRole("button", { name: "Install Ledger", exact: true });
+    await builtIn.or(install).first().waitFor();
+    if (await builtIn.isVisible()) await builtIn.click();
+    await install.click();
     await page.getByRole("button", { name: "Install app", exact: true }).click();
     await page.waitForURL(url => url.pathname === "/apps" && url.searchParams.get("app") === id);
   }
