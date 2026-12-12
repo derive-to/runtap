@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, appUrl } from "../api";
+  import { api, appUrl, RequestError } from "../api";
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
@@ -8,11 +8,9 @@
   import AccountEditor from "./AccountEditor.svelte";
   import { grantName, serviceAccess, type Grant } from "./client-scope";
 
-  let services = $state<Installation[]>();
-  let grants = $state<Grant[]>([]);
-  let grantsFailed = $state(false);
-  let servicesFailed = $state(false);
-  const access = $derived(serviceAccess(grants));
+  let services = $state<Installation[] | null>();
+  let grants = $state<Grant[] | null>();
+  const access = $derived(serviceAccess(grants ?? []));
   const installed = $derived(new Map(services?.map(service => [service.id, service])));
   const listed = $derived(new Set([
     ...(services ?? []).filter(service => service.connection?.total).map(service => service.id),
@@ -50,15 +48,20 @@
   let revision = 0;
   async function loadAccess() {
     const current = ++revision;
-    const [apps, active] = await Promise.allSettled([
-      api<Installation[]>("/api/apps?connections=true"),
-      api<Grant[]>("/api/mcp/grants"),
+    async function read<T>(path: string, update: (data: T[] | null) => void) {
+      try {
+        const data = await api<T[]>(path, "GET", undefined, AbortSignal.timeout(15000));
+        if (current === revision) update(data);
+      } catch (error) {
+        if (current !== revision) return;
+        if (error instanceof RequestError && error.status === 401) fail(error);
+        update(null);
+      }
+    }
+    await Promise.all([
+      read<Installation>("/api/apps?connections=true", data => services = data),
+      read<Grant>("/api/mcp/grants", data => grants = data),
     ]);
-    if (current !== revision) return;
-    servicesFailed = apps.status === "rejected";
-    grantsFailed = active.status === "rejected";
-    services = apps.status === "fulfilled" ? apps.value : [];
-    grants = active.status === "fulfilled" ? active.value : [];
   }
 
   async function reload() {
@@ -89,16 +92,17 @@
 
 <AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
 <section id="accounts" class="stack">
-  {#if servicesFailed || grantsFailed}
+  {#if services === null || grants === null}
     <div role="alert">
-      {servicesFailed ? "Service details unavailable." : ""}
-      {grantsFailed ? "Agent access unavailable." : ""}
+      {services === null ? "Service details unavailable." : ""}
+      {grants === null ? "Agent access unavailable." : ""}
       <button onclick={loadAccess}>Retry loading service access</button>
     </div>
   {/if}
-  {#if !services}
-    <p role="status">Loading services…</p>
-  {:else if listed.size}
+  {#if services === undefined || grants === undefined}
+    <p role="status">{services === undefined ? "Loading services…" : "Loading agent access…"}</p>
+  {/if}
+  {#if listed.size}
     <section class="panel">
       <h2>Service access</h2>
       {#if access.size}<p class="muted">Select an agent to review its tools and permissions. Personal account access is separate.</p>{/if}
@@ -122,7 +126,7 @@
                 <span class="muted">{scopes.join(", ")}</span>
               </a>
             {:else}
-              <small>{grantsFailed ? "Access unknown" : "No active agent grants"}</small>
+              {#if grants !== undefined}<small>{grants === null ? "Access unknown" : "No active agent grants"}</small>{/if}
             {/each}
           </li>
         {/each}

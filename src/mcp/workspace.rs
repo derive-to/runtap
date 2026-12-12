@@ -307,6 +307,7 @@ impl Mcp {
             .filter_map(|row| row["id"].as_str())
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
+        let mut incomplete = false;
         let mut installed = Vec::new();
         let mut matched_tools = BTreeMap::new();
         let mut preview = None;
@@ -324,7 +325,10 @@ impl Mcp {
                             None,
                         ));
                     }
-                    Err(_) => None,
+                    Err(_) => {
+                        incomplete = true;
+                        continue;
+                    }
                 };
                 let mut tools = Vec::new();
                 if let Some((digest, manifest)) = active {
@@ -450,9 +454,11 @@ impl Mcp {
         }
         if !unverified.is_empty() {
             response["unverified"] = json!(unverified);
-            response["next"] = json!(
-                "Retry search for unverified apps before requesting access. Other matches are available."
-            );
+            response["next"] = json!("Retry search for unverified apps before requesting access.");
+        }
+        if incomplete {
+            response["warning"] =
+                json!("Some installed apps could not be inspected. Retry if a tool is missing.");
         }
         Ok(response)
     }
