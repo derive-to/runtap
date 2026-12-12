@@ -26,6 +26,7 @@ const ORIGIN: &str = "https://runtap.test";
 const KEY: [u8; 32] = [1; 32];
 
 struct HostFixture {
+    host: crate::service::HostState,
     path: tempfile::TempDir,
     accounts: Arc<Accounts>,
     routes: Router,
@@ -82,7 +83,7 @@ impl HostFixture {
             .unwrap(),
         );
         let routes = router(
-            host,
+            host.clone(),
             OAuth::new(accounts.clone())
                 .routes()
                 .merge(crate::mcp::routes(
@@ -92,6 +93,7 @@ impl HostFixture {
                 )),
         );
         Self {
+            host,
             path,
             accounts,
             routes,
@@ -691,6 +693,8 @@ async fn custom_https_fixture() {
         (StatusCode::OK, Value::Null),
     );
 
+    verify_unlink_during_reconnect(&host, &base, &reconnect).await;
+
     let (path, mut response) = custom_consent(&host, owner, saved.clone(), "ok").await;
     let before = requests().await["authorization_code"].clone();
     response["iss"] = json!("https://wrong.test");
@@ -782,6 +786,58 @@ async fn custom_https_fixture() {
     verify_automatic_and_machine(&host, &base).await;
     if let Some(node) = std::env::var_os("RUNTAP_PROVIDER_BROWSER_NODE") {
         verify_provider_dashboard(&host, &base, &node, None).await;
+    }
+}
+
+async fn verify_unlink_during_reconnect(host: &HostFixture, base: &Url, reconnect: &Value) {
+    let owner = &host.owner;
+    let origin = base.origin().ascii_serialization();
+    deploy_custom_app(
+        host,
+        "multi-consent",
+        json!({
+            "origin": origin, "scope":"app", "many":true,
+            "oauth": {
+                "issuer": base.join("tenant").unwrap().as_str(), "scopes":["work:read"],
+                "profileEndpoint": format!("{origin}/custom/profile"),
+            },
+        }),
+    )
+    .await;
+    let slot = "/api/apps/multi-consent/accounts/work";
+    let link = |body| host.request(Method::PUT, slot, Some(owner), ORIGIN, body);
+    let account = &reconnect["account_id"];
+    for scenario in ["ok", "pause_exchange"] {
+        assert_eq!(
+            link(json!({"account":account})).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (path, response) = consent_for(host, owner, slot, reconnect.clone(), scenario).await;
+        let unlink = async {
+            assert_eq!(
+                link(json!({"unlink":account})).await.0,
+                StatusCode::NO_CONTENT
+            );
+        };
+        let callback = host.post(&path, owner, response);
+        let result = if scenario == "pause_exchange" {
+            tokio::join!(callback, async {
+                wait_for_provider(host, base).await;
+                unlink.await;
+                get(&host.http, &base.join("release").unwrap()).await;
+            })
+            .0
+        } else {
+            unlink.await;
+            callback.await
+        };
+        assert_eq!(result.0, StatusCode::CONFLICT, "{}", result.1);
+        assert_eq!(
+            host.request(Method::GET, slot, Some(owner), ORIGIN, Value::Null)
+                .await
+                .1,
+            json!([])
+        );
     }
 }
 
@@ -883,6 +939,16 @@ async fn account_slots_and_health_https_fixture() {
         let (status, response) = link(actor, slot, json!({"account":ids[index]})).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
     }
+    let lifecycle = host.host.lock_app_lifecycle(app).await;
+    let stale = link(
+        owner,
+        "rejected",
+        json!({"account":ids[0], "expected_link":ids[1]}),
+    );
+    tokio::pin!(stale);
+    assert!(futures::poll!(&mut stale).is_pending());
+    drop(lifecycle);
+    assert_eq!(stale.await.0, StatusCode::CONFLICT);
     assert_eq!(
         link(member, "personal", json!({"account":ids[0]})).await.0,
         StatusCode::NOT_FOUND

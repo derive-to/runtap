@@ -752,9 +752,10 @@ impl Accounts {
         app: &str,
         principal: &Principal,
         slot: &Slot<'_>,
+        selected: Option<&str>,
         expected: &str,
     ) -> Result<()> {
-        let current = Self::read_bindings(db, app, Caller::User(principal), slot, None)?;
+        let current = Self::read_bindings(db, app, Caller::User(principal), slot, selected)?;
         if current
             .first()
             .map_or("", |binding| binding.account.as_str())
@@ -796,7 +797,7 @@ impl Accounts {
         self.write(|tx| {
             require_app_access(tx, app, principal, slot.scope == SlotScope::App)?;
             if let Some(expected) = expected_link {
-                Self::check_link(tx, app, principal, slot, expected)?;
+                Self::check_link(tx, app, principal, slot, None, expected)?;
             }
             let subject = subject_for(slot.scope, principal.subject());
             match account {
@@ -1100,12 +1101,17 @@ impl Accounts {
                 actor.subject(),
                 save.slot.scope == SlotScope::App,
             )?)?;
-            if !save.slot.many {
+            let selected = match &save.target {
+                OAuthSaveTarget::Existing(id) if save.slot.many => Some(*id),
+                _ => None,
+            };
+            if !save.slot.many || selected.is_some() {
                 Self::check_link(
                     tx,
                     save.app,
                     actor,
                     &save.slot,
+                    selected,
                     save.linked.unwrap_or_default(),
                 )?;
             }

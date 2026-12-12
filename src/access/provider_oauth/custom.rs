@@ -1,3 +1,6 @@
+mod context;
+
+use context::AppAccount;
 use std::collections::BTreeMap;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,20 +21,17 @@ use crate::{
             provider_clients::{
                 Audience, Authentication, ClientSummary, CreateClient, validate_client_id,
             },
-            require_current_browser_session,
         },
         web::slot_for,
     },
     net::PublicHttp,
-    runner::{AccountScope, AccountSlot},
     service::HostState,
 };
 
 use super::{
     Error, ProviderOAuth, Result, Target, digest, now, request,
     server::{
-        Discovery, GrantKind, OAuthAccount, ScopeSeparator, Server, TokenRequestFormat, TokenType,
-        endpoint, reject_host_origin,
+        GrantKind, OAuthAccount, ScopeSeparator, Server, TokenRequestFormat, TokenType, endpoint,
     },
     stripe,
     token::{Grant, Material, TokenBundle, valid_token},
@@ -68,82 +68,6 @@ struct Saved {
 #[serde(deny_unknown_fields)]
 struct Automatic {
     automatic: bool,
-}
-
-struct AppAccount {
-    linked: Option<String>,
-    app: String,
-    name: String,
-    version: String,
-    slot: AccountSlot,
-}
-
-impl AppAccount {
-    fn load(state: &HostState, actor: &Principal, app: &str, slot_name: &str) -> Result<Self> {
-        {
-            let db = state.accounts.db()?;
-            require_current_browser_session(&db, actor)?;
-        }
-        if !state.accounts.can_use(app, actor)? {
-            return Err(AccountError::Forbidden.into());
-        }
-        let runtime = state.runtime.as_ref().ok_or(Error::Unconfigured)?;
-        let (version, manifest) = runtime
-            .active_manifest(app)
-            .map_err(|_| Error::Unconfigured)?;
-        let slot: AccountSlot = serde_json::from_value(
-            manifest
-                .get("accounts")
-                .and_then(|accounts| accounts.get(slot_name))
-                .cloned()
-                .ok_or(AccountError::Forbidden)?,
-        )
-        .map_err(|_| Error::Unconfigured)?;
-        let oauth = slot.oauth.as_ref().ok_or(Error::Unconfigured)?;
-        for destination in std::iter::once(&slot.origin)
-            .chain(&oauth.allowed_origins)
-            .chain(&oauth.profile_endpoint)
-        {
-            reject_host_origin(state.origin(), destination)?;
-        }
-        if slot.scope == AccountScope::App && !state.accounts.can_edit(app, actor)? {
-            return Err(AccountError::Forbidden.into());
-        }
-        let linked = if slot.many {
-            None
-        } else {
-            state
-                .accounts
-                .linked_accounts(app, actor, &slot_for(slot_name, &slot))?
-                .pop()
-                .map(|account| account.id)
-        };
-        Ok(Self {
-            linked,
-            app: app.into(),
-            name: slot_name.into(),
-            version,
-            slot,
-        })
-    }
-
-    fn review_key(&self, discovery: &Discovery) -> String {
-        let binding = serde_json::to_vec(&(
-            &self.app,
-            &self.name,
-            &self.version,
-            &self.linked,
-            &discovery.server,
-            discovery.registration_endpoint.as_ref().map(Url::as_str),
-            discovery.response_issuer,
-        ))
-        .expect("OAuth review fields serialize");
-        hex::encode(digest(&binding))
-    }
-
-    fn declaration(&self) -> Result<&OAuthAccount> {
-        self.slot.oauth.as_ref().ok_or(Error::Unconfigured)
-    }
 }
 
 #[derive(Serialize)]
@@ -341,11 +265,7 @@ impl ProviderOAuth {
         if account.version != input.version {
             return Err(Error::Version);
         }
-        if input.expected_link.as_deref().is_some_and(|expected| {
-            account.slot.many || account.linked.as_deref().unwrap_or_default() != expected
-        }) {
-            return Err(Error::ConfigurationChanged);
-        }
+        account.check_expected(input.expected_link.as_deref())?;
         let declaration = account.declaration()?;
         let machine = declaration.grant == GrantKind::ClientCredentials;
         let target = match (input.label, input.account_id) {
@@ -461,7 +381,7 @@ impl ProviderOAuth {
         self.store_flow(
             actor,
             CustomPending {
-                linked: account.linked.clone(),
+                linked: account.reviewed_link(&target).map(str::to_owned),
                 app,
                 slot,
                 server,
@@ -620,7 +540,7 @@ impl ProviderOAuth {
             return Err(Error::State);
         }
         let declaration = context.declaration()?;
-        if pending.linked != context.linked {
+        if pending.linked.as_deref() != context.reviewed_link(&flow.target) {
             return Err(Error::ConfigurationChanged);
         }
         if pending.response_issuer && issuer.is_none() {
@@ -702,6 +622,7 @@ impl ProviderOAuth {
         let slot = slot_for(&context.name, &context.slot);
         let encoded = bundle.encode()?;
         let family = context.declaration()?.family(&context.slot.origin)?;
+        let linked = context.reviewed_link(&target);
         let save = |target, slot| {
             state
                 .apps
@@ -710,7 +631,7 @@ impl ProviderOAuth {
                         actor,
                         CustomAccountSave {
                             app: &context.app,
-                            linked: context.linked.as_deref(),
+                            linked,
                             slot,
                             target,
                             client_revision,

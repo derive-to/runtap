@@ -139,6 +139,7 @@ async fn link(
     Path((id, slot)): Path<(String, String)>,
     Json(input): Json<Link>,
 ) -> Reply<StatusCode> {
+    let _change = state.lock_app_lifecycle(&id).await;
     let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
     let target = slot_for(&slot, &declaration);
     if target.many {
@@ -188,28 +189,34 @@ async fn link(
     if changing && eligible {
         crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;
     }
-    state.apps.pin_versions([(id.clone(), version)], || {
-        state
-            .accounts
-            .change_link(
-                &id,
-                &actor,
-                &target,
-                input.account.as_deref(),
-                None,
-                input.expected_link.as_deref(),
-            )
-            .map_err(|error| match error {
-                super::AccountError::StaleApproval => conflict(),
-                other => other.into(),
-            })
-    })??;
-    if input.account.is_some() {
+    let saved = state
+        .apps
+        .pin_versions([(id.clone(), version)], || {
+            state
+                .accounts
+                .change_link(
+                    &id,
+                    &actor,
+                    &target,
+                    input.account.as_deref(),
+                    None,
+                    input.expected_link.as_deref(),
+                )
+                .map_err(|error| match error {
+                    super::AccountError::StaleApproval => conflict(),
+                    other => other.into(),
+                })
+        })
+        .map_err(ApiError::from)
+        .and_then(|result| result);
+    if saved.is_ok() && input.account.is_some()
+        || saved.is_err() && changing && eligible && linked.is_some()
+    {
         tokio::spawn(crate::jobs::managed_hooks::web::after_link(
             state, actor, id, slot,
         ));
     }
-    Ok(StatusCode::NO_CONTENT)
+    saved.map(|()| StatusCode::NO_CONTENT)
 }
 
 async fn linked(

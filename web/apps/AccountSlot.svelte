@@ -77,7 +77,7 @@
       oauth = undefined;
     }
     status = errorMessage(error);
-    onError(error);
+    if (!stale) onError(error);
   }
 
   async function update(data: { account: string | null } | { unlink: string }, check?: string) {
