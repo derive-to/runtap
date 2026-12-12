@@ -233,21 +233,17 @@ case "$1" in
         pending=$data/upgrade.env
         if [[ -e $pending ]]; then
           private_entry "$pending" 600:0:0
-          settings=$pending
-          [[ $(compose config --images runtap) == "$image" ]] ||
+          [[ $(head -n 1 "$pending") == "RUNTAP_IMAGE=$image" ]] ||
             fail 'Resume the interrupted upgrade from the same release directory.'
-        else
-          archive_tmp=$(mktemp -- "$data/.runtap-env.XXXXXXXX")
-          printf 'RUNTAP_IMAGE=%s\n' "$image" > "$archive_tmp"
-          sed -E '/^[[:space:]]*RUNTAP_IMAGE[[:space:]]*=/d' "$settings" >> "$archive_tmp"
-          settings=$archive_tmp
-          [[ $(compose config --images runtap) == "$image" ]] || fail 'Unexpected deployment image. Check runtap.env.'
         fi
+        archive_tmp=$(mktemp -- "$data/.runtap-env.XXXXXXXX")
+        printf 'RUNTAP_IMAGE=%s\n' "$image" > "$archive_tmp"
+        sed -E '/^[[:space:]]*RUNTAP_IMAGE[[:space:]]*=/d' "$settings" >> "$archive_tmp"
+        settings=$archive_tmp
+        [[ $(compose config --images runtap) == "$image" ]] || fail 'Unexpected deployment image. Check runtap.env.'
         load_release "$image"
-        if [[ $settings != "$pending" ]]; then
-          mv -T -- "$settings" "$pending"
-          settings=$pending
-        fi
+        mv -T -- "$settings" "$pending"
+        settings=$pending
         compose up -d --no-build --force-recreate --wait --wait-timeout 60
         mv -T -- "$settings" "$data/runtap.env"
         ;;

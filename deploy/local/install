@@ -94,7 +94,7 @@ if [ "$state" != Stopped ]; then
 fi
 release=
 echo .DS_Store > "$stage/ignore"
-/usr/sbin/mtree -cn -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
+/usr/sbin/mtree -cn -X "$stage/ignore" -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
 for candidate in "$current" "$store"/release.????????; do
     [ -d "$candidate" ] && [ ! -L "$candidate" ] || continue
     changes=$(/usr/sbin/mtree -X "$stage/ignore" -f "$stage/new" -p "$candidate") || [ "$?" -eq 2 ]

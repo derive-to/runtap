@@ -292,15 +292,13 @@ def prove(data):
         assert tool("ledger.record", {"message": message}) == {"saved": message, "id": 1}
         assert tool("ledger.list", {}) == RECORD
         print(f"Completed the first Ledger MCP task in {time.monotonic() - started:.3f}s", flush=True)
-        _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
-            "tool": "record", "input": {"message": "job survived Compose recreation"},
-            "due_at": int(time.time() * 1000) + 18000, "run_as": "app",
-        })
-        assert scheduled["state"] == "pending"
-        with (deployment / "runtap.env").open("a") as settings:
-            settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        operator("upgrade")
+        initial_id = old_id
+        old_id = compose("ps", "-q", "runtap", capture=True).strip()
+        assert old_id != initial_id
+        assert edge.tools(token)("ledger.list", {}) == RECORD
         pending = deployment / "upgrade.env"
-        wrong_image = (deployment / "runtap.env").read_text() + "\nRUNTAP_IMAGE=runtap:other\n"
+        wrong_image = "RUNTAP_IMAGE=runtap:other\n"
         pending.touch(mode=0o600)
         pending.write_text(wrong_image)
         refusal = operator("upgrade", capture=True, check=False)
@@ -310,6 +308,14 @@ def prove(data):
         refusal = operator("backup", str(backup), capture=True, check=False)
         assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
         assert not backup.exists()
+        with (deployment / "runtap.env").open("a") as settings:
+            settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        due = int(time.time() * 1000) + 75000
+        _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
+            "tool": "record", "input": {"message": "job survived Compose recreation"},
+            "due_at": due, "run_as": "app",
+        })
+        assert scheduled["state"] == "pending"
         operator("upgrade")
         assert not (deployment / "upgrade.env").exists()
         assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
@@ -325,7 +331,7 @@ def prove(data):
         ]}
         _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "pending"
-        expires = time.monotonic() + 30
+        expires = time.monotonic() + max(0, due / 1000 - time.time()) + 16
         while time.monotonic() < expires:
             _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
             state = next(job["state"] for job in jobs if job["id"] == scheduled["id"])
