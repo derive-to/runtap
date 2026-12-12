@@ -130,6 +130,7 @@ async fn remove(
 struct Link {
     account: Option<String>,
     unlink: Option<String>,
+    expected_link: Option<String>,
 }
 
 async fn link(
@@ -148,6 +149,7 @@ async fn link(
                 &target,
                 input.account.as_deref(),
                 input.unlink.as_deref(),
+                input.expected_link.as_deref(),
             )
         })??;
         return Ok(StatusCode::NO_CONTENT);
@@ -159,7 +161,21 @@ async fn link(
         ));
     }
     let current = state.accounts.linked_accounts(&id, &actor, &target)?;
-    let changing = current.first().map(|link| link.id.as_str()) != input.account.as_deref();
+    let linked = current.first().map(|link| link.id.as_str());
+    let conflict = || {
+        ApiError(
+            StatusCode::CONFLICT,
+            "The linked account changed. Refresh the account list and review your selection.",
+        )
+    };
+    if input
+        .expected_link
+        .as_deref()
+        .is_some_and(|expected| linked.unwrap_or_default() != expected)
+    {
+        return Err(conflict());
+    }
+    let changing = linked != input.account.as_deref();
     let eligible = input.account.as_ref().is_none_or(|id| {
         state.accounts.list(&actor).is_ok_and(|accounts| {
             accounts.iter().any(|account| {
@@ -175,7 +191,18 @@ async fn link(
     state.apps.pin_versions([(id.clone(), version)], || {
         state
             .accounts
-            .link(&id, &actor, &target, input.account.as_deref())
+            .change_link(
+                &id,
+                &actor,
+                &target,
+                input.account.as_deref(),
+                None,
+                input.expected_link.as_deref(),
+            )
+            .map_err(|error| match error {
+                super::AccountError::StaleApproval => conflict(),
+                other => other.into(),
+            })
     })??;
     if input.account.is_some() {
         tokio::spawn(crate::jobs::managed_hooks::web::after_link(

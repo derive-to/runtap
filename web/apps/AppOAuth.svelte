@@ -4,9 +4,9 @@
   import type { Failure } from "./model";
   import type { Account, AccountLink, OAuth } from "./account";
 
-  let { path, name, options, display, current, shared, onConnected, onError }: {
+  let { path, name, options, display, expectedLink, current, shared, onConnected, onError }: {
     path: string; name: string; options: OAuth; display: (account: AccountLink) => string;
-    current?: AccountLink; shared: boolean;
+    expectedLink?: string; current?: AccountLink; shared: boolean;
     onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
   const machine = $derived(options.grant === "client_credentials");
@@ -35,6 +35,7 @@
       const result = await api<{ authorization_url: string } | { account: Account }>(path, "POST", {
         version: options.version,
         configuration: options.configuration,
+        expected_link: expectedLink,
         ...(target ? { account_id: target } : { label }),
         client: client === "automatic" ? { automatic: true } : client ? { id: client } : {
           client_id: clientId, client_secret: authentication === "none" ? undefined : secret, authentication,

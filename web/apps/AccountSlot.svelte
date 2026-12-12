@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
-  import { api, errorMessage } from "../api";
+  import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
   import type { Failure, Slot } from "./model";
   import { accountNames, type Account, type AccountLink, type OAuth } from "./account";
@@ -16,6 +16,7 @@
   let authorization = $state<AppOAuth>();
   let loading = $state(true);
   let failed = $state(false);
+  let stale = $state(false);
   let status = $state("");
   let visible = $state<Account[]>([]);
   let linked = $state<AccountLink[]>([]);
@@ -27,6 +28,7 @@
   let token = $state("");
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
   const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
+  const expectedLink = $derived(definition.many ? undefined : current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
   const owned = $derived(new Map(accounts.map(account => [account.id, account])));
@@ -49,6 +51,7 @@
       if (signal.aborted) return;
       visible = saved;
       linked = Array.isArray(links) ? links : links ? [links] : [];
+      stale = false;
       selected = current;
       verify = check;
       if (check) healthRevision++;
@@ -67,16 +70,26 @@
     return () => { lifecycle.abort(); locked = false; };
   });
 
+  function linkError(error: unknown) {
+    if (signal.aborted) return;
+    if (error instanceof RequestError && error.status === 409) {
+      failed = stale = true;
+      oauth = undefined;
+    }
+    status = errorMessage(error);
+    onError(error);
+  }
+
   async function update(data: { account: string | null } | { unlink: string }, check?: string) {
-    if (locked || loading) return;
+    if (locked || loading || stale) return;
     locked = true;
     try {
-      await api(path, "PUT", data, signal);
+      await api(path, "PUT", { ...data, expected_link: expectedLink }, signal);
       if (signal.aborted) return;
       await load(check);
       if (!signal.aborted && !failed) session.message = "Account link updated.";
     } catch (error) {
-      if (!signal.aborted) { status = errorMessage(error); onError(error); }
+      linkError(error);
     } finally { if (!signal.aborted) locked = false; }
   }
 
@@ -137,7 +150,7 @@
         <li>
           <div class="section-heading">
             <strong><bdi>{display(account)}</bdi></strong>
-            <button type="button" aria-label={`Unlink ${display(account)}`} disabled={locked} onclick={() => update({ unlink: account.id })}>Unlink</button>
+            <button type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</button>
           </div>
           {@render health(account)}
         </li>
@@ -154,7 +167,7 @@
   {#if loading || (failed && !linked.length && !accounts.length)}
     <select id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></select>
   {:else}
-    <select id="account-id" bind:value={selected} disabled={locked}>
+    <select id="account-id" bind:value={selected} disabled={locked || stale}>
       <option value="">{definition.many ? "Choose an account" : "No account"}</option>
       {#each choices as account (account.id)}<option value={account.id}>{display(account)}</option>{/each}
     </select>
@@ -162,7 +175,7 @@
   {#if !loading && selected !== current && current}
     <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(linked[0])}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
-  <button type="submit" disabled={loading || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</button>
+  <button type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</button>
   {:else}<p class="muted">No account linked yet.</p>{/if}
   {#if failed}<button type="button" id="retry-account-link" onclick={() => load()}>Retry account lookup</button>{/if}
   <p id="account-link-status" role="status">{status}</p>
@@ -186,7 +199,7 @@
 {/if}
 {#if oauth}
   {#key oauth.configuration}
-    <AppOAuth bind:this={authorization} {display} path={path + "/authorize"} {name} options={oauth}
-      shared={definition.scope === "app"} current={current ? linked[0] : undefined} onConnected={load} {onError} />
+    <AppOAuth bind:this={authorization} {expectedLink} {display} path={path + "/authorize"} {name} options={oauth}
+      shared={definition.scope === "app"} current={current ? linked[0] : undefined} onConnected={load} onError={linkError} />
   {/key}
 {/if}

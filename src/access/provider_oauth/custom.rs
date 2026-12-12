@@ -44,6 +44,7 @@ pub(super) const CALLBACK: &str = "/api/provider-oauth/custom/callback/{authorit
 pub(super) struct Connect {
     version: String,
     configuration: String,
+    expected_link: Option<String>,
     client: Choice,
     label: Option<String>,
     account_id: Option<String>,
@@ -339,6 +340,11 @@ impl ProviderOAuth {
         let account = AppAccount::load(state, actor, &app, &slot)?;
         if account.version != input.version {
             return Err(Error::Version);
+        }
+        if input.expected_link.as_deref().is_some_and(|expected| {
+            account.slot.many || account.linked.as_deref().unwrap_or_default() != expected
+        }) {
+            return Err(Error::ConfigurationChanged);
         }
         let declaration = account.declaration()?;
         let machine = declaration.grant == GrantKind::ClientCredentials;

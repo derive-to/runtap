@@ -747,6 +747,24 @@ impl Accounts {
         )
     }
 
+    fn check_link(
+        db: &Connection,
+        app: &str,
+        principal: &Principal,
+        slot: &Slot<'_>,
+        expected: &str,
+    ) -> Result<()> {
+        let current = Self::read_bindings(db, app, Caller::User(principal), slot, None)?;
+        if current
+            .first()
+            .map_or("", |binding| binding.account.as_str())
+            != expected
+        {
+            return Err(AccountError::StaleApproval);
+        }
+        Ok(())
+    }
+
     pub fn link(
         &self,
         app: &str,
@@ -754,7 +772,7 @@ impl Accounts {
         slot: &Slot<'_>,
         account: Option<&str>,
     ) -> Result<()> {
-        self.change_link(app, principal, slot, account, None)
+        self.change_link(app, principal, slot, account, None, None)
     }
 
     pub(crate) fn change_link(
@@ -764,16 +782,22 @@ impl Accounts {
         slot: &Slot<'_>,
         account: Option<&str>,
         unlink: Option<&str>,
+        expected_link: Option<&str>,
     ) -> Result<()> {
         required(slot.name)?;
         if let Some(id) = unlink {
             required(id)?;
         }
-        if slot.many && (account.is_some() == unlink.is_some()) || !slot.many && unlink.is_some() {
+        if slot.many && (account.is_some() == unlink.is_some() || expected_link.is_some())
+            || !slot.many && unlink.is_some()
+        {
             return Err(AccountError::Invalid);
         }
         self.write(|tx| {
             require_app_access(tx, app, principal, slot.scope == SlotScope::App)?;
+            if let Some(expected) = expected_link {
+                Self::check_link(tx, app, principal, slot, expected)?;
+            }
             let subject = subject_for(slot.scope, principal.subject());
             match account {
                 Some(account) => write_link(tx, app, principal, slot, account)?,
@@ -1077,11 +1101,13 @@ impl Accounts {
                 save.slot.scope == SlotScope::App,
             )?)?;
             if !save.slot.many {
-                let current =
-                    Self::read_bindings(tx, save.app, Caller::User(actor), &save.slot, None)?;
-                if current.first().map(|b| b.account.as_str()) != save.linked {
-                    return Err(AccountError::StaleApproval);
-                }
+                Self::check_link(
+                    tx,
+                    save.app,
+                    actor,
+                    &save.slot,
+                    save.linked.unwrap_or_default(),
+                )?;
             }
             if let Some((id, revision)) = save.client_revision {
                 provider_clients::check_client_use(tx, actor, id, revision)?;
@@ -1377,6 +1403,37 @@ mod tests {
         scope: SlotScope::App,
         many: false,
     };
+
+    #[test]
+    fn stale_slot_changes_preserve_the_newer_link() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = Accounts::open(profile.path()).unwrap();
+        db.unlock(VaultKey::new(Zeroizing::new([1; 32]))).unwrap();
+        let owner = crate::access::users::fixture_principal(profile.path(), "owner");
+        db.register_app("ledger", &owner).unwrap();
+        let a = db.create_account(&owner, APP.provider, "A", b"a").unwrap();
+        let b = db.create_account(&owner, APP.provider, "B", b"b").unwrap();
+        for slot in [&APP, &PERSONAL] {
+            let change = |expected: &str, next: Option<&str>| {
+                db.change_link("ledger", &owner, slot, next, None, Some(expected))
+            };
+            change("", Some(&a.id)).unwrap();
+            assert!(matches!(
+                change("", Some(&b.id)),
+                Err(AccountError::StaleApproval)
+            ));
+            change(&a.id, Some(&b.id)).unwrap();
+            assert!(matches!(
+                change(&a.id, None),
+                Err(AccountError::StaleApproval)
+            ));
+            change(&b.id, None).unwrap();
+            assert!(matches!(
+                change(&b.id, Some(&a.id)),
+                Err(AccountError::StaleApproval)
+            ));
+        }
+    }
 
     #[test]
     fn canonical_account_links_and_credentials_reopen() {
