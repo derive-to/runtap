@@ -30,6 +30,7 @@ pub(super) enum Read {
     App {
         app: String,
         tool: Option<String>,
+        origin: Option<String>,
     },
 }
 
@@ -44,12 +45,10 @@ impl Workspace {
                 if let Some(title) = section {
                     let (_, text) = entries
                         .find(|(name, _)| name.eq_ignore_ascii_case(&title))
-                        .ok_or_else(|| {
-                            ApiError(
-                                axum::http::StatusCode::BAD_REQUEST,
-                                "Omit section to list SDK topics.",
-                            )
-                        })?;
+                        .ok_or(ApiError(
+                            axum::http::StatusCode::BAD_REQUEST,
+                            "Omit section to list SDK topics.",
+                        ))?;
                     Ok(json!({"section":title,"text":text.trim()}))
                 } else {
                     Ok(json!({"sections":entries.map(|(title,_)|title).collect::<Vec<_>>()}))
@@ -80,7 +79,7 @@ impl Workspace {
                     json!({"schedules":schedules,"runs_url":format!("{}/apps?app={app}&view=runs",host.origin())}),
                 )
             }
-            Read::App { app, tool } => {
+            Read::App { app, tool, origin } => {
                 let installed = host.accounts.can_use(&app, actor.principal())?;
                 let manifest = if installed {
                     host.runtime()?.active_manifest(&app)?.1
@@ -95,12 +94,22 @@ impl Workspace {
                         Some(catalog::suggested().ok_or_else(ApiError::not_found)?)
                     };
                     let index = catalog::web::catalog(&host.public_http, feed.as_deref()).await?;
+                    if origin.is_none()
+                        && let Some(config) = &index
+                            .get(&app)
+                            .map_err(|_| ApiError::not_found())?
+                            .configuration
+                    {
+                        return Ok(
+                            json!({"app":app,"configuration":config,"next":"Choose the user's HTTPS service origin, then include origin for inspection and installation."}),
+                        );
+                    }
                     let input = catalog::web::Install {
                         entry: app.clone(),
                         id: app.clone(),
                         feed,
                         index_digest: Some(index.digest().to_owned()),
-                        origin: None,
+                        origin,
                         reviewed: None,
                     };
                     catalog::web::inspect(

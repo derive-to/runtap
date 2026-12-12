@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-export async function maintainApp({ call, connect, context, evidence }) {
+export async function maintainApp({ call, connect, context, evidence, workspace }) {
   const page = await context.newPage();
   const app = "teamlog";
   const request = (action, data) => call("runtap_request", { action, app, ...data });
@@ -24,6 +24,7 @@ export async function maintainApp({ call, connect, context, evidence }) {
   const workflowGuide = await call("runtap_read", {topic:"sdk", section:"Durable workflows"});
   assert.match(workflowGuide.text, /ctx.workflows.start/);
   const { files } = await call("runtap_read", { topic: "starter" });
+  files["app.ts"] = files["app.ts"].replace("  tools: {", '  skills: { recent: { instructions: "Show recent notes.", tools: ["list"] } }, tools: {');
   const tools = ["record","list"];
   const checked = await call("runtap_read", { topic:"check", files, tests:[
     {tool:"record",input:{message:"test only"}}, {tool:"list",input:{}},
@@ -31,6 +32,8 @@ export async function maintainApp({ call, connect, context, evidence }) {
   assert.equal(checked.valid, true);
   assert.equal(checked.results[1].output.notes[0].message, "test only");
   await approve(call, await request("deploy", { files, tools }), "new-app");
+  const prompts = async () => (await workspace.listPrompts()).prompts.map(p => p.name);
+  assert.ok((await prompts()).includes("teamlog.recent"));
   const invoke = (client, tool, input = {}) => client("runtap_call", { tool: app + "." + tool, input });
   assert.deepEqual(await invoke(call, "list"), { notes: [] });
   await assert.rejects(call("runtap_query", {tool:app+".record", input:{message:"must not run"}}), /can write/);
@@ -65,6 +68,8 @@ export async function maintainApp({ call, connect, context, evidence }) {
   await approve(next, await next("runtap_request", update), "update");
   assert.deepEqual((await invoke(next,"list")).notes.map(note=>note.message),["preserve this"]);
   await assert.rejects(invoke(call,"list"));
+  assert.ok(!(await prompts()).includes("teamlog.recent"));
+  await assert.rejects(workspace.getPrompt({name:"teamlog.recent"}));
   const stale = await call("runtap_search", {query:app});
   assert.deepEqual(stale.installed, [app]);
   assert.deepEqual(stale.granted, []);

@@ -39,6 +39,7 @@ pub(super) fn definitions() -> Vec<Tool> {
             "Inspect an app or tool schema, read SDK examples, get a starter for building a persistent dashboard with storage, check source without publishing, or read approved source and schedules.",
             json!({
                 "topic":{"type":"string","enum":["app","starter","sdk","check","source","schedules"]},
+                "origin":{"type":"string","description":"For configurable catalog entries, supply a service origin matching configuration."},
                 "section":{"type":"string","description":"Optional SDK section title. Omit to list."},
                 "app":{"type":"string"},"tool":{"type":"string","description":"Optional bare name for topic app."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Complete text files for check."},
@@ -209,6 +210,9 @@ impl Mcp {
                 if !query.trim().is_empty() {
                     result["description"] = json!(entry.description);
                     result["tools"] = json!(entry.capabilities);
+                    if let Some(configuration) = &entry.configuration {
+                        result["configuration"] = json!(configuration);
+                    }
                 }
                 results.push(result);
             }
@@ -224,13 +228,24 @@ impl Mcp {
             .app_access(actor.principal(), None)
             .map_err(|_| outside_grant())?
         {
-            if app.id > after
-                && (ids.contains(&app.id)
-                    || matches(&format!(
-                        "{} {}",
-                        app.id,
-                        app.name.as_deref().unwrap_or_default()
-                    )))
+            if app.id <= after {
+                continue;
+            }
+            let name = format!("{} {}", app.id, app.name.as_deref().unwrap_or_default());
+            if ids.contains(&app.id)
+                || matches(&name)
+                || host
+                    .apps
+                    .active_manifest::<Value>(&app.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(_, manifest)| {
+                        crate::apps::manifest::tools(&manifest).any(|tool| {
+                            let description =
+                                tool.definition["description"].as_str().unwrap_or_default();
+                            matches(&format!("{name} {} {description}", tool.name))
+                        })
+                    })
             {
                 ids.insert(app.id.clone());
                 installed.push(app.id);

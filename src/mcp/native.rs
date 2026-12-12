@@ -240,7 +240,11 @@ impl PublishedTools {
         &self.approvals
     }
 
-    pub(super) fn skills(&self, grants: &[ToolAccess]) -> Vec<PublishedSkill> {
+    pub(super) fn skills(
+        &self,
+        grants: &[ToolAccess],
+        allowed: impl Fn(&str, &str) -> bool,
+    ) -> Vec<PublishedSkill> {
         let Some(runtime) = &self.runtime else {
             return Vec::new();
         };
@@ -251,7 +255,10 @@ impl PublishedTools {
             }
         }
         apps.into_iter()
-            .filter_map(|(app, granted)| Some((app, runtime.manifest(app).ok()?, granted)))
+            .filter_map(|(app, granted)| {
+                let (version, manifest) = runtime.active_manifest(app).ok()?;
+                allowed(app, &version).then_some((app, manifest, granted))
+            })
             .flat_map(|(app, manifest, granted)| skills::published(app, &manifest, &granted))
             .collect()
     }

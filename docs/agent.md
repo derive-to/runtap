@@ -9,14 +9,16 @@ the fields the user needs. Never ask for a provider credential in chat.
 When `runtap_search` is listed, use it with a short service or task query.
 Omit the query to find existing apps. Continue with `after` if the result
 includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
-an optional bare tool name to inspect its schema.
+an optional bare tool name to inspect its schema. If configuration is
+required, ask which service origin to use and supply it when inspecting
+and installing.
 
 - For a new integration request `install` through `runtap_request`. For an
   installed app or an entry in `needs_review`, request `access`. Include
   only the bare tool names you need to call interactively. Send the user
   the returned link, wait for their decision and check `runtap_status` by
-  request ID. Respect a denial. Use `runtap_call` with `tool: "app.tool"`
-  and an input object. Access approval does not approve an individual write.
+  request ID. Respect a denial. Use `runtap_query` for declared reads
+  and `runtap_call` for writes, with `tool: "app.tool"` and an input object. Access approval does not approve an individual write.
 - To build, read topic `starter` for files or `sdk` for examples by section.
   Use `check` with the complete files and up to eight test calls. Tests
   share disposable storage and cannot use real accounts or the network.

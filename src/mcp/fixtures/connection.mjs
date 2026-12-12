@@ -75,6 +75,14 @@ try {
   }
   await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
   const call = async (name, args) => (await workspace.callTool({ name, arguments: args })).structuredContent;
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    const lookup = {topic:"app", app:"posthog", tool:"get_feature_flag"};
+    const {configuration} = await call("runtap_read", lookup);
+    assert.ok(configuration.choices.includes("https://eu.posthog.com"));
+    const inspected = await call("runtap_read", {...lookup, origin:"https://eu.posthog.com"});
+    assert.equal(inspected.tool.name, lookup.tool);
+    await assert.rejects(call("runtap_read", {...lookup, origin:"https://unrelated.example"}));
+  }
   const install = () => call("runtap_request", { action: "install", app: "journal", entry: "ledger", tools: ["list"] });
   const denied = await install();
   const url = id => origin + "/api/mcp/requests/" + id;
@@ -106,7 +114,8 @@ try {
     }));
     return async (name,args) => (await client.callTool({name,arguments:args})).structuredContent;
   }
-  await maintainApp({ call, connect, context, evidence });
+  assert.ok((await call("runtap_search", {query:"record"})).installed.includes("journal"));
+  await maintainApp({ call, connect, context, evidence, workspace });
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });
   await grant.getByRole("button", { name: "Revoke grant" }).click();

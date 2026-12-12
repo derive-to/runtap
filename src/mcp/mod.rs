@@ -303,7 +303,11 @@ impl Mcp {
                 })
         };
         let grants = current()?;
-        let mut skills = self.dispatch.skills(&grants);
+        let mut skills = self.dispatch.skills(&grants, |app, version| {
+            self.accounts
+                .check_workspace_version(actor, app, version)
+                .is_ok()
+        });
         if !skills.is_empty() {
             let grants = current()?;
             skills.retain(|skill| skill.is_allowed(&grants));
