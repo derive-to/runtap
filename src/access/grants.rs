@@ -76,6 +76,8 @@ pub struct IssuedGrant {
 
 #[derive(Serialize)]
 pub(crate) struct GrantSummary {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    workspace: bool,
     id: String,
     transport: String,
     audience: String,
@@ -118,6 +120,9 @@ pub(super) const SCHEMAS: &[&str] = &[
                 subscribe INTEGER NOT NULL CHECK(subscribe IN (0,1))
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS agent_grants_by_subject ON agent_grants(subject,expires_at);
+             CREATE TABLE IF NOT EXISTS workspace_grants (
+                grant_id TEXT PRIMARY KEY NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS tool_access (
                 grant_id TEXT NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
                 app TEXT NOT NULL REFERENCES apps(app) ON DELETE CASCADE,
@@ -145,11 +150,46 @@ impl Accounts {
                 caller,
                 audience,
                 transport,
-                scope,
+                Some(scope),
                 now() + ttl.as_millis() as i64,
             )?;
             Ok(grant)
         })
+    }
+
+    pub(crate) fn issue_workspace(
+        &self,
+        caller: &Principal,
+        audience: &str,
+        transport: Transport,
+        ttl: Duration,
+    ) -> Result<IssuedGrant> {
+        if ttl.is_zero() || ttl > Duration::from_secs(30 * 24 * 60 * 60) {
+            return Err(AccountError::Invalid);
+        }
+        self.write(|tx| {
+            let grant = write_agent_grant(
+                tx,
+                caller,
+                audience,
+                transport,
+                None,
+                now() + ttl.as_millis() as i64,
+            )?;
+            tx.execute("INSERT INTO workspace_grants VALUES (?1)", [&grant.id])?;
+            Ok(grant)
+        })
+    }
+
+    pub(crate) fn workspace_allowed(&self, actor: &AuthorizedAgent) -> Result<bool> {
+        let db = self.db()?;
+        require_current_principal(&db, &actor.caller)?;
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
+             WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3)",
+            params![actor.grant, actor.caller.subject(), now()],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn authenticate_agent(
@@ -289,7 +329,7 @@ impl Accounts {
         }
         let mut query = db.prepare(
             "SELECT g.id,g.transport,g.audience,g.expires_at,t.app,t.tool,
-                    g.schedule,g.read,g.subscribe,c.name,t.mode
+                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id)
              FROM agent_grants g
              LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
              LEFT JOIN oauth_clients c ON c.id=s.client_id
@@ -303,6 +343,7 @@ impl Accounts {
             let id: String = row.get(0)?;
             if grants.last().is_none_or(|grant| grant.id != id) {
                 grants.push(GrantSummary {
+                    workspace: row.get(11)?,
                     id,
                     transport: row.get(1)?,
                     audience: row.get(2)?,
@@ -391,17 +432,18 @@ fn write_agent_grant(
     caller: &Principal,
     audience: &str,
     transport: Transport,
-    scope: GrantScope<'_>,
+    scope: Option<GrantScope<'_>>,
     expires_at: i64,
 ) -> Result<IssuedGrant> {
+    let workspace = scope.is_none();
     let GrantScope {
         tools,
         app_tools,
         connector_revisions,
         permissions,
-    } = scope;
+    } = scope.unwrap_or_default();
     let count = tools.len() + app_tools.len();
-    if audience.is_empty() || audience.len() > 512 || !(1..=256).contains(&count) {
+    if audience.is_empty() || audience.len() > 512 || (!workspace && !(1..=256).contains(&count)) {
         return Err(AccountError::Invalid);
     }
     let scopes = tools.iter().collect::<BTreeSet<_>>();
@@ -501,6 +543,40 @@ pub(super) fn now() -> i64 {
 mod tests {
     use super::*;
     use crate::access::AppRole;
+
+    #[test]
+    fn workspace_discovery_is_explicit_and_revocable_without_installed_apps() {
+        let profile = tempfile::tempdir().unwrap();
+        let db = Accounts::open(profile.path()).unwrap();
+        let owner = crate::access::users::fixture_principal(profile.path(), "owner");
+        let audience = "https://runtap.example/mcp";
+        let ttl = Duration::from_secs(60);
+        assert!(
+            db.issue_agent_grant(
+                &owner,
+                audience,
+                Transport::Http,
+                GrantScope::default(),
+                ttl
+            )
+            .is_err()
+        );
+        let grant = db
+            .issue_workspace(&owner, audience, Transport::Http, ttl)
+            .unwrap();
+        let actor = db
+            .authenticate_agent(grant.token(), audience, Transport::Http)
+            .unwrap();
+        assert!(db.workspace_allowed(&actor).unwrap());
+        assert!(db.active_grants(&owner).unwrap()[0].workspace);
+        assert!(db.agent_tools(&actor).unwrap().is_empty());
+        assert!(
+            db.require_agent_permission(&actor, AgentPermission::Schedule)
+                .is_err()
+        );
+        db.revoke_agent(&owner, &grant.id).unwrap();
+        assert!(!db.workspace_allowed(&actor).unwrap());
+    }
 
     #[test]
     fn browser_lists_only_own_active_grants_and_current_scopes() {

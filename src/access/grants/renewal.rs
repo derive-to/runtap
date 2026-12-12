@@ -111,12 +111,12 @@ impl Accounts {
                 caller,
                 audience,
                 Transport::Http,
-                GrantScope {
+                Some(GrantScope {
                     tools: &scope.tools,
                     app_tools: &scope.app_tools,
                     permissions: scope.permissions(),
                     connector_revisions,
-                },
+                }),
                 now + CONNECTION_TTL_MS,
             )?;
             let access = IssuedGrant {
