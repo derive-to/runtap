@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    access::{AuthorizedAgent, Principal, ReviewLink, Slot, SlotScope, ToolAccess},
+    access::{AuthorizedAgent, Principal, ReviewLink, Slot, SlotScope},
     apps::{manifest, runtime::effect},
     runner::Manifest,
     service::HostState,
@@ -156,16 +156,19 @@ async fn schedule(
 }
 
 async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
-    listed_schedules(request, false).await.map(Json)
+    listed_schedules(request, true).await.map(Json)
 }
 
 fn visible_schedule(
     scope: &JobScope<'_>,
     rule: &RecurringSchedule,
-    workflows_only: bool,
+    allow_shared: bool,
 ) -> super::Result<bool> {
+    if rule.run_as == RunMode::App && !allow_shared {
+        return Ok(false);
+    }
     if rule.steps.is_empty() {
-        return Ok(!workflows_only);
+        return Ok(true);
     }
     let apps = rule
         .steps
@@ -181,13 +184,13 @@ fn visible_schedule(
 
 async fn listed_schedules(
     request: JobRequest,
-    workflows_only: bool,
+    allow_shared: bool,
 ) -> Reply<Vec<RecurringSchedule>> {
     job_scope(request, move |scope| {
         let mut schedules = scope
             .store
             .recurring_matching(scope.app, Some(scope.viewer()), 100, |rule| {
-                visible_schedule(&scope, rule, workflows_only)
+                visible_schedule(&scope, rule, allow_shared)
             })
             .map_err(job_error)?;
         let mut versions = BTreeMap::new();
@@ -212,28 +215,37 @@ async fn listed_schedules(
 
 pub(crate) async fn workspace_schedules(
     state: &HostState,
-    actor: &Principal,
+    actor: &AuthorizedAgent,
     app: &str,
 ) -> Reply<Value> {
-    let request = (State(state.clone()), actor.clone(), Path(app.into()));
-    serde_json::to_value(listed_schedules(request, true).await?).map_err(|_| ApiError::internal())
+    let request = (
+        State(state.clone()),
+        actor.principal().clone(),
+        Path(app.into()),
+    );
+    let rows = listed_schedules(request, state.accounts.workspace_editor(actor, app)?).await?;
+    if !state.accounts.workspace_allowed(actor)? {
+        return Err(ApiError::not_found());
+    }
+    serde_json::to_value(rows).map_err(|_| ApiError::internal())
 }
 
 pub(crate) async fn workspace_schedule(
     state: &HostState,
-    actor: &Principal,
+    actor: &AuthorizedAgent,
     app: &str,
     id: &str,
 ) -> Reply<Value> {
     let request = (
         State(state.clone()),
-        actor.clone(),
+        actor.principal().clone(),
         Path((app.into(), id.into())),
     );
-    item_scope(request, |scope, id| {
+    let allow_shared = state.accounts.workspace_editor(actor, app)?;
+    item_scope(request, move |scope, id| {
         let (_, rule) = scope.schedule(id)?;
         if rule.cancelled_at.is_some()
-            || !visible_schedule(&scope, &rule, true).map_err(job_error)?
+            || !visible_schedule(&scope, &rule, allow_shared).map_err(job_error)?
         {
             return Err(ApiError::not_found());
         }
@@ -245,11 +257,12 @@ pub(crate) async fn workspace_schedule(
 pub(crate) async fn workspace_control(
     state: &HostState,
     actor: &Principal,
+    agent: &AuthorizedAgent,
     app: &str,
     id: &str,
     action: &str,
 ) -> Reply<Value> {
-    workspace_schedule(state, actor, app, id).await?;
+    let workspace = Some(agent.clone());
     let request = (
         State(state.clone()),
         actor.clone(),
@@ -258,20 +271,13 @@ pub(crate) async fn workspace_control(
     let mut receipt = json!({"id":id,"action":action});
     match action {
         "pause" | "resume" => {
-            let _ = pause_schedule(
-                request,
-                Json(PauseBody {
-                    paused: action == "pause",
-                }),
-            )
-            .await?;
+            set_pause(request, action == "pause", workspace).await?;
         }
         "run" => {
-            let (_, Json(job)) = run_schedule(request).await?;
-            receipt["job"] = json!(job);
+            receipt["job"] = json!(run_now(request, workspace).await?);
         }
         "cancel" => {
-            cancel_schedule(request).await?;
+            stop_schedule(request, workspace).await?;
         }
         _ => {
             return Err(ApiError(
@@ -322,15 +328,18 @@ async fn recur(
 }
 
 async fn cancel_schedule(request: JobItem) -> Reply<StatusCode> {
-    schedule_control(request, true, |store, access| {
-        store
-            .cancel_recurring_for(
-                access.app,
-                access.id,
-                now_millis(),
-                Some((access.subject, access.shared)),
-            )
-            .map(|()| StatusCode::NO_CONTENT)
+    stop_schedule(request, None).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn stop_schedule(request: JobItem, workspace: Option<AuthorizedAgent>) -> Reply<()> {
+    schedule_control(request, true, workspace, |store, access| {
+        store.cancel_recurring_for(
+            access.app,
+            access.id,
+            now_millis(),
+            Some((access.subject, access.shared)),
+        )
     })
     .await
 }
@@ -345,19 +354,27 @@ async fn pause_schedule(
     request: JobItem,
     Json(body): Json<PauseBody>,
 ) -> Reply<Json<RecurringSchedule>> {
-    schedule_control(request, body.paused, move |store, access| {
-        store
-            .set_recurring_paused(access, body.paused, now_millis())
-            .map(Json)
+    set_pause(request, body.paused, None).await.map(Json)
+}
+
+async fn set_pause(
+    request: JobItem,
+    paused: bool,
+    workspace: Option<AuthorizedAgent>,
+) -> Reply<RecurringSchedule> {
+    schedule_control(request, paused, workspace, move |store, access| {
+        store.set_recurring_paused(access, paused, now_millis())
     })
     .await
 }
 
 async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)> {
-    schedule_control(request, false, |store, access| {
-        store
-            .run_recurring_now(access, now_millis())
-            .map(|job| (StatusCode::ACCEPTED, Json(job)))
+    Ok((StatusCode::ACCEPTED, Json(run_now(request, None).await?)))
+}
+
+async fn run_now(request: JobItem, workspace: Option<AuthorizedAgent>) -> Reply<JobSummary> {
+    schedule_control(request, false, workspace, |store, access| {
+        store.run_recurring_now(access, now_millis())
     })
     .await
 }
@@ -365,6 +382,7 @@ async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)>
 async fn schedule_control<T: Send + 'static>(
     request: JobItem,
     stopping: bool,
+    workspace: Option<AuthorizedAgent>,
     control: impl FnOnce(&JobStore, ScheduleAccess<'_>) -> super::Result<T> + Send + 'static,
 ) -> Reply<T> {
     item_scope(request, move |scope, id| {
@@ -377,22 +395,53 @@ async fn schedule_control<T: Send + 'static>(
         } = scope;
         let (access, rule) = scope.schedule(id)?;
         let editing = rule.run_as == RunMode::App;
+        let agent = workspace.as_ref();
+        if let Some(agent) = agent
+            && (rule.cancelled_at.is_some()
+                || (editing && !state.accounts.workspace_editor(agent, app)?))
+        {
+            return Err(ApiError::not_found());
+        }
         if stopping {
             let apps =
                 std::iter::once(app).chain(rule.steps.iter().map(|step| step.app_id.as_str()));
             return state
                 .accounts
-                .with_job_access(apps.map(|app| (app, &[][..])), actor, editing, None, |_| {
-                    control(store, access)
-                })?
+                .with_job_access(
+                    apps.map(|app| (app, &[][..])),
+                    actor,
+                    editing,
+                    agent,
+                    |_| control(store, access),
+                )?
                 .map_err(job_error);
         }
+        let root_executes =
+            rule.steps.is_empty() || rule.steps.iter().any(|step| step.app_id == app);
         let pins = rule
             .steps
             .into_iter()
             .map(|s| (s.app_id, s.version))
-            .chain([(app.into(), rule.version.clone())]);
-        scope.enqueue(pins, editing, || {
+            .chain([(app.into(), rule.version.clone())])
+            .collect::<Vec<_>>();
+        let mut targets = BTreeMap::new();
+        if agent.is_some() && !editing {
+            for (id, version) in &pins {
+                if (id == app && !root_executes) || targets.contains_key(id) {
+                    continue;
+                }
+                if !state.accounts.can_use(id, actor)? {
+                    return Err(ApiError::not_found());
+                }
+                let target = active_target(state, id)?;
+                if target.0 != *version {
+                    return Err(crate::apps::StoreError::StaleVersion.into());
+                }
+                targets.insert(id.clone(), target);
+            }
+        }
+        let slots = workflow_slots(&targets, !editing);
+        scope.with_pins(pins, editing, &slots, agent, |_| {
             control(
                 store,
                 ScheduleAccess {
@@ -400,6 +449,7 @@ async fn schedule_control<T: Send + 'static>(
                     ..access
                 },
             )
+            .map_err(job_error)
         })
     })
     .await
@@ -646,6 +696,23 @@ async fn create_workflow(
     .await
 }
 
+fn workflow_slots(
+    targets: &BTreeMap<String, (String, Manifest)>,
+    personal: bool,
+) -> BTreeMap<&str, Vec<Slot<'_>>> {
+    let mut slots = BTreeMap::new();
+    for (id, (_, manifest)) in targets {
+        let allowed = manifest
+            .accounts
+            .iter()
+            .map(|(name, declaration)| Slot::for_account(name, declaration))
+            .filter(|slot| personal || slot.scope == SlotScope::App)
+            .collect();
+        slots.insert(id.as_str(), allowed);
+    }
+    slots
+}
+
 pub(super) fn submit_workflow(
     scope: JobScope<'_>,
     body: WorkflowBody,
@@ -713,6 +780,12 @@ pub(super) fn submit_workflow(
             from_previous: step.from_previous,
         });
     }
+    if review.is_some() && !targets.contains_key(app) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Choose an app used in the workflow as its owner.",
+        ));
+    }
     let request = WorkflowRequest {
         app_id: app.into(),
         steps,
@@ -740,30 +813,13 @@ pub(super) fn submit_workflow(
         for step in &request.steps {
             super::schedule_input(&step.target, now_millis()).map_err(job_error)?;
         }
-        for (id, (_, manifest)) in &targets {
-            let allowed = manifest
-                .accounts
-                .iter()
-                .map(|(name, declaration)| Slot::for_account(name, declaration))
-                .filter(|slot| personal || slot.scope == SlotScope::App)
-                .collect();
-            slots.insert(id.as_str(), allowed);
-        }
+        slots = workflow_slots(&targets, personal);
     }
     let pins = targets
         .iter()
         .map(|(app, (version, _))| (app.clone(), version.clone()));
-    let agent = review.as_ref().and_then(|r| r.agent()).cloned();
-    let mut tools = Vec::new();
-    if agent.is_some() {
-        for step in &request.steps {
-            tools.push(ToolAccess {
-                app: step.target.app_id.clone(),
-                tool: step.target.tool.clone(),
-            });
-        }
-    }
-    let workspace = agent.as_ref().map(|agent| (agent, tools.as_slice()));
+    let agent = review.as_ref().map(|r| r.agent.clone());
+    let workspace = agent.as_ref();
     scope.with_pins(pins, !personal, &slots, workspace, |links| {
         if let Some(review) = review
             && let Some(preview) = review.check(actor, &request, &targets, &slots, links)?
@@ -1034,7 +1090,7 @@ impl JobScope<'_> {
         pins: impl IntoIterator<Item = (String, String)>,
         editing: bool,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
-        workspace: Option<(&AuthorizedAgent, &[ToolAccess])>,
+        workspace: Option<&AuthorizedAgent>,
         action: impl FnOnce(BTreeMap<&str, Vec<Vec<ReviewLink>>>) -> Reply<T>,
     ) -> Reply<T> {
         let pins: Vec<_> = pins.into_iter().collect();
@@ -1046,13 +1102,6 @@ impl JobScope<'_> {
                         .filter(|app| *app != self.app),
                 )
                 .map(|app| (app, slots.get(app).map_or(&[][..], Vec::as_slice)));
-            if let Some((agent, _)) = workspace {
-                for (id, version) in &pins {
-                    self.state
-                        .accounts
-                        .check_workspace_version(agent, id, version)?;
-                }
-            }
             self.state
                 .accounts
                 .with_job_access(apps, self.actor, editing, workspace, action)

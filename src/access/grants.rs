@@ -176,16 +176,14 @@ impl Accounts {
             return Err(AccountError::Invalid);
         }
         self.write(|tx| {
-            let grant = write_agent_grant(
+            write_agent_grant(
                 tx,
                 caller,
                 audience,
                 transport,
                 None,
                 now() + ttl.as_millis() as i64,
-            )?;
-            tx.execute("INSERT INTO workspace_grants VALUES (?1)", [&grant.id])?;
-            Ok(grant)
+            )
         })
     }
 
@@ -610,6 +608,9 @@ fn write_agent_grant(
             "INSERT INTO grant_app_access VALUES (?1,?2,?3)",
             params![id, scope.app, scope.mode.as_str()],
         )?;
+    }
+    if workspace {
+        db.execute("INSERT INTO workspace_grants VALUES (?1)", [&id])?;
     }
     Ok(IssuedGrant { id, token })
 }

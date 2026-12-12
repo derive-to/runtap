@@ -4,7 +4,33 @@ Start with the tools your connected agent already lists. Call a single tool
 directly. For several calls, use `__runtap.execute` if granted. Return just
 the fields the user needs. Never ask for a provider credential in chat.
 
-## Find a tool or integration
+## Work through MCP alone
+
+When `runtap_search` is listed, use it with a short service or task query.
+Omit the query to find existing apps. Continue with `after` if the result
+includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
+an optional bare tool name to inspect its schema.
+
+- For a new integration request `install` through `runtap_request`. For an
+  installed app or an entry in `needs_review`, request `access`. Include
+  only the bare tool names you need to call interactively. Send the user
+  the returned link, wait for their decision and check `runtap_status` by
+  request ID. Respect a denial. Use `runtap_call` with `tool: "app.tool"`
+  and an input object. Access approval does not approve an individual write.
+- To build, read topic `starter` for files or `sdk` for examples by section.
+  Use `check` with the complete files and up to eight test calls. Tests
+  share disposable storage and cannot use real accounts or the network.
+  Request `deploy`, then open the returned app URL and verify the result.
+- To maintain an app, request `access` with `edit: true`, read `source`,
+  keep its migration history and send the returned `base` with the updated
+  files. If the base changed, read the current source again.
+- To reuse integrations, request `workflow` with a participating app ID and
+  the plan format below. Map outputs to the next tool. Leave credentials
+  and account selection to each app. The plan does not grant interactive
+  access. Check `schedules` after deployment and use `control` to propose
+  a pause, resume, immediate run or cancellation.
+
+## Find a tool or integration with the CLI
 
 With permission to use the CLI, run `runtap whoami` to check the destination.
 The CLI and MCP can have different permissions. Do not use the CLI to get

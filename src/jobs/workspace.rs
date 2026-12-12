@@ -23,15 +23,16 @@ use super::{
 
 pub(crate) async fn review_workflow(
     state: &HostState,
-    actor: &Principal,
+    agent: &AuthorizedAgent,
     app: &str,
     plan: Value,
 ) -> Reply<Value> {
     WorkflowReview {
+        agent: agent.clone(),
         plan,
         expected: None,
     }
-    .submit(state, actor, app)
+    .submit(state, agent.principal(), app)
     .await
 }
 
@@ -43,23 +44,21 @@ pub(crate) async fn activate_workflow(
     review: Value,
 ) -> Reply<Value> {
     WorkflowReview {
+        agent: agent.clone(),
         plan: review["plan"].clone(),
-        expected: Some((agent.clone(), review)),
+        expected: Some(review),
     }
     .submit(state, actor, app)
     .await
 }
 
 pub(super) struct WorkflowReview {
+    pub(super) agent: AuthorizedAgent,
     plan: Value,
-    expected: Option<(AuthorizedAgent, Value)>,
+    expected: Option<Value>,
 }
 
 impl WorkflowReview {
-    pub(super) fn agent(&self) -> Option<&AuthorizedAgent> {
-        self.expected.as_ref().map(|(agent, _)| agent)
-    }
-
     async fn submit(self, state: &HostState, actor: &Principal, app: &str) -> Reply<Value> {
         if !matches!(self.plan["run_as"].as_str(), Some("personal" | "app")) {
             return Err(ApiError(
@@ -133,7 +132,7 @@ impl WorkflowReview {
         review["token"] = json!(hex::encode(Sha256::digest(bytes)));
         match self.expected {
             None => Ok(Some(review)),
-            Some((_, expected)) if expected == review => Ok(None),
+            Some(expected) if expected == review => Ok(None),
             Some(_) => Err(ApiError(
                 StatusCode::CONFLICT,
                 "Workflow changed. Review the current apps and accounts again.",
@@ -149,7 +148,7 @@ mod tests {
     use crate::{
         access::{Accounts, AppRole, SlotScope, Transport, VaultKey, users::Users},
         apps::{Build, SourceFile},
-        jobs::JobStore,
+        jobs::{Cadence, Effect, JobStore, RunIdentity, Schedule},
         net::PublicHttp,
         service::{Profile, hosted_test_state},
     };
@@ -233,7 +232,6 @@ mod tests {
         let plan = json!({"run_as":"personal","cron":{"expression":"0 9 * * MON","timezone":"UTC"},
             "steps":[{"tool":"record","input":{"id":9007199254740993_u64}},
                 {"app_id":"outbox","tool":"record","input":{},"from_previous":{"message":"/saved"}}]});
-        let preview = |plan| review_workflow(&host, &actor, "tracker", plan);
         let audience = "https://runtap.test/mcp";
         let grant = accounts
             .issue_workspace(&actor, audience, Transport::Http, Duration::from_secs(60))
@@ -241,17 +239,26 @@ mod tests {
         let agent = accounts
             .authenticate_agent(grant.token(), audience, Transport::Http)
             .unwrap();
-        let authorize = |id| {
-            let version = host.apps.active(id).unwrap().unwrap().digest;
-            accounts
-                .grant_workspace_tools(&agent, &actor, id, &["record".into()], &version, false)
-                .unwrap();
-        };
+        let preview = |plan| review_workflow(&host, &agent, "tracker", plan);
         let activate = |review| activate_workflow(&host, &actor, &agent, "tracker", review);
-        authorize("tracker");
+        let no_interactive_access = || {
+            assert!(accounts.agent_tools(&agent).unwrap().is_empty());
+            for id in ["tracker", "outbox"] {
+                assert!(
+                    accounts
+                        .check_agent_tool(&agent, id, "record", None)
+                        .is_err()
+                );
+                assert!(!accounts.workspace_editor(&agent, id).unwrap());
+            }
+        };
+        no_interactive_access();
         let unauthorized = preview(plan.clone()).await.ok().unwrap();
-        assert!(activate(unauthorized).await.is_err());
-        authorize("outbox");
+        assert!(
+            activate_workflow(&host, &owner, &agent, "tracker", unauthorized)
+                .await
+                .is_err()
+        );
         let mut wrong = plan.clone();
         wrong.as_object_mut().unwrap().remove("run_as");
         assert!(matches!(
@@ -298,7 +305,6 @@ mod tests {
         let review = preview(plan.clone()).await.ok().unwrap();
         let second = deploy(&host, "outbox", "release two");
         assert!(activate(review.clone()).await.is_err());
-        authorize("outbox");
         assert!(matches!(
             activate(review).await,
             Err(ApiError(StatusCode::CONFLICT, _))
@@ -309,7 +315,6 @@ mod tests {
         assert!(store.list_recurring("tracker", 100).unwrap().is_empty());
         role(Some(AppRole::User));
         assert!(activate(review.clone()).await.is_err());
-        authorize("outbox");
         assert!(
             accounts
                 .linked_accounts("outbox", &actor, &slot)
@@ -326,14 +331,14 @@ mod tests {
         assert_eq!(saved["steps"][1]["version"], second);
         assert_eq!(saved["run_as"], "personal");
         let id = saved["id"].as_str().unwrap();
-        let list = || workspace_schedules(&host, &actor, "tracker");
-        let control = |action| workspace_control(&host, &actor, "tracker", id, action);
+        let list = || workspace_schedules(&host, &agent, "tracker");
+        let control = |action| workspace_control(&host, &actor, &agent, "tracker", id, action);
         let rows = list().await.ok().unwrap();
         assert_eq!(rows[0]["id"], id);
         assert!(!rows.to_string().contains("9007199254740993"));
         assert!(!rows.to_string().contains("fixture value"));
         assert!(
-            workspace_control(&host, &actor, "outbox", id, "cancel")
+            workspace_control(&host, &actor, &agent, "outbox", id, "cancel")
                 .await
                 .is_err()
         );
@@ -345,7 +350,120 @@ mod tests {
         assert!(control("run").await.ok().unwrap()["job"]["id"].is_string());
         assert!(control("cancel").await.is_ok());
         assert!(list().await.ok().unwrap()[0]["cancelled_at"].is_number());
+        no_interactive_access();
+        let member = review_workflow(&host, &agent, "outbox", fresh["plan"].clone())
+            .await
+            .ok()
+            .unwrap();
+        let personal = activate_workflow(&host, &actor, &agent, "outbox", member)
+            .await
+            .ok()
+            .unwrap();
+        let series = personal["id"].as_str().unwrap();
+        assert_eq!(
+            workspace_schedules(&host, &agent, "outbox")
+                .await
+                .ok()
+                .unwrap()[0]["id"],
+            series
+        );
+        assert!(
+            workspace_control(&host, &actor, &agent, "outbox", series, "pause")
+                .await
+                .is_ok()
+        );
+        let other = accounts
+            .issue_workspace(&owner, audience, Transport::Http, Duration::from_secs(60))
+            .unwrap();
+        let other = accounts
+            .authenticate_agent(other.token(), audience, Transport::Http)
+            .unwrap();
+        assert_eq!(
+            workspace_schedules(&host, &other, "outbox")
+                .await
+                .ok()
+                .unwrap(),
+            json!([])
+        );
+        assert!(
+            workspace_control(&host, &owner, &other, "outbox", series, "resume")
+                .await
+                .is_err()
+        );
+        let single = Schedule {
+            app_id: "outbox".into(),
+            tool: "record".into(),
+            version: second,
+            input: json!({"message":"private"}),
+            due_at: 60000,
+            effect: Effect::External,
+        };
+        let personal = store
+            .create_recurring_as(
+                single.clone(),
+                Cadence::Interval { every_seconds: 60 },
+                true,
+                1,
+                RunIdentity::personal(&actor),
+            )
+            .unwrap();
+        let shared = store.create_recurring(single, 60, true, 1).unwrap();
+        let rows = workspace_schedules(&host, &agent, "outbox")
+            .await
+            .ok()
+            .unwrap();
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == personal.id)
+        );
+        assert!(!rows.to_string().contains("private"));
+        assert!(
+            workspace_control(&host, &actor, &agent, "outbox", &personal.id, "pause")
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            workspace_schedules(&host, &other, "outbox")
+                .await
+                .ok()
+                .unwrap(),
+            json!([])
+        );
+        assert!(
+            workspace_control(&host, &owner, &other, "outbox", &shared.id, "pause")
+                .await
+                .is_err()
+        );
+        accounts
+            .grant_workspace_tools(&other, &owner, "outbox", &[], &shared.version, true)
+            .unwrap();
+        assert_eq!(
+            workspace_schedules(&host, &other, "outbox")
+                .await
+                .ok()
+                .unwrap()[0]["id"],
+            shared.id
+        );
+        assert!(
+            workspace_control(&host, &owner, &other, "outbox", &shared.id, "pause")
+                .await
+                .is_ok()
+        );
+        assert!(
+            workspace_control(&host, &owner, &other, "outbox", &personal.id, "cancel")
+                .await
+                .is_err()
+        );
+        no_interactive_access();
         accounts.revoke_agent(&actor, agent.grant_id()).unwrap();
+        assert!(list().await.is_err());
+        assert!(
+            workspace_control(&host, &actor, &agent, "outbox", series, "resume")
+                .await
+                .is_err()
+        );
         assert!(activate(fresh).await.is_err());
         assert_eq!(store.list_recurring("tracker", 100).unwrap().len(), 1);
     }

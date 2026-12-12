@@ -52,6 +52,14 @@ pub struct ClientRegistration {
     pub permissions: AgentPermissions,
 }
 
+#[derive(Deserialize)]
+struct Registration {
+    #[serde(default)]
+    workspace: bool,
+    #[serde(flatten)]
+    client: ClientRegistration,
+}
+
 struct Client {
     owner: String,
     name: String,
@@ -190,12 +198,28 @@ impl OAuth {
     pub fn register_client(
         &self,
         principal: &Principal,
-        mut client: ClientRegistration,
+        client: ClientRegistration,
     ) -> Result<String, AccountError> {
+        self.register(principal, client, false)
+    }
+
+    pub(super) fn register(
+        &self,
+        principal: &Principal,
+        mut client: ClientRegistration,
+        workspace: bool,
+    ) -> Result<String, AccountError> {
+        let count = client.tools.len() + client.app_tools.len();
+        let permissions = client.permissions;
+        let valid_scope = if workspace {
+            count == 0 && !permissions.schedule && !permissions.read && !permissions.subscribe
+        } else {
+            (1..=128).contains(&count)
+        };
         if client.name.trim().is_empty()
             || client.name.len() > 100
             || !valid_redirect(&client.redirect_uri)
-            || !(1..=128).contains(&(client.tools.len() + client.app_tools.len()))
+            || !valid_scope
         {
             return Err(AccountError::Invalid);
         }
@@ -230,16 +254,20 @@ impl OAuth {
         let id = random_secret().map_err(|_| AccountError::Store)?;
         let tools = serde_json::to_string(&client.tools).map_err(|_| AccountError::Store)?;
         tx.execute(
-            "INSERT INTO oauth_clients(id,owner,name,redirect_uri,tools,schedule,read,subscribe) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO oauth_clients(id,owner,name,redirect_uri,tools,schedule,read,subscribe,workspace) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 id,
                 principal.subject(),
                 client.name,
                 client.redirect_uri,
-                tools, client.permissions.schedule,client.permissions.read,client.permissions.subscribe
+                tools, permissions.schedule, permissions.read, permissions.subscribe, workspace
             ],
         )?;
-        scope::save_app_tools(&tx, &id, &client.app_tools)?;
+        if workspace {
+            tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [&id])?;
+        } else {
+            scope::save_app_tools(&tx, &id, &client.app_tools)?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -391,10 +419,10 @@ async fn resource_metadata(State(host): State<HostState>) -> Json<Value> {
 async fn register(
     Extension(oauth): Extension<Arc<OAuth>>,
     caller: Principal,
-    Json(client): Json<ClientRegistration>,
+    Json(registration): Json<Registration>,
 ) -> FlowResult<(StatusCode, Json<Value>)> {
     let id = oauth
-        .register_client(&caller, client)
+        .register(&caller, registration.client, registration.workspace)
         .map_err(|err| match err {
             AccountError::Invalid => OAuthError::BadRequest,
             AccountError::Forbidden => OAuthError::Blocked,
@@ -410,7 +438,7 @@ async fn clients(
     let db = oauth.accounts.db().map_err(|_| OAuthError::Store)?;
     let mut query = db
         .prepare(
-            "SELECT id,name,redirect_uri,tools FROM oauth_clients WHERE owner=?1 ORDER BY name,id",
+            "SELECT id,name,redirect_uri,tools,workspace FROM oauth_clients WHERE owner=?1 ORDER BY name,id",
         )
         .map_err(|_| OAuthError::Store)?;
     let rows = query
@@ -420,15 +448,20 @@ async fn clients(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, bool>(4)?,
             ))
         })
         .map_err(|_| OAuthError::Store)?;
     let entries = rows
         .map(|row| {
-            let (id, name, redirect, tools) = row.map_err(|_| OAuthError::Store)?;
+            let (id, name, redirect, tools, workspace) = row.map_err(|_| OAuthError::Store)?;
             let tools: Value = serde_json::from_str(&tools).map_err(|_| OAuthError::Store)?;
             let app_tools = AppToolScope::client_scopes(&db, &id).map_err(|_| OAuthError::Store)?;
-            Ok(json!({"id":id,"name":name,"redirect_uri":redirect,"tools":tools,"app_tools":app_tools}))
+            let mut item = json!({"id":id,"name":name,"redirect_uri":redirect,"tools":tools,"app_tools":app_tools});
+            if workspace {
+                item["workspace"] = json!(true);
+            }
+            Ok(item)
         })
         .collect::<FlowResult<_>>()?;
     Ok(Json(entries))
@@ -534,7 +567,8 @@ async fn authorize(
     if client.redirect_uri != request.redirect_uri || client.owner != principal.subject() {
         return Err(OAuthError::Blocked);
     }
-    if client.scope.tools.is_empty() && client.scope.app_tools.is_empty() {
+    if !client.scope.workspace && client.scope.tools.is_empty() && client.scope.app_tools.is_empty()
+    {
         return Err(OAuthError::Blocked);
     }
     let connector_revisions = host
@@ -867,6 +901,12 @@ fn consent_page(client: &Client, ticket: &str, account_summary: &str) -> String 
             format!("<li><code>{}</code> · {mode}</li>", escaped(&scope.app))
         }))
         .collect::<String>();
+    let access = if client.scope.workspace {
+        "<p>This agent can search the catalog, inspect tool descriptions and see installed app names. It can view your personal schedules, including timing, tools and status. It starts without tools or app data.</p>
+         <p>You review each request for tool access, installation, deployment, maintenance or scheduled work. Approved work can continue after you disconnect.</p>".to_owned()
+    } else {
+        format!("<p>Tools this client can call</p><ul>{tools}</ul>")
+    };
     let mut runs = String::new();
     if client.scope.schedule {
         runs.push_str("<li>Schedule runs of these tools</li>");
@@ -893,7 +933,7 @@ fn consent_page(client: &Client, ticket: &str, account_summary: &str) -> String 
         format!("<p>Background permissions</p><ul>{runs}</ul>")
     };
     let content = format!(
-        r#"<h1>Authorize {name}</h1><p>Tools this client can call</p><ul>{tools}</ul>{runs}
+        r#"<h1>Authorize {name}</h1>{access}{runs}
         <section><h2>Personal account access</h2>{account_summary}</section>
         <p>Approving gives this connection up to 30 days of access. You can revoke it from Connection.</p>
         <p>After your decision, your browser will return to <code>{redirect}</code>.</p>

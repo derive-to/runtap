@@ -52,6 +52,8 @@ impl Events {
 
 #[derive(Serialize)]
 pub(in crate::access) struct Scope {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::access) workspace: bool,
     pub(in crate::access) tools: Vec<ToolAccess>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::access) app_tools: Vec<AppToolScope>,
@@ -123,11 +125,11 @@ impl Scope {
     }
 
     pub fn read(db: &Connection, actor: &Principal, client: &str) -> Result<Self> {
-        let (tools, schedule, read_runs, subscribe, selection, app_tools) = db
+        let (tools, schedule, read_runs, subscribe, selection, app_tools, workspace) = db
             .query_row(
                 "SELECT c.tools,c.schedule,c.read,c.subscribe,c.selection,
                   (SELECT json_group_array(json_object('app',a.app,'mode',a.mode) ORDER BY a.app)
-                   FROM oauth_client_app_scope a WHERE a.client_id=c.id) FROM oauth_clients c
+                   FROM oauth_client_app_scope a WHERE a.client_id=c.id), c.workspace FROM oauth_clients c
              WHERE c.id=?1 AND c.owner=?2",
                 params![client, actor.subject()],
                 |row| {
@@ -138,6 +140,7 @@ impl Scope {
                         row.get::<_, bool>(3)?,
                         row.get::<_, Option<String>>(4)?,
                         row.get::<_, String>(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
@@ -152,6 +155,7 @@ impl Scope {
             (true, None) => Events::All,
         };
         Ok(Self {
+            workspace,
             tools,
             app_tools: decode(&app_tools)?,
             events,
@@ -285,6 +289,9 @@ impl Accounts {
                 return Err(AccountError::PolicyChanged);
             }
             let old = current.scope;
+            if old.workspace {
+                return Err(AccountError::Forbidden);
+            }
             let previous: BTreeSet<_> = old
                 .tools
                 .iter()
@@ -367,6 +374,7 @@ impl Accounts {
                 }
             }
             let scope = Scope {
+                workspace: old.workspace,
                 schedule: old.schedule,
                 read_runs: old.read_runs,
                 tools: update.tools,

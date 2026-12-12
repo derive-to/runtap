@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 #[serde(tag = "topic", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Read {
     Starter,
+    Sdk {
+        section: Option<String>,
+    },
     Check {
         files: BTreeMap<String, String>,
         #[serde(default)]
@@ -34,6 +37,24 @@ impl Workspace {
     pub(super) async fn read(&self, actor: &AuthorizedAgent, input: Read) -> Reply<Value> {
         let host = &self.host;
         match input {
+            Read::Sdk { section } => {
+                let mut entries = include_str!("../../../sdk/README.md")
+                    .split("\n## ")
+                    .filter_map(|part| part.split_once('\n'));
+                if let Some(title) = section {
+                    let (_, text) = entries
+                        .find(|(name, _)| name.eq_ignore_ascii_case(&title))
+                        .ok_or_else(|| {
+                            ApiError(
+                                axum::http::StatusCode::BAD_REQUEST,
+                                "Omit section to list SDK topics.",
+                            )
+                        })?;
+                    Ok(json!({"section":title,"text":text.trim()}))
+                } else {
+                    Ok(json!({"sections":entries.map(|(title,_)|title).collect::<Vec<_>>()}))
+                }
+            }
             Read::Starter => Ok(author::guide()),
             Read::Check { files, tests } => author::check(host, files, tests).await,
             Read::Source { app } => {
@@ -54,9 +75,7 @@ impl Workspace {
                 Ok(json!({"app":app,"base":base,"active":summary.active,"files":files}))
             }
             Read::Schedules { app } => {
-                self.require_editor(actor, &app)?;
-                let schedules =
-                    crate::jobs::workspace_schedules(host, actor.principal(), &app).await?;
+                let schedules = crate::jobs::workspace_schedules(host, actor, &app).await?;
                 Ok(
                     json!({"schedules":schedules,"runs_url":format!("{}/apps?app={app}&view=runs",host.origin())}),
                 )
@@ -100,7 +119,7 @@ impl Workspace {
                         .map(|t| t.name)
                         .collect::<Vec<_>>();
                     Ok(
-                        json!({"app":app,"installed":installed,"tools":tools,"name":manifest["name"],"next":"Use topic app with tool for its input schema. Use runtap_request to request specific tools."}),
+                        json!({"app":app,"installed":installed,"tools":tools,"name":manifest["name"],"next":"Use topic app with tool for its input schema. Use runtap_request with the app ID string and required tool names. For source or updates, request action access with edit=true."}),
                     )
                 }
             }

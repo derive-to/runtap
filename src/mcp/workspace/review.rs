@@ -49,6 +49,7 @@ enum Change {
 pub(super) enum Proposal {
     Install {
         app: String,
+        #[serde(default)]
         tools: Vec<String>,
         entry: Option<String>,
         origin: Option<String>,
@@ -102,21 +103,14 @@ impl Workspace {
                 schedule,
                 command,
             } => {
-                self.require_editor(actor, &app)?;
                 if !matches!(command.as_str(), "run" | "pause" | "resume" | "cancel") {
                     return Err(invalid("Choose run, pause, resume or cancel."));
                 }
-                let row = crate::jobs::workspace_schedule(host, actor.principal(), &app, &schedule)
-                    .await?;
+                let row = crate::jobs::workspace_schedule(host, actor, &app, &schedule).await?;
                 return self.submit(actor,json!({"action":"control","app":app,"tools":[],"control":{"action":command,"schedule":row}}),Change::Control(schedule,command));
             }
             Proposal::Workflow { app, plan } => {
-                let steps = plan["steps"]
-                    .as_array()
-                    .ok_or_else(|| invalid("Provide workflow steps."))?;
-                self.require_steps(actor, &app, steps)?;
-                let workflow =
-                    crate::jobs::review_workflow(host, actor.principal(), &app, plan).await?;
+                let workflow = crate::jobs::review_workflow(host, actor, &app, plan).await?;
                 return self.submit(
                     actor,
                     json!({"action":"workflow","app":app,"tools":[],"workflow":workflow}),
@@ -203,7 +197,7 @@ impl Workspace {
             }
         };
         if !crate::apps::valid_app_id(&app)
-            || (tools.is_empty() && review["edit"] != true)
+            || (tools.is_empty() && review["action"] == "access" && review["edit"] != true)
             || tools.len() > 64
         {
             return Err(invalid(
@@ -291,29 +285,6 @@ impl Workspace {
         operation(request)
     }
 
-    fn require_steps(&self, actor: &AuthorizedAgent, app: &str, steps: &[Value]) -> Reply<()> {
-        let mut rooted = false;
-        for step in steps {
-            let target = step["app_id"].as_str().unwrap_or(app);
-            rooted |= target == app;
-            let name = step["tool"]
-                .as_str()
-                .ok_or_else(|| invalid("Use a tool name in each step."))?;
-            self.host
-                .accounts
-                .check_agent_tool(actor, target, name, None)
-                .map_err(|_| {
-                    invalid(
-                        "Request access to each step's exact tool before proposing this workflow.",
-                    )
-                })?;
-        }
-        if !rooted {
-            return Err(invalid("Choose an app used in the workflow as its owner."));
-        }
-        Ok(())
-    }
-
     async fn apply(
         &self,
         reviewer: &Principal,
@@ -344,22 +315,15 @@ impl Workspace {
                 prepared.apply(host, reviewer, app).await?
             }
             Change::Control(id, command) => {
-                self.require_editor(actor, app)?;
                 let result =
-                    crate::jobs::workspace_control(host, reviewer, app, &id, &command).await?;
+                    crate::jobs::workspace_control(host, reviewer, actor, app, &id, &command)
+                        .await?;
                 return Ok(
                     json!({"status":"approved","app":app,"schedule":id,"job":result["job"]["id"]}),
                 );
             }
             Change::Workflow => {
                 let workflow = &review["workflow"];
-                self.require_steps(
-                    actor,
-                    app,
-                    workflow["plan"]["steps"]
-                        .as_array()
-                        .ok_or_else(ApiError::internal)?,
-                )?;
                 let run =
                     crate::jobs::activate_workflow(host, reviewer, actor, app, workflow.clone())
                         .await?;
@@ -415,7 +379,30 @@ async fn get_request(
     user: Principal,
     Path(id): Path<String>,
 ) -> Reply<Json<Value>> {
-    ws.with_request(&id, &user, |r| Ok(Json(display(r))))
+    let mut result = ws.with_request(&id, &user, |r| Ok(display(r)))?;
+    let review = &mut result["review"];
+    if let Some(app) = review["app"].as_str()
+        && matches!(review["action"].as_str(), Some("access" | "deploy"))
+        && ws.host.accounts.can_use(app, &user)?
+        && let Some(entries) = review["manifest"]["accounts"].as_object()
+    {
+        let mut labels = serde_json::Map::new();
+        for (name, entry) in entries {
+            let declaration =
+                serde_json::from_value(entry.clone()).map_err(|_| ApiError::internal())?;
+            let slot = crate::access::Slot::for_account(name, &declaration);
+            match ws.host.accounts.linked_accounts(app, &user, &slot) {
+                Ok(links) => {
+                    let names = links.into_iter().map(|link| link.label).collect::<Vec<_>>();
+                    labels.insert(name.clone(), json!(names));
+                }
+                Err(crate::access::AccountError::Forbidden) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        review["linked"] = Value::Object(labels);
+    }
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

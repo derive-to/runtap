@@ -23,6 +23,7 @@
     app: string;
     tools: string[];
     edit?: boolean;
+    linked?: Record<string, string[]>;
     entry?: string;
     feed?: string;
     manifest?: Omit<Manifest, "tools" | "accounts"> & {
@@ -163,6 +164,7 @@
       </section>
       <section>
         <h3>Accounts and destinations</h3>
+        <p>These are the current links. Future runs follow changes to the app’s linked accounts.</p>
         {#each Object.entries(workflow.apps) as [app, target]}
           <div>
             <strong>{app}</strong>
@@ -207,9 +209,15 @@
       {#if manifest}
         <section>
           <h3>App permissions</h3>
+          {#if Object.keys(manifest.accounts ?? {}).length}
+            <p>Calls use the app’s linked accounts, subject to connection permissions. Changing a link can change which account an agent uses.</p>
+          {/if}
           {#each Object.entries(manifest.accounts ?? {}) as [name, account]}
             <div>
               <strong>{account.scope === "app" ? "Shared" : "Personal"} account · {name}</strong>
+              {#if review.linked?.[name]}
+                <p>Currently linked · <bdi>{review.linked[name].join(", ") || "No account linked"}</bdi></p>
+              {/if}
               <p><bdi>{account.origin}</bdi>{#if account.authorization} · {account.authorization}{/if}</p>
               {#if account.oauth}
                 {#if account.oauth.scopes?.length}<p>Required access · {account.oauth.scopes.join(", ")}</p>{/if}

@@ -14,7 +14,7 @@
   import { appToolSelection, qualifiedNames, toolScopeLabel, type AccessScope, type AppScope, type Inventory } from "./client-scope";
 
   type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
-  type Client = AccessScope & { id: string; name: string };
+  type Client = AccessScope & { id: string; name: string; workspace?: boolean };
   type Grant = AccessScope & { workspace?: boolean; maintenance?: string[]; id: string; client?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
@@ -41,6 +41,7 @@
   let callback = $state("");
   let selected = $state<AppScope[]>([]);
   let clientTools = $state("");
+  let workspaceClient = $state(false);
   let tokenTools = $state("");
   let clientPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
   let tokenPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
@@ -95,7 +96,10 @@
     event.preventDefault();
     await action("register", async () => {
       const registered = await api<{ client_id: string }>("/api/oauth/clients", "POST", {
-        name, redirect_uri: callback, ...appToolSelection(toolSelection(clientTools), selected), permissions: $state.snapshot(clientPermissions),
+        name, redirect_uri: callback,
+        ...(workspaceClient
+          ? { workspace: true }
+          : { ...appToolSelection(toolSelection(clientTools), selected), permissions: $state.snapshot(clientPermissions) }),
       });
       registrationResult = `Client ID ${registered.client_id}\n${mcpUrl}`;
       await loadClients();
@@ -162,7 +166,7 @@
         <form class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
-            <p>Your agent can browse the catalog, see installed app names and send requests for your review. It starts without access to tools, accounts or app data.</p>
+            <p>Your agent can browse the catalog, see installed apps and inspect your personal schedules, including timing, tools and status. Access to tools and app data needs your approval.</p>
             <div class="transports">
               {#if !hosted}
                 <div>
@@ -233,23 +237,31 @@
           </ul>
         </form>
       </Approvals>
-      {#if inventory.length}
-        <form id="agent-client" class="panel" method="post" onsubmit={register}>
-          <h2>Register an OAuth client</h2>
-          <p>Use your client's callback URL to configure browser authorization and renewable access.</p>
-          <label for="client-name">Client name</label>
-          <input id="client-name" required maxlength="100" bind:value={name} />
-          <label for="client-callback">Client callback URL</label>
-          <input id="client-callback" type="url" required bind:value={callback} />
+      <form id="agent-client" class="panel" method="post" onsubmit={register}>
+        <h2>Register an OAuth client</h2>
+        <p>Use your client's callback URL to configure browser authorization and renewable access.</p>
+        <label for="client-name">Client name</label>
+        <input id="client-name" required maxlength="100" bind:value={name} />
+        <label for="client-callback">Client callback URL</label>
+        <input id="client-callback" type="url" required bind:value={callback} />
+        <label class="workspace-choice">
+          <input type="checkbox" bind:checked={workspaceClient} />
+          Let this agent discover apps and request access
+        </label>
+        {#if workspaceClient}
+          <p>The agent can see installed apps and your personal schedules, including timing, tools and status. Review each request before granting access. Personal accounts stay blocked until you allow them under Registered HTTP clients.</p>
+        {:else if inventory.length}
           <label for="oauth-client-tools">Specific tools (app.tool, separated by commas)</label>
           <input id="oauth-client-tools" bind:value={clientTools} />
           <ConnectionTools {inventory} {remoteTools} bind:value={clientTools} />
           <div id="client-app-tools"><AppToolAccess {inventory} bind:selected /></div>
           {@render permissionFields("oauth-client", clientPermissions)}
-          <button disabled={pending.register}>Register HTTP client</button>
-          <output id="agent-registration-result">{registrationResult}</output>
-        </form>
-      {/if}
+        {:else if inventoryLoaded}
+          <p>Enable discovery above to begin without apps, or install an app to grant specific tools.</p>
+        {/if}
+        <button disabled={pending.register || (!workspaceClient && !inventory.length)}>Register HTTP client</button>
+        <output id="agent-registration-result">{registrationResult}</output>
+      </form>
       <section id="mcp-clients" class="panel">
         <h2>Registered HTTP clients</h2>
         {#if inventoryLoaded && !clients.length}<p>No clients registered.</p>{/if}
@@ -258,12 +270,14 @@
             {@const path = `/api/oauth/clients/${encodeURIComponent(client.id)}`}
             <li>
               <strong>{client.name}</strong>
-              <p>{client.id} · {toolScopeLabel(client)}</p>
-              <ClientScope path={path + "/scope"} {inventory} onsave={scope => {
-                client.tools = scope.tools;
-                client.app_tools = scope.app_tools;
-                void loadGrants().catch(fail);
-              }} />
+              <p>{client.id} · {client.workspace ? "Discovery and reviewed requests" : toolScopeLabel(client)}</p>
+              {#if !client.workspace}
+                <ClientScope path={path + "/scope"} {inventory} onsave={scope => {
+                  client.tools = scope.tools;
+                  client.app_tools = scope.app_tools;
+                  void loadGrants().catch(fail);
+                }} />
+              {/if}
               <AccountPolicy path={path + "/accounts"} name={client.name} />
               <button type="button" disabled={pending[client.id]} onclick={() => action(client.id, async () => {
                 await api(path, "DELETE");
@@ -313,7 +327,8 @@
   .transports { display:flex; flex-wrap:wrap; gap:14px }
   .transports div { display:grid; gap:5px }
   #agent-grants:empty { display:none }
-  #client-tools { min-height:44px }
+  #client-tools, .workspace-choice { min-height:44px }
+  .workspace-choice { display:flex; align-items:center; gap:8px; cursor:pointer }
   .grant-form h2 { margin-bottom:0 }
   @media (max-width:580px) {
     .transports div, .transports button { width:100% }

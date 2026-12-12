@@ -19,6 +19,10 @@ export async function maintainApp({ call, connect, context, evidence }) {
     return receipt;
   }
 
+  const {sections} = await call("runtap_read", {topic:"sdk"});
+  assert.ok(sections.includes("Durable workflows"));
+  const workflowGuide = await call("runtap_read", {topic:"sdk", section:"Durable workflows"});
+  assert.match(workflowGuide.text, /ctx.workflows.start/);
   const { files } = await call("runtap_read", { topic: "starter" });
   const tools = ["record","list"];
   const checked = await call("runtap_read", { topic:"check", files, tests:[
@@ -38,6 +42,12 @@ export async function maintainApp({ call, connect, context, evidence }) {
   const flow = await approve(call, proposal, "workflow");
   assert.ok(flow.id);
   const next = await connect();
+  const ownSchedules = () => next("runtap_read", { topic:"schedules", app });
+  assert.equal((await ownSchedules()).schedules[0].id, flow.id);
+  const limited = await next("runtap_request", {action:"workflow", app, plan});
+  const scheduled = await approve(next, limited, "workflow-only");
+  await assert.rejects(invoke(next, "record", {message:"no interactive access"}));
+  await approve(next, await next("runtap_request", {action:"control",app,schedule:scheduled.id,command:"cancel"}), "cancel");
   const source = () => next("runtap_read", { topic:"source", app });
   await assert.rejects(source(), /Request access with edit=true from an app editor to maintain this app/);
   await assert.rejects(next("runtap_status", { request_id:proposal.request_id }), /Request unavailable/);
@@ -45,14 +55,21 @@ export async function maintainApp({ call, connect, context, evidence }) {
   const previous = await source();
   assert.deepEqual(previous.files, files);
   const { schedules } = await next("runtap_read", { topic:"schedules", app });
-  assert.equal(schedules[0].id, flow.id);
+  assert.equal(schedules.find(schedule => schedule.id === flow.id).id, flow.id);
   await approve(next, await next("runtap_request", { action:"control",app,schedule:flow.id,command:"pause" }), "pause");
-  assert.equal((await next("runtap_read", { topic:"schedules", app })).schedules[0].paused, true);
+  assert.equal((await ownSchedules()).schedules.find(schedule => schedule.id === flow.id).paused, true);
   const update = {action:"deploy",app,base:previous.base,tools:["list"],files:{ ...files, "app.ts":files["app.ts"].replace("List the latest","Show the latest") }};
   assert.notDeepEqual(update.files, files);
   await approve(next, await next("runtap_request", update), "update");
   assert.deepEqual((await invoke(next,"list")).notes.map(note=>note.message),["preserve this"]);
   await assert.rejects(invoke(call,"list"));
+  const stale = await call("runtap_search", {query:app});
+  assert.deepEqual(stale.installed, [app]);
+  assert.deepEqual(stale.granted, []);
+  assert.deepEqual(stale.needs_review, [app]);
+  const current = await next("runtap_search", {query:app});
+  assert.deepEqual(current.granted, [{app, tool:"list"}]);
+  assert.deepEqual((await next("runtap_search", {query:app, after:app})).installed, []);
   await assert.rejects(next("runtap_request", update));
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");

@@ -120,7 +120,7 @@ pub struct Account {
 #[derive(Serialize)]
 pub(crate) struct LinkedAccount {
     pub(crate) id: String,
-    label: String,
+    pub(crate) label: String,
 }
 
 pub struct ResolvedAccount {
@@ -452,19 +452,16 @@ impl Accounts {
         apps: impl IntoIterator<Item = (&'a str, &'a [Slot<'a>])>,
         actor: &Principal,
         editing: bool,
-        workspace: Option<(&AuthorizedAgent, &[super::ToolAccess])>,
+        workspace: Option<&AuthorizedAgent>,
         action: impl FnOnce(BTreeMap<&'a str, Vec<Vec<ReviewLink>>>) -> T,
     ) -> Result<T> {
         self.write(|tx| {
             require_current_session(tx, actor)?;
-            if let Some((agent, tools)) = workspace {
+            if let Some(agent) = workspace {
                 allowed(
                     agent.principal().subject() == actor.subject()
                         && super::grants::workspace_current(tx, agent)?,
                 )?;
-                for tool in tools {
-                    super::grants::require_tool(tx, agent, &tool.app, &tool.tool, Some(false))?;
-                }
             }
             let caller = if editing {
                 Caller::Background
@@ -475,7 +472,20 @@ impl Accounts {
             for (app, slots) in apps {
                 allowed(can_use(tx, app, actor.subject(), editing)?)?;
                 if !slots.is_empty() {
-                    links.insert(app, Self::review_links(tx, app, caller, slots)?);
+                    let reviewed = Self::review_links(tx, app, caller, slots)?;
+                    if let Some(agent) = workspace {
+                        let personal = slots
+                            .iter()
+                            .zip(&reviewed)
+                            .filter(|(slot, _)| slot.scope == SlotScope::Personal)
+                            .flat_map(|(_, links)| links);
+                        for link in personal {
+                            if !account_policy::agent_can_use(tx, agent, app, &link.account)? {
+                                return Err(AccountError::OutsideConnection);
+                            }
+                        }
+                    }
+                    links.insert(app, reviewed);
                 }
             }
             Ok(action(links))

@@ -1,6 +1,32 @@
 # MCP connections
 
-## Connect a client
+## Start with an empty workspace
+
+Open **Connection**. Choose **Connect agent over HTTP** for a client with
+Streamable HTTP, or **Connect agent over stdio** for a client on this Mac.
+Copy the connection settings and store the token privately in the client.
+Reload it and ask “What could you do with GitHub here?”
+
+The agent can discover catalog entries, visible apps and personal schedule
+metadata. It can check app code in disposable storage. It starts with no
+app tool grants. Links from the agent open a review in your signed-in
+browser. Check the app, requested tools and account destinations. Declining
+leaves the proposal unapplied. Requests expire after 15 minutes or a daemon
+restart. Check the actual app or Runs before repeating a missing request.
+
+Tool access applies to the reviewed version. Maintenance access lets the
+agent read source and propose updates. Each update needs another decision.
+A workflow has its own approval and can run without interactive tool grants.
+It runs under the displayed identity and follows that app’s account links.
+Revoking the agent stops its access. To stop the automation too, open
+**Runs** and pause or cancel it.
+
+For a renewable connection, register an OAuth client below and check
+**Let this agent discover apps and request access**. Allow specific personal
+accounts under **Registered HTTP clients** when needed. Never paste an
+account credential into the conversation.
+
+## Grant a fixed list of tools
 
 1. Install a Runtap app or connect a remote MCP server. Link any provider accounts the tools need.
 2. Open **Connection**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.

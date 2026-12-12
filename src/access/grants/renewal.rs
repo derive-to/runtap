@@ -46,7 +46,9 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_clients (
                 read INTEGER NOT NULL CHECK(read IN (0,1)),
                 subscribe INTEGER NOT NULL CHECK(subscribe IN (0,1)),
                 selection TEXT CHECK(selection IS NULL OR (subscribe=1 AND json_type(selection)='array')),
-                epoch INTEGER NOT NULL DEFAULT 0
+                workspace INTEGER NOT NULL CHECK(workspace IN (0,1)),
+                epoch INTEGER NOT NULL DEFAULT 0,
+                CHECK(workspace=0 OR (tools='[]' AND schedule=0 AND read=0 AND subscribe=0))
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS oauth_grant_sessions (
                 grant_id TEXT PRIMARY KEY NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
@@ -111,7 +113,7 @@ impl Accounts {
                 caller,
                 audience,
                 Transport::Http,
-                Some(GrantScope {
+                (!scope.workspace).then_some(GrantScope {
                     tools: &scope.tools,
                     app_tools: &scope.app_tools,
                     permissions: scope.permissions(),

@@ -1,3 +1,4 @@
+import { verifyWorkspaceOAuth } from "./workspace-oauth.mjs";
 import { maintainApp } from "./workspace.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -55,6 +56,7 @@ try {
     await mkdir(evidence, { recursive: true });
     await page.screenshot({path: join(evidence, "empty.png"), fullPage: true});
   }
+  await verifyWorkspaceOAuth({ page, origin, Client, StreamableHTTPClientTransport, evidence });
   const issued = page.waitForResponse(response => response.url().endsWith("/api/mcp/http-tokens") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Connect agent over HTTP" }).press("Enter");
   const { token, id: grantId } = await (await issued).json();

@@ -1,9 +1,9 @@
 # Runtap
 
-Give people and AI agents a shared set of tools. Install a service, choose which
-account it can use and grant an MCP client just the tools it needs. Review
-sensitive calls before they run. The same Rust daemon serves the dashboard,
-runs isolated TypeScript apps and stores their data in SQLite.
+Connect your AI agent once. Ask it to use your services together, build a
+dashboard or leave a job running. Review what the agent can use and what
+it wants to change. Credentials stay in Runtap. The Rust daemon serves the
+dashboard, runs isolated TypeScript apps and stores their data in SQLite.
 
 Run `runtap guide` for the [agent guide](docs/agent.md), including discovery,
 account handoffs and a weekly cross-app workflow. Use `runtap init updates --page`
@@ -15,13 +15,16 @@ Open the extracted **Runtap** distribution on Apple silicon. In Terminal, run
 `./install` from that directory. Open the **Pair** link it prints. If the link
 expires, run `~/.local/bin/runtap pair`.
 
-1. In **Apps**, search for GitHub and select **Install GitHub**. Review its
-   permissions and choose **Install app**.
-2. Select **Connect agent**. Add `get_public_repository` and create a scoped
-   stdio grant. Copy the settings into your MCP client and supply the token
-   separately in its private configuration.
-3. Ask the client for the default branch and URL of `rust-lang/rust`.
-   Inspect the call in **Activity**. This read uses public GitHub data.
+1. Open **Connection** and choose **Connect agent over HTTP**. Copy the
+   settings into your MCP client and save the token in its private configuration.
+2. Ask “Track rust-lang/rust every Monday at 9am UTC. Save stars and open
+   issues separately and show me the history on a dashboard.”
+3. Review the GitHub installation, app code and weekly plan in the links
+   your agent returns. Public repository counts work without a GitHub login.
+   Open the app to see the history and **Runs** to inspect or pause the job.
+
+You can close the agent. Keep Runtap running for scheduled work. To try
+a single read first, ask for the default branch and URL of rust-lang/rust.
 
 For private tools, open the app’s **Access** tab and link your account.
 [Connect services](docs/integrations.md) · [Configure MCP](docs/mcp-connections.md)

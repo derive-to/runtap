@@ -65,6 +65,10 @@ impl From<StoreError> for ApiError {
 impl From<AccountError> for ApiError {
     fn from(error: AccountError) -> Self {
         match error {
+            AccountError::OutsideConnection => Self(
+                StatusCode::FORBIDDEN,
+                "Allow this personal account in Connection for the OAuth client, then request review again.",
+            ),
             AccountError::Forbidden => Self::not_found(),
             AccountError::Invalid => Self(StatusCode::BAD_REQUEST, "Invalid account settings."),
             AccountError::Locked => Self(StatusCode::LOCKED, "The account vault is locked."),

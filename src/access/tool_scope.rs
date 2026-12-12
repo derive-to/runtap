@@ -21,7 +21,10 @@ pub(super) const SCHEMA: &str = "
     CREATE VIEW IF NOT EXISTS oauth_client_apps AS
         SELECT client_id,app FROM oauth_client_app_scope
         UNION
-        SELECT c.id,json_extract(t.value,'$.app') FROM oauth_clients c, json_each(c.tools) t;
+        SELECT c.id,json_extract(t.value,'$.app') FROM oauth_clients c, json_each(c.tools) t
+        UNION
+        SELECT c.id,l.app FROM oauth_clients c
+        JOIN account_links l ON l.subject=c.owner WHERE c.workspace=1;
     CREATE VIEW IF NOT EXISTS agent_tool_scope AS
         SELECT grant_id,app,tool,NULL AS mode FROM tool_access
         UNION ALL

@@ -322,3 +322,148 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
         alternate.id
     );
 }
+
+#[test]
+fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([2; 32])))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    let oauth = OAuth::new(accounts.clone());
+    let registration = || ClientRegistration {
+        app_tools: vec![],
+        tools: vec![],
+        name: "Assistant".into(),
+        redirect_uri: "http://127.0.0.1:32891/callback".into(),
+        permissions: AgentPermissions::default(),
+    };
+    assert!(matches!(
+        oauth.register_client(&owner, registration()),
+        Err(AccountError::Invalid)
+    ));
+    let mut scoped = registration();
+    scoped.permissions.schedule = true;
+    assert!(matches!(
+        oauth.register(&owner, scoped, true),
+        Err(AccountError::Invalid)
+    ));
+    let mut mixed = registration();
+    mixed.tools.push(ToolAccess {
+        app: APP.into(),
+        tool: "lookup".into(),
+    });
+    assert!(matches!(
+        oauth.register(&owner, mixed, true),
+        Err(AccountError::Invalid)
+    ));
+    let client = oauth.register(&owner, registration(), true).unwrap();
+    let issue = || {
+        accounts
+            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+            .unwrap()
+    };
+    let login = |token: &str| {
+        accounts
+            .authenticate_agent(token, AUDIENCE, Transport::Http)
+            .unwrap()
+    };
+    let tokens = issue();
+    let first = login(tokens.access.token());
+    assert!(accounts.workspace_allowed(&first).unwrap());
+    assert!(accounts.agent_tools(&first).unwrap().is_empty());
+    assert!(
+        accounts
+            .require_agent_permission(&first, crate::access::AgentPermission::Schedule)
+            .is_err()
+    );
+    accounts.register_app(APP, &owner).unwrap();
+    let linked = accounts
+        .create_account(&owner, PROVIDER, "My account", b"fixture")
+        .unwrap();
+    accounts
+        .link(APP, &owner, &PERSONAL, Some(&linked.id))
+        .unwrap();
+    let settings = || accounts.oauth_account_settings(&owner, &client).unwrap();
+    assert_eq!(
+        settings().policy,
+        PersonalAccountPolicy::Selected { accounts: vec![] }
+    );
+    assert_eq!(settings().choices[0].account, linked.id);
+    assert!(accounts.agent_tools(&first).unwrap().is_empty());
+    accounts
+        .grant_workspace_tools(&first, &owner, APP, &["lookup".into()], "v1", true)
+        .unwrap();
+    assert_eq!(settings().choices[0].account, linked.id);
+    let tools = accounts.agent_tools(&first).unwrap();
+    let enqueue = |actor: &AuthorizedAgent| {
+        accounts.with_job_access(
+            [(APP, &[PERSONAL][..])],
+            &owner,
+            false,
+            Some(actor),
+            |_| (),
+        )
+    };
+    assert!(matches!(
+        enqueue(&first),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert!(
+        accounts
+            .resolve(APP, Caller::Agent(&first), &PERSONAL)
+            .is_err()
+    );
+    accounts
+        .replace_oauth_account_policy(
+            &owner,
+            &client,
+            &[ConnectionAccount {
+                app: APP.into(),
+                account: linked.id.clone(),
+            }],
+        )
+        .unwrap();
+    enqueue(&first).unwrap();
+    let RefreshOutcome::Issued(next) = accounts
+        .rotate_oauth_grant(&client, AUDIENCE, &tokens.refresh)
+        .unwrap()
+    else {
+        panic!("refresh failed")
+    };
+    let renewed = login(next.access.token());
+    assert_eq!(renewed.grant_id(), first.grant_id());
+    assert_eq!(accounts.agent_tools(&renewed).unwrap(), tools);
+    assert!(accounts.workspace_editor(&renewed, APP).unwrap());
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::Agent(&renewed), &PERSONAL)
+            .unwrap()
+            .id,
+        linked.id
+    );
+    assert!(
+        accounts
+            .authenticate_agent(tokens.access.token(), AUDIENCE, Transport::Http)
+            .is_err()
+    );
+    let other = login(issue().access.token());
+    assert!(accounts.agent_tools(&other).unwrap().is_empty());
+    assert!(!accounts.workspace_editor(&other, APP).unwrap());
+    accounts
+        .replace_oauth_account_policy(&owner, &client, &[])
+        .unwrap();
+    assert!(matches!(
+        enqueue(&renewed),
+        Err(AccountError::OutsideConnection)
+    ));
+    accounts.revoke_oauth_client(&owner, &client).unwrap();
+    assert!(!accounts.workspace_allowed(&renewed).unwrap());
+    assert!(!accounts.workspace_allowed(&other).unwrap());
+    assert!(
+        accounts
+            .rotate_oauth_grant(&client, AUDIENCE, &next.refresh)
+            .is_err()
+    );
+}
