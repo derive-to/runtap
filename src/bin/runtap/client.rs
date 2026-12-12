@@ -51,8 +51,9 @@ pub enum AppCommand {
     DenyCall { id: String },
     /// Print the exact source snapshot, including binary files
     Export { id: String },
-    /// Browse the bundled catalog or a custom feed
+    /// Find integrations by name or purpose, including the instance catalog
     Catalog {
+        query: Option<String>,
         #[arg(long)]
         feed: Option<String>,
     },
@@ -72,7 +73,8 @@ pub enum AppCommand {
 #[derive(clap::Args, serde::Serialize)]
 pub struct CatalogSelection {
     entry: String,
-    id: String,
+    /// Target app ID (defaults to the catalog entry)
+    id: Option<String>,
     #[arg(long)]
     feed: Option<String>,
     #[arg(long)]
@@ -81,6 +83,14 @@ pub struct CatalogSelection {
     reviewed: Option<String>,
     #[arg(long)]
     origin: Option<String>,
+}
+
+impl CatalogSelection {
+    fn body(&self) -> Value {
+        let mut body = json!(self);
+        body["id"] = json!(self.id.as_ref().unwrap_or(&self.entry));
+        body
+    }
 }
 
 pub(super) struct AppClient {
@@ -101,7 +111,10 @@ impl AppClient {
     pub(super) async fn dispatch(mut self, command: AppCommand) -> Result<()> {
         let activation = matches!(
             &command,
-            AppCommand::Publish { .. } | AppCommand::Checkout { .. } | AppCommand::Activate { .. }
+            AppCommand::Update { .. }
+                | AppCommand::Publish { .. }
+                | AppCommand::Checkout { .. }
+                | AppCommand::Activate { .. }
         );
         let result = self.run(command).await?;
         println!("{}", serde_json::to_string_pretty(&result)?);
@@ -186,6 +199,24 @@ impl AppClient {
                 Authentication::Local => format!("Local request returned {status}"),
             })
             .into())
+    }
+
+    async fn catalog(&mut self, feed: Option<&str>) -> Result<Vec<Value>> {
+        let mut url = self.endpoint(&["catalog"])?;
+        if let Some(feed) = feed {
+            url.query_pairs_mut().append_pair("feed", feed);
+        }
+        Ok(serde_json::from_value(
+            self.request(Method::GET, url, None).await?,
+        )?)
+    }
+
+    async fn suggested(&mut self) -> Result<Vec<Value>> {
+        let mut url = self.endpoint(&["catalog"])?;
+        url.set_query(Some("suggested=true"));
+        Ok(serde_json::from_value(
+            self.request(Method::GET, url, None).await?,
+        )?)
     }
 
     async fn run(&mut self, command: AppCommand) -> Result<Value> {
@@ -297,31 +328,65 @@ impl AppClient {
             AppCommand::Export { id } => {
                 self.send(Method::GET, &["apps", &id, "source"], None).await
             }
-            AppCommand::Catalog { feed } => {
-                let mut url = self.endpoint(&["catalog"])?;
-                if let Some(feed) = &feed {
-                    url.query_pairs_mut().append_pair("feed", feed);
+            AppCommand::Catalog { feed, query } => {
+                let mut entries = self.catalog(feed.as_deref()).await?;
+                if feed.is_none() {
+                    match self.suggested().await {
+                        Ok(more) => entries.extend(more),
+                        Err(error) => eprintln!(
+                            "Showing built-in apps only. Instance catalog unavailable. {error}"
+                        ),
+                    }
                 }
-                self.request(Method::GET, url, None).await
+                if let Some(query) = query {
+                    let needle = query.to_lowercase();
+                    entries.retain(|entry| {
+                        ["id", "title", "description"].iter().any(|key| {
+                            entry[key]
+                                .as_str()
+                                .is_some_and(|text| text.to_lowercase().contains(&needle))
+                        })
+                    });
+                }
+                Ok(Value::Array(entries))
             }
             AppCommand::Install(selection) => {
                 self.send(
                     Method::POST,
                     &["catalog", "install"],
-                    Some(json!(selection)),
+                    Some(selection.body()),
                 )
                 .await
             }
             AppCommand::Inspect(selection) => {
-                self.send(
-                    Method::POST,
-                    &["catalog", "inspect"],
-                    Some(json!(selection)),
-                )
-                .await
+                let mut body = selection.body();
+                if selection.index_digest.is_none() {
+                    let mut entries = self.catalog(selection.feed.as_deref()).await?;
+                    if selection.feed.is_none()
+                        && !entries.iter().any(|app| app["id"] == selection.entry)
+                    {
+                        entries = self.suggested().await?;
+                    }
+                    let entry = entries
+                        .iter()
+                        .find(|app| app["id"] == selection.entry)
+                        .ok_or(
+                            "Integration not found. Run runtap app catalog to see available IDs.",
+                        )?;
+                    if selection.feed.is_none() {
+                        body["feed"] = entry["feed"].clone();
+                    }
+                    body["index_digest"] = entry["index_digest"].clone();
+                }
+                let mut manifest = self
+                    .send(Method::POST, &["catalog", "inspect"], Some(body.clone()))
+                    .await?;
+                body["reviewed"] = manifest["reviewed"].clone();
+                manifest["install"] = body;
+                Ok(manifest)
             }
             AppCommand::Update { selection, active } => {
-                let mut body = json!(selection);
+                let mut body = selection.body();
                 body["active"] = json!(active);
                 self.send(Method::POST, &["catalog", "update"], Some(body))
                     .await

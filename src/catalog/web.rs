@@ -21,6 +21,8 @@ use super::{Catalog, CatalogError, FeedOrigin};
 
 #[derive(Deserialize)]
 struct Feed {
+    #[serde(default)]
+    suggested: bool,
     feed: Option<String>,
 }
 
@@ -47,7 +49,15 @@ async fn list(
     _: Principal,
     Query(input): Query<Feed>,
 ) -> Reply<Json<Vec<Value>>> {
-    let catalog = catalog(&state.public_http, input.feed.as_deref()).await?;
+    let feed = if input.suggested {
+        let Some(feed) = super::suggested() else {
+            return Ok(Json(vec![]));
+        };
+        Some(feed)
+    } else {
+        input.feed
+    };
+    let catalog = catalog(&state.public_http, feed.as_deref()).await?;
     Ok(Json(
         catalog
             .entries()
@@ -60,6 +70,9 @@ async fn list(
                 });
                 if let Some(onboarding) = &entry.onboarding {
                     listing["onboarding"] = json!(onboarding);
+                }
+                if input.suggested {
+                    listing["feed"] = json!(feed);
                 }
                 listing
             })
