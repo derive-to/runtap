@@ -136,6 +136,9 @@ try {
   assert.deepEqual((await catalog("ledger.list")).find(entry => entry.id === "ledger").tools, ["list"]);
   assert.deepEqual((await call("runtap_search", {query:"journal.list"})).matches.journal, ["list"]);
   assert.deepEqual(await catalog("ledger.cord"), []);
+  const split = await call("runtap_search", {query:"find record list"});
+  assert.ok(!split.integrations.some(entry => entry.id === "ledger"));
+  assert.ok(!split.matches.journal?.length);
   await maintainApp({ call, connect, context, evidence, workspace });
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });

@@ -423,12 +423,25 @@ await tools.ledger.record({message:"must not run"});
       await page.locator("#repeat-minutes").fill("60");
       await page.locator("#schedule-tool-button").click();
       await retry.click();
-      await page.getByText("Approved elsewhere. The form still shows your original inputs.", { exact: true }).waitFor();
+      await page.getByText("Approval confirmed. The form still shows your original inputs.", { exact: true }).waitFor();
       assert.deepEqual(JSON.parse(await page.locator("#tool-feedback details[open] pre").textContent()), { amount: 45 });
       assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { amount: 45 });
       assert.equal(submissions, 1);
       assert.equal(schedules, 0);
-      assert.equal((await notes(reader)).at(-1).message, "conditional 45");
+      const updated = await notes(reader);
+      assert.equal(updated.length, before.length + 4);
+      assert.equal(updated.at(-1).message, "conditional 45");
+      await page.getByRole("spinbutton", { name: "amount" }).fill("38");
+      await page.locator("#run-tool-button").click();
+      await page.getByRole("heading", { name: "Review tool request" }).waitFor();
+      await page.route("**/api/mcp/approvals/*/approve", async route => {
+        assert.equal((await route.fetch()).status(), 202);
+        await route.abort("failed");
+      }, { times: 1 });
+      await page.getByRole("button", { name: "Approve and run" }).click();
+      await page.getByRole("heading", { name: "Run completed" }).waitFor();
+      assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { amount: 38 });
+      assert.deepEqual((await notes(reader)).slice(updated.length).map(row => row.message), ["conditional 38"]);
       console.log("PASS Chromium displays the exact conditional approval proposal before an approved write and shows its result.");
     } finally {
       await browser.close();

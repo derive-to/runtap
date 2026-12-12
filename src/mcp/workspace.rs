@@ -254,28 +254,17 @@ impl Mcp {
                 return tools;
             }
             let name = normalize(name);
-            let mut best = (0, 0);
-            let mut selected = Vec::new();
-            for tool in tools {
-                let text = normalize(&tool);
-                let mut score = (0, 0);
-                for &word in required {
-                    if !name.contains(word) && text.contains(word) {
-                        score.0 += 1;
-                        if text.split_whitespace().any(|token| token.starts_with(word)) {
-                            score.1 += 1;
-                        }
-                    }
-                }
-                if score > best {
-                    selected.clear();
-                    best = score;
-                }
-                if score == best {
-                    selected.push(tool);
-                }
-            }
-            selected
+            let corpus = normalize(&tools.join(" "));
+            let terms = required
+                .iter()
+                .copied()
+                .filter(|word| !name.contains(word) && corpus.contains(word))
+                .collect::<Vec<_>>();
+            tools.retain(|tool| {
+                let text = normalize(tool);
+                terms.iter().all(|word| text.contains(word))
+            });
+            tools
         };
         let mut results = Vec::new();
         for index in catalogs {

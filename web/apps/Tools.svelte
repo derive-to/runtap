@@ -2,19 +2,19 @@
   import { onDestroy, tick, untrack } from "svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "../api";
   import type { App, Tool } from "./model";
-  import { approvalPath, followApproval } from "../approval";
+  import { approvalPath, followApproval, type Review } from "../approval";
   import { ArrowRight, Play, Copy, Check } from "@lucide/svelte";
-  import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
+  import ActionPreview from "../ActionPreview.svelte";
   import { labelsFor } from "./Field.svelte";
   import ToolResult from "./ToolResult.svelte";
   import ToolInput from "./ToolInput.svelte";
   import ToolPrompt from "./ToolPrompt.svelte";
 
   type Outcome = { status: "completed"; result: unknown } | { status: "approval_required"; approval_id: string };
-  type Review = { state: string; id: string; input: unknown; input_json: string; destinations?: Destinations };
   type Run =
     | { state: "idle" }
-    | { state: "running"; form: string; retry?: () => void }
+    | { state: "running"; form: string }
+    | { state: "unknown"; retry: () => void }
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
     | { state: "complete"; result: unknown; approvedInput?: string };
 
@@ -41,7 +41,7 @@
     `${name} ${label} ${description ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase())
   ));
   const pending = $derived(run.state === "running" || (run.state === "review" && run.deciding));
-  const locked = $derived(run.state === "running" || run.state === "review");
+  const locked = $derived(run.state === "running" || run.state === "review" || run.state === "unknown");
 
   async function copyResult() {
     if (run.state !== "complete") return;
@@ -125,17 +125,19 @@
     }
   }
 
-  async function track(id: string, signal: AbortSignal, external = false) {
+  async function track(id: string, signal: AbortSignal, showInputs = false) {
     run = { state: "running", form: id };
     announcement = "Checking the outcome of this tool call.";
     try {
       const outcome = await followApproval(id, signal, 300);
       if (signal.aborted) return;
-      if (outcome.state === "succeeded") {
-        finish(outcome.result ?? "Tool call completed.", external ? outcome.input_json : undefined);
-        if (external) announcement = "Approved elsewhere. Review the inputs used for this run below.";
-      }
-      else if (outcome.state === "denied") failed(new Error("Tool call declined."), signal);
+      if (outcome.state === "waiting") {
+        run = { state: "review", proposal: outcome, deciding: false };
+        error = "Your decision didn’t reach Runtap. Review the request and try again.";
+      } else if (outcome.state === "succeeded") {
+        finish(outcome.result ?? "Tool call completed.", showInputs ? outcome.input_json : undefined);
+        if (showInputs) announcement = "Approval confirmed. Review the inputs used for this run below.";
+      } else if (outcome.state === "denied") failed(new Error("Tool call declined."), signal);
       else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
     } catch (failure) {
       if (signal.aborted) return;
@@ -144,7 +146,7 @@
         return;
       }
       error = "Couldn’t confirm the outcome. Check the existing run before trying again.";
-      run = { state: "running", form: id, retry: () => track(id, begin(), external) };
+      run = { state: "unknown", retry: () => track(id, begin(), showInputs) };
     }
   }
 
@@ -165,9 +167,9 @@
       await track(proposal.id, signal);
     } catch (failure) {
       if (signal.aborted) return;
-      if (failure instanceof RequestError && failure.reason === "approval_closed") {
+      if (!(failure instanceof RequestError) || failure.status >= 500 || failure.reason === "approval_closed") {
         await track(proposal.id, signal, true);
-      } else if (approved && failure instanceof RequestError && failure.status === 409) {
+      } else if (approved && failure.status === 409) {
         run = { state: "review", proposal, deciding: false, blocked: true };
         error = errorMessage(failure);
       } else failed(failure, signal);
@@ -203,8 +205,8 @@
       </select>
       {#if tool.description}<p class="tool-description">{tool.description}</p>{/if}
       <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
-      <button id="run-tool-button" class="primary" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : locked ? "Awaiting review" : "Run tool"}</button>
-      {#if run.state === "running" && run.retry}
+      <button id="run-tool-button" class="primary" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</button>
+      {#if run.state === "unknown"}
         <button type="button" onclick={run.retry}>Check run status</button>
       {/if}
       <p id="tool-error" class="tool-error" role="status">{error}</p>
@@ -244,7 +246,7 @@
           </button>
         </div>
         {#if run.state === "complete" && run.approvedInput}
-          <p>Approved elsewhere. The form still shows your original inputs.</p>
+          <p>Approval confirmed. The form still shows your original inputs.</p>
           <details open><summary>Inputs used for this run</summary><pre>{run.approvedInput}</pre></details>
         {/if}
         <div id="tool-result-summary">
