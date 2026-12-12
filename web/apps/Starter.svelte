@@ -25,7 +25,7 @@
 
 <section class="welcome">
   <h2>Connect your first service</h2>
-  <p>Install an app, run a tool, then choose what your AI client can use.</p>
+  <p>Choose a service, link your account, then use <strong>Connect agent</strong> to share just the tools your agent needs.</p>
   {#if session.user?.catalog}
     <form action="/catalog" class="finder">
       <Search size={20}/>
@@ -54,7 +54,7 @@
 <style>
   .welcome {padding:clamp(20px,4vw,44px); border-radius:18px; box-shadow:var(--lift); background:linear-gradient(110deg,white 45%,transparent 100%),radial-gradient(#b1c6ec 1px,transparent 1px) 0 0/14px 14px,#edf3ff}
   .welcome h2 {font-size:clamp(23px,3vw,32px);letter-spacing:-.04em}
-  p {color:var(--color-subtle);max-width:46ch;margin-top:8px; text-wrap:pretty}
+  p {color:var(--color-subtle);max-width:54ch;margin-top:8px; text-wrap:pretty}
   .finder {display:flex;align-items:center;gap:12px;padding:5px 5px 5px 16px;box-shadow:0 0 0 1px #11264629,0 4px 14px #152b5210;border-radius:13px;background:white;max-width:540px;color:var(--color-subtle);margin:26px 0 0}
   .finder:focus-within {box-shadow:0 0 0 2px var(--accent)}
   .finder input {border:none;outline:0;box-shadow:none;padding:0;color:var(--color-ink);font-size:16px}

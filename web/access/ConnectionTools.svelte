@@ -10,14 +10,15 @@
     inline?: boolean;
     initialApp?: string;
   } = $props();
+  type Choice = { name: string; readOnly?: boolean; approval?: boolean; approvalPolicy?: string };
   let app = $state("");
-  let choices = $state<string[]>([]);
+  let choices = $state<Choice[]>([]);
   let pending = $state(false);
   let error = $state("");
   let request: AbortController | undefined;
   const selected = $derived(new Set(value.split(",").map(name => name.trim())));
-  const toolNames = $derived(Object.hasOwn(remoteTools, app) ? remoteTools[app] : choices);
-  const available = $derived(toolNames.filter(tool => !selected.has(app + "." + tool)));
+  const toolNames = $derived(Object.hasOwn(remoteTools, app) ? remoteTools[app].map((name): Choice => ({ name })) : choices);
+  const available = $derived(toolNames.filter(tool => !selected.has(app + "." + tool.name)));
 
   $effect(() => {
     if (inline && inventory.length && !app) untrack(pickInitialApp);
@@ -26,7 +27,7 @@
   onDestroy(() => request?.abort());
 
   function pickInitialApp() {
-    const choice = inventory.find(([id]) => id === initialApp) ?? inventory[0];
+    const choice = initialApp ? inventory.find(([id]) => id === initialApp) : inventory[0];
     if (choice) void pickApp(choice[0]);
   }
 
@@ -41,8 +42,8 @@
     request = current;
     pending = true;
     try {
-      const manifest = await api<{ tools: { name: string }[] }>(appPath(id) + "/manifest", "GET", undefined, current.signal);
-      if (!current.signal.aborted) choices = manifest.tools.map(tool => tool.name);
+      const manifest = await api<{ tools: Choice[] }>(appPath(id) + "/manifest", "GET", undefined, current.signal);
+      if (!current.signal.aborted) choices = manifest.tools;
     } catch (failure) {
       if (!current.signal.aborted) error = errorMessage(failure);
     } finally {
@@ -52,7 +53,7 @@
 
   function add(event: Event & { currentTarget: HTMLSelectElement }) {
     const name = event.currentTarget.value;
-    if (name && available.includes(name)) {
+    if (name && available.some(tool => tool.name === name)) {
       value = [...selected].filter(Boolean).concat(app + "." + name).join(", ");
     }
     event.currentTarget.value = "";
@@ -63,6 +64,7 @@
   <label>
     App
     <select value={app} onchange={event => void pickApp(event.currentTarget.value)}>
+      {#if !app}<option value="" disabled>Choose an app</option>{/if}
       {#each inventory as [id, label] (id)}<option value={id}>{label}</option>{/each}
     </select>
   </label>
@@ -71,9 +73,14 @@
       Add a tool
       <select value="" disabled={pending || available.length === 0} onchange={add}>
         <option value="">{pending ? "Loading tools…" : error ? "Could not load tools" : available.length ? "Select a tool" : "No tools to add"}</option>
-        {#each available as tool (tool)}<option value={tool}>{tool}</option>{/each}
+        {#each available as tool (tool.name)}
+          {@const hint = tool.approvalPolicy ? "May need approval" : tool.approval ? "Approval required" : tool.readOnly ? "Read only" : ""}
+          <option value={tool.name}>{tool.name}{hint && " · " + hint}</option>
+        {/each}
       </select>
     </label>
+  {:else if initialApp}
+    <p role="status">That app is unavailable. Check your access or choose another app.</p>
   {/if}
   {#if error}
     <p role="status">{error}</p>
@@ -83,7 +90,7 @@
 
 {#if inventory.length}
   {#if inline}
-    {@render picker()}
+    <div class="picker">{@render picker()}</div>
   {:else}
     <details ontoggle={event => {
       if (event.currentTarget.open && !app) pickInitialApp();
@@ -93,3 +100,9 @@
     </details>
   {/if}
 {/if}
+
+<style>
+  .picker { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)) }
+  .picker label { min-width:0 }
+  .picker select { min-height:44px }
+</style>

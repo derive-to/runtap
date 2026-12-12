@@ -63,10 +63,18 @@ try {
   await page.route(origin + "/api/apps/ledger-2/manifest", route => route.fulfill({ status: 503 }), { times: 1 });
   await page.goto(origin + "/connection?app=ledger-2");
   const connection = page.locator("form").filter({ has: page.getByRole("heading", { name: "Connect with a scoped token" }) });
+  await connection.getByRole("button", { name: "Retry loading tools", exact: true }).waitFor();
+  await page.route(origin + "/api/apps/ledger-2/manifest", async route => {
+    const response = await route.fetch();
+    const manifest = await response.json();
+    manifest.tools.push({name: "conditional", approval: true, approvalPolicy: "input"});
+    await route.fulfill({ response, json: manifest });
+  }, { times: 1 });
   await connection.getByRole("button", { name: "Retry loading tools", exact: true }).click();
   const picker = connection.getByLabel("Add a tool");
   await picker.locator('option[value="list"]').waitFor({ state: "attached" });
   assert.equal(await connection.getByRole("combobox", { name: "App", exact: true }).inputValue(), "ledger-2");
+  assert.equal(await picker.locator('option[value="conditional"]').textContent(), "conditional · May need approval");
   await picker.press("l");
   assert.equal(await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).inputValue(), "ledger-2.list");
   assert.equal(await picker.locator('option[value="list"]').count(), 0, "A selected tool cannot be added twice");
@@ -92,9 +100,29 @@ try {
       await mkdir(evidence, { recursive: true });
       await settings.screenshot({path: join(evidence, transport === "Local stdio settings" ? "stdio.png" : "http.png")});
     }
+    const generic = JSON.parse(json);
+    for (const format of ["Codex", "Claude Code"]) {
+      await settings.getByRole("button", { name: format, exact: true }).click();
+      await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
+      await settings.getByText("Client settings copied.", { exact: true }).waitFor();
+      const config = await page.evaluate(() => navigator.clipboard.readText());
+      assert.ok(!config.includes(token), "Client configuration must never include a token");
+      if (format === "Codex") {
+        const expected = generic.url
+          ? [`url = ${JSON.stringify(generic.url)}`, 'bearer_token_env_var = "RUNTAP_MCP_HTTP_TOKEN"']
+          : [`command = ${JSON.stringify(generic.command)}`, `args = ${JSON.stringify(generic.args)}`, 'env_vars = ["RUNTAP_MCP_STDIO_TOKEN"]'];
+        assert.equal(config, ["[mcp_servers.runtap]", ...expected].join("\n"));
+      } else {
+        const entry = generic.url
+          ? { type: "http", url: generic.url, headers: { Authorization: "Bearer ${RUNTAP_MCP_HTTP_TOKEN}" } }
+          : { type: "stdio", ...generic, env: { RUNTAP_MCP_STDIO_TOKEN: "${RUNTAP_MCP_STDIO_TOKEN}" } };
+        assert.deepEqual(JSON.parse(config), { mcpServers: { runtap: entry } });
+      }
+    }
     if (dismiss) {
       await connection.getByRole("button", { name: "Dismiss credentials", exact: true }).click();
       assert.equal(await settings.count(), 0);
+      assert.ok(await connection.getByRole("button", { name: button, exact: true }).evaluate(node => document.activeElement === node));
     }
     return { settings: JSON.parse(json), token };
   }
@@ -112,7 +140,13 @@ try {
     await assert.rejects(client.callTool({ name: "ledger-2.record", arguments: { message: "ungranted" } }), /outside the agent grant/);
   }
 
+  const stalled = Promise.withResolvers();
+  await page.route(origin + "/api/mcp/grants", async route => {
+    await stalled.promise;
+    await route.continue();
+  }, { times: 1 });
   const stdio = await copyCredentials("Create scoped stdio grant", "Local stdio settings");
+  stalled.resolve();
   assert.equal(await realpath(stdio.settings.command), await realpath(binary));
   if (process.env.RUNTAP_EXPECT_MCP_LAUNCHER) {
     assert.equal(stdio.settings.command, process.env.RUNTAP_EXPECT_MCP_LAUNCHER);
