@@ -39,7 +39,9 @@ pub struct WorkflowRequest {
     pub owner: Option<WorkflowOwner>,
 }
 
+#[derive(serde::Deserialize, Serialize)]
 pub struct WorkflowStep {
+    #[serde(flatten)]
     pub target: Schedule,
     pub approval_required: bool,
     pub from_previous: BTreeMap<String, String>,
@@ -75,36 +77,63 @@ pub struct Workflow {
     pub(super) identity: RunIdentity,
 }
 
-impl JobStore {
-    pub fn create_workflow(&self, request: WorkflowRequest, now: i64) -> Result<Workflow> {
-        if !(1..=MAX_STEPS).contains(&request.steps.len()) {
+impl WorkflowRequest {
+    pub(super) fn validate(&self) -> Result<()> {
+        if !(1..=MAX_STEPS).contains(&self.steps.len()) {
             return Err(JobError::Invalid("workflow step count"));
         }
-        if request.owner.is_none()
-            && request
+        if self.owner.is_none()
+            && self
                 .steps
                 .iter()
-                .any(|step| step.target.app_id != request.app_id)
+                .any(|step| step.target.app_id != self.app_id)
         {
             return Err(JobError::Invalid("workflow owner"));
         }
+        for (ordinal, step) in self.steps.iter().enumerate() {
+            validate_bindings(step, ordinal)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn insert(self, tx: &Connection, now: i64) -> Result<Workflow> {
+        self.validate()?;
         let id = random_id::<16>()?;
-        self.write(|tx| {
-            let owner = request.owner.as_ref();
-            tx.execute(
-                "INSERT INTO workflows (id,app_id,created_at,subject,personal) VALUES (?1,?2,?3,?4,?5)",
-                params![id, request.app_id, now, owner.map(|o| &o.subject), owner.is_some_and(|o| o.personal)],
+        let owner = self.owner.as_ref();
+        tx.execute(
+            "INSERT INTO workflows (id,app_id,created_at,subject,personal) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                id,
+                self.app_id,
+                now,
+                owner.map(|o| &o.subject),
+                owner.is_some_and(|o| o.personal)
+            ],
+        )?;
+        for (ordinal, step) in self.steps.into_iter().enumerate() {
+            let bindings = (!step.from_previous.is_empty())
+                .then(|| serde_json::to_string(&step.from_previous))
+                .transpose()?;
+            insert_job(
+                tx,
+                &step.target,
+                now,
+                step.approval_required,
+                super::Origin::Step {
+                    workflow: &id,
+                    ordinal,
+                    bindings,
+                },
             )?;
-            for (ordinal, step) in request.steps.into_iter().enumerate() {
-                validate_bindings(&step, ordinal)?;
-                let bindings = (!step.from_previous.is_empty())
-                    .then(|| serde_json::to_string(&step.from_previous)).transpose()?;
-                insert_job(tx, &step.target, now, step.approval_required,
-                    super::Origin::Step { workflow: &id, ordinal, bindings })?;
-            }
-            read_workflow(tx, &request.app_id, &id)
-        })
-        .inspect(|_| self.notify())
+        }
+        read_workflow(tx, &self.app_id, &id)
+    }
+}
+
+impl JobStore {
+    pub fn create_workflow(&self, request: WorkflowRequest, now: i64) -> Result<Workflow> {
+        self.write(|tx| request.insert(tx, now))
+            .inspect(|_| self.notify())
     }
 
     pub fn workflow(&self, app: &str, id: &str) -> Result<Workflow> {
@@ -168,21 +197,26 @@ impl JobStore {
         ) {
             return Err(JobError::Conflict);
         }
-        tx.execute(
-            "UPDATE workflows SET cancelled_at=?2 WHERE id=?1",
-            params![id, now],
-        )?;
-        tx.execute(
-            "UPDATE scheduled_jobs SET state='cancelled', finished_at=?2
-             WHERE workflow=?1
-               AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL",
-            params![id, now],
-        )?;
+        stop_steps(&tx, id, now)?;
         let workflow = read_workflow(&tx, app, id)?;
         tx.commit()?;
         self.notify();
         Ok(workflow)
     }
+}
+
+pub(super) fn stop_steps(tx: &Connection, id: &str, now: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE workflows SET cancelled_at=?2 WHERE id=?1",
+        params![id, now],
+    )?;
+    tx.execute(
+        "UPDATE scheduled_jobs SET state='cancelled', finished_at=?2
+             WHERE workflow=?1
+               AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL",
+        params![id, now],
+    )?;
+    Ok(())
 }
 
 fn validate_bindings(step: &WorkflowStep, ordinal: usize) -> Result<()> {

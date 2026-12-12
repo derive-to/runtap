@@ -7,6 +7,8 @@
   import Authored from "./Authored.svelte";
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
+  import WorkflowPlan from "./WorkflowPlan.svelte";
+  import { workflowRuns, type PlanStep } from "./workflows";
   import { panel } from "./panel.svelte";
 
   let { app, manifest, onSchedule, onPermissionError }: {
@@ -17,6 +19,7 @@
   type Cadence = { cron: { expression: string; timezone: string } } | { cron?: never; every_seconds: number };
   type Schedule = Cadence & {
     id: string; tool: string; run_as: string; version: string; next_due: number | null; cancelled_at?: number;
+    steps?: PlanStep[]; last_workflow?: string;
     suspended: boolean; manually_paused: boolean; paused: boolean; last_state: string | null; last_failure?: string | null;
   };
   type Declared = { name: string; tool: string; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
@@ -27,6 +30,7 @@
   const current = (s: Schedule) => s.version === app.active?.digest;
   const target = new URLSearchParams(location.search).get("run");
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
+  let cancelling = $state("");
   let modes = $state<Record<string, string>>({});
   let foundTarget = false;
 
@@ -45,12 +49,18 @@
     return nextRefresh(rows.filter(job => dueJob(job.state)).map(job => job.due_at));
   }, recheckPermissions);
 
+  const workflows = workflowRuns(() => base, recheckPermissions);
+
   function scheduleRefresh(rows: Schedule[]) {
+    if (rows.some(s => s.steps && busy(s))) return 4000;
     return nextRefresh(rows.flatMap(s => current(s) && !s.paused && s.last_state !== "awaiting_approval" && s.next_due !== null ? [s.next_due] : []));
   }
 
   const recurring = panel(async () => (await api<Schedule[]>(base + "/schedules")).filter(s => !s.cancelled_at),
-    scheduleRefresh, recheckPermissions, () => { void jobs.load(); });
+    scheduleRefresh, recheckPermissions, () => {
+      void jobs.load();
+      if (recurringRows.some(s => s.steps) && !workflows.loading) void workflows.load();
+    });
   const declared = panel(() => declaresSchedules ? api<Declared[]>(base + "/declared-schedules") : Promise.resolve([]),
     rows => scheduleRefresh(rows.flatMap(d => d.schedule ? [d.schedule] : [])), recheckPermissions, () => {
       if (recurring.loadError) void jobs.load();
@@ -70,7 +80,17 @@
   }
 
   function cadence(s: Cadence) {
-    if (s.cron) return `${s.cron.expression} (${s.cron.timezone})`;
+    if (s.cron) {
+      const {expression, timezone} = s.cron;
+      const match = /^(\d{1,2}) (\d{1,2}) \* \* (MON|TUE|WED|THU|FRI|SAT|SUN|\*)$/i.exec(expression);
+      if (!match) return `${expression} (${timezone})`;
+      const [, minute, hour, day] = match;
+      const repeat = day === "*" ? "Daily" : "Every " + day[0].toUpperCase() + day.slice(1).toLowerCase();
+      return `${repeat} at ${hour.padStart(2, "0")}:${minute.padStart(2, "0")} (${timezone})`;
+    }
+    if (s.every_seconds === 604800) return "Weekly";
+    if (s.every_seconds === 86400) return "Daily";
+    if (s.every_seconds === 3600) return "Hourly";
     return s.every_seconds % 60 ? `Every ${s.every_seconds} sec` : `Every ${s.every_seconds / 60} min`;
   }
 
@@ -89,13 +109,14 @@
     void owner.change(async () => {
       await api(url, method, data);
       void jobs.load();
+      if (!fromDeclared) void workflows.load();
       if (fromDeclared) void recurring.load();
       else if (declaresSchedules) void declared.load();
     }, key);
   }
 
   function refreshRuns() {
-    return Promise.all([jobs.load(), recurring.load(), declared.load()]).then(() => {});
+    return Promise.all([jobs.load(), recurring.load(), declared.load(), workflows.load()]).then(() => {});
   }
 </script>
 
@@ -123,17 +144,51 @@
   {@const pending = mutating(path)}
   {@const paused = fromDeclared ? s.paused : s.manually_paused}
   <div class="actions">
-    {#if fromDeclared || (current(s) && !s.suspended)}
-      {#if fromDeclared || (!paused && !busy(s))}
-        <button type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</button>
+    {#if s.steps && cancelling === path}
+      <button type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</button>
+      <button type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</button>
+    {:else}
+      {#if fromDeclared || (current(s) && !s.suspended)}
+        {#if fromDeclared || (!paused && !busy(s))}
+          <button type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</button>
+        {/if}
+        <button type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</button>
       {/if}
-      <button type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</button>
+      <button type="button" class="quiet-action" disabled={pending} onclick={() => s.steps ? cancelling = path : changeSchedule(path, "DELETE", fromDeclared)}>{fromDeclared ? "Remove schedule settings" : "Cancel schedule"}</button>
     {/if}
-    <button type="button" class="quiet-action" disabled={pending} onclick={() => changeSchedule(path, "DELETE", fromDeclared)}>{fromDeclared ? "Remove schedule settings" : "Cancel schedule"}</button>
   </div>
 {/snippet}
 
 <div class="stack" data-app-pane="runs">
+  {#if recurringRows.length || recurring.status}
+    <section class="panel runs-panel" aria-labelledby="recurring-title">
+      <h3 id="recurring-title">Recurring schedules</h3>
+      {@render readFeedback(recurring, "recurring schedules")}
+      <ul id="recurring-schedules" aria-label="Recurring schedules">
+        {#each recurringRows as s (s.id)}
+          <li>
+            <div class="run-row">
+              <div class="run-summary">
+                <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
+                <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
+                {#if cancelling === schedulePath(s)}
+                  <span role="status">Cancelling stops pending steps and future runs.</span>
+                {:else if scheduleDetail(s)}
+                  <span class="muted">{scheduleDetail(s)}</span>
+                {/if}
+              </div>
+              {@render stateLabel(scheduleState(s))}
+              {@render controls(s)}
+            </div>
+            {#if s.steps}
+              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} runs={workflows} refresh={refreshRuns}/>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   <section class="panel runs-panel" aria-labelledby="scheduled-runs-title">
     <div class="section-heading">
       <h3 id="scheduled-runs-title" tabindex="-1">Scheduled runs</h3>
@@ -162,28 +217,6 @@
       {/each}
     </ul>
   </section>
-
-  {#if recurringRows.length || recurring.status}
-    <section class="panel runs-panel" aria-labelledby="recurring-title">
-      <h3 id="recurring-title">Recurring schedules</h3>
-      {@render readFeedback(recurring, "recurring schedules")}
-      <ul id="recurring-schedules" aria-label="Recurring schedules">
-        {#each recurringRows as s (s.id)}
-          <li>
-            <div class="run-row">
-              <div class="run-summary">
-                <strong>{s.tool}</strong>
-                <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
-                {#if scheduleDetail(s)}<span class="muted">{scheduleDetail(s)}</span>{/if}
-              </div>
-              {@render stateLabel(scheduleState(s))}
-              {@render controls(s)}
-            </div>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
 
   {#if declaresSchedules}
     <section id="declared-schedules" class="panel runs-panel" aria-label="App schedules">
@@ -226,7 +259,8 @@
     <Authored path={base + "/workflow-runs"} definitions={manifest.workflows} shared={app.editable}/>
   {/if}
   <Managed path={base + "/managed-webhooks"} {manifest} shared={app.editable}/>
-  {#if app.editable}<Workflows {base} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
+  {#if !app.editable && workflows.status}<p role="status">{workflows.status}</p>{/if}
+  {#if app.editable}<Workflows {base} runs={workflows} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
 </div>
 
 <style>

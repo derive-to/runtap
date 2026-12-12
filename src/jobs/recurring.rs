@@ -3,7 +3,8 @@ use serde::Serialize;
 
 use super::{
     Cadence, Effect, Failure, JobError, JobStore, JobSummary, Result, RunIdentity, RunMode,
-    Schedule, State, insert_job, random_id, schedule_input,
+    Schedule, State, WorkflowOwner, WorkflowRequest, WorkflowStep, insert_job, random_id,
+    schedule_input,
 };
 
 const SCHEMA: &str = "
@@ -33,6 +34,11 @@ const SCHEMA: &str = "
         cancelled_at INTEGER,
         last_job TEXT REFERENCES scheduled_jobs(id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS recurring_workflows (
+        id TEXT PRIMARY KEY NOT NULL REFERENCES recurring_schedules(id),
+        steps TEXT NOT NULL CHECK(json_type(steps)='array' AND json_array_length(steps) BETWEEN 1 AND 16),
+        personal INTEGER NOT NULL CHECK(personal IN (0,1))
+    ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS active_declaration ON recurring_schedules(app_id,declaration,ifnull(subject,''))
     WHERE cancelled_at IS NULL AND declaration IS NOT NULL;
     CREATE INDEX IF NOT EXISTS recurring_schedules_due ON recurring_schedules(next_due,id)
@@ -45,8 +51,13 @@ pub(super) fn open(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) const JOIN: &str =
-    "recurring_schedules AS series LEFT JOIN scheduled_jobs AS last ON last.id=series.last_job";
+pub(super) const JOIN: &str = "recurring_schedules AS series
+     LEFT JOIN recurring_workflows AS plan ON plan.id=series.id
+     LEFT JOIN scheduled_jobs AS anchor ON anchor.id=series.last_job
+     LEFT JOIN scheduled_jobs AS last ON last.id=coalesce((
+        SELECT id FROM scheduled_jobs
+        WHERE workflow=anchor.workflow AND state<>'completed' ORDER BY ordinal LIMIT 1
+     ), anchor.id)";
 const VISIBLE: &str = "(?3 IS NULL OR coalesce(
     series.subject=?3, ?4))";
 pub(super) const RESUMABLE: &str =
@@ -55,8 +66,17 @@ pub(super) const RESUMABLE: &str =
          AND coalesce(last.failure,'') NOT IN ('access_denied','invalid_input')))";
 const READY: &str = "(last.id IS NULL OR last.state IN ('completed','cancelled','failed'))";
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
-    series.approval_required,series.next_due,series.created_at,series.cancelled_at,series.last_job,
-    last.state,last.failure,series.subject IS NOT NULL,series.manually_paused";
+    series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
+    last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
+    coalesce(plan.steps,'[]'),anchor.workflow";
+
+#[derive(Debug, serde::Deserialize, Serialize)]
+pub struct ScheduledStep {
+    pub app_id: String,
+    pub version: String,
+    pub tool: String,
+    pub approval_required: bool,
+}
 
 #[derive(Debug, Serialize)]
 pub struct RecurringSchedule {
@@ -71,6 +91,10 @@ pub struct RecurringSchedule {
     pub created_at: i64,
     pub cancelled_at: Option<i64>,
     pub last_job: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<ScheduledStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_workflow: Option<String>,
     pub last_state: Option<State>,
     pub last_failure: Option<Failure>,
     pub run_as: RunMode,
@@ -109,6 +133,8 @@ impl RecurringSchedule {
             created_at: row.get(7)?,
             cancelled_at,
             last_job: row.get(9)?,
+            steps: crate::sqlite::json(row, 14)?,
+            last_workflow: row.get(15)?,
             last_state,
             last_failure,
             run_as: if row.get(12)? {
@@ -124,6 +150,49 @@ impl RecurringSchedule {
 }
 
 impl JobStore {
+    pub(super) fn schedule_workflow(
+        &self,
+        request: WorkflowRequest,
+        version: &str,
+        mut cadence: Cadence,
+        now: i64,
+    ) -> Result<RecurringSchedule> {
+        request.validate()?;
+        for step in &request.steps {
+            schedule_input(&step.target, now)?;
+        }
+        let due = cadence.initial_due(request.steps[0].target.due_at, now)?;
+        let approval_required = request.steps.iter().any(|s| s.approval_required);
+        let external = request
+            .steps
+            .iter()
+            .any(|s| s.target.effect == Effect::External);
+        let owner = request.owner.as_ref();
+        let id = random_id::<16>()?;
+        let effect = if external {
+            Effect::External
+        } else {
+            Effect::Local
+        };
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO recurring_schedules
+                (id,app_id,version,tool,effect,input,cadence,approval_required,next_due,created_at,subject,automatic)
+                VALUES (?1,?2,?3,'workflow',?4,'{}',?5,?6,?7,?8,?9,0)",
+                params![
+                    id, request.app_id, version, effect.database(), serde_json::to_string(&cadence)?,
+                    approval_required, due, now, owner.map(|o| &o.subject),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO recurring_workflows (id,steps,personal) VALUES (?1,?2,?3)",
+                params![id, serde_json::to_string(&request.steps)?, owner.is_some_and(|o| o.personal)],
+            )?;
+            read_created(tx, &id)
+        })
+        .inspect(|_| self.notify())
+    }
+
     pub fn create_recurring(
         &self,
         target: Schedule,
@@ -187,12 +256,7 @@ impl JobStore {
                     now, identity.subject(), declaration.map(|d| d.name), declaration.is_some_and(|d| d.automatic),
                 ],
             )?;
-            let created = tx.query_row(
-                &format!("SELECT {FIELDS} FROM {JOIN} WHERE series.id=?1"),
-                [&id],
-                RecurringSchedule::from_row,
-            )?;
-            Ok(created)
+            read_created(tx, &id)
         })
         .inspect(|_| self.notify())
     }
@@ -207,22 +271,38 @@ impl JobStore {
         viewer: Option<(&str, bool)>,
         limit: u32,
     ) -> Result<Vec<RecurringSchedule>> {
+        self.recurring_matching(app, viewer, limit, |_| Ok(true))
+    }
+
+    pub(super) fn recurring_matching(
+        &self,
+        app: &str,
+        viewer: Option<(&str, bool)>,
+        limit: u32,
+        visible: impl Fn(&RecurringSchedule) -> Result<bool>,
+    ) -> Result<Vec<RecurringSchedule>> {
         let (subject, shared) =
             viewer.map_or((None, true), |(subject, shared)| (Some(subject), shared));
         let db = self.connect(false)?;
-        let mut rows = db.prepare(&format!(
-            "SELECT {FIELDS} FROM recurring_schedules AS series
-             LEFT JOIN scheduled_jobs AS last ON last.id=series.last_job
+        let mut statement = db.prepare(&format!(
+            "SELECT {FIELDS} FROM {JOIN}
              WHERE series.app_id=?1 AND (?2 IS NULL OR coalesce(
                 series.subject=?2, ?3
-             )) ORDER BY series.cancelled_at IS NOT NULL,series.created_at DESC,series.id LIMIT ?4"
+             )) ORDER BY series.cancelled_at IS NOT NULL,series.created_at DESC,series.id"
         ))?;
-        Ok(rows
-            .query_map(
-                params![app, subject, shared, limit.min(100)],
-                RecurringSchedule::from_row,
-            )?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut rows = statement.query(params![app, subject, shared])?;
+        let mut result = Vec::new();
+        while result.len() < limit.min(100) as usize {
+            let Some(row) = rows.next()? else { break };
+            let rule = match RecurringSchedule::from_row(row) {
+                Err(rusqlite::Error::FromSqlConversionFailure(14, ..)) => continue,
+                other => other?,
+            };
+            if visible(&rule)? {
+                result.push(rule);
+            }
+        }
+        Ok(result)
     }
 
     pub(super) fn active_declarations(
@@ -340,12 +420,59 @@ impl JobStore {
                 .optional()?
                 .ok_or(JobError::NotFound)?;
             if let Some(last_job) = last_job {
-                tx.execute(super::CANCEL_JOB, params![last_job, now])?;
+                stop_occurrence(tx, &last_job, now)?;
             }
             Ok(())
         })
         .inspect(|_| self.notify())
     }
+}
+
+fn read_created(tx: &Connection, id: &str) -> Result<RecurringSchedule> {
+    Ok(tx.query_row(
+        &format!("SELECT {FIELDS} FROM {JOIN} WHERE series.id=?1"),
+        [id],
+        RecurringSchedule::from_row,
+    )?)
+}
+
+fn stop_occurrence(tx: &Connection, job: &str, now: i64) -> Result<()> {
+    let workflow: Option<String> = tx.query_row(
+        "SELECT workflow FROM scheduled_jobs WHERE id=?1",
+        [job],
+        |row| row.get(0),
+    )?;
+    if let Some(id) = workflow {
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE workflow=?1
+             AND state IN ('pending','claimed','awaiting_approval','dispatched'))",
+            [&id],
+            |row| row.get(0),
+        )?;
+        if active {
+            super::workflows::stop_steps(tx, &id, now)?;
+        }
+    } else {
+        tx.execute(super::CANCEL_JOB, params![job, now])?;
+    }
+    Ok(())
+}
+
+pub(super) fn retire(tx: &Connection, app: &str, now: i64) -> Result<()> {
+    let mut statement = tx.prepare(
+        "UPDATE recurring_schedules SET cancelled_at=?2,next_due=NULL WHERE cancelled_at IS NULL
+         AND (app_id=?1 OR id IN (
+              SELECT plan.id FROM recurring_workflows AS plan,json_each(plan.steps) AS step
+              WHERE step.value->>'app_id'=?1
+         )) RETURNING last_job",
+    )?;
+    let jobs = statement
+        .query_map(params![app, now], |row| row.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for job in jobs.into_iter().flatten() {
+        stop_occurrence(tx, &job, now)?;
+    }
+    Ok(())
 }
 
 pub(super) struct ScheduleAccess<'a> {
@@ -357,7 +484,7 @@ pub(super) struct ScheduleAccess<'a> {
 }
 
 impl ScheduleAccess<'_> {
-    fn read(&self, db: &Connection) -> Result<RecurringSchedule> {
+    pub(super) fn read(&self, db: &Connection) -> Result<RecurringSchedule> {
         db.query_row(
             &format!(
                 "SELECT {FIELDS} FROM {JOIN} WHERE series.app_id=?1 AND series.id=?2 AND {VISIBLE}"
@@ -389,7 +516,7 @@ pub(super) fn next_due(db: &Connection, after: Option<i64>) -> Result<Option<i64
 
 pub(super) struct DueTarget<T> {
     pub id: String,
-    pub pin: T,
+    pub pin: Vec<T>,
 }
 
 pub(super) fn due_target<T>(
@@ -398,34 +525,65 @@ pub(super) fn due_target<T>(
     mut try_pin: impl FnMut(&str, &str) -> Option<T>,
 ) -> Result<(Option<DueTarget<T>>, bool)> {
     let mut query = db.prepare(&format!(
-        "SELECT series.id,series.app_id,series.version FROM {JOIN}
+        "SELECT series.id,series.app_id,series.version,coalesce(plan.steps,'[]') FROM {JOIN}
          WHERE {RESUMABLE} AND {READY} AND series.next_due<=?1
          ORDER BY series.next_due,series.id"
     ))?;
     let mut rows = query.query([now])?;
     let mut due = false;
+    let mut invalid = Vec::new();
+    let mut selected = None;
     while let Some(row) = rows.next()? {
+        let steps: Vec<ScheduledStep> = match crate::sqlite::json(row, 3) {
+            Err(rusqlite::Error::FromSqlConversionFailure(..)) => {
+                invalid.push(row.get::<_, String>(0)?);
+                continue;
+            }
+            other => other?,
+        };
         due = true;
-        let app = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
-        let version = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
-        if let Some(pin) = try_pin(app, version) {
-            return Ok((
-                Some(DueTarget {
-                    id: row.get(0)?,
-                    pin,
-                }),
-                true,
-            ));
+        let mut targets = std::collections::BTreeMap::from([(
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        )]);
+        for step in steps {
+            targets.insert(step.app_id, step.version);
+        }
+        if let Some(pin) = targets
+            .iter()
+            .map(|(app, version)| try_pin(app, version))
+            .collect::<Option<Vec<_>>>()
+        {
+            selected = Some(DueTarget {
+                id: row.get(0)?,
+                pin,
+            });
+            break;
         }
     }
-    Ok((None, due))
+    drop(rows);
+    for id in invalid {
+        suspend_invalid(db, &id)?;
+    }
+    Ok((selected, due))
+}
+
+fn suspend_invalid(db: &Connection, id: &str) -> Result<()> {
+    db.execute(
+        "UPDATE recurring_schedules SET next_due=NULL WHERE id=?1",
+        [id],
+    )?;
+    eprintln!("runtap: suspended invalid schedule {id}");
+    Ok(())
 }
 
 const OCCURRENCE: &str = "series.id,series.app_id,series.version,series.tool,series.effect,
-    series.input,series.next_due,series.cadence,series.approval_required,series.subject";
+    series.input,series.next_due,series.cadence,series.approval_required,series.subject,coalesce(plan.steps,'[]'),plan.personal";
 
 struct Occurrence {
-    identity: RunIdentity,
+    subject: Option<String>,
+    steps: Vec<WorkflowStep>,
+    personal: Option<bool>,
     id: String,
     target: Schedule,
     cadence: Cadence,
@@ -446,11 +604,9 @@ impl Occurrence {
             },
             cadence: crate::sqlite::json(row, 7)?,
             approval_required: row.get(8)?,
-            identity: row
-                .get::<_, Option<String>>(9)?
-                .map_or(RunIdentity::App, |subject| RunIdentity::Personal {
-                    subject,
-                }),
+            subject: row.get(9)?,
+            steps: crate::sqlite::json(row, 10)?,
+            personal: row.get(11)?,
         })
     }
 
@@ -468,16 +624,44 @@ impl Occurrence {
         if let Some(run_at) = run_at {
             self.target.due_at = run_at;
         }
-        let job = insert_job(
-            db,
-            &self.target,
-            now,
-            self.approval_required,
-            super::Origin::Direct(&self.identity),
-        )?;
+        let (job, anchor) = if let Some(personal) = self.personal {
+            for step in &mut self.steps {
+                step.target.due_at = self.target.due_at;
+            }
+            let mut workflow = WorkflowRequest {
+                app_id: self.target.app_id,
+                steps: self.steps,
+                owner: self
+                    .subject
+                    .map(|subject| WorkflowOwner { subject, personal }),
+            }
+            .insert(db, now)?;
+            let anchor = workflow
+                .steps
+                .last()
+                .ok_or(JobError::Invalid("workflow step count"))?
+                .id
+                .clone();
+            (workflow.steps.remove(0), anchor)
+        } else {
+            let identity = self
+                .subject
+                .map_or(RunIdentity::App, |subject| RunIdentity::Personal {
+                    subject,
+                });
+            let job = insert_job(
+                db,
+                &self.target,
+                now,
+                self.approval_required,
+                super::Origin::Direct(&identity),
+            )?;
+            let anchor = job.id.clone();
+            (job, anchor)
+        };
         db.execute(
             "UPDATE recurring_schedules SET next_due=?2,last_job=?3 WHERE id=?1",
-            params![self.id, next_due, job.id],
+            params![self.id, next_due, anchor],
         )?;
         Ok(job)
     }
@@ -506,11 +690,7 @@ pub(super) fn materialize_due(db: &Connection, now: i64, target: Option<&str>) -
             Err(
                 JobError::Invalid(_) | JobError::Sql(rusqlite::Error::FromSqlConversionFailure(..)),
             ) => {
-                db.execute(
-                    "UPDATE recurring_schedules SET next_due=NULL WHERE id=?1",
-                    [&id],
-                )?;
-                eprintln!("runtap: suspended invalid schedule {id}");
+                suspend_invalid(db, &id)?;
             }
             Err(error) => return Err(error),
         }

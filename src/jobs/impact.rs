@@ -65,7 +65,10 @@ fn read_impact(db: &Connection, app: &str, version: &str) -> Result<DeploymentIm
              WHERE app_id=?1 AND version=?2 AND state IN ('awaiting_approval','pending','claimed','dispatched')
              UNION ALL
              SELECT 'schedule',series.id,series.tool FROM {JOIN}
-             WHERE series.app_id=?1 AND series.version=?2 AND {RESUMABLE}
+             WHERE {RESUMABLE} AND ((series.app_id=?1 AND series.version=?2) OR EXISTS (
+                 SELECT 1 FROM json_each(plan.steps) AS step
+                 WHERE step.value->>'app_id'=?1 AND step.value->>'version'=?2
+             ))
              UNION ALL
              SELECT 'webhook',id,tool FROM webhooks
              WHERE app_id=?1 AND version=?2 AND revoked_at IS NULL

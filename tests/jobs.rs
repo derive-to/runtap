@@ -1388,3 +1388,93 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
     .await;
     assert_eq!(waiting["job"]["version"], active["digest"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn recurring_workflow_approves_each_handoff_and_stops_pending_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    for id in ["digest", "handoff"] {
+        let response = host
+            .admin(
+                Method::POST,
+                "/api/catalog/install",
+                Some(json!({"entry":"ledger","id":id})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let schedule_path = "/api/apps/digest/schedules";
+    let created=value(host.admin(Method::POST,"/api/apps/digest/workflows",Some(json!({
+        "due_at":runtap::jobs::now_millis(),
+        "every_seconds":604800,
+        "steps":[
+            {"tool":"record","input":{"message":"  This week  "}},
+            {"app_id":"handoff","tool":"record","input":{},"from_previous":{"message":"/saved"},"approval_required":true}
+        ]
+    }))).await,StatusCode::CREATED).await;
+    let control = format!("{schedule_path}/{}", created["id"].as_str().unwrap());
+    assert_eq!(created["steps"][1]["app_id"], "handoff");
+    assert_eq!(created["run_as"], "app");
+    assert!(created["steps"][0].get("input").is_none());
+    let waiting = wait_workflow(&host, schedule_path, |view| {
+        view[0]["last_state"] == "awaiting_approval"
+    })
+    .await;
+    let review = format!(
+        "/api/apps/handoff/jobs/{}",
+        waiting[0]["last_job"].as_str().unwrap()
+    );
+    drop(host.daemon);
+    let host = Host::start(&profile).await;
+    let proposal = value(
+        host.admin(Method::GET, &format!("{review}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(proposal["input"], json!({"message":"This week"}));
+    assert_eq!(
+        host.admin(Method::POST, &format!("{control}/run"), None)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(host.approve(&review).await.status(), StatusCode::NO_CONTENT);
+    wait_workflow(&host, schedule_path, |view| {
+        view[0]["last_state"] == "completed"
+    })
+    .await;
+    assert_eq!(
+        host.admin(Method::POST, &format!("{control}/run"), None)
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let again = wait_workflow(&host, schedule_path, |view| {
+        view[0]["last_state"] == "awaiting_approval"
+    })
+    .await;
+    assert_ne!(again[0]["last_workflow"], waiting[0]["last_workflow"]);
+    let second = format!(
+        "/api/apps/handoff/jobs/{}",
+        again[0]["last_job"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &format!("{second}/approve"),
+            Some(json!({"token":proposal["token"]}))
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        host.admin(Method::DELETE, &control, None).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let stopped = value(host.admin(Method::GET, &second, None).await, StatusCode::OK).await;
+    assert_eq!(stopped["job"]["state"], "cancelled");
+}

@@ -160,10 +160,40 @@ async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
         job_json(
             scope
                 .store
-                .recurring_visible_to(scope.app, Some(scope.viewer()), 100),
+                .recurring_matching(scope.app, Some(scope.viewer()), 100, |rule| {
+                    if rule.steps.is_empty() {
+                        return Ok(true);
+                    }
+                    let apps = rule
+                        .steps
+                        .iter()
+                        .map(|s| s.app_id.clone())
+                        .chain([scope.app.into()])
+                        .collect::<Vec<_>>();
+                    Ok(scope.state.accounts.can_run_workflow(
+                        &apps,
+                        scope.actor,
+                        rule.run_as == RunMode::App,
+                    )?)
+                }),
         )
     })
     .await
+}
+
+fn recurrence(
+    every_seconds: Option<u32>,
+    cron: Option<CronTiming>,
+    due_at: Option<i64>,
+) -> Reply<(Cadence, i64)> {
+    match (every_seconds, cron, due_at) {
+        (Some(every_seconds), None, Some(due)) => Ok((Cadence::Interval { every_seconds }, due)),
+        (None, Some(cron), None) => Ok((Cadence::Calendar { cron }, 0)),
+        _ => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Choose a starting time and interval, or a cron expression with a time zone.",
+        )),
+    }
 }
 
 async fn recur(
@@ -178,16 +208,7 @@ async fn recur(
         } = scope;
         let version = crate::service::api::expected_version(&headers)?;
         let mut body = body;
-        let (cadence, due_at) = match (body.every_seconds, body.cron.take(), body.due_at) {
-            (Some(every_seconds), None, Some(due)) => (Cadence::Interval { every_seconds }, due),
-            (None, Some(cron), None) => (Cadence::Calendar { cron }, 0),
-            _ => {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "Choose a starting time and interval, or a cron expression with a time zone.",
-                ));
-            }
-        };
+        let (cadence, due_at) = recurrence(body.every_seconds, body.cron.take(), body.due_at)?;
         let (target, approval_required) = schedule_target(state, app, body, due_at, version)?;
         let pins = [(app.to_owned(), target.version.clone())];
         let rule = scope.enqueue(pins, identity.mode() == RunMode::App, || {
@@ -199,12 +220,15 @@ async fn recur(
 }
 
 async fn cancel_schedule(request: JobItem) -> Reply<StatusCode> {
-    item_scope(request, |scope, schedule| {
-        scope
-            .store
-            .cancel_recurring_for(scope.app, schedule, now_millis(), Some(scope.viewer()))
+    schedule_control(request, true, |store, access| {
+        store
+            .cancel_recurring_for(
+                access.app,
+                access.id,
+                now_millis(),
+                Some((access.subject, access.shared)),
+            )
             .map(|()| StatusCode::NO_CONTENT)
-            .map_err(job_error)
     })
     .await
 }
@@ -219,7 +243,7 @@ async fn pause_schedule(
     request: JobItem,
     Json(body): Json<PauseBody>,
 ) -> Reply<Json<RecurringSchedule>> {
-    schedule_control(request, move |store, access| {
+    schedule_control(request, body.paused, move |store, access| {
         store
             .set_recurring_paused(access, body.paused, now_millis())
             .map(Json)
@@ -228,7 +252,7 @@ async fn pause_schedule(
 }
 
 async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)> {
-    schedule_control(request, |store, access| {
+    schedule_control(request, false, |store, access| {
         store
             .run_recurring_now(access, now_millis())
             .map(|job| (StatusCode::ACCEPTED, Json(job)))
@@ -238,6 +262,7 @@ async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)>
 
 async fn schedule_control<T: Send + 'static>(
     request: JobItem,
+    stopping: bool,
     control: impl FnOnce(&JobStore, ScheduleAccess<'_>) -> super::Result<T> + Send + 'static,
 ) -> Reply<T> {
     item_scope(request, move |scope, id| {
@@ -248,23 +273,39 @@ async fn schedule_control<T: Send + 'static>(
             actor,
             shared,
         } = scope;
-        state
-            .apps
-            .with_active_version(app, |active_version| {
-                state.accounts.with_job_access([app], actor, shared, || {
-                    control(
-                        store,
-                        ScheduleAccess {
-                            app,
-                            id,
-                            active_version,
-                            subject: actor.subject(),
-                            shared,
-                        },
-                    )
-                })
-            })??
-            .map_err(job_error)
+        let access = ScheduleAccess {
+            app,
+            id,
+            active_version: None,
+            subject: actor.subject(),
+            shared,
+        };
+        let rule = access
+            .read(&store.connect(false).map_err(job_error)?)
+            .map_err(job_error)?;
+        let editing = rule.run_as == RunMode::App;
+        if stopping {
+            let apps =
+                std::iter::once(app).chain(rule.steps.iter().map(|step| step.app_id.as_str()));
+            return state
+                .accounts
+                .with_job_access(apps, actor, editing, || control(store, access))?
+                .map_err(job_error);
+        }
+        let pins = rule
+            .steps
+            .into_iter()
+            .map(|s| (s.app_id, s.version))
+            .chain([(app.into(), rule.version.clone())]);
+        scope.enqueue(pins, editing, || {
+            control(
+                store,
+                ScheduleAccess {
+                    active_version: Some(&rule.version),
+                    ..access
+                },
+            )
+        })
     })
     .await
 }
@@ -467,7 +508,9 @@ async fn workflows(request: JobRequest) -> Reply<Json<Vec<Workflow>>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkflowBody {
-    due_at: i64,
+    due_at: Option<i64>,
+    cron: Option<CronTiming>,
+    every_seconds: Option<u32>,
     steps: Vec<WorkflowStepBody>,
     #[serde(default)]
     run_as: RunMode,
@@ -488,7 +531,7 @@ struct WorkflowStepBody {
 async fn create_workflow(
     request: JobRequest,
     Json(body): Json<WorkflowBody>,
-) -> Reply<(StatusCode, Json<Workflow>)> {
+) -> Reply<(StatusCode, Json<Value>)> {
     job_scope(request, move |scope| {
         if !(1..=MAX_STEPS).contains(&body.steps.len()) {
             return Err(ApiError(
@@ -504,6 +547,16 @@ async fn create_workflow(
             actor,
             ..
         } = scope;
+        let (cadence, due_at) = if body.every_seconds.is_some() || body.cron.is_some() {
+            let (cadence, due) = recurrence(body.every_seconds, body.cron, body.due_at)?;
+            (Some(cadence), due)
+        } else {
+            (
+                None,
+                body.due_at
+                    .ok_or(ApiError(StatusCode::BAD_REQUEST, "Choose a run time."))?,
+            )
+        };
         let personal = body.run_as == RunMode::Personal;
         let mut scoped = personal;
         let mut steps = Vec::with_capacity(body.steps.len());
@@ -536,28 +589,38 @@ async fn create_workflow(
                     tool: step.tool,
                     input: step.input,
                     effect: effect(manifest, body.run_as != RunMode::App),
-                    due_at: body.due_at,
+                    due_at,
                 },
                 approval_required: step.approval_required || requires_approval,
                 from_previous: step.from_previous,
             });
         }
-        let pins = steps
-            .iter()
-            .map(|step| (step.target.app_id.clone(), step.target.version.clone()))
-            .collect::<Vec<_>>();
+        let request = WorkflowRequest {
+            app_id: app.into(),
+            steps,
+            owner: scoped.then(|| WorkflowOwner {
+                subject: actor.subject().into(),
+                personal,
+            }),
+        };
+        let root = if cadence.is_some() {
+            if !targets.contains_key(app) {
+                targets.insert(app.into(), active_target(state, app)?);
+            }
+            Some(targets[app].0.clone())
+        } else {
+            None
+        };
+        let pins = targets
+            .into_iter()
+            .map(|(app, (version, _))| (app, version));
         let workflow = scope.enqueue(pins, !personal, || {
-            store.create_workflow(
-                WorkflowRequest {
-                    app_id: app.into(),
-                    steps,
-                    owner: scoped.then(|| WorkflowOwner {
-                        subject: actor.subject().into(),
-                        personal,
-                    }),
-                },
-                now_millis(),
-            )
+            let now = now_millis();
+            Ok(if let Some((cadence, version)) = cadence.zip(root) {
+                serde_json::to_value(store.schedule_workflow(request, &version, cadence, now)?)?
+            } else {
+                serde_json::to_value(store.create_workflow(request, now)?)?
+            })
         })?;
         Ok((StatusCode::CREATED, Json(workflow)))
     })
@@ -939,5 +1002,135 @@ pub(super) fn job_error(error: JobError) -> ApiError {
             ApiError(StatusCode::BAD_REQUEST, "Invalid schedule or tool input.")
         }
         _ => ApiError::internal(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        access::{Accounts, AppRole, users::Users},
+        jobs::Effect,
+        net::PublicHttp,
+        service::{Profile, hosted_test_state},
+    };
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn revoked_destination_hides_schedules_without_hiding_older_work_or_permitting_cancellation()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::open(Some(dir.path().join("profile"))).unwrap();
+        let users = Arc::new(Users::open(profile.dir()).unwrap());
+        let invite = users.provision_operator("Owner", 0).unwrap();
+        let operator = users
+            .enroll(&invite.subject, &invite.token, 1)
+            .unwrap()
+            .user
+            .principal();
+        let invite = users.invite_member(&operator, "Editor", 2).unwrap();
+        let editor = users
+            .enroll(&invite.subject, &invite.token, 3)
+            .unwrap()
+            .user
+            .principal();
+        let accounts = Arc::new(Accounts::open(profile.dir()).unwrap());
+        accounts.register_app("digest", &editor).unwrap();
+        accounts.register_app("outbox", &operator).unwrap();
+        accounts
+            .set_role("outbox", &operator, &editor, Some(AppRole::Editor))
+            .unwrap();
+        let store = JobStore::open(profile.dir().join("jobs.sqlite")).unwrap();
+        let mut host = hosted_test_state(
+            profile,
+            accounts.clone(),
+            users,
+            PublicHttp::new().unwrap(),
+            None,
+            "https://runtap.test",
+        );
+        Arc::get_mut(&mut host).unwrap().jobs = Some(store.clone());
+        let version = "a".repeat(64);
+        let target = Schedule {
+            app_id: "digest".into(),
+            version: version.clone(),
+            tool: "record".into(),
+            effect: Effect::Local,
+            input: json!({}),
+            due_at: 5000,
+        };
+        let visible = store
+            .create_recurring(target.clone(), 60, false, 1)
+            .unwrap();
+        let mut id = String::new();
+        for now in 2..102 {
+            let steps = ["digest", "outbox"].map(|app| WorkflowStep {
+                target: Schedule {
+                    app_id: app.into(),
+                    due_at: if now == 101 { 120 } else { 5000 },
+                    ..target.clone()
+                },
+                approval_required: app == "outbox",
+                from_previous: Default::default(),
+            });
+            id = store
+                .schedule_workflow(
+                    WorkflowRequest {
+                        app_id: "digest".into(),
+                        steps: steps.into(),
+                        owner: Some(WorkflowOwner {
+                            subject: editor.subject().into(),
+                            personal: false,
+                        }),
+                    },
+                    &version,
+                    Cadence::Interval { every_seconds: 60 },
+                    now,
+                )
+                .unwrap()
+                .id;
+        }
+        let source = store.claim_due(120).unwrap().unwrap();
+        store.mark_dispatched(&source, 121).unwrap();
+        store.complete(&source, &json!({}), 122).unwrap();
+        let flow = store.list_workflows("digest", 1).unwrap().pop().unwrap();
+        let list = || schedules((State(host.clone()), editor.clone(), Path("digest".into())));
+        let cancel = || {
+            cancel_schedule((
+                State(host.clone()),
+                editor.clone(),
+                Path(("digest".into(), id.clone())),
+            ))
+        };
+        assert_eq!(list().await.ok().unwrap().0.len(), 100);
+        accounts
+            .set_role("outbox", &operator, &editor, None)
+            .unwrap();
+        let rows = list().await.ok().unwrap().0;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, visible.id);
+        assert!(matches!(
+            cancel().await,
+            Err(ApiError(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, _))
+        ));
+        let destination = store.get(&flow.steps[1].id).unwrap();
+        assert_eq!(
+            destination.summary.state,
+            crate::jobs::State::AwaitingApproval
+        );
+        assert!(
+            !destination
+                .identity
+                .visible_to(&accounts, &editor, true)
+                .unwrap()
+        );
+        accounts
+            .set_role("outbox", &operator, &editor, Some(AppRole::Editor))
+            .unwrap();
+        assert!(matches!(cancel().await, Ok(StatusCode::NO_CONTENT)));
+        assert_eq!(
+            store.get(&flow.steps[1].id).unwrap().summary.state,
+            crate::jobs::State::Cancelled
+        );
     }
 }

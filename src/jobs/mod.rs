@@ -157,7 +157,7 @@ impl Failure {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Schedule {
     pub app_id: String,
     pub version: String,
@@ -282,10 +282,7 @@ impl JobStore {
              WHERE app_id=?1 AND dispatched_at IS NULL AND state IN ('claimed','pending','awaiting_approval')",
                 params![app, now],
             )?;
-            tx.execute(
-                "UPDATE recurring_schedules SET cancelled_at=?2,next_due=NULL WHERE app_id=?1 AND cancelled_at IS NULL",
-                params![app, now],
-            )?;
+            recurring::retire(tx,app,now)?;
             tx.execute(
                 "UPDATE webhooks SET revoked_at=?2 WHERE app_id=?1 AND revoked_at IS NULL",
                 params![app, now],

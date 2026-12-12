@@ -4,22 +4,18 @@
   import {panel} from "./panel.svelte";
   import Approval from "./Approval.svelte";
 
-  let {base, tools, version, refresh}: {base:string; tools:Tool[]; version?:string; refresh:()=>Promise<void>} = $props();
-  type Step = {id:string; app_id:string; tool:string; state:string};
-  type Workflow = {id:string; steps:Step[]; state:string};
+  import type { workflowRuns } from "./workflows";
+
+  let {base, tools, version, refresh, runs}: {
+    base:string; tools:Tool[]; version?:string; refresh:()=>Promise<void>; runs:ReturnType<typeof workflowRuns>
+  } = $props();
   type Hook = {id:string; tool:string; version:string; revoked_at?:number};
   type Key = {path:string; key:string};
   const workflow = $derived(base+"/workflows");
   const hooks = $derived(base+"/webhooks");
-  const runs = panel(() => api<Workflow[]>(workflow), items =>
-    items.some(item => item.state === "running" || item.state === "waiting") ? 4000 : undefined
-  );
   const sources = panel(() => api<Hook[]>(hooks));
   let trigger = $state("");
   let credentials = $state<Key>();
-  async function reload() {
-    await Promise.all([refresh(), runs.load()]);
-  }
   function register(event:SubmitEvent) {
     event.preventDefault();
     void sources.change(async () => { credentials = await api<Key>(hooks,"POST",{tool:trigger}); });
@@ -29,7 +25,7 @@
 <section id="job-controls" class="panel stack" aria-label="Workflows and webhooks">
   <div class="automation-columns">
     <div class="automation-column">
-      <div class="section-heading"><h3>Workflow runs</h3><button onclick={reload}>Refresh runs</button></div>
+      <div class="section-heading"><h3>Workflow runs</h3><button onclick={refresh}>Refresh runs</button></div>
       {#if runs.data?.length === 0}<p class="muted">No workflow runs yet.</p>{/if}
       <ul class="record-list">
         {#each runs.data ?? [] as run (run.id)}
@@ -40,7 +36,7 @@
               {#each run.steps as step (step.id)}
                 <li>{step.app_id}.{step.tool} · {step.state.replaceAll("_"," ")}
                   {#if active && current === step && step.state === "awaiting_approval"}
-                    <Approval path={appPath(step.app_id)+"/jobs/"+encodeURIComponent(step.id)} {reload}/>
+                    <Approval path={appPath(step.app_id)+"/jobs/"+encodeURIComponent(step.id)} reload={refresh}/>
                   {/if}
                 </li>
               {/each}

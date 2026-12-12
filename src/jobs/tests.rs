@@ -1420,3 +1420,261 @@ fn unreadable_workflow_state_rolls_back_the_claim() {
     assert_eq!(claim.job.summary.id, pending.id);
     assert_eq!(claim.generation, 1);
 }
+
+fn weekly_digest(store: &JobStore) -> RecurringSchedule {
+    let steps = [
+        ("github", "issues", json!({"query":"private-project"}), None),
+        ("digest", "summarize", json!({}), Some(("issues", "/items"))),
+        (
+            "slack",
+            "post",
+            json!({"channel":"team"}),
+            Some(("text", "/summary")),
+        ),
+    ]
+    .into_iter()
+    .map(|(app, tool, input, binding)| WorkflowStep {
+        target: Schedule {
+            app_id: app.into(),
+            tool: tool.into(),
+            input,
+            ..schedule(
+                10,
+                if app == "digest" {
+                    Effect::Local
+                } else {
+                    Effect::External
+                },
+            )
+        },
+        approval_required: app == "slack",
+        from_previous: binding
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
+    })
+    .collect();
+    store
+        .schedule_workflow(
+            WorkflowRequest {
+                app_id: "digest".into(),
+                steps,
+                owner: Some(WorkflowOwner {
+                    subject: "operator".into(),
+                    personal: true,
+                }),
+            },
+            VERSION,
+            Cadence::Interval {
+                every_seconds: 604800,
+            },
+            1,
+        )
+        .unwrap()
+}
+
+#[test]
+fn recurring_workflow_rebinds_approvals_and_coalesces_missed_weeks() {
+    let (dir, store) = temp_store();
+    let series = weekly_digest(&store);
+    assert_eq!(series.run_as, RunMode::Personal);
+    assert!(
+        !serde_json::to_string(&series)
+            .unwrap()
+            .contains("private-project")
+    );
+    assert!(
+        store
+            .recurring_visible_to("digest", Some(("other", true)), 100)
+            .unwrap()
+            .is_empty()
+    );
+    let week = 604800000;
+    let first = store.claim_due(10).unwrap().unwrap();
+    let flow = store.list_workflows("digest", 1).unwrap().pop().unwrap();
+    assert_eq!(
+        first.job().identity,
+        RunIdentity::Workflow {
+            subject: "operator".into(),
+            personal: true,
+            apps: vec!["digest".into(), "github".into(), "slack".into()]
+        }
+    );
+    let last = &flow.steps[2].id;
+    assert!(matches!(
+        store.approval_input("slack", last),
+        Err(JobError::Conflict)
+    ));
+    store.begin_external(&first, 11).unwrap();
+    store.complete(&first, &json!({"items":[24]}), 12).unwrap();
+    let middle = store.claim_due(13).unwrap().unwrap();
+    assert_eq!(middle.job().input, json!({"issues":[24]}));
+    store.mark_dispatched(&middle, 14).unwrap();
+    store
+        .complete(&middle, &json!({"summary":"#24 closed"}), 15)
+        .unwrap();
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert!(store.claim_due(week * 3).unwrap().is_none());
+    assert_eq!(store.list_workflows("digest", 10).unwrap().len(), 1);
+    let current = store.list_recurring("digest", 1).unwrap().pop().unwrap();
+    assert_eq!(current.last_job.as_ref(), Some(last));
+    assert_eq!(current.last_workflow.as_ref(), Some(&flow.id));
+    assert_eq!(
+        store.approval_input("slack", last).unwrap(),
+        json!({"channel":"team","text":"#24 closed"})
+    );
+    store.approve("slack", last).unwrap();
+    let posting = store.claim_due(week * 3).unwrap().unwrap();
+    store.begin_external(&posting, week * 3).unwrap();
+    store.complete(&posting, &json!({}), week * 3).unwrap();
+    let later = store.claim_due(week * 3 + 100).unwrap().unwrap();
+    assert_eq!(later.job().summary.app_id, "github");
+    let next = store.list_workflows("digest", 1).unwrap().pop().unwrap();
+    assert_ne!(next.id, flow.id);
+    assert_eq!(next.steps[2].state, State::AwaitingApproval);
+    assert_eq!(
+        store.list_recurring("digest", 1).unwrap()[0].next_due,
+        Some(week * 4 + 10)
+    );
+    store
+        .cancel_recurring("digest", &series.id, week * 3 + 101)
+        .unwrap();
+    assert!(matches!(
+        store.begin_external(&later, week * 3 + 102),
+        Err(JobError::Conflict)
+    ));
+    assert_eq!(
+        store.workflow("digest", &next.id).unwrap().state,
+        WorkflowState::Cancelled
+    );
+    assert_eq!(store.next_due().unwrap(), None);
+}
+
+#[test]
+fn recurring_workflow_never_replays_an_uncertain_dispatch_or_revoked_run() {
+    for uncertain in [true, false] {
+        let (dir, store) = temp_store();
+        weekly_digest(&store);
+        let first = store.claim_due(10).unwrap().unwrap();
+        if uncertain {
+            store.begin_external(&first, 11).unwrap();
+        } else {
+            store.fail_known(&first, Failure::AccessDenied, 11).unwrap();
+        }
+        drop(store);
+        let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+        store.recover(12).unwrap();
+        assert!(store.claim_due(604800500).unwrap().is_none());
+        let current = store.list_recurring("digest", 1).unwrap().pop().unwrap();
+        assert!(current.suspended);
+        assert_eq!(
+            current.last_state,
+            Some(if uncertain {
+                State::Uncertain
+            } else {
+                State::Failed
+            })
+        );
+        assert_eq!(store.list_workflows("digest", 10).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn recurring_workflow_requires_all_versions_and_stops_on_downstream_retirement() {
+    let (_dir, store) = temp_store();
+    let series = weekly_digest(&store);
+    let db = store.connect(false).unwrap();
+    for app in ["github", "digest", "slack"] {
+        assert_eq!(
+            store
+                .deployment_impact(app, VERSION)
+                .unwrap()
+                .schedules
+                .sample[0]
+                .id,
+            series.id
+        );
+        let (target, due) =
+            recurring::due_target(&db, 10, |id, _| (id != app).then_some(())).unwrap();
+        assert!(due && target.is_none());
+    }
+    let (target, _) = recurring::due_target(&db, 10, |id, _| Some(id.to_owned())).unwrap();
+    assert_eq!(target.unwrap().pin, ["digest", "github", "slack"]);
+    let first = store.claim_due(10).unwrap().unwrap();
+    store.stop_retired_app("slack", 11).unwrap();
+    assert_eq!(
+        store.get(&first.job().summary.id).unwrap().summary.state,
+        State::Cancelled
+    );
+    assert_eq!(store.next_due().unwrap(), None);
+    assert_eq!(
+        store.list_recurring("digest", 1).unwrap()[0].cancelled_at,
+        Some(11)
+    );
+}
+
+#[test]
+fn malformed_recurring_plan_cannot_block_other_due_work() {
+    let (_dir, store) = temp_store();
+    let series = weekly_digest(&store);
+    let db = store.connect(false).unwrap();
+    db.execute(
+        "UPDATE recurring_workflows SET steps='[{}]' WHERE id=?1",
+        [&series.id],
+    )
+    .unwrap();
+    let other = store
+        .create_recurring(schedule(20, Effect::Local), 60, false, 1)
+        .unwrap();
+    let independent = store.schedule(schedule(15, Effect::Local), 2).unwrap();
+    let (due, _) = recurring::due_target(&db, 20, |_, _| Some(())).unwrap();
+    assert_eq!(due.unwrap().id, other.id);
+    assert_eq!(
+        store.claim_due(20).unwrap().unwrap().job().summary.id,
+        independent.id
+    );
+    assert!(
+        db.query_row(
+            "SELECT next_due IS NULL FROM recurring_schedules WHERE id=?1",
+            [series.id],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
+    let (dir, store) = temp_store();
+    let mut request = workflow_request(Effect::External, false);
+    request.steps.push(WorkflowStep {
+        target: schedule(20, Effect::Local),
+        approval_required: false,
+        from_previous: Default::default(),
+    });
+    store
+        .schedule_workflow(request, VERSION, Cadence::Interval { every_seconds: 60 }, 1)
+        .unwrap();
+    let first = store.claim_due(20).unwrap().unwrap();
+    store.begin_external(&first, 21).unwrap();
+    store.complete(&first, &json!({"ok":true}), 22).unwrap();
+    let second = store.claim_due(23).unwrap().unwrap();
+    store.begin_external(&second, 24).unwrap();
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert_eq!(store.recover(100000).unwrap().uncertain, 1);
+    assert!(store.claim_due(100001).unwrap().is_none());
+    let flows = store.list_workflows("ledger", 100).unwrap();
+    assert_eq!(flows.len(), 1);
+    assert_eq!(
+        flows[0].steps.iter().map(|s| s.state).collect::<Vec<_>>(),
+        [State::Completed, State::Uncertain, State::Cancelled]
+    );
+    let rule = store.list_recurring("ledger", 1).unwrap().pop().unwrap();
+    assert!(rule.suspended);
+    assert_eq!(
+        rule.last_job.as_deref(),
+        Some(second.job().summary.id.as_str())
+    );
+}
