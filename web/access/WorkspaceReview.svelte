@@ -13,7 +13,7 @@
     plan_json: string;
     steps: { app_id: string; tool: string; approval_required: boolean; approval_policy?: string }[];
     apps: Record<string, {
-      accounts: { slot: string; scope: string; label: string | null; origin: string }[];
+      accounts: { slot: string; scope: string; label: string | null; hint?: string; origin: string }[];
       public_origins: string[];
       version: string;
     }>;
@@ -180,7 +180,7 @@
             <strong>{app}</strong>
             <small> · Version {target.version.slice(0, 12)}</small>
             {#each target.accounts as account}
-              <p>{account.scope === "app" ? "Shared" : "Personal"} · {account.slot} · <bdi>{account.label ?? "No linked account"}</bdi> · <bdi>{account.origin}</bdi></p>
+              <p>{account.scope === "app" ? "Shared" : "Personal"} · {account.slot} · <bdi>{account.label ?? "No linked account"}</bdi>{account.hint ? " · " + account.hint : ""} · <bdi>{account.origin}</bdi></p>
             {/each}
             {#each target.public_origins as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
             {#if !target.accounts.length && !target.public_origins.length}<p>No accounts or public destinations declared.</p>{/if}

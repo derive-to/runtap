@@ -191,6 +191,30 @@ pub(crate) struct PreparedInvocation {
 }
 
 impl PreparedInvocation {
+    pub(crate) fn review_destinations(&mut self, accounts: &Accounts) -> Result<Option<String>> {
+        let manifest = self.build.manifest();
+        if manifest.accounts.is_empty() && manifest.public_origins.is_empty() {
+            return Ok(None);
+        }
+        let slots = review_slots(manifest, &self.caller);
+        let owner = self.caller.principal().ok_or(InvocationError::Forbidden)?;
+        let (labels, bindings) = accounts.with_review_links(
+            &self.app,
+            owner,
+            self.caller.account_caller(),
+            &slots,
+            |links| review_accounts(manifest, &slots, links),
+        )??;
+        use sha2::{Digest, Sha256};
+        let digest =
+            Sha256::digest(serde_json::to_vec(&bindings).map_err(|_| InvocationError::Input)?);
+        self.approved_bindings = Some(bindings);
+        let display = json!({"accounts":labels, "public_origins":manifest.public_origins});
+        Ok(Some(
+            json!({"display":display, "fingerprint":hex::encode(digest)}).to_string(),
+        ))
+    }
+
     pub(crate) fn with_forms(mut self, forms: Option<Arc<dyn FormDelivery>>) -> Self {
         self.forms = forms;
         self
@@ -1038,6 +1062,57 @@ pub(crate) fn validate_schema(schema: &Value, value: &Value) -> Result<()> {
         .is_ok_and(|schema| schema.is_valid(value))
         .then_some(())
         .ok_or(InvocationError::Input)
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ApprovalAccount {
+    slot: String,
+    origin: String,
+    scope: &'static str,
+    label: Option<String>,
+    hint: Option<String>,
+}
+
+pub(crate) fn review_accounts(
+    manifest: &Manifest,
+    slots: &[Slot<'_>],
+    links: Vec<Vec<ReviewLink>>,
+) -> Result<(Vec<ApprovalAccount>, ApprovalBindings)> {
+    if slots.len() != links.len() {
+        return Err(InvocationError::Forbidden);
+    }
+    let mut bindings = ApprovalBindings::new();
+    let mut accounts = Vec::new();
+    for (slot, links) in slots.iter().zip(links) {
+        let origin = &manifest
+            .accounts
+            .get(slot.name)
+            .ok_or(InvocationError::Forbidden)?
+            .origin;
+        let scope = if slot.scope == SlotScope::Personal {
+            "personal"
+        } else {
+            "app"
+        };
+        let record = |label, hint| ApprovalAccount {
+            slot: slot.name.into(),
+            origin: origin.clone(),
+            scope,
+            label,
+            hint,
+        };
+        if links.is_empty() {
+            accounts.push(record(None, None));
+        }
+        for link in links {
+            bindings.insert(slot.binding_key(&link.account), link.approval_key);
+            accounts.push(record(
+                Some(link.label),
+                Some(link.account.chars().take(8).collect()),
+            ));
+        }
+    }
+    Ok((accounts, bindings))
 }
 
 fn review_slots<'a>(manifest: &'a Manifest, caller: &InvokeAs) -> Vec<Slot<'a>> {

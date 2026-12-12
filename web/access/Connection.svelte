@@ -191,7 +191,7 @@
     <Members />
   {:else}
     <div id="connection-setup" class="stack">
-      <Approvals>
+      <Approvals {grants}>
         {#if clientsFailed}
           <button onclick={() => loadClients().catch(fail)}>Retry agent setup</button>
         {:else if clientsLoaded && !grantResult}

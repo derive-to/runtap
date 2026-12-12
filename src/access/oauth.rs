@@ -864,10 +864,11 @@ fn consent_account_summary(settings: &ConnectionAccountsView) -> String {
                 .iter()
                 .map(|choice| {
                     format!(
-                        "<li><code>{}</code> · {} · <code>{}</code></li>",
+                        "<li><span><code>{}</code> · <bdi>{}</bdi> · <code>{}</code></span> <small>· {:.8}</small></li>",
                         escaped(&choice.app),
                         escaped(&choice.label),
-                        escaped(&choice.slots)
+                        escaped(&choice.slots),
+                        escaped(&choice.account)
                     )
                 })
                 .collect::<String>();
@@ -937,7 +938,8 @@ fn consent_page(client: &Client, ticket: &str, account_summary: &str) -> String 
     };
     let content = format!(
         r#"<h1>Authorize {name}</h1>{access}{runs}
-        <section><h2>Personal account access</h2>{account_summary}</section>
+        <section><h2>Personal account access</h2>{account_summary}
+        <p>These limits apply to your personal accounts. Allowed tools can also use shared accounts linked by an app editor.</p></section>
         <p>Approving gives this connection up to 30 days of access. You can revoke it from Connection.</p>
         <p>After your decision, your browser will return to <code>{redirect}</code>.</p>
         <form method="post" action="{AUTHORIZE}"><input type="hidden" name="request" value="{ticket}">

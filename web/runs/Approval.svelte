@@ -1,14 +1,12 @@
 <script lang="ts">
   import { onDestroy, tick, type Snippet } from "svelte";
+  import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
   import { api, errorMessage } from "../api";
 
   let { path, reload, job = false, children }: {
     path: string; reload: () => Promise<void>; job?: boolean; children?: Snippet;
   } = $props();
-  type Proposal = {
-    input_json: string; token: string; public_origins: string[];
-    accounts: { slot: string; scope: string; label?: string; origin: string }[];
-  };
+  type Proposal = Destinations & { input: unknown; input_json: string; token: string };
   let proposal = $state.raw<Proposal>();
   let heading = $state<HTMLHeadingElement>();
   let trigger = $state<HTMLButtonElement>();
@@ -57,16 +55,8 @@
   {#if proposal}
     <div class="approval-proposal">
       <h4 tabindex="-1" bind:this={heading}>Prepared input</h4>
-      <pre>{proposal.input_json}</pre>
-      {#if proposal.accounts.length || proposal.public_origins.length}
-        <p>Declared accounts and destinations</p>
-        <ul class="destinations">
-          {#each proposal.accounts as account}
-            <li><strong>{account.label ?? "No account linked"}</strong><span> {account.slot} · {account.scope === "app" ? "Shared app account" : "Personal account"} · {account.origin}</span></li>
-          {/each}
-          {#each proposal.public_origins as origin}<li><strong>Public HTTPS</strong><span> {origin}</span></li>{/each}
-        </ul>
-      {/if}
+      <ActionPreview exact={proposal.input_json} input={proposal.input} destinations={proposal} />
+      <details><summary>Exact JSON</summary><pre>{proposal.input_json}</pre></details>
     </div>
   {/if}
 
@@ -86,6 +76,4 @@
 <style>
   .job-approval { display: grid; gap: 10px; margin-block-start: 10px; }
   .approval-proposal { display: grid; gap: 8px; }
-  .destinations { display: grid; gap: 8px; }
-  .destinations span { display: block; font-size: 13px; color: var(--color-subtle); }
 </style>

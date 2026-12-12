@@ -77,6 +77,7 @@ struct Entry {
     result: Option<String>,
     grant: String,
     program: Option<String>,
+    destinations: Option<String>,
 }
 
 impl Entry {
@@ -92,11 +93,28 @@ impl Entry {
             result: row.get(7)?,
             grant: row.get(8)?,
             program: row.get(9)?,
+            destinations: row.get(10)?,
         })
     }
 
     fn browser_view(&self) -> Reply<Value> {
+        let destinations = self
+            .destinations
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()
+            .map_err(internal)?;
+        let requester = if self.grant.is_empty() {
+            "Dashboard"
+        } else if self.grant.starts_with("cli:") {
+            "CLI"
+        } else {
+            &self.grant
+        };
         Ok(json!({
+            "destinations":destinations.and_then(|snapshot| snapshot.get("display").cloned()),
+            "requester":requester,
+            "input_json":self.input,
             "id":self.id, "app":self.app, "tool":self.tool, "version":self.version,
             "state":self.state, "created_at":self.created_at,
             "input":serde_json::from_str::<Value>(&self.input).map_err(internal)?,
@@ -133,6 +151,9 @@ impl Approvals {
                  state TEXT NOT NULL CHECK(state IN ('waiting','running','succeeded','denied','uncertain')),
                  created_at INTEGER NOT NULL, result TEXT, program TEXT
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS approval_destinations (
+                 id TEXT PRIMARY KEY NOT NULL REFERENCES mcp_approvals(id), snapshot TEXT NOT NULL
+             ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS mcp_approvals_by_owner ON mcp_approvals(owner,created_at);
              CREATE INDEX IF NOT EXISTS mcp_approvals_by_grant ON mcp_approvals(grant_id,owner);
              UPDATE mcp_approvals SET state='uncertain' WHERE state='running';
@@ -153,7 +174,7 @@ impl Approvals {
         prepared: PreparedInvocation,
         program: Option<&str>,
     ) -> Result<ToolOutcome, SubmitError> {
-        let pending = match runtime
+        let mut pending = match runtime
             .review_invocation(prepared)
             .await
             .map_err(SubmitError::Invocation)?
@@ -167,7 +188,10 @@ impl Approvals {
             }
             InvocationReview::Pending(call) => call,
         };
-        self.request_for(pending.proposal(), program)
+        let destinations = pending
+            .review_destinations(&self.accounts)
+            .map_err(SubmitError::Invocation)?;
+        self.request_for(pending.proposal(), program, destinations)
             .map(ToolOutcome::ApprovalRequired)
             .map_err(SubmitError::Approval)
     }
@@ -176,6 +200,7 @@ impl Approvals {
         &self,
         proposal: Proposal<'_>,
         program: Option<&str>,
+        destinations: Option<String>,
     ) -> Result<ApprovalRequest, ErrorData> {
         let Proposal {
             caller,
@@ -212,16 +237,17 @@ impl Approvals {
                 None,
             ));
         }
-        let db = self
+        let mut conn = self
             .db
             .lock()
             .map_err(|_| ErrorData::internal_error("Approval request unavailable", None))?;
+        let db = conn.transaction().map_err(unavailable)?;
         let owner = owner.subject();
         let duplicate = db
             .query_row(
-                "SELECT id FROM mcp_approvals
+                "SELECT id FROM mcp_approvals LEFT JOIN approval_destinations USING(id)
                  WHERE owner=?1 AND grant_id=?2 AND app=?3 AND tool=?4 AND version=?5
-                   AND input=?6 AND program IS ?7 AND state='waiting' ORDER BY created_at,id LIMIT 1",
+                   AND input=?6 AND program IS ?7 AND snapshot IS ?8 AND state='waiting' ORDER BY created_at,id LIMIT 1",
                 params![
                     owner,
                     grant_id,
@@ -229,7 +255,7 @@ impl Approvals {
                     tool,
                     version,
                     input,
-                    program
+                    program, destinations
                 ],
                 |row| row.get::<_, String>(0),
             )
@@ -254,6 +280,14 @@ impl Approvals {
                 None,
             ));
         }
+        if let Some(snapshot) = destinations {
+            db.execute(
+                "INSERT INTO approval_destinations(id,snapshot) VALUES(?1,?2)",
+                params![id, snapshot],
+            )
+            .map_err(unavailable)?;
+        }
+        db.commit().map_err(unavailable)?;
         Ok(ApprovalRequest { id })
     }
 
@@ -325,8 +359,8 @@ impl Approvals {
     fn entry(&self, owner: &Principal, id: &str) -> Reply<Entry> {
         let db = self.db.lock().map_err(internal)?;
         db.query_row(
-            "SELECT id,app,tool,version,input,state,created_at,result,grant_id,program
-             FROM mcp_approvals WHERE id=?1 AND owner=?2",
+            "SELECT id,app,tool,version,input,state,created_at,result,grant_id,program,snapshot
+             FROM mcp_approvals LEFT JOIN approval_destinations USING(id) WHERE id=?1 AND owner=?2",
             params![id, owner.subject()],
             Entry::read,
         )
@@ -510,8 +544,8 @@ async fn browser_receipt(
 async fn list(Extension(store): Extension<Arc<Approvals>>, owner: Principal) -> Reply<Response> {
     let db = store.db.lock().map_err(internal)?;
     let mut statement = db.prepare(
-        "SELECT id,app,tool,version,input,state,created_at,result,grant_id,program
-         FROM mcp_approvals WHERE owner=?1 ORDER BY (state='waiting') DESC,created_at DESC,id LIMIT 100",
+        "SELECT id,app,tool,version,input,state,created_at,result,grant_id,program,snapshot
+         FROM mcp_approvals LEFT JOIN approval_destinations USING(id) WHERE owner=?1 ORDER BY (state='waiting') DESC,created_at DESC,id LIMIT 100",
     ).map_err(internal)?;
     let mut response = Vec::new();
     for row in statement
@@ -567,7 +601,7 @@ async fn approve(
         Some(input) => Value::Object(input),
         None => serde_json::from_str(&entry.input).map_err(internal)?,
     };
-    let prepared = runtime
+    let mut prepared = runtime
         .prepare_invocation(
             &entry.app,
             &entry.tool,
@@ -582,6 +616,17 @@ async fn approve(
             }
             error => target_rejection(error),
         })?;
+    if prepared
+        .review_destinations(&store.accounts)
+        .map_err(target_rejection)?
+        != entry.destinations
+    {
+        return Err(rejection(
+            StatusCode::CONFLICT,
+            "account_changed",
+            "The linked accounts changed. Deny this request and ask for a new one to review the current accounts.",
+        ));
+    }
     let reviewed = runtime
         .review_invocation(prepared)
         .await
@@ -703,6 +748,41 @@ mod tests {
     use crate::access::{GrantScope, ToolAccess, Transport};
 
     #[test]
+    fn identical_inputs_are_distinct_after_account_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Arc::new(Accounts::open(home.path()).unwrap());
+        let owner = crate::access::users::fixture_principal(home.path(), "operator");
+        let store = Approvals::open(home.path(), db, None).unwrap();
+        let caller = InvokeAs::User(owner.clone());
+        let input = json!({"recipient":9007199254740993_u64});
+        let request = |fingerprint: &str| {
+            let snapshot =
+                json!({"display":{"accounts":[{"label":"Work"}]}, "fingerprint":fingerprint});
+            store
+                .request_for(
+                    Proposal {
+                        app: "inbox",
+                        tool: "send",
+                        version: "v1",
+                        caller: &caller,
+                        input: &input,
+                        read_only: false,
+                    },
+                    None,
+                    Some(snapshot.to_string()),
+                )
+                .unwrap()
+                .id
+        };
+        let first = request("original");
+        assert_eq!(first, request("original"));
+        assert_ne!(first, request("replacement"));
+        let view = store.entry(&owner, &first).unwrap().browser_view().unwrap();
+        assert_eq!(view["destinations"], json!({"accounts":[{"label":"Work"}]}));
+        assert_eq!(view["input_json"], r#"{"recipient":9007199254740993}"#);
+    }
+
+    #[test]
     fn one_claim_survives_as_uncertain_and_waiting_is_restored() {
         let root = tempfile::tempdir().unwrap();
         let db = Arc::new(Accounts::open(root.path()).unwrap());
@@ -741,6 +821,7 @@ mod tests {
                         input,
                         read_only: false,
                     },
+                    None,
                     None,
                 )
                 .map(|request| request.receipt(None))

@@ -617,6 +617,7 @@ async fn custom_https_fixture() {
 
     let before = requests().await["authorization_code"].clone();
     let (callback, response) = custom_consent(&host, owner, saved.clone(), "ok").await;
+    let (other_callback, other_response) = custom_consent(&host, owner, saved.clone(), "ok").await;
     let wrong_callback = format!("/api/provider-oauth/custom/callback/{}", "0".repeat(64));
     assert_eq!(
         host.post(&wrong_callback, owner, response.clone()).await.0,
@@ -633,6 +634,12 @@ async fn custom_https_fixture() {
         host.post(&callback, owner, response).await.0,
         StatusCode::BAD_REQUEST
     );
+    let exchanges = requests().await["authorization_code"].clone();
+    assert_eq!(
+        host.post(&other_callback, owner, other_response).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(requests().await["authorization_code"], exchanges);
     let account = connected["account"]["id"].as_str().unwrap();
     let link = "/api/apps/custom-oauth/accounts/work";
     assert_eq!(

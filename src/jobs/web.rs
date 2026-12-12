@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     access::{AuthorizedAgent, Principal, ReviewLink, Slot, SlotScope},
-    apps::{manifest, runtime::effect},
+    apps::{
+        manifest,
+        runtime::{ApprovalAccount, effect, review_accounts},
+    },
     runner::Manifest,
     service::HostState,
     service::api::{ApiError, Reply, blocking},
@@ -657,52 +660,6 @@ struct ApprovalReview {
     input_json: String,
     accounts: Vec<ApprovalAccount>,
     public_origins: Vec<String>,
-}
-
-#[derive(Serialize)]
-pub(super) struct ApprovalAccount {
-    slot: String,
-    origin: String,
-    scope: &'static str,
-    label: Option<String>,
-}
-
-pub(super) fn review_accounts(
-    manifest: &Manifest,
-    slots: &[Slot<'_>],
-    links: Vec<Vec<ReviewLink>>,
-) -> Reply<(Vec<ApprovalAccount>, ApprovalBindings)> {
-    if slots.len() != links.len() {
-        return Err(ApiError::internal());
-    }
-    let mut bindings = ApprovalBindings::new();
-    let mut accounts = Vec::new();
-    for (slot, links) in slots.iter().zip(links) {
-        let origin = &manifest
-            .accounts
-            .get(slot.name)
-            .ok_or_else(ApiError::internal)?
-            .origin;
-        let scope = if slot.scope == SlotScope::Personal {
-            "personal"
-        } else {
-            "app"
-        };
-        let record = |label| ApprovalAccount {
-            slot: slot.name.into(),
-            origin: origin.clone(),
-            scope,
-            label,
-        };
-        if links.is_empty() {
-            accounts.push(record(None));
-        }
-        for link in links {
-            bindings.insert(slot.binding_key(&link.account), link.approval_key);
-            accounts.push(record(Some(link.label)));
-        }
-    }
-    Ok((accounts, bindings))
 }
 
 fn with_job_review<T>(

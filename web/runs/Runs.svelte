@@ -1,7 +1,7 @@
 <script lang="ts">
   import { cadence, type Cadence, type Schedule } from "./cadence";
   import { Plus } from "@lucide/svelte";
-  import { api, appPath } from "../api";
+  import { api, appPath, RequestError } from "../api";
   import type { App, Manifest } from "../apps/model";
   import Approval from "./Approval.svelte";
   import Authored from "./Authored.svelte";
@@ -38,8 +38,12 @@
   const jobs = panel(async () => {
     const rows = await api<Job[]>(base + "/jobs");
     if (target && /^[a-f0-9]{32}$/.test(target) && rows.length === 100 && !rows.some(job => job.id === target)) {
-      const result = await api<{job: Job}>(base + "/jobs/" + target).catch(() => undefined);
-      if (result) rows.unshift(result.job);
+      try {
+        const { job } = await api<{job: Job}>(base + "/jobs/" + target);
+        rows.unshift(job);
+      } catch (error) {
+        if (!(error instanceof RequestError && [403, 404].includes(error.status))) throw error;
+      }
     }
     return rows;
   }, rows => nextRefresh(rows.filter(job => dueJob(job.state)).map(job => job.due_at)), recheckPermissions);
@@ -76,7 +80,7 @@
 
   let focused = false;
   $effect(() => {
-    if (focused || (!target && !selected)) return;
+    if (focused || (!target && !selected) || (target && !jobs.data)) return;
     if ([recurring, declared, jobs].some(source => !source.data && !source.loadError)) return;
     const element = (target && document.getElementById("run-" + target))
       || (selected && document.getElementById("schedule-" + selected));

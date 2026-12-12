@@ -156,6 +156,7 @@ pub(super) struct OAuthVersion {
 }
 
 pub(super) struct CustomAccountSave<'a> {
+    pub(super) linked: Option<&'a str>,
     pub(super) app: &'a str,
     pub(super) slot: Slot<'a>,
     pub(super) target: OAuthSaveTarget<'a>,
@@ -950,7 +951,11 @@ impl Accounts {
         slots
             .iter()
             .map(|slot| {
-                Ok(Self::read_bindings(db, app, caller, slot, None)?
+                let visible = match Self::read_bindings(db, app, caller, slot, None) {
+                    Err(AccountError::OutsideConnection) => return Ok(Vec::new()),
+                    other => other?,
+                };
+                Ok(visible
                     .into_iter()
                     .map(|binding| ReviewLink {
                         approval_key: binding.approval_key(),
@@ -1071,6 +1076,13 @@ impl Accounts {
                 actor.subject(),
                 save.slot.scope == SlotScope::App,
             )?)?;
+            if !save.slot.many {
+                let current =
+                    Self::read_bindings(tx, save.app, Caller::User(actor), &save.slot, None)?;
+                if current.first().map(|b| b.account.as_str()) != save.linked {
+                    return Err(AccountError::StaleApproval);
+                }
+            }
             if let Some((id, revision)) = save.client_revision {
                 provider_clients::check_client_use(tx, actor, id, revision)?;
             }

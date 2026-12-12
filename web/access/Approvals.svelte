@@ -3,10 +3,12 @@
   import { api } from "../api";
   import { report, session } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
+  import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
+  import { isRecord } from "../apps/model";
   import ToolPrompt from "../apps/ToolPrompt.svelte";
 
-  let { children }: { children: Snippet } = $props();
-  type Approval = { id: string; app: string; tool: string; state: string; input: unknown };
+  let { children, grants }: { children: Snippet; grants: { id: string; client?: string; transport: string }[] } = $props();
+  type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
   let approvals = $state<Approval[]>([]);
   let loaded = $state(false);
   let drafts = $state<Record<string, string>>({});
@@ -16,6 +18,12 @@
   let priority = $state(!!requested);
   let generation = 0;
   let controller: AbortController | undefined;
+  function requestedBy(id: string) {
+    if (id === "CLI" || id === "Dashboard") return id;
+    const grant = grants.find(item => item.id === id);
+    return (grant?.client || grant?.transport.toUpperCase() || "Agent") + " · " + id.slice(0, 12);
+  }
+
   async function load() {
     const current = ++generation;
     const listed = await api<Approval[]>("/api/mcp/approvals");
@@ -54,11 +62,20 @@
     }
   }
 
+  function parseDraft(text: string) {
+    try {
+      const value: unknown = JSON.parse(text);
+      if (isRecord(value) && !needsExact(value)) return value;
+    } catch { return; }
+  }
+
   async function decide(id: string, decision: "approve" | "deny") {
     if (pending[id]) return;
     pending[id] = true;
     try {
-      const body = decision === "approve" ? { input: JSON.parse(drafts[id]) } : undefined;
+      const original = approvals.find(item => item.id === id)?.input;
+      const edited = drafts[id] !== JSON.stringify(original, null, 2);
+      const body = decision === "approve" ? (edited ? { input: JSON.parse(drafts[id]) } : {}) : undefined;
       await api(path(id) + "/" + decision, "POST", body);
       session.message = decision === "approve" ? "Tool call approved." : "Tool call denied.";
       await load();
@@ -81,11 +98,24 @@
     <ul id="approval-list" class="record-list" aria-label="Tool approvals">
       {#each approvals as approval (approval.id)}
         <li id={`approval-${approval.id}`} tabindex="-1">
-          <p>{approval.app}.{approval.tool} · {approval.state}</p>
+          <p><strong>{approval.app}.{approval.tool}</strong> · {approval.state}</p>
           {#if approval.state === "waiting"}
-            <textarea aria-label={`Input for ${approval.app}.${approval.tool}`} bind:value={drafts[approval.id]}></textarea>
+            {@const editable = isRecord(approval.input) && !needsExact(approval.input)}
+            {@const draft = editable ? parseDraft(drafts[approval.id]) : approval.input}
+            <p class="muted"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
+            {#if !editable || draft}
+              <ActionPreview input={draft} exact={approval.input_json} destinations={approval.destinations} />
+            {:else}
+              <p role="alert">Use a JSON object with valid numbers. Put large identifiers in quotes.</p>
+            {/if}
+            {#if editable}
+              <details open>
+                <summary>Edit input as JSON</summary>
+                <textarea rows="3" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]}></textarea>
+              </details>
+            {/if}
             <div class="actions">
-              <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
+              <button type="button" class="primary" disabled={(editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
               <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</button>
             </div>
           {/if}
@@ -101,3 +131,9 @@
 {#if priority}{@render panel()}{/if}
 {@render children()}
 {#if !priority}{@render panel()}{/if}
+
+<style>
+  #approval-list > li { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+  #approval-list > li > p:first-child { margin-bottom: -6px; }
+  textarea { margin-top: 6px; }
+</style>

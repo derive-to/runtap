@@ -70,6 +70,7 @@ struct Automatic {
 }
 
 struct AppAccount {
+    linked: Option<String>,
     app: String,
     name: String,
     version: String,
@@ -107,7 +108,17 @@ impl AppAccount {
         if slot.scope == AccountScope::App && !state.accounts.can_edit(app, actor)? {
             return Err(AccountError::Forbidden.into());
         }
+        let linked = if slot.many {
+            None
+        } else {
+            state
+                .accounts
+                .linked_accounts(app, actor, &slot_for(slot_name, &slot))?
+                .pop()
+                .map(|account| account.id)
+        };
         Ok(Self {
+            linked,
             app: app.into(),
             name: slot_name.into(),
             version,
@@ -120,6 +131,7 @@ impl AppAccount {
             &self.app,
             &self.name,
             &self.version,
+            &self.linked,
             &discovery.server,
             discovery.registration_endpoint.as_ref().map(Url::as_str),
             discovery.response_issuer,
@@ -238,6 +250,7 @@ pub(super) async fn options(
 }
 
 pub(super) struct CustomPending {
+    linked: Option<String>,
     app: String,
     slot: String,
     version: String,
@@ -442,6 +455,7 @@ impl ProviderOAuth {
         self.store_flow(
             actor,
             CustomPending {
+                linked: account.linked.clone(),
                 app,
                 slot,
                 server,
@@ -600,6 +614,9 @@ impl ProviderOAuth {
             return Err(Error::State);
         }
         let declaration = context.declaration()?;
+        if pending.linked != context.linked {
+            return Err(Error::ConfigurationChanged);
+        }
         if pending.response_issuer && issuer.is_none() {
             return Err(Error::Rejected);
         }
@@ -687,6 +704,7 @@ impl ProviderOAuth {
                         actor,
                         CustomAccountSave {
                             app: &context.app,
+                            linked: context.linked.as_deref(),
                             slot,
                             target,
                             client_revision,
@@ -697,7 +715,10 @@ impl ProviderOAuth {
                     )
                 })
                 .map_err(|_| Error::State)?
-                .map_err(Error::from)
+                .map_err(|error| match error {
+                    AccountError::StaleApproval => Error::ConfigurationChanged,
+                    other => other.into(),
+                })
         };
         let account = match target {
             Target::New(label) => save(OAuthSaveTarget::New(&label), slot)?,

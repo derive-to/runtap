@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     access::{AuthorizedAgent, Principal, ReviewLink, Slot},
+    apps::runtime::review_accounts,
     runner::Manifest,
     service::{
         HostState,
@@ -18,7 +19,7 @@ use crate::{
 
 use super::{
     RecurringSchedule, WorkflowRequest,
-    web::{job_scope, review_accounts, submit_workflow},
+    web::{job_scope, submit_workflow},
 };
 
 pub(crate) async fn review_workflow(

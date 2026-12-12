@@ -4,15 +4,16 @@
   import { isRecord, type App, type Tool } from "./model";
   import { approvalPath, followApproval } from "../approval";
   import { ArrowRight, Play, Copy, Check } from "@lucide/svelte";
+  import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
   import ToolInput from "./ToolInput.svelte";
   import ToolPrompt from "./ToolPrompt.svelte";
 
   type Outcome = { status: "completed"; result: unknown } | { status: "approval_required"; approval_id: string };
-  type Review = { id: string; input: unknown };
+  type Review = { id: string; input: unknown; input_json: string; destinations?: Destinations };
   type Run =
     | { state: "idle" }
     | { state: "running"; form: string }
-    | { state: "review"; proposal: Review; deciding: boolean }
+    | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
     | { state: "complete"; result: unknown };
 
   let { app, tools, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
@@ -98,7 +99,10 @@
         "POST", request.value, signal, { "X-Runtap-Form-Session": form, "If-Match": `"${digest}"` });
       if (signal.aborted) return;
       if (outcome.status === "approval_required") {
-        run = { state: "review", proposal: { id: outcome.approval_id, input: request.value }, deciding: false };
+        const proposal = await api<Review>(approvalPath(outcome.approval_id), "GET", undefined, signal)
+          .catch(() => { throw new Error("Open Connection → Tool approvals to review or decline this pending call."); });
+        if (signal.aborted) return;
+        run = { state: "review", proposal, deciding: false };
         await tick();
         reviewHeading?.focus();
       } else {
@@ -130,7 +134,10 @@
       if (outcome.state === "succeeded") finish(outcome.result ?? "Tool call completed.");
       else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
     } catch (failure) {
-      failed(failure, signal);
+      if (approved && !signal.aborted && failure instanceof RequestError && failure.status === 409) {
+        run = { state: "review", proposal, deciding: false, blocked: true };
+        error = errorMessage(failure);
+      } else failed(failure, signal);
     }
   }
 </script>
@@ -161,9 +168,10 @@
       {#if run.state === "review"}
         <section id="tool-approval" class="run-feedback">
           <h3 id="tool-approval-title" tabindex="-1" bind:this={reviewHeading}>Review tool request</h3>
-          <pre id="tool-proposed-input">{JSON.stringify(run.proposal.input, null, 2)}</pre>
+          <ActionPreview exact={run.proposal.input_json} input={run.proposal.input} destinations={run.proposal.destinations} />
+          <details><summary>Exact JSON</summary><pre id="tool-proposed-input">{run.proposal.input_json}</pre></details>
           <div class="actions">
-            <button type="button" id="approve-tool-call" disabled={run.deciding} onclick={() => decide(true)}>Approve and run</button>
+            <button type="button" id="approve-tool-call" disabled={run.deciding || run.blocked} onclick={() => decide(true)}>Approve and run</button>
             <button type="button" id="deny-tool-call" disabled={run.deciding} onclick={() => decide(false)}>Decline</button>
           </div>
         </section>
