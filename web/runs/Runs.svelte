@@ -151,7 +151,7 @@
       <button type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</button>
       <button type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</button>
     {:else}
-      {#if fromDeclared || (!s.suspended && (current(s) || !paused))}
+      {#if !s.suspended && (fromDeclared || current(s) || !paused)}
         {#if fromDeclared || (current(s) && !paused && !busy(s))}
           <button type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</button>
         {/if}
