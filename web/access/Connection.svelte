@@ -133,6 +133,7 @@
 {#snippet permissionFields(prefix: string, permissions: Permissions)}
   <fieldset>
     <legend>Additional permissions</legend>
+    <p class="muted">Scheduling and run results apply only to native Runtap tools.</p>
     <label><input id={prefix + "-schedule"} type="checkbox" bind:checked={permissions.schedule} /> Schedule allowed tools</label>
     <label><input id={prefix + "-read-runs"} type="checkbox" bind:checked={permissions.read} /> Read this client's run results</label>
     <label><input id={prefix + "-subscribe"} type="checkbox" bind:checked={permissions.subscribe} /> Subscribe to app events from allowed tools</label>

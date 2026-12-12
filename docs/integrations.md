@@ -2,8 +2,10 @@
 
 The standard distribution includes a snapshot of the independent catalog. Open **Catalog** to search it. Choose **Built-in apps** for the offline Ledger example. The standalone runtime ships Ledger alone.
 
-Search for a task like **send email** or an exact tool name. On installed
-integrations, **Connect account** opens Access. A linked account is a saved
+Search for a task like **send email** or an exact tool name. If you can edit an
+installed integration, **Connect account** opens Access. For an app someone
+shared with you, open **Apps**, select the shared app and link your own
+account in **Access**. Installing from Catalog creates a separate copy. A linked account is a saved
 binding. Check its current health in Access when a provider rejects a call.
 
 On the command line, `runtap app catalog` includes the configured catalog and

@@ -174,6 +174,7 @@
               <div class="run-summary">
                 <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
                 <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
+                <span class="muted">Schedule ID <code class="wrap-anywhere select-all">{s.id}</code></span>
                 {#if cancelling === schedulePath(s)}
                   <span role="status">Cancelling stops pending steps and future runs.</span>
                 {:else if scheduleDetail(s)}

@@ -177,6 +177,27 @@ try {
   await raw.fill("false");
   await run.click();
   await waitResult({ input: false });
+
+  const plan = join(profile, "weekly.json");
+  for (const reference of ["RT-42", "RT-43"]) {
+    await writeFile(plan, JSON.stringify({
+      run_as: "personal",
+      cron: { expression: "0 9 * * MON", timezone: "UTC" },
+      steps: [{ tool: "record", input: { ...typed, reference } }],
+    }));
+    cli("workflow", "form-tools", "--plan", plan);
+  }
+  const [first, second] = cli("schedules", "form-tools");
+  await button("Runs").click();
+  const schedule = id => page.locator("#recurring-schedules > li").filter({ hasText: id });
+  await schedule(first.id).waitFor();
+  await schedule(second.id).getByRole("button", { name: "Cancel schedule" }).click();
+  await schedule(second.id).getByRole("button", { name: "Confirm cancellation" }).click();
+  await schedule(second.id).waitFor({ state: "detached" });
+  const history = cli("schedules", "form-tools");
+  assert.deepEqual(history.filter(row => row.cancelled_at === null).map(row => row.id), [first.id]);
+  assert.deepEqual(history.filter(row => row.cancelled_at > 0).map(row => row.id), [second.id]);
+
   const remote = {
     id: "remote_fixture",
     url: "https://fixture.invalid/mcp",

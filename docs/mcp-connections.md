@@ -7,8 +7,10 @@
 3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
 4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
 
-A scoped MCP connection can call the tools you granted. With scheduling
-enabled, the agent can schedule a single call while its grant is valid.
+A scoped MCP connection can call the tools you granted. Scheduling and
+run results apply only to native Runtap tools. A client with scheduling
+enabled can schedule a single native call while its grant is valid. Leave
+both permissions off for a connection that only calls remote MCP servers.
 Install apps through the dashboard or CLI. To create a [recurring workflow](agent.md#connect-apps-on-a-schedule)
 across apps, use the CLI with explicit permission. If a coding client
 asks to run a terminal command, check its destination and purpose. Allowing
