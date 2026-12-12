@@ -460,7 +460,6 @@ impl ProgramCalls {
         let (access, _) = self.tool(tool)?;
         let outcome = self
             .mcp
-            .dispatch
             .invoke(
                 &self.actor,
                 &access,

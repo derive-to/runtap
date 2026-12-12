@@ -145,9 +145,7 @@ impl Mcp {
             .get::<Parts>()
             .and_then(|parts| parts.extensions.get::<HttpTraceContext>())
             .copied();
-        let invocation =
-            self.dispatch
-                .invoke(actor, &access, arguments, None, form_input::native(context));
+        let invocation = self.invoke(actor, &access, arguments, None, form_input::native(context));
         let outcome = tokio::select! {
             biased;
             _ = context.ct.cancelled() => return Err(ErrorData::internal_error(
@@ -300,6 +298,7 @@ impl ServerHandler for Mcp {
                 .enable_prompts()
                 .build(),
         )
+        .with_instructions("Use only the tools granted to this connection. For an account error, give the user the action_url and wait for them to connect. Never request credentials in chat. For approval_required, share the approval_url and check the returned status tool instead of repeating the write. A program can pause after earlier calls have committed.")
         .with_server_info(
             Implementation::new("runtap", env!("CARGO_PKG_VERSION")).with_title("Runtap"),
         )
@@ -490,7 +489,7 @@ impl ServerHandler for Mcp {
                 if crate::remote::connector_id(&access.app) {
                     return Err(outside_grant());
                 }
-                runs::schedule(&self.accounts, actor, runtime, store, access, arguments).await?
+                runs::schedule(self, actor, runtime, store, access, arguments).await?
             }
             runs::STATUS_TOOL => {
                 let (runtime, store) = self.dispatch.background().ok_or_else(outside_grant)?;

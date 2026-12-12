@@ -408,7 +408,12 @@ async function verifyAccountEditor(redirect) {
   await checkbox().uncheck();
   await save();
   assert.deepEqual((await settings(client.clientId)).policy, empty);
-  await assert.rejects(call, error => error.data?.reason === "account_outside_connection");
+  await assert.rejects(call, error => {
+      assert.equal(error.data?.reason, "account_outside_connection");
+      assert.equal(error.data.action_url, origin + "/connection");
+      assert.ok(error.message.includes(error.data.action_url));
+      return true;
+    });
   const mode = await editor();
   assert.equal(await mode.inputValue(), "selected");
   assert.equal(await checkbox().isChecked(), false);

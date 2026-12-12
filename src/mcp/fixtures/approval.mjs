@@ -178,7 +178,12 @@ try {
   assert.deepEqual(oversized.structuredContent.calls, [{ tool: "ledger.large_result", status: "succeeded" }]);
 
   await assert.rejects(programClient.callTool({ name: "ledger.account_probe" }),
-    error => error.data?.reason === "account_required");
+    error => {
+      assert.equal(error.data?.reason, "account_required");
+      assert.equal(error.data.action_url, origin + "/apps?app=ledger&view=access");
+      assert.ok(error.message.includes(error.data.action_url));
+      return true;
+    });
   const invalid = await execute(["ledger.list", "ledger.record"], `
 const {notes} = await tools.ledger.list();
 await tools.ledger.record({message:notes.length});

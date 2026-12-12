@@ -76,14 +76,16 @@ impl ScheduleArgs {
 }
 
 pub(super) async fn schedule(
-    accounts: &Arc<Accounts>,
+    mcp: &super::Mcp,
     actor: &AuthorizedAgent,
     runtime: &AppRuntime,
     store: &JobStore,
     access: ToolAccess,
     input: ScheduleArgs,
 ) -> Result<Value, ErrorData> {
-    let expires_at = accounts
+    let report = |error| invocation_error(error, &mcp.origin, &access.app);
+    let expires_at = mcp
+        .accounts
         .require_agent_permission(actor, AgentPermission::Schedule)
         .map_err(|_| outside_grant())?;
     if input.due_at >= expires_at {
@@ -101,7 +103,7 @@ pub(super) async fn schedule(
             None,
         )
         .await
-        .map_err(invocation_error)?;
+        .map_err(report)?;
     let identity = RunIdentity::agent(actor);
     let (schedule, approval) = runtime
         .plan_run(
@@ -111,7 +113,7 @@ pub(super) async fn schedule(
             input.approval_required,
         )
         .await
-        .map_err(invocation_error)?;
+        .map_err(report)?;
     let (store, runtime) = (store.clone(), runtime.clone());
     let summary = tokio::task::spawn_blocking(move || {
         runtime.pin_job_target(schedule.app_id.clone(), schedule.version.clone(), || {
@@ -120,7 +122,7 @@ pub(super) async fn schedule(
     })
     .await
     .map_err(|_| unavailable())?
-    .map_err(invocation_error)?
+    .map_err(report)?
     .map_err(|error| match error {
         JobError::Invalid(_) => {
             ErrorData::invalid_params("Check the run time and tool arguments.", None)

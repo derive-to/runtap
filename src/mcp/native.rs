@@ -232,7 +232,9 @@ impl PublishedTools {
             .flat_map(|(app, manifest, granted)| skills::published(app, &manifest, &granted))
             .collect()
     }
+}
 
+impl super::Mcp {
     pub(super) async fn invoke(
         &self,
         actor: &AuthorizedAgent,
@@ -243,12 +245,14 @@ impl PublishedTools {
     ) -> Result<ToolOutcome, ErrorData> {
         if crate::remote::connector_id(&access.app) {
             return self
+                .dispatch
                 .remote
                 .invoke(actor, access, arguments)
                 .await
                 .map(ToolOutcome::Completed);
         }
         let runtime = self
+            .dispatch
             .runtime
             .as_ref()
             .ok_or_else(|| ErrorData::internal_error("App runner unavailable", None))?;
@@ -261,19 +265,22 @@ impl PublishedTools {
                 None,
             )
             .await
-            .map_err(invocation_error)?
+            .map_err(|error| invocation_error(error, &self.origin, &access.app))?
             .with_forms(forms);
-        self.approvals
+        self.dispatch
+            .approvals
             .submit(runtime, prepared, program)
             .await
             .map_err(|error| match error {
-                SubmitError::Invocation(error) => invocation_error(error),
+                SubmitError::Invocation(error) => {
+                    invocation_error(error, &self.origin, &access.app)
+                }
                 SubmitError::Approval(error) => error,
             })
     }
 }
 
-pub(super) fn invocation_error(error: InvocationError) -> ErrorData {
+pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) -> ErrorData {
     if let InvocationError::ProviderStatus {
         status,
         retry_after_seconds: Some(seconds),
@@ -396,10 +403,22 @@ pub(super) fn invocation_error(error: InvocationError) -> ErrorData {
             false,
         ),
     };
-    let data = Some(json!({"reason": reason}));
+    let action = match reason {
+        "account_required" | "account_reconnect" => {
+            Some(format!("{origin}/apps?app={app}&view=access"))
+        }
+        "account_outside_connection" => Some(format!("{origin}/connection")),
+        _ => None,
+    };
+    let mut data = json!({"reason": reason});
+    let mut message = message.to_owned();
+    if let Some(url) = action {
+        message.push_str(&format!(" Ask the user to open {url}"));
+        data["action_url"] = json!(url);
+    }
     if invalid {
-        ErrorData::invalid_params(message, data)
+        ErrorData::invalid_params(message, Some(data))
     } else {
-        ErrorData::internal_error(message, data)
+        ErrorData::internal_error(message, Some(data))
     }
 }

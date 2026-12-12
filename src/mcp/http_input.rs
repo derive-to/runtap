@@ -131,7 +131,7 @@ impl HttpForms {
             let result = tokio::select! {
                 biased;
                 _ = task.cancel.notified() => Err(unavailable()),
-                result = mcp.dispatch.invoke(&actor, &access, arguments, None, Some(task.clone())) => {
+                result = mcp.invoke(&actor, &access, arguments, None, Some(task.clone())) => {
                     result.map(|outcome| match outcome {
                         ToolOutcome::Completed(value) => super::tool_result(value),
                         ToolOutcome::ApprovalRequired(request) => {
