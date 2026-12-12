@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
+  import WorkspaceReview from "./WorkspaceReview.svelte";
   import Members from "./Members.svelte";
   import Profile from "./Profile.svelte";
   import AccountPolicy from "./AccountPolicy.svelte";
@@ -14,7 +15,7 @@
 
   type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
   type Client = AccessScope & { id: string; name: string };
-  type Grant = AccessScope & { workspace?: boolean; id: string; client?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
+  type Grant = AccessScope & { workspace?: boolean; maintenance?: string[]; id: string; client?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
@@ -23,11 +24,12 @@
   };
   const params = new URLSearchParams(location.search);
   const view = params.get("view");
+  const request = params.get("request");
   const initialApp = params.get("app") ?? "";
   const user = $derived(session.user!);
   const hosted = $derived(session.instance!.hosted);
   const members = $derived(view === "members" && session.operator);
-  const setup = $derived(!members && view !== "profile");
+  const setup = $derived(request === null && !members && view !== "profile");
   let clients = $state<Client[]>([]);
   let grants = $state<Grant[]>([]);
   let cliSessions = $state<CliSession[]>([]);
@@ -122,14 +124,18 @@
     document.getElementById(trigger)?.focus();
   }
 
-  function scopeLabels(scope: AccessScope & { workspace?: boolean; permissions: Permissions }) {
+  function scopeLabels(scope: AccessScope & { workspace?: boolean; maintenance?: string[]; permissions: Permissions }) {
     const { schedule, read, subscribe } = scope.permissions;
-    return [scope.workspace && "Workspace discovery", toolScopeLabel(scope), schedule && "Schedule runs", read && "Read results", subscribe && "Subscribe to events"].filter(Boolean);
+    return [
+      scope.workspace && "Workspace discovery", toolScopeLabel(scope),
+      scope.maintenance?.length && "Source and schedule access for " + scope.maintenance.join(", "),
+      schedule && "Schedule runs", read && "Read results", subscribe && "Subscribe to events",
+    ].filter(Boolean);
   }
 
   function grantLabel(grant: Grant) {
     const credential = grant.client || (grant.transport === "stdio" ? "Local stdio" : "Unlinked HTTP token");
-    return [credential, ...scopeLabels(grant), `expires ${new Date(grant.expires_at).toLocaleString()}`].join(" · ");
+    return [grant.workspace ? credential + " · " + grant.id.slice(0, 12) : credential, ...scopeLabels(grant), `expires ${new Date(grant.expires_at).toLocaleString()}`].join(" · ");
   }
 </script>
 
@@ -144,7 +150,9 @@
 {/snippet}
 
 <section id="profile" class="connection-layout" aria-labelledby="heading">
-  {#if view === "profile"}
+  {#if request !== null}
+    <WorkspaceReview id={request} />
+  {:else if view === "profile"}
     <Profile />
   {:else if members}
     <Members />
@@ -153,21 +161,23 @@
       <Approvals>
         <form class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
-          <p>Let an agent explore the catalog. It starts without access to your accounts, data or tools.</p>
-          <div class="transports">
-            {#if !hosted}
+          {#if !grantResult}
+            <p>Your agent can browse the catalog, see installed app names and send requests for your review. It starts without access to tools, accounts or app data.</p>
+            <div class="transports">
+              {#if !hosted}
+                <div>
+                  <button id="workspace-stdio" type="button" disabled={pending.issue} onclick={() => issue("stdio", true)}>Connect agent over stdio</button>
+                  <small>On this machine · 12 hours</small>
+                </div>
+              {/if}
               <div>
-                <button id="workspace-stdio" type="button" disabled={pending.issue || !!grantResult} onclick={() => issue("stdio", true)}>Connect agent over stdio</button>
-                <small>On this machine · 12 hours</small>
+                <button id="workspace-http" type="button" class="primary" disabled={pending.issue} onclick={() => issue("http", true)}>Connect agent over HTTP</button>
+                <small>Streamable HTTP · 7 days</small>
               </div>
-            {/if}
-            <div>
-              <button id="workspace-http" type="button" class="primary" disabled={pending.issue || !!grantResult} onclick={() => issue("http", true)}>Connect agent over HTTP</button>
-              <small>Streamable HTTP · 7 days</small>
             </div>
-          </div>
-          {#if inventory.length}
-            <h3>Or grant specific tools</h3>
+          {/if}
+          {#if inventory.length && !grantResult?.workspace}
+            <h3>{grantResult ? "Granted tools" : "Or grant specific tools"}</h3>
             <fieldset class="grant-fields" aria-label="Tool scope" disabled={pending.issue || !!grantResult}>
               <ConnectionTools {inventory} {remoteTools} {initialApp} inline bind:value={tokenTools} />
               <label for="client-tools">Allowed tools (app.tool, separated by commas)</label>
@@ -186,7 +196,7 @@
                 <small>Streamable HTTP · 7 days</small>
               </div>
             </div>
-          {:else if inventoryLoaded}
+          {:else if inventoryLoaded && !grantResult}
             <p>Install an app from the <a href="/catalog">Catalog</a> or add a remote connector in <a href="/accounts">Accounts</a> to give a client access to its tools.</p>
           {/if}
           {#if grantResult}
@@ -205,6 +215,9 @@
             {#each grants as grant (grant.id)}
               <li>
                 {grantLabel(grant)}
+                {#if grant.workspace && grant.tools.length}
+                  <p class="muted text-sm">Tool access applies only while the reviewed app version is active.</p>
+                {/if}
                 {#if grant.transport === "http" && grant.audience !== mcpUrl}
                   <p>This grant belongs to a different address. Update the client URL to <code>{mcpUrl}</code>,
                     {grant.client ? "authorize the client again" : "create a new HTTP token"} and revoke the old grant.</p>

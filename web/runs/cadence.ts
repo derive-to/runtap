@@ -1,0 +1,24 @@
+import type { PlanStep } from "./workflows";
+
+export type Cadence = { cron: { expression: string; timezone: string } } | { cron?: never; every_seconds: number };
+
+export type Schedule = Cadence & {
+  id: string; tool: string; run_as: string; version: string; next_due: number | null; cancelled_at?: number;
+  steps?: PlanStep[]; last_workflow?: string;
+  suspended: boolean; manually_paused: boolean; paused: boolean; last_state: string | null; last_failure?: string | null;
+};
+
+export function cadence(s: Cadence) {
+  if (s.cron) {
+    const { expression, timezone = "UTC" } = s.cron;
+    const match = /^(\d{1,2}) (\d{1,2}) \* \* (MON|TUE|WED|THU|FRI|SAT|SUN|\*)$/i.exec(expression);
+    if (!match) return `${expression} (${timezone})`;
+    const [, minute, hour, day] = match;
+    const repeat = day === "*" ? "Daily" : "Every " + day[0].toUpperCase() + day.slice(1).toLowerCase();
+    return `${repeat} at ${hour.padStart(2, "0")}:${minute.padStart(2, "0")} (${timezone})`;
+  }
+  if (s.every_seconds === 604800) return "Weekly";
+  if (s.every_seconds === 86400) return "Daily";
+  if (s.every_seconds === 3600) return "Hourly";
+  return s.every_seconds % 60 ? `Every ${s.every_seconds} sec` : `Every ${s.every_seconds / 60} min`;
+}

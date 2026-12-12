@@ -1,3 +1,5 @@
+mod author;
+mod read;
 mod review;
 pub(crate) use review::Workspace;
 pub(super) use review::routes;
@@ -16,6 +18,7 @@ use crate::{access::AuthorizedAgent, catalog};
 pub(super) const REQUEST: &str = "runtap_request";
 pub(super) const STATUS: &str = "runtap_status";
 pub(super) const CALL: &str = "runtap_call";
+pub(super) const READ: &str = "runtap_read";
 pub(super) const SEARCH: &str = "runtap_search";
 
 pub(super) fn definitions() -> Vec<Tool> {
@@ -31,16 +34,34 @@ pub(super) fn definitions() -> Vec<Tool> {
     vec![
         search_tool(),
         describe(
-            REQUEST,
-            "Request human review to install a catalog integration or use specific tools of an installed app. Share approval_url. Never ask for secrets.",
+            READ,
+            "Inspect an app or tool schema, get a starter for building a persistent dashboard with storage, check source without publishing, or read approved source and schedules.",
             json!({
-                "action":{"type":"string","enum":["install","access"]},
+                "topic":{"type":"string","enum":["app","starter","check","source","schedules"]},
+                "app":{"type":"string"},"tool":{"type":"string","description":"Optional bare name for topic app."},
+                "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Complete text files for check."},
+                "tests":{"type":"array","maxItems":8,"items":{"type":"object","required":["tool","input"],"properties":{"tool":{"type":"string"},"input":{}}},"description":"For check, run local tools in order against one disposable database. No accounts or network."}
+            }),
+            vec!["topic"],
+            true,
+        ),
+        describe(
+            REQUEST,
+            "Request human review to install a catalog integration or access specific tools, deploy a custom app, or start and control persistent workflows. Share approval_url. Never ask for secrets.",
+            json!({
+                "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
                 "app":{"type":"string","description":"App ID. For install, use catalog ID unless installing a second copy."},
                 "tools":{"type":"array","items":{"type":"string"},"description":"Only necessary tool names, without app prefix."},
+                "edit":{"type":"boolean","description":"Access only. Request maintenance rights for source and schedules."},
+                "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Deploy a complete app.ts and optional page.html. Use runtap_read starter and check first. Include tools you need approved."},
+                "base":{"type":"string","description":"Update only. Current source revision from runtap_read source."},
+                "schedule":{"type":"string","description":"Schedule ID for control."},
+                "command":{"type":"string","enum":["run","pause","resume","cancel"]},
+                "plan":{"type":"object","description":"Workflow only. Omit tools. {run_as:'personal',cron:{expression:'0 9 * * MON',timezone:'UTC'},steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]}. Use due_at (Unix ms) instead of cron for once. App must participate. All step tools must already be granted."},
                 "entry":{"type":"string","description":"Catalog ID when different from app ID."},
                 "origin":{"type":"string","description":"Only for a configurable service destination."}
             }),
-            vec!["action", "app", "tools"],
+            vec!["action", "app"],
             false,
         ),
         describe(
@@ -87,6 +108,21 @@ impl Mcp {
             return Err(outside_grant());
         }
         self.dispatch.workspace.as_deref().ok_or_else(outside_grant)
+    }
+
+    pub(super) async fn read_workspace(
+        &self,
+        actor: &AuthorizedAgent,
+        args: JsonObject,
+    ) -> Result<Value, ErrorData> {
+        let workspace = self.workspace(actor)?;
+        let read = serde_json::from_value(Value::Object(args)).map_err(|_| {
+            ErrorData::invalid_params("Provide a topic and only its relevant arguments.", None)
+        })?;
+        workspace
+            .read(actor, read)
+            .await
+            .map_err(|e| ErrorData::invalid_params(e.1, None))
     }
 
     pub(super) async fn request_workspace(
@@ -181,7 +217,7 @@ impl Mcp {
             .0;
         Ok(
             json!({"integrations":results,"catalog_unavailable":unavailable,"installed":installed,"granted":granted,
-            "next":"Use runtap_request to install or request access. Use runtap_call after approval."}),
+            "next":"Use runtap_read topic app to inspect tools, starter for custom apps with dashboards and storage. Use runtap_request for installation, access, deployment or scheduled workflows. Call approved tools with runtap_call."}),
         )
     }
 }

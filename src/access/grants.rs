@@ -78,6 +78,8 @@ pub struct IssuedGrant {
 pub(crate) struct GrantSummary {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     workspace: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    maintenance: Vec<String>,
     id: String,
     transport: String,
     audience: String,
@@ -122,6 +124,12 @@ pub(super) const SCHEMAS: &[&str] = &[
              CREATE INDEX IF NOT EXISTS agent_grants_by_subject ON agent_grants(subject,expires_at);
              CREATE TABLE IF NOT EXISTS workspace_grants (
                 grant_id TEXT PRIMARY KEY NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS workspace_apps (
+                grant_id TEXT NOT NULL REFERENCES workspace_grants(grant_id) ON DELETE CASCADE,
+                app TEXT NOT NULL REFERENCES apps(app) ON DELETE CASCADE,
+                version TEXT NOT NULL, maintenance INTEGER NOT NULL,
+                PRIMARY KEY(grant_id,app)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS tool_access (
                 grant_id TEXT NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
@@ -187,18 +195,76 @@ impl Accounts {
         workspace_current(&db, actor)
     }
 
+    pub(crate) fn workspace_info(&self, actor: &AuthorizedAgent) -> Result<serde_json::Value> {
+        let db = self.db()?;
+        if !workspace_current(&db, actor)? {
+            return Err(AccountError::Forbidden);
+        }
+        Ok(db.query_row("SELECT id,transport,expires_at FROM agent_grants WHERE id=?1",[actor.grant_id()],|r|
+            Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"transport":r.get::<_,String>(1)?,"expires_at":r.get::<_,i64>(2)?})))?)
+    }
+
+    pub(crate) fn check_workspace_version(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        version: &str,
+    ) -> Result<()> {
+        let db = self.db()?;
+        let valid: bool = db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM workspace_grants WHERE grant_id=?1)
+             OR EXISTS(SELECT 1 FROM workspace_apps WHERE grant_id=?1 AND app=?2 AND version=?3)",
+            params![actor.grant_id(), app, version],
+            |r| r.get(0),
+        )?;
+        valid.then_some(()).ok_or(AccountError::Forbidden)
+    }
+
+    pub(crate) fn workspace_editor(&self, actor: &AuthorizedAgent, app: &str) -> Result<bool> {
+        let db = self.db()?;
+        Ok(workspace_current(&db,actor)? && super::accounts::can_use(&db,app,actor.principal().subject(),true)?
+            && db.query_row("SELECT EXISTS(SELECT 1 FROM workspace_apps WHERE grant_id=?1 AND app=?2 AND maintenance=1)",params![actor.grant_id(),app],|r|r.get(0))?)
+    }
+
+    pub(crate) fn check_workspace_capacity(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        tools: &[String],
+    ) -> Result<()> {
+        let (current, _) = self.agent_scope(actor)?;
+        if current
+            .iter()
+            .filter(|t| t.app != app || !tools.contains(&t.tool))
+            .count()
+            + tools.len()
+            > 256
+        {
+            return Err(AccountError::Invalid);
+        }
+        Ok(())
+    }
+
     pub(crate) fn grant_workspace_tools(
         &self,
         actor: &AuthorizedAgent,
         reviewer: &Principal,
         app: &str,
         tools: &[String],
+        version: &str,
+        edit: bool,
     ) -> Result<()> {
         self.write(|tx| {
             require_current_principal(tx, reviewer)?;
             if actor.principal().subject() != reviewer.subject() || !workspace_current(tx, actor)? {
                 return Err(AccountError::Forbidden);
             }
+            if !super::accounts::can_use(tx,app,reviewer.subject(),edit)? {return Err(AccountError::Forbidden);}
+            tx.execute("DELETE FROM tool_access WHERE grant_id=?1 AND app=?2 AND EXISTS(SELECT 1 FROM workspace_apps
+                WHERE grant_id=?1 AND app=?2 AND version<>?3)",params![actor.grant_id(),app,version])?;
+            tx.execute("INSERT INTO workspace_apps VALUES (?1,?2,?3,?4)
+                ON CONFLICT(grant_id,app) DO UPDATE SET version=excluded.version,maintenance=max(maintenance,excluded.maintenance)",
+                params![actor.grant_id(),app,version,edit])?;
             for tool in tools {
                 validate_tool_scope(
                     tx,
@@ -378,6 +444,11 @@ impl Accounts {
             if grants.last().is_none_or(|grant| grant.id != id) {
                 grants.push(GrantSummary {
                     workspace: row.get(11)?,
+                    maintenance: if row.get(11)? {
+                        db.prepare_cached("SELECT w.app FROM workspace_apps w WHERE w.grant_id=?1 AND w.maintenance=1
+                            AND EXISTS(SELECT 1 FROM app_permissions p WHERE p.subject=?2 AND p.app=w.app AND p.editor=1)
+                            ORDER BY w.app")?.query_map(params![id,principal.subject()],|row|row.get(0))?.collect::<rusqlite::Result<_>>()?
+                    } else {Vec::new()},
                     id,
                     transport: row.get(1)?,
                     audience: row.get(2)?,
@@ -461,7 +532,10 @@ pub(super) fn require_tool(
     Err(AccountError::Forbidden)
 }
 
-fn workspace_current(db: &rusqlite::Connection, actor: &AuthorizedAgent) -> Result<bool> {
+pub(super) fn workspace_current(
+    db: &rusqlite::Connection,
+    actor: &AuthorizedAgent,
+) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
              WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3)",

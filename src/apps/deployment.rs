@@ -7,11 +7,14 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::jobs::{DeploymentImpact, JobStore};
+use crate::{
+    access::{Accounts, Principal},
+    jobs::{DeploymentImpact, JobStore},
+};
 
 use super::{
-    AppStore, Editor, MigrationPlan, Result, StoreError, Version, manifest, migration_progress,
-    publish, require_active, sql, stage_activation,
+    AppStore, Build, Editor, MigrationPlan, Result, SourceFile, StoreError, Version, manifest,
+    migration_progress, publish, require_active, sql, stage_activation,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -271,17 +274,165 @@ impl AppStore {
             .optional()?
             .ok_or(StoreError::StaleReview)?;
         let review: StoredReview = serde_json::from_str(&record)?;
-        review.base.verify(&tx)?;
-        let active = review
-            .base
-            .active
-            .as_deref()
-            .ok_or(StoreError::StaleReview)?;
-        let version = activate(&tx, &gate, &review.digest)?;
+        if review.base.active.is_none() {
+            return Err(StoreError::StaleReview);
+        }
+        review.commit(id, tx, &gate, jobs, editor)
+    }
+
+    pub(crate) fn preview_update(
+        &self,
+        id: &str,
+        revision: &str,
+        build: &Build,
+        files: &BTreeMap<String, String>,
+        jobs: &JobStore,
+    ) -> Result<ReviewedUpdate> {
+        let version = build.authored_version()?;
+        let mut db = self.app(id)?;
+        let tx = db.transaction()?;
+        let base = DeploymentBase::read(&tx)?;
+        if base.source.as_deref() != Some(revision) {
+            return Err(StoreError::StaleSource);
+        }
+        let active = base.active.as_deref().unwrap_or_default();
+        let before = match &base.active {
+            Some(active) => candidate(&tx, active)?.1,
+            None => Value::Null,
+        };
+        let changes = capability_changes(&before, &build.manifest);
+        let plan = MigrationPlan::deserialize(&build.manifest)?;
+        let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
+        let mut removed = tx
+            .prepare("SELECT path FROM __runtap_files WHERE revision=?1 ORDER BY path")?
+            .query_map([revision], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        removed.retain(|path| !files.contains_key(path));
+        let (affected, resumes) = if active == version.digest {
+            Default::default()
+        } else {
+            with_impact(Some(jobs), id, active, &version.digest, |a, b| (a, b))?
+        };
+        Ok(ReviewedUpdate {
+            base,
+            removed,
+            activation: ActivationReview {
+                token: None,
+                version,
+                changes,
+                affected,
+                resumes,
+                migrations: hashes.len() - applied,
+            },
+        })
+    }
+}
+
+impl Build {
+    fn authored_version(&self) -> Result<Version> {
+        Ok(Version {
+            digest: super::build_digest(
+                &self.source_revision,
+                &self.runtime,
+                &self.artifact,
+                &self.validated_manifest()?,
+                None,
+            ),
+            source_revision: self.source_revision.clone(),
+            runtime: self.runtime.clone(),
+            git_commit: None,
+        })
+    }
+
+    pub(crate) fn initial_review(&self) -> Result<ActivationReview> {
+        Ok(ActivationReview {
+            token: None,
+            version: self.authored_version()?,
+            changes: capability_changes(&Value::Null, &self.manifest),
+            affected: DeploymentImpact::default(),
+            resumes: DeploymentImpact::default(),
+            migrations: MigrationPlan::deserialize(&self.manifest)?.migrations.len(),
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct ReviewedUpdate {
+    #[serde(flatten)]
+    base: DeploymentBase,
+    activation: ActivationReview,
+    removed: Vec<String>,
+}
+
+impl ReviewedUpdate {
+    pub(crate) fn apply(
+        self,
+        apps: &AppStore,
+        id: &str,
+        build: Build,
+        files: &[SourceFile],
+        jobs: &JobStore,
+        (accounts, actor): (&Accounts, &Principal),
+    ) -> Result<(Version, bool)> {
+        let mut db = apps.app(id)?;
+        let gate = sql::Gate::install(&mut db)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if super::source_digest(files, None)? != build.source_revision {
+            return Err(StoreError::StaleSource);
+        }
+        super::insert_source(&tx, &build.source_revision, files, None)?;
+        let version = build.insert(&tx, &build.validated_manifest()?, None)?;
+        if version != self.activation.version {
+            return Err(StoreError::StaleVersion);
+        }
+        let changed = self.base.active.as_deref() != Some(&version.digest);
+        let review = StoredReview {
+            base: self.base,
+            digest: version.digest,
+            affected: self.activation.affected.fingerprint,
+            resumes: self.activation.resumes.fingerprint,
+        };
+        review
+            .commit(
+                id,
+                tx,
+                &gate,
+                Some(jobs),
+                Some(Editor {
+                    accounts,
+                    actor,
+                    publication: None,
+                }),
+            )
+            .map(|version| (version, changed))
+    }
+}
+
+impl StoredReview {
+    fn commit(
+        self,
+        id: &str,
+        tx: rusqlite::Transaction<'_>,
+        gate: &sql::Gate,
+        jobs: Option<&JobStore>,
+        editor: Option<Editor<'_>>,
+    ) -> Result<Version> {
+        self.base.verify(&tx)?;
+        let active = self.base.active.as_deref().unwrap_or_default();
+        if active == self.digest {
+            let version = candidate(&tx, active)?.0;
+            if self.base.source.as_deref() != Some(&version.source_revision) {
+                set_source(&tx, &version.source_revision)?;
+            }
+            return publish(editor, id, || {
+                tx.commit()?;
+                Ok(version)
+            });
+        }
+        let version = activate(&tx, gate, &self.digest)?;
         publish(editor, id, || {
-            with_impact(jobs, id, active, &review.digest, |affected, resumes| {
-                if affected.fingerprint != review.affected || resumes.fingerprint != review.resumes
-                {
+            with_impact(jobs, id, active, &self.digest, |affected, resumes| {
+                if affected.fingerprint != self.affected || resumes.fingerprint != self.resumes {
                     return Err(StoreError::StaleReview);
                 }
                 tx.commit()?;

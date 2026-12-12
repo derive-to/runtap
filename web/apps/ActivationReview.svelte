@@ -1,7 +1,10 @@
 <script lang="ts">
   import type { Impact, Review } from "./activation";
-  let { review, busy, heading = $bindable(), onApprove, onClose }: {
-    review: Review; busy: boolean; heading?: HTMLHeadingElement; onApprove: () => void; onClose: () => void;
+  type Controls =
+    | { readOnly: true; busy?: never; onApprove?: never; onClose?: never }
+    | { readOnly?: false; busy: boolean; onApprove: () => void; onClose: () => void };
+  let { review, readOnly, busy, heading = $bindable(), onApprove, onClose }: Controls & {
+    review: Omit<Review, "token">; heading?: HTMLHeadingElement;
   } = $props();
   const kinds = [["jobs", "Scheduled runs and workflow steps"], ["schedules", "Recurring schedules"], ["webhooks", "Webhooks"]] as const;
 </script>
@@ -47,8 +50,10 @@
       <ul id="resuming-work" aria-label="Resuming work">{@render work(review.resumes, "resuming")}</ul>
     </div>
   {/if}
-  <div class="actions">
-    <button type="button" id="approve-activation" disabled={busy} onclick={onApprove}>Confirm activation</button>
-    <button type="button" id="close-activation-review" disabled={busy} onclick={onClose}>Close review</button>
-  </div>
+  {#if !readOnly}
+    <div class="actions">
+      <button type="button" id="approve-activation" disabled={busy} onclick={onApprove}>Confirm activation</button>
+      <button type="button" id="close-activation-review" disabled={busy} onclick={onClose}>Close review</button>
+    </div>
+  {/if}
 </section>

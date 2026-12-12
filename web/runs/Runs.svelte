@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cadence, type Cadence, type Schedule } from "./cadence";
   import { tick } from "svelte";
   import { Plus } from "@lucide/svelte";
   import { api, appPath } from "../api";
@@ -8,7 +9,7 @@
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
   import WorkflowPlan from "./WorkflowPlan.svelte";
-  import { workflowRuns, type PlanStep } from "./workflows";
+  import { workflowRuns } from "./workflows";
   import { panel } from "./panel.svelte";
 
   let { app, manifest, onSchedule, onPermissionError }: {
@@ -16,12 +17,6 @@
   } = $props();
 
   type Job = { id: string; tool: string; state: string; due_at: number };
-  type Cadence = { cron: { expression: string; timezone: string } } | { cron?: never; every_seconds: number };
-  type Schedule = Cadence & {
-    id: string; tool: string; run_as: string; version: string; next_due: number | null; cancelled_at?: number;
-    steps?: PlanStep[]; last_workflow?: string;
-    suspended: boolean; manually_paused: boolean; paused: boolean; last_state: string | null; last_failure?: string | null;
-  };
   type Declared = { name: string; tool: string; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
@@ -77,21 +72,6 @@
     if (s.manually_paused || s.paused) return "Paused";
     if (s.last_state === "awaiting_approval") return "Awaiting approval";
     return busy(s) ? "Run active" : "Enabled";
-  }
-
-  function cadence(s: Cadence) {
-    if (s.cron) {
-      const {expression, timezone} = s.cron;
-      const match = /^(\d{1,2}) (\d{1,2}) \* \* (MON|TUE|WED|THU|FRI|SAT|SUN|\*)$/i.exec(expression);
-      if (!match) return `${expression} (${timezone})`;
-      const [, minute, hour, day] = match;
-      const repeat = day === "*" ? "Daily" : "Every " + day[0].toUpperCase() + day.slice(1).toLowerCase();
-      return `${repeat} at ${hour.padStart(2, "0")}:${minute.padStart(2, "0")} (${timezone})`;
-    }
-    if (s.every_seconds === 604800) return "Weekly";
-    if (s.every_seconds === 86400) return "Daily";
-    if (s.every_seconds === 3600) return "Hourly";
-    return s.every_seconds % 60 ? `Every ${s.every_seconds} sec` : `Every ${s.every_seconds / 60} min`;
   }
 
   function scheduleDetail(s: Schedule) {

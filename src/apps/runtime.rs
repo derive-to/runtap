@@ -564,15 +564,20 @@ impl AppRuntime {
     }
 
     async fn review_policy(&self, prepared: &PreparedInvocation) -> Result<bool> {
-        let tool = prepared.definition();
+        self.requires_approval(&prepared.build, prepared.definition(), &prepared.input)
+            .await
+    }
+
+    async fn requires_approval(
+        &self,
+        build: &WorkerdBuild,
+        tool: &ToolDefinition,
+        input: &Value,
+    ) -> Result<bool> {
         if tool.approval_policy.is_none() {
-            return Ok(prepared.static_approval());
+            return Ok(tool.approval == Some(true));
         }
-        match self
-            .runner
-            .check_approval(&prepared.build, &tool.name, &prepared.input)
-            .await?
-        {
+        match self.runner.check_approval(build, &tool.name, input).await? {
             ApprovalDecision::Approved => Ok(false),
             ApprovalDecision::Denied => Err(InvocationError::ApprovalDenied),
             ApprovalDecision::UserApproval => Ok(true),
@@ -742,6 +747,10 @@ impl AppRuntime {
             .apps
             .active_build(&app, expected_version)?
             .ok_or(InvocationError::Undeployed)?;
+        if let InvokeAs::Agent(agent) = &caller {
+            self.accounts
+                .check_workspace_version(agent, &app, &version)?;
+        }
         let build = Arc::new(WorkerdBuild::restore(build)?);
         let manifest = build.manifest();
         if scheduled.is_some_and(|job| job.effect != effect(manifest, caller.principal().is_some()))
@@ -917,6 +926,91 @@ pub fn validate_manifest_input_schemas(manifest: &Manifest) -> crate::runner::Re
             .map_err(|_| RunnerError::Invalid("tool input schema"))?;
     }
     Ok(())
+}
+
+pub(crate) struct OfflineApp {
+    build: WorkerdBuild,
+    storage: Arc<OfflineSql>,
+}
+
+struct OfflineSql(Arc<Mutex<(rusqlite::Connection, super::sql::Gate)>>);
+
+impl OfflineApp {
+    pub(crate) fn new(build: Build, files: &[super::SourceFile]) -> Result<Self> {
+        let create = || -> super::Result<_> {
+            let mut db = super::app_connection(rusqlite::Connection::open_in_memory()?)?;
+            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA max_page_count=2048;")?;
+            db.execute_batch(super::SCHEMA)?;
+            db.execute("INSERT INTO __runtap_app(id) VALUES (1)", [])?;
+            let gate = super::sql::Gate::install(&mut db)?;
+            let tx = db.transaction()?;
+            super::insert_source(&tx, &build.source_revision, files, None)?;
+            let version = build.insert(&tx, &build.validated_manifest()?, None)?;
+            super::stage_activation(&tx, &gate, &version.digest)?;
+            let verified = super::read_verified_build(&tx, &version.digest)?;
+            tx.commit()?;
+            Ok((verified, OfflineSql(Arc::new(Mutex::new((db, gate))))))
+        };
+        let (verified, sql) = create()?;
+        Ok(Self {
+            build: WorkerdBuild::restore(verified)?,
+            storage: Arc::new(sql),
+        })
+    }
+
+    pub(crate) async fn call(
+        &self,
+        runtime: &AppRuntime,
+        name: &str,
+        input: Value,
+    ) -> Result<Value> {
+        let (index, tool) = self
+            .build
+            .manifest()
+            .tools
+            .iter()
+            .enumerate()
+            .find(|(_, tool)| tool.name == name)
+            .ok_or(RunnerError::Invalid("tool name"))?;
+        validate_schema(&tool.input, &input)?;
+        if runtime.requires_approval(&self.build, tool, &input).await? {
+            return Err(InvocationError::ApprovalRequired);
+        }
+        let caller = Caller::User { id: "test".into() };
+        Ok(runtime
+            .runner
+            .execute(
+                &self.build,
+                Invocation::Tool(index, input),
+                Some((caller, self.storage.clone())),
+                None,
+            )
+            .await?)
+    }
+}
+
+impl Capabilities for OfflineSql {
+    fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
+        let storage = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let storage = storage.lock().map_err(|_| RunnerError::CapabilityRefused)?;
+                let (db, gate) = &*storage;
+                gate.restricted(db, super::sql::Access::Data, |db| match request {
+                    CapabilityRequest::SqlExecute { statement, params } => {
+                        query::execute(AppData(db), &statement, &params)
+                    }
+                    CapabilityRequest::SqlQuery { statement, params } => {
+                        query::query(AppData(db), &statement, &params)
+                    }
+                    _ => Err(rusqlite::Error::InvalidQuery),
+                })
+                .map_err(|_| RunnerError::CapabilityRefused)
+            })
+            .await
+            .map_err(|_| RunnerError::CapabilityRefused)?
+        })
+    }
 }
 
 pub(crate) fn validate_schema(schema: &Value, value: &Value) -> Result<()> {

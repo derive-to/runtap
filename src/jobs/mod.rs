@@ -11,6 +11,9 @@ use std::{
 };
 use thiserror::Error;
 use tokio::sync::Notify;
+mod workspace;
+pub(crate) use web::{workspace_control, workspace_schedule, workspace_schedules};
+pub(crate) use workspace::{activate_workflow, review_workflow};
 
 pub(crate) mod authored;
 mod authored_execution;

@@ -1,3 +1,4 @@
+import { maintainApp } from "./workspace.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -56,7 +57,7 @@ try {
   }
   const issued = page.waitForResponse(response => response.url().endsWith("/api/mcp/http-tokens") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Connect agent over HTTP" }).press("Enter");
-  const { token } = await (await issued).json();
+  const { token, id: grantId } = await (await issued).json();
   const workspace = new Client({ name: "empty-workspace", version: "1" });
   clients.push(workspace);
   await workspace.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
@@ -91,7 +92,21 @@ try {
   assert.deepEqual(await call("runtap_call", { tool: "journal.list" }), { notes: [] });
   await assert.rejects(call("runtap_call", { tool: "journal.record", input: { message: "no" } }), /outside the agent grant/);
   console.log("PASS denied install left zero apps. Approved installation granted only the reviewed tool on the original connection.");
-  const grant = page.getByRole("listitem").filter({ hasText: "Workspace discovery" });
+  let secondGrant;
+  async function connect() {
+    const response = await page.request.post(origin + "/api/mcp/http-tokens", { headers:{origin}, data:{workspace:true,tools:[]} });
+    const issued = await response.json();
+    secondGrant = issued.id;
+    const client = new Client({name:"maintainer",version:"1"});
+    clients.push(client);
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin+"/mcp"), {
+      requestInit:{headers:{authorization:"Bearer "+issued.token}},
+    }));
+    return async (name,args) => (await client.callTool({name,arguments:args})).structuredContent;
+  }
+  await maintainApp({ call, connect, context, evidence });
+  assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
+  const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });
   await grant.getByRole("button", { name: "Revoke grant" }).click();
   await grant.waitFor({ state: "detached" });
   assert.equal((await page.request.post(origin + "/mcp", { headers: { authorization: "Bearer " + token } })).status(), 401);

@@ -449,17 +449,36 @@ impl Accounts {
 
     pub(crate) fn with_job_access<'a, T>(
         &self,
-        apps: impl IntoIterator<Item = &'a str>,
+        apps: impl IntoIterator<Item = (&'a str, &'a [Slot<'a>])>,
         actor: &Principal,
         editing: bool,
-        action: impl FnOnce() -> T,
+        workspace: Option<(&AuthorizedAgent, &[super::ToolAccess])>,
+        action: impl FnOnce(BTreeMap<&'a str, Vec<Vec<ReviewLink>>>) -> T,
     ) -> Result<T> {
         self.write(|tx| {
             require_current_session(tx, actor)?;
-            for app in apps {
-                allowed(can_use(tx, app, actor.subject(), editing)?)?;
+            if let Some((agent, tools)) = workspace {
+                allowed(
+                    agent.principal().subject() == actor.subject()
+                        && super::grants::workspace_current(tx, agent)?,
+                )?;
+                for tool in tools {
+                    super::grants::require_tool(tx, agent, &tool.app, &tool.tool, Some(false))?;
+                }
             }
-            Ok(action())
+            let caller = if editing {
+                Caller::Background
+            } else {
+                Caller::User(actor)
+            };
+            let mut links = BTreeMap::new();
+            for (app, slots) in apps {
+                allowed(can_use(tx, app, actor.subject(), editing)?)?;
+                if !slots.is_empty() {
+                    links.insert(app, Self::review_links(tx, app, caller, slots)?);
+                }
+            }
+            Ok(action(links))
         })
     }
 

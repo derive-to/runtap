@@ -400,6 +400,15 @@ impl ServerHandler for Mcp {
                     .ok_or_else(|| ErrorData::invalid_params("Invalid tool list cursor", None))
             })
             .transpose()?;
+        if self
+            .accounts
+            .workspace_allowed(actor)
+            .map_err(|_| outside_grant())?
+        {
+            let mut tools = workspace::definitions();
+            tools.push(approvals::status_tool());
+            return Ok(ListToolsResult::with_all_items(tools).with_ttl_ms(0));
+        }
         let granted = self.tools(actor, None, ToolListing::Page { after })?;
         let has_native = after.is_none() && !granted.tools.is_empty() && granted.native_scope;
         let may_require_approval = has_native
@@ -440,14 +449,6 @@ impl ServerHandler for Mcp {
                 tools.push(runs::status_tool());
             }
         }
-        if after.is_none()
-            && self
-                .accounts
-                .workspace_allowed(actor)
-                .map_err(|_| outside_grant())?
-        {
-            tools.extend(workspace::definitions());
-        }
         let mut result = ListToolsResult::with_all_items(tools).with_ttl_ms(0);
         result.next_cursor = next;
         Ok(result)
@@ -470,6 +471,7 @@ impl ServerHandler for Mcp {
         let name = request.name.as_ref();
         let arguments = request.arguments.unwrap_or_default();
         let result = match name {
+            workspace::READ => self.read_workspace(actor, arguments).await?,
             workspace::REQUEST => self.request_workspace(actor, arguments).await?,
             workspace::STATUS => self.workspace_status(actor, arguments)?,
             workspace::CALL => {

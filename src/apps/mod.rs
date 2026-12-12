@@ -23,6 +23,7 @@ use std::{
 };
 
 pub use copy::CopyOrigin;
+pub(crate) use deployment::ReviewedUpdate;
 pub use source::{
     GIT_UPLOAD_LIMIT, MAX_SOURCE_FILES, SourceFile, count_git_upload, git_blob_fields,
     sorted_snapshot,
@@ -405,27 +406,7 @@ impl AppStore {
         catalog: Option<&crate::catalog::Release>,
         editor: Option<Editor>,
     ) -> Result<Version> {
-        if build.runtime.is_empty()
-            || build.runtime.len() > 128
-            || !build.runtime.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@')
-            })
-        {
-            return Err(StoreError::Invalid("runtime name"));
-        }
-        let manifest = serde_json::to_string(&build.manifest)?;
-        let plan = MigrationPlan::deserialize(&build.manifest)?;
-        if build.artifact.is_empty()
-            || build.artifact.len() > 128 * 1024 * 1024
-            || manifest.len() > 512 * 1024
-            || plan.migrations.len() > 1024
-            || plan
-                .migrations
-                .iter()
-                .any(|sql| sql.len() > 64 * 1024 || sql.contains('\0'))
-        {
-            return Err(StoreError::Invalid("build size"));
-        }
+        let manifest = build.validated_manifest()?;
         let mut connection = self.app(id)?;
         let db = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let checkout = source.as_ref().and_then(|source| source.commit);
@@ -477,33 +458,9 @@ impl AppStore {
             }
         }
         let release = catalog.map(serde_json::to_string).transpose()?;
-        let digest = build_digest(
-            &build.source_revision,
-            &build.runtime,
-            &build.artifact,
-            &manifest,
-            release.as_deref(),
-        );
-        db.execute(
-            "INSERT INTO __runtap_builds(digest,revision,runtime,artifact,manifest,catalog)
-             VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(digest) DO NOTHING",
-            params![
-                digest,
-                build.source_revision,
-                build.runtime,
-                build.artifact,
-                manifest,
-                release
-            ],
-        )?;
-        let git_commit = git_commit(&db, &build.source_revision)?;
+        let version = build.insert(&db, &manifest, release.as_deref())?;
         publish(editor, id, || Ok(db.commit()?))?;
-        Ok(Version {
-            digest,
-            source_revision: build.source_revision.clone(),
-            runtime: build.runtime.clone(),
-            git_commit,
-        })
+        Ok(version)
     }
 
     pub fn manifest(&self, id: &str, digest: &str) -> Result<Value> {
@@ -676,11 +633,15 @@ impl AppStore {
             Err(error) => return Err(error.into()),
         }
         let db = crate::sqlite::connect_with_timeout(&path, create, timeout)?;
-        db.pragma_update(None, "trusted_schema", false)?;
-        db.pragma_update(None, "temp_store", "MEMORY")?;
-        db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-        Ok(db)
+        app_connection(db)
     }
+}
+
+fn app_connection(db: Connection) -> Result<Connection> {
+    db.pragma_update(None, "trusted_schema", false)?;
+    db.pragma_update(None, "temp_store", "MEMORY")?;
+    db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    Ok(db)
 }
 
 fn git_commit(db: &Connection, revision: &str) -> Result<Option<String>> {
@@ -910,6 +871,60 @@ fn feed(digest: &mut Sha256, bytes: &[u8]) {
 }
 
 impl Build {
+    pub(crate) fn validated_manifest(&self) -> Result<String> {
+        if self.runtime.is_empty()
+            || self.runtime.len() > 128
+            || !self.runtime.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@')
+            })
+        {
+            return Err(StoreError::Invalid("runtime name"));
+        }
+        let manifest = serde_json::to_string(&self.manifest)?;
+        let plan = MigrationPlan::deserialize(&self.manifest)?;
+        if self.artifact.is_empty()
+            || self.artifact.len() > 128 * 1024 * 1024
+            || manifest.len() > 512 * 1024
+            || plan.migrations.len() > 1024
+            || plan
+                .migrations
+                .iter()
+                .any(|sql| sql.len() > 64 * 1024 || sql.contains('\0'))
+        {
+            return Err(StoreError::Invalid("build size"));
+        }
+        Ok(manifest)
+    }
+
+    fn insert(&self, db: &Connection, manifest: &str, release: Option<&str>) -> Result<Version> {
+        let digest = build_digest(
+            &self.source_revision,
+            &self.runtime,
+            &self.artifact,
+            manifest,
+            release,
+        );
+        db.execute(
+            "INSERT INTO __runtap_builds(digest,revision,runtime,artifact,manifest,catalog)
+             VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(digest) DO NOTHING",
+            params![
+                digest,
+                self.source_revision,
+                self.runtime,
+                self.artifact,
+                manifest,
+                release
+            ],
+        )?;
+        let git_commit = git_commit(db, &self.source_revision)?;
+        Ok(Version {
+            digest,
+            source_revision: self.source_revision.clone(),
+            runtime: self.runtime.clone(),
+            git_commit,
+        })
+    }
+
     pub(crate) fn catalog_digest(&self, release: &crate::catalog::Release) -> Result<String> {
         Ok(build_digest(
             &self.source_revision,
