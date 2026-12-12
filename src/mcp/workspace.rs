@@ -17,6 +17,7 @@ use crate::{access::AuthorizedAgent, catalog};
 
 pub(super) const REQUEST: &str = "runtap_request";
 pub(super) const STATUS: &str = "runtap_status";
+pub(super) const QUERY: &str = "runtap_query";
 pub(super) const CALL: &str = "runtap_call";
 pub(super) const READ: &str = "runtap_read";
 pub(super) const SEARCH: &str = "runtap_search";
@@ -73,8 +74,15 @@ pub(super) fn definitions() -> Vec<Tool> {
             true,
         ),
         describe(
+            QUERY,
+            "Read from an approved read-only app.tool. Prefer this for lookups. Writes require runtap_call.",
+            json!({"tool":{"type":"string"},"input":{"type":"object"}}),
+            vec!["tool"],
+            true,
+        ),
+        describe(
             CALL,
-            "Call an approved app.tool with a JSON object. Tool approvals and account connections may require user action.",
+            "Run an approved write or other app.tool with a JSON object. Tool approvals and account connections may require user action.",
             json!({"tool":{"type":"string"},"input":{"type":"object"}}),
             vec!["tool"],
             false,
@@ -255,7 +263,7 @@ impl Mcp {
         granted.retain(|tool| !needs_review.contains(&tool.app));
         Ok(
             json!({"integrations":results,"next_after":next_after,"needs_review":needs_review,"catalog_unavailable":unavailable,"installed":installed,"granted":granted,
-            "next":"Use runtap_read topic app to inspect tools, starter for custom apps with dashboards and storage. Use runtap_request for installation, access, deployment or scheduled workflows. Call approved tools with runtap_call."}),
+            "next":"Use runtap_read topic app to inspect tools, starter for custom apps with dashboards and storage. Use runtap_request for installation, access, deployment or scheduled workflows. Prefer runtap_query for reads and runtap_call for writes."}),
         )
     }
 }

@@ -464,7 +464,7 @@ impl ProgramCalls {
                 &self.actor,
                 &access,
                 input,
-                Some(&self.id),
+                super::Invocation::Program(&self.id),
                 self.forms.clone(),
             )
             .await?;

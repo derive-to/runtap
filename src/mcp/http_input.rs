@@ -38,6 +38,7 @@ struct Exchange {
     subject: String,
     grant: String,
     tool: String,
+    query: bool,
     input: JsonObject,
     created: Instant,
     state: watch::Sender<Progress>,
@@ -100,6 +101,7 @@ impl HttpForms {
         actor: &AuthorizedAgent,
         access: ToolAccess,
         arguments: JsonObject,
+        query: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let id = random_secret().map_err(|_| unavailable())?;
@@ -107,6 +109,7 @@ impl HttpForms {
             subject: actor.principal().subject().into(),
             grant: actor.grant_id().into(),
             tool: format!("{}.{}", access.app, access.tool),
+            query,
             input: arguments.clone(),
             created: Instant::now(),
             state: watch::channel(Progress::Running).0,
@@ -131,7 +134,7 @@ impl HttpForms {
             let result = tokio::select! {
                 biased;
                 _ = task.cancel.notified() => Err(unavailable()),
-                result = mcp.invoke(&actor, &access, arguments, None, Some(task.clone())) => {
+                result = mcp.invoke(&actor, &access, arguments, if query { super::Invocation::Query } else { super::Invocation::Direct }, Some(task.clone())) => {
                     result.map(|outcome| match outcome {
                         ToolOutcome::Completed(value) => super::tool_result(value),
                         ToolOutcome::ApprovalRequired(request) => {
@@ -150,6 +153,7 @@ impl HttpForms {
         &self,
         actor: &AuthorizedAgent,
         request: CallToolRequestParams,
+        query: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let id = request.request_state.ok_or_else(unavailable)?;
@@ -161,6 +165,7 @@ impl HttpForms {
             .cloned()
             .ok_or_else(unavailable)?;
         if !supported(context)
+            || entry.query != query
             || !entry.same_call(actor, &request.name, &request.arguments.unwrap_or_default())
         {
             return Err(unavailable());

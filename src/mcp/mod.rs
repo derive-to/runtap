@@ -69,6 +69,13 @@ const INSPECT_TOOL: &str = "__runtap.inspect";
 const TOOL_PAGE_ITEMS: usize = 128;
 const TOOL_PAGE_BYTES: usize = 512 * 1024;
 
+#[derive(Clone, Copy)]
+enum Invocation<'a> {
+    Direct,
+    Query,
+    Program(&'a str),
+}
+
 struct AvailableTools {
     tools: Vec<(ToolAccess, ToolInfo)>,
     more: bool,
@@ -130,6 +137,7 @@ impl Mcp {
         &self,
         actor: &AuthorizedAgent,
         name: &str,
+        invocation: Invocation<'_>,
         arguments: JsonObject,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
@@ -138,7 +146,14 @@ impl Mcp {
             return self
                 .dispatch
                 .http_forms
-                .start(self, actor, access, arguments, context)
+                .start(
+                    self,
+                    actor,
+                    access,
+                    arguments,
+                    matches!(invocation, Invocation::Query),
+                    context,
+                )
                 .await;
         }
         let parent = context
@@ -146,7 +161,13 @@ impl Mcp {
             .get::<Parts>()
             .and_then(|parts| parts.extensions.get::<HttpTraceContext>())
             .copied();
-        let invocation = self.invoke(actor, &access, arguments, None, form_input::native(context));
+        let invocation = self.invoke(
+            actor,
+            &access,
+            arguments,
+            invocation,
+            form_input::native(context),
+        );
         let outcome = tokio::select! {
             biased;
             _ = context.ct.cancelled() => return Err(ErrorData::internal_error(
@@ -460,7 +481,8 @@ impl ServerHandler for Mcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let actor = self.actor(&context)?;
-        let wrapped = request.name == workspace::CALL;
+        let query = request.name == workspace::QUERY;
+        let wrapped = query || request.name == workspace::CALL;
         if wrapped {
             self.workspace(actor)?;
             let call: workspace::Call =
@@ -479,14 +501,24 @@ impl ServerHandler for Mcp {
             return self
                 .dispatch
                 .http_forms
-                .resume(actor, request, &context)
+                .resume(actor, request, query, &context)
                 .await;
         }
         let name = request.name.as_ref();
         let arguments = request.arguments.unwrap_or_default();
         if wrapped {
             return self
-                .call_published_tool(actor, name, arguments, &context)
+                .call_published_tool(
+                    actor,
+                    name,
+                    if query {
+                        Invocation::Query
+                    } else {
+                        Invocation::Direct
+                    },
+                    arguments,
+                    &context,
+                )
                 .await;
         }
         let result = match name {
@@ -531,7 +563,7 @@ impl ServerHandler for Mcp {
             }
             _ => {
                 return self
-                    .call_published_tool(actor, name, arguments, &context)
+                    .call_published_tool(actor, name, Invocation::Direct, arguments, &context)
                     .await;
             }
         };

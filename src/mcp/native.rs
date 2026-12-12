@@ -263,10 +263,17 @@ impl super::Mcp {
         actor: &AuthorizedAgent,
         access: &ToolAccess,
         arguments: JsonObject,
-        program: Option<&str>,
+        invocation: super::Invocation<'_>,
         forms: Option<Arc<dyn crate::elicitation::FormDelivery>>,
     ) -> Result<ToolOutcome, ErrorData> {
+        let query = matches!(invocation, super::Invocation::Query);
         if crate::remote::connector_id(&access.app) {
+            if query {
+                return Err(ErrorData::invalid_params(
+                    "Use runtap_call for remote tools.",
+                    None,
+                ));
+            }
             return self
                 .dispatch
                 .remote
@@ -307,6 +314,16 @@ impl super::Mcp {
             .await
             .map_err(|error| invocation_error(error, &self.origin, &access.app))?
             .with_forms(forms);
+        if query && !prepared.proposal().read_only {
+            return Err(ErrorData::invalid_params(
+                "This tool can write. Use runtap_call if intended.",
+                None,
+            ));
+        }
+        let program = match invocation {
+            super::Invocation::Program(id) => Some(id),
+            _ => None,
+        };
         self.dispatch
             .approvals
             .submit(runtime, prepared, program)

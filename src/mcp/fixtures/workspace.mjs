@@ -33,6 +33,8 @@ export async function maintainApp({ call, connect, context, evidence }) {
   await approve(call, await request("deploy", { files, tools }), "new-app");
   const invoke = (client, tool, input = {}) => client("runtap_call", { tool: app + "." + tool, input });
   assert.deepEqual(await invoke(call, "list"), { notes: [] });
+  await assert.rejects(call("runtap_query", {tool:app+".record", input:{message:"must not run"}}), /can write/);
+  assert.deepEqual(await call("runtap_query", {tool:app+".list"}), {notes:[]});
   await invoke(call, "record", { message: "preserve this" });
   const plan = {
     run_as:"personal", cron:{expression:"0 9 * * MON", timezone:"UTC"},
