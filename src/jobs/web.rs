@@ -31,6 +31,7 @@ type JobItem = JobRequest<(String, String)>;
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .merge(super::declared::routes())
+        .route("/api/automations", get(automations))
         .route("/api/apps/{id}/schedules", get(schedules).post(recur))
         .route(
             "/api/apps/{id}/schedules/{schedule}",
@@ -151,6 +152,39 @@ async fn schedule(
         .await?;
     job_scope(request, move |scope| {
         enqueue(scope, identity, target, review)
+    })
+    .await
+}
+
+async fn automations(
+    State(state): State<HostState>,
+    actor: Principal,
+) -> Reply<Json<Vec<RecurringSchedule>>> {
+    blocking(move || {
+        let apps: BTreeMap<_, _> = state
+            .accounts
+            .app_access(&actor, None)?
+            .into_iter()
+            .map(|app| (app.id, app.editable))
+            .collect();
+        let store = state.jobs()?;
+        let mut rows = store
+            .active_schedules(actor.subject(), |rule| {
+                let Some(&shared) = apps.get(&rule.app_id) else {
+                    return Ok(false);
+                };
+                let scope = JobScope {
+                    state: &state,
+                    store,
+                    actor: &actor,
+                    app: &rule.app_id,
+                    shared,
+                };
+                visible_schedule(&scope, rule, shared)
+            })
+            .map_err(job_error)?;
+        mark_retired(&state, &mut rows)?;
+        Ok(Json(rows))
     })
     .await
 }
@@ -1407,6 +1441,16 @@ mod tests {
                 Path(("digest".into(), id.clone())),
             ))
         };
+        let overview = || automations(State(host.clone()), editor.clone());
+        assert_eq!(overview().await.ok().unwrap().0.len(), 101);
+        assert!(
+            automations(State(host.clone()), operator.clone())
+                .await
+                .ok()
+                .unwrap()
+                .0
+                .is_empty()
+        );
         assert_eq!(list().await.ok().unwrap().0.len(), 100);
         accounts
             .set_role("outbox", &operator, &editor, None)
@@ -1414,6 +1458,9 @@ mod tests {
         let rows = list().await.ok().unwrap().0;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, visible.id);
+        let remaining = overview().await.ok().unwrap().0;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, visible.id);
         assert!(matches!(
             cancel().await,
             Err(ApiError(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, _))

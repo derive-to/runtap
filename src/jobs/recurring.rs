@@ -273,6 +273,27 @@ impl JobStore {
         self.recurring_matching(app, viewer, limit, |_| Ok(true))
     }
 
+    pub(super) fn active_schedules(
+        &self,
+        subject: &str,
+        visible: impl Fn(&RecurringSchedule) -> Result<bool>,
+    ) -> Result<Vec<RecurringSchedule>> {
+        let db = self.connect(false)?;
+        let mut query = db.prepare(&format!(
+            "SELECT {FIELDS} FROM {JOIN}
+             WHERE series.cancelled_at IS NULL AND (series.subject IS NULL OR series.subject=?1)
+             ORDER BY series.next_due,series.id"
+        ))?;
+        let mut schedules = Vec::new();
+        for row in query.query_map([subject], RecurringSchedule::from_row)? {
+            let rule = row?;
+            if visible(&rule)? {
+                schedules.push(rule);
+            }
+        }
+        Ok(schedules)
+    }
+
     pub(super) fn recurring_matching(
         &self,
         app: &str,
