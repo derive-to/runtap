@@ -495,6 +495,38 @@ impl ScheduleAccess<'_> {
         .ok_or(JobError::NotFound)
     }
 
+    pub(super) fn plan(&self, db: &Connection) -> Result<WorkflowRequest> {
+        let row = db
+            .query_row(
+                &format!(
+                    "SELECT {OCCURRENCE} FROM {JOIN}
+                WHERE series.app_id=?1 AND series.id=?2 AND {VISIBLE}
+                AND series.cancelled_at IS NULL AND series.next_due IS NOT NULL"
+                ),
+                params![self.app, self.id, self.subject, self.shared],
+                Occurrence::from_row,
+            )
+            .optional()?
+            .ok_or(JobError::NotFound)?;
+        let steps = if row.personal.is_some() {
+            row.steps
+        } else {
+            vec![WorkflowStep {
+                target: row.target,
+                approval_required: row.approval_required,
+                from_previous: Default::default(),
+            }]
+        };
+        Ok(WorkflowRequest {
+            app_id: self.app.into(),
+            steps,
+            owner: row.subject.map(|subject| WorkflowOwner {
+                subject,
+                personal: row.personal.unwrap_or(true),
+            }),
+        })
+    }
+
     fn require_active(&self, rule: &RecurringSchedule) -> Result<()> {
         if self.active_version != Some(rule.version.as_str()) {
             return Err(JobError::ScheduleConflict(

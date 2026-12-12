@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{
-    WorkflowRequest,
+    RecurringSchedule, WorkflowRequest,
     web::{job_scope, review_accounts, submit_workflow},
 };
 
@@ -77,6 +77,29 @@ impl WorkflowReview {
             move |scope| submit_workflow(scope, body, Some(self)),
         )
         .await
+    }
+
+    pub(super) fn control(
+        agent: &AuthorizedAgent,
+        rule: &RecurringSchedule,
+        request: &WorkflowRequest,
+    ) -> Self {
+        let steps = request
+            .steps
+            .iter()
+            .map(|step| {
+                json!({
+                    "app_id":step.target.app_id, "tool":step.target.tool, "input":step.target.input,
+                    "from_previous":step.from_previous, "approval_required":step.approval_required,
+                })
+            })
+            .collect::<Vec<_>>();
+        Self {
+            agent: agent.clone(),
+            plan: json!({"schedule":rule.id,"version":rule.version,"run_as":rule.run_as,
+                "cadence":rule.cadence,"steps":steps}),
+            expected: None,
+        }
     }
 
     pub(super) fn check(
@@ -144,7 +167,19 @@ impl WorkflowReview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jobs::{workspace_control, workspace_schedules};
+    use crate::jobs::{workspace_schedule, workspace_schedules};
+
+    async fn workspace_control(
+        host: &HostState,
+        actor: &Principal,
+        agent: &AuthorizedAgent,
+        app: &str,
+        id: &str,
+        action: &str,
+    ) -> Reply<Value> {
+        let proposal = workspace_schedule(host, agent, app, id, action).await?;
+        crate::jobs::workspace_control(host, actor, agent, app, &proposal).await
+    }
     use crate::{
         access::{Accounts, AppRole, SlotScope, Transport, VaultKey, users::Users},
         apps::{Build, SourceFile},
@@ -346,8 +381,51 @@ mod tests {
         assert!(control("pause").await.is_ok());
         assert_eq!(list().await.ok().unwrap()[0]["paused"], true);
         assert!(control("run").await.is_err());
+        let inspect = |action| workspace_schedule(&host, &agent, "tracker", id, action);
+        let resume = inspect("resume").await.ok().unwrap();
+        let execution = &resume["execution"];
+        assert_eq!(execution["apps"]["outbox"]["accounts"][0]["label"], "Work");
+        assert_eq!(
+            execution["plan"]["steps"][1]["from_previous"]["message"],
+            "/saved"
+        );
+        assert!(
+            execution["plan_json"]
+                .as_str()
+                .unwrap()
+                .contains("9007199254740993")
+        );
+        assert!(!resume.to_string().contains("fixture value"));
+        relink();
+        assert!(matches!(
+            crate::jobs::workspace_control(&host, &actor, &agent, "tracker", &resume).await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert_eq!(list().await.ok().unwrap()[0]["paused"], true);
         assert!(control("resume").await.is_ok());
+        let run = inspect("run").await.ok().unwrap();
+        relink();
+        assert!(matches!(
+            crate::jobs::workspace_control(&host, &actor, &agent, "tracker", &run).await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert_eq!(list().await.ok().unwrap()[0]["last_job"], Value::Null);
         assert!(control("run").await.ok().unwrap()["job"]["id"].is_string());
+        let retired = deploy(&host, "outbox", "retirement check");
+        let preview = inspect("cancel").await.ok().unwrap();
+        assert_eq!(preview["retired"], true);
+        assert_eq!(preview["schedule"]["steps"][1]["retired"], true);
+        assert_eq!(list().await.ok().unwrap()[0]["steps"][1]["retired"], true);
+        assert!(matches!(
+            inspect("run").await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert!(matches!(
+            inspect("resume").await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert_ne!(retired, second);
+        host.apps.activate("outbox", &second).unwrap();
         assert!(control("cancel").await.is_ok());
         assert!(list().await.ok().unwrap()[0]["cancelled_at"].is_number());
         no_interactive_access();
@@ -407,6 +485,33 @@ mod tests {
                 RunIdentity::personal(&actor),
             )
             .unwrap();
+        let review = workspace_schedule(&host, &agent, "outbox", &personal.id, "run")
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(
+            review["execution"]["plan"]["steps"][0]["input"]["message"],
+            "private"
+        );
+        assert_eq!(
+            review["execution"]["apps"]["outbox"]["accounts"][0]["label"],
+            "Work"
+        );
+        let updated = deploy(&host, "outbox", "single target drift");
+        assert_ne!(updated, personal.version);
+        assert!(
+            crate::jobs::workspace_control(&host, &actor, &agent, "outbox", &review)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            workspace_schedule(&host, &agent, "outbox", &personal.id, "cancel")
+                .await
+                .ok()
+                .unwrap()["retired"],
+            true
+        );
+        host.apps.activate("outbox", &personal.version).unwrap();
         let shared = store.create_recurring(single, 60, true, 1).unwrap();
         let rows = workspace_schedules(&host, &agent, "outbox")
             .await

@@ -35,7 +35,7 @@
     files?: Record<string, string>;
     removed?: string[];
     workflow?: Workflow;
-    control?: { action: "pause" | "resume" | "cancel" | "run"; schedule: Schedule };
+    control?: { action: "pause" | "resume" | "cancel" | "run"; schedule: Schedule; retired: boolean; execution?: Workflow };
     activation?: Omit<Activation, "token">;
   };
   type Request = {
@@ -117,12 +117,12 @@
   {:else}
     {@const review = request.review}
     {@const manifest = review.manifest}
-    {@const workflow = review.workflow}
+    {@const workflow = review.workflow ?? review.control?.execution}
     <header>
       <small>Agent request · {session.user?.label}</small>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
       {#if request.grant}
-        <p class="muted text-sm">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Expires {new Date(request.grant.expires_at).toLocaleString()}</p>
+        <p class="muted text-sm">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
       {/if}
       {#if review.entry}<p>Catalog entry <code>{review.entry}</code> · {review.feed === "local" ? "Runtap catalog" : review.feed || "Built-in"}</p>{/if}
     </header>
@@ -132,8 +132,10 @@
       <section>
         <h3>{cadence(schedule)}</h3>
         <p>Schedule ID <code>{schedule.id}</code></p>
-        <p>{schedule.run_as === "personal" ? "Personal account" : "Shared app account"} · {schedule.suspended ? "Suspended" : schedule.steps?.some(step => step.retired) ? "Retired version" : schedule.paused ? "Paused" : "Active schedule"}</p>
-        {#if schedule.steps}
+        <p>{schedule.run_as === "personal" ? "Personal account" : "Shared app account"} · {review.control.retired ? "Retired version" : schedule.suspended ? "Suspended" : schedule.paused ? "Paused" : "Active schedule"}</p>
+        {#if workflow}
+          <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi></p>
+        {:else if schedule.steps}
           <ol>
             {#each schedule.steps as step}
               <li><code>{step.app_id}.{step.tool}</code>{step.approval_required ? " · Approval required" : ""}</li>
@@ -151,8 +153,10 @@
         <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {workflow.plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
         <p>This workflow can run after your agent disconnects. Manage it in Runs.</p>
       </section>
+    {/if}
+    {#if workflow}
       <section>
-        <h3>Workflow steps</h3>
+        <h3>{workflow.steps.length > 1 ? "Workflow steps" : "Tool"}</h3>
         <ol>
           {#each workflow.steps as step}
             <li>
@@ -181,7 +185,7 @@
         <h3>Exact inputs and result mappings</h3>
         <pre class="max-h-none">{workflow.plan_json}</pre>
       </section>
-    {:else}
+    {:else if !review.control}
       <section>
         <h3>Agent access</h3>
         {#if review.tools.length}
@@ -229,7 +233,7 @@
           {/each}
           {#each manifest.publicOrigins ?? [] as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
           {#if !Object.keys(manifest.accounts ?? {}).length && !manifest.publicOrigins?.length}<p>No accounts or public destinations declared.</p>{/if}
-          {#if manifest.migrations?.length}
+          {#if review.action !== "access" && manifest.migrations?.length}
             <details><summary>Database changes ({manifest.migrations.length})</summary>
               {#each manifest.migrations as migration}<pre>{migration}</pre>{/each}
             </details>

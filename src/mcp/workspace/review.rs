@@ -40,7 +40,7 @@ enum Change {
     Install(Install),
     Access(String),
     Workflow,
-    Control(String, String),
+    Control,
     Deploy(Box<super::author::Prepared>),
 }
 
@@ -106,8 +106,13 @@ impl Workspace {
                 if !matches!(command.as_str(), "run" | "pause" | "resume" | "cancel") {
                     return Err(invalid("Choose run, pause, resume or cancel."));
                 }
-                let row = crate::jobs::workspace_schedule(host, actor, &app, &schedule).await?;
-                return self.submit(actor,json!({"action":"control","app":app,"tools":[],"control":{"action":command,"schedule":row}}),Change::Control(schedule,command));
+                let control =
+                    crate::jobs::workspace_schedule(host, actor, &app, &schedule, &command).await?;
+                return self.submit(
+                    actor,
+                    json!({"action":"control","app":app,"tools":[],"control":control}),
+                    Change::Control,
+                );
             }
             Proposal::Workflow { app, plan } => {
                 let workflow = crate::jobs::review_workflow(host, actor, &app, plan).await?;
@@ -314,12 +319,12 @@ impl Workspace {
                 }
                 prepared.apply(host, reviewer, app).await?
             }
-            Change::Control(id, command) => {
+            Change::Control => {
                 let result =
-                    crate::jobs::workspace_control(host, reviewer, actor, app, &id, &command)
+                    crate::jobs::workspace_control(host, reviewer, actor, app, &review["control"])
                         .await?;
                 return Ok(
-                    json!({"status":"approved","app":app,"schedule":id,"job":result["job"]["id"]}),
+                    json!({"status":"approved","app":app,"schedule":result["id"],"job":result["job"]["id"]}),
                 );
             }
             Change::Workflow => {
@@ -370,6 +375,11 @@ fn missing() -> ApiError {
 fn display(request: &Request) -> Value {
     let mut result = request.receipt.clone();
     result["review"] = request.review.clone();
+    if result["status"] != "pending"
+        && let Some(control) = result["review"]["control"].as_object_mut()
+    {
+        control.remove("execution");
+    }
     result["grant"] = request.grant.clone();
     result
 }
@@ -379,8 +389,29 @@ async fn get_request(
     user: Principal,
     Path(id): Path<String>,
 ) -> Reply<Json<Value>> {
-    let mut result = ws.with_request(&id, &user, |r| Ok(display(r)))?;
+    let (mut result, agent) = ws.with_request(&id, &user, |r| Ok((display(r), r.actor.clone())))?;
+    let pending = result["status"] == "pending";
     let review = &mut result["review"];
+    if pending && review["action"] == "control" {
+        let control = &review["control"];
+        let current = crate::jobs::workspace_schedule(
+            &ws.host,
+            &agent,
+            review["app"].as_str().ok_or_else(ApiError::internal)?,
+            control["schedule"]["id"]
+                .as_str()
+                .ok_or_else(ApiError::internal)?,
+            control["action"].as_str().ok_or_else(ApiError::internal)?,
+        )
+        .await?;
+        if current["execution"] != control["execution"] {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Schedule or accounts changed. Ask your agent for a new request.",
+            ));
+        }
+        review["control"] = current;
+    }
     if let Some(app) = review["app"].as_str()
         && matches!(review["action"].as_str(), Some("access" | "deploy"))
         && ws.host.accounts.can_use(app, &user)?

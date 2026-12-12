@@ -182,6 +182,25 @@ fn visible_schedule(
         .can_run_workflow(&apps, scope.actor, rule.run_as == RunMode::App)?)
 }
 
+fn mark_retired(state: &HostState, schedules: &mut [RecurringSchedule]) -> Reply<()> {
+    let mut versions = BTreeMap::new();
+    for step in schedules.iter_mut().flat_map(|rule| &mut rule.steps) {
+        let active = match versions.entry(step.app_id.as_str()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let current = match state.apps.active_digest(&step.app_id) {
+                    Ok(current) => current,
+                    Err(crate::apps::StoreError::NotFound(_)) => None,
+                    Err(error) => return Err(error.into()),
+                };
+                entry.insert(current)
+            }
+        };
+        step.retired = active.as_deref() != Some(&step.version);
+    }
+    Ok(())
+}
+
 async fn listed_schedules(
     request: JobRequest,
     allow_shared: bool,
@@ -193,21 +212,7 @@ async fn listed_schedules(
                 visible_schedule(&scope, rule, allow_shared)
             })
             .map_err(job_error)?;
-        let mut versions = BTreeMap::new();
-        for step in schedules.iter_mut().flat_map(|rule| &mut rule.steps) {
-            let active = match versions.entry(step.app_id.as_str()) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let current = match scope.state.apps.active_digest(&step.app_id) {
-                        Ok(current) => current,
-                        Err(crate::apps::StoreError::NotFound(_)) => None,
-                        Err(error) => return Err(error.into()),
-                    };
-                    entry.insert(current)
-                }
-            };
-            step.retired = active.as_deref() != Some(&step.version);
-        }
+        mark_retired(scope.state, &mut schedules)?;
         Ok(schedules)
     })
     .await
@@ -235,23 +240,44 @@ pub(crate) async fn workspace_schedule(
     actor: &AuthorizedAgent,
     app: &str,
     id: &str,
+    command: &str,
 ) -> Reply<Value> {
+    let command = command.to_owned();
+    let actor = actor.clone();
     let request = (
         State(state.clone()),
         actor.principal().clone(),
         Path((app.into(), id.into())),
     );
-    let allow_shared = state.accounts.workspace_editor(actor, app)?;
+    let allow_shared = state.accounts.workspace_editor(&actor, app)?;
     item_scope(request, move |scope, id| {
-        let (_, rule) = scope.schedule(id)?;
+        let (access, mut rule) = scope.schedule(id)?;
         if rule.cancelled_at.is_some()
             || !visible_schedule(&scope, &rule, allow_shared).map_err(job_error)?
         {
             return Err(ApiError::not_found());
         }
-        serde_json::to_value(rule).map_err(|_| ApiError::internal())
-    })
-    .await
+        mark_retired(scope.state, std::slice::from_mut(&mut rule))?;
+        let retired = rule.steps.iter().any(|step| step.retired)
+            || scope.state.apps.active_digest(scope.app)?.as_ref() != Some(&rule.version);
+        let mut review = json!({"action": command, "schedule":rule, "retired":retired});
+        if matches!(command.as_str(), "run" | "resume") {
+            if retired || rule.suspended {
+                return Err(ApiError(StatusCode::CONFLICT,
+                    "This schedule is retired or suspended. Review the current app and create a replacement."));
+            }
+            if command == "run" && rule.paused {
+                return Err(ApiError(StatusCode::CONFLICT, "Resume this schedule before running it."));
+            }
+            review["execution"] = with_schedule_execution(&scope,&access,&rule,Some(&actor),Ok)?;
+        }
+        Ok(review)
+    }).await
+}
+
+struct WorkspaceControl {
+    agent: AuthorizedAgent,
+    execution: Value,
 }
 
 pub(crate) async fn workspace_control(
@@ -259,10 +285,16 @@ pub(crate) async fn workspace_control(
     actor: &Principal,
     agent: &AuthorizedAgent,
     app: &str,
-    id: &str,
-    action: &str,
+    reviewed: &Value,
 ) -> Reply<Value> {
-    let workspace = Some(agent.clone());
+    let id = reviewed["schedule"]["id"]
+        .as_str()
+        .ok_or_else(ApiError::internal)?;
+    let action = reviewed["action"].as_str().ok_or_else(ApiError::internal)?;
+    let workspace = Some(WorkspaceControl {
+        agent: agent.clone(),
+        execution: reviewed["execution"].clone(),
+    });
     let request = (
         State(state.clone()),
         actor.clone(),
@@ -332,7 +364,7 @@ async fn cancel_schedule(request: JobItem) -> Reply<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn stop_schedule(request: JobItem, workspace: Option<AuthorizedAgent>) -> Reply<()> {
+async fn stop_schedule(request: JobItem, workspace: Option<WorkspaceControl>) -> Reply<()> {
     schedule_control(request, true, workspace, |store, access| {
         store.cancel_recurring_for(
             access.app,
@@ -360,7 +392,7 @@ async fn pause_schedule(
 async fn set_pause(
     request: JobItem,
     paused: bool,
-    workspace: Option<AuthorizedAgent>,
+    workspace: Option<WorkspaceControl>,
 ) -> Reply<RecurringSchedule> {
     schedule_control(request, paused, workspace, move |store, access| {
         store.set_recurring_paused(access, paused, now_millis())
@@ -372,7 +404,7 @@ async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)>
     Ok((StatusCode::ACCEPTED, Json(run_now(request, None).await?)))
 }
 
-async fn run_now(request: JobItem, workspace: Option<AuthorizedAgent>) -> Reply<JobSummary> {
+async fn run_now(request: JobItem, workspace: Option<WorkspaceControl>) -> Reply<JobSummary> {
     schedule_control(request, false, workspace, |store, access| {
         store.run_recurring_now(access, now_millis())
     })
@@ -382,7 +414,7 @@ async fn run_now(request: JobItem, workspace: Option<AuthorizedAgent>) -> Reply<
 async fn schedule_control<T: Send + 'static>(
     request: JobItem,
     stopping: bool,
-    workspace: Option<AuthorizedAgent>,
+    workspace: Option<WorkspaceControl>,
     control: impl FnOnce(&JobStore, ScheduleAccess<'_>) -> super::Result<T> + Send + 'static,
 ) -> Reply<T> {
     item_scope(request, move |scope, id| {
@@ -395,7 +427,7 @@ async fn schedule_control<T: Send + 'static>(
         } = scope;
         let (access, rule) = scope.schedule(id)?;
         let editing = rule.run_as == RunMode::App;
-        let agent = workspace.as_ref();
+        let agent = workspace.as_ref().map(|w| &w.agent);
         if let Some(agent) = agent
             && (rule.cancelled_at.is_some()
                 || (editing && !state.accounts.workspace_editor(agent, app)?))
@@ -416,32 +448,13 @@ async fn schedule_control<T: Send + 'static>(
                 )?
                 .map_err(job_error);
         }
-        let root_executes =
-            rule.steps.is_empty() || rule.steps.iter().any(|step| step.app_id == app);
-        let pins = rule
-            .steps
-            .into_iter()
-            .map(|s| (s.app_id, s.version))
-            .chain([(app.into(), rule.version.clone())])
-            .collect::<Vec<_>>();
-        let mut targets = BTreeMap::new();
-        if agent.is_some() && !editing {
-            for (id, version) in &pins {
-                if (id == app && !root_executes) || targets.contains_key(id) {
-                    continue;
-                }
-                if !state.accounts.can_use(id, actor)? {
-                    return Err(ApiError::not_found());
-                }
-                let target = active_target(state, id)?;
-                if target.0 != *version {
-                    return Err(crate::apps::StoreError::StaleVersion.into());
-                }
-                targets.insert(id.clone(), target);
+        with_schedule_execution(&scope, &access, &rule, agent, |execution| {
+            if workspace.as_ref().is_some_and(|w| w.execution != execution) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Schedule or accounts changed. Review the current schedule again.",
+                ));
             }
-        }
-        let slots = workflow_slots(&targets, !editing);
-        scope.with_pins(pins, editing, &slots, agent, |_| {
             control(
                 store,
                 ScheduleAccess {
@@ -453,6 +466,53 @@ async fn schedule_control<T: Send + 'static>(
         })
     })
     .await
+}
+
+fn with_schedule_execution<T>(
+    scope: &JobScope<'_>,
+    access: &ScheduleAccess<'_>,
+    rule: &RecurringSchedule,
+    agent: Option<&AuthorizedAgent>,
+    apply: impl FnOnce(Value) -> Reply<T>,
+) -> Reply<T> {
+    let editing = rule.run_as == RunMode::App;
+    let pins = rule
+        .steps
+        .iter()
+        .map(|s| (s.app_id.clone(), s.version.clone()))
+        .chain([(scope.app.into(), rule.version.clone())]);
+    let mut targets = BTreeMap::new();
+    if agent.is_some() {
+        for (app, version) in pins.clone() {
+            if targets.contains_key(&app)
+                || (app == scope.app
+                    && !rule.steps.is_empty()
+                    && !rule.steps.iter().any(|s| s.app_id == app))
+            {
+                continue;
+            }
+            if !scope.state.accounts.can_use(&app, scope.actor)? {
+                return Err(ApiError::not_found());
+            }
+            let target = active_target(scope.state, &app)?;
+            if target.0 != version {
+                return Err(crate::apps::StoreError::StaleVersion.into());
+            }
+            targets.insert(app, target);
+        }
+    }
+    let slots = workflow_slots(&targets, !editing);
+    scope.with_pins(pins, editing, &slots, agent, |links| {
+        let Some(agent) = agent else {
+            return apply(Value::Null);
+        };
+        let db = scope.store.connect(false).map_err(job_error)?;
+        let request = access.plan(&db).map_err(job_error)?;
+        let review = super::workspace::WorkflowReview::control(agent, rule, &request)
+            .check(scope.actor, &request, &targets, &slots, links)?
+            .ok_or_else(ApiError::internal)?;
+        apply(review)
+    })
 }
 
 fn schedule_target(
