@@ -162,40 +162,7 @@
   </div>
 {/snippet}
 
-<div class="stack" data-app-pane="runs">
-  {#if target && jobs.data && !jobs.data.some(job => job.id === target)}
-    <p role="status">This run is unavailable. Check your access or open a more recent run.</p>
-  {/if}
-  {#if recurringRows.length || recurring.status}
-    <section class="panel runs-panel" aria-labelledby="recurring-title">
-      <h3 id="recurring-title">Recurring schedules</h3>
-      {@render readFeedback(recurring, "recurring schedules")}
-      <ul id="recurring-schedules" aria-label="Recurring schedules">
-        {#each recurringRows as s (s.id)}
-          <li id={"schedule-" + s.id} tabindex="-1">
-            <div class="run-row">
-              <div class="run-summary">
-                <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
-                <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
-                <span class="muted">Schedule ID <code class="wrap-anywhere select-all">{s.id}</code></span>
-                {#if cancelling === schedulePath(s)}
-                  <span role="status">Cancelling stops pending steps and future runs.</span>
-                {:else if scheduleDetail(s)}
-                  <span class="muted">{scheduleDetail(s)}</span>
-                {/if}
-              </div>
-              {@render stateLabel(scheduleState(s))}
-              {@render controls(s)}
-            </div>
-            {#if s.steps}
-              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} runs={workflows} refresh={refreshRuns}/>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
+{#snippet scheduledRuns()}
   <section class="panel runs-panel" aria-labelledby="scheduled-runs-title">
     <div class="section-heading">
       <h3 id="scheduled-runs-title" tabindex="-1">Scheduled runs</h3>
@@ -229,6 +196,44 @@
       {/each}
     </ul>
   </section>
+{/snippet}
+
+<div class="stack" data-app-pane="runs">
+  {#if target && jobs.data && !jobs.data.some(job => job.id === target)}
+    <p role="status">This run is unavailable. Check your access or open a more recent run.</p>
+  {/if}
+  {#if target}{@render scheduledRuns()}{/if}
+  {#if recurringRows.length || recurring.status}
+    <section class="panel runs-panel" aria-labelledby="recurring-title">
+      <h3 id="recurring-title">Recurring schedules</h3>
+      {@render readFeedback(recurring, "recurring schedules")}
+      <ul id="recurring-schedules" aria-label="Recurring schedules">
+        {#each recurringRows as s (s.id)}
+          <li id={"schedule-" + s.id} tabindex="-1">
+            <div class="run-row">
+              <div class="run-summary">
+                <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
+                <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
+                <span class="muted">Schedule ID <code class="wrap-anywhere select-all">{s.id}</code></span>
+                {#if cancelling === schedulePath(s)}
+                  <span role="status">Cancelling stops pending steps and future runs.</span>
+                {:else if scheduleDetail(s)}
+                  <span class="muted">{scheduleDetail(s)}</span>
+                {/if}
+              </div>
+              {@render stateLabel(scheduleState(s))}
+              {@render controls(s)}
+            </div>
+            {#if s.steps}
+              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} runs={workflows} refresh={refreshRuns}/>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  {#if !target}{@render scheduledRuns()}{/if}
 
   {#if declaresSchedules}
     <section id="declared-schedules" class="panel runs-panel" aria-label="App schedules">
