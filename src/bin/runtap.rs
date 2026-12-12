@@ -32,10 +32,28 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Clone, clap::ValueEnum)]
+enum Guide {
+    Agent,
+    Develop,
+    Sdk,
+    Events,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create a typed app and initialize its Git repository
-    Init { id: String },
+    Init {
+        id: String,
+        /// Include a working dashboard page and persistent record and list tools
+        #[arg(long)]
+        page: bool,
+    },
+    /// Read the bundled agent, development, SDK or events guide offline
+    Guide {
+        #[arg(value_enum, default_value = "agent")]
+        topic: Guide,
+    },
     /// Build and validate the app in the working directory
     Check,
     /// Restore bundled SDK types in an app checkout
@@ -123,7 +141,17 @@ async fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
     match &cli.command {
-        Command::Init { id } => return project::init(id),
+        Command::Init { id, page } => return project::init(id, *page),
+        Command::Guide { topic } => {
+            let text = match topic {
+                Guide::Agent => include_str!("../../docs/agent.md"),
+                Guide::Develop => include_str!("../../docs/develop.md"),
+                Guide::Sdk => include_str!("../../sdk/README.md"),
+                Guide::Events => include_str!("../../docs/app-events.md"),
+            };
+            print!("{text}");
+            return Ok(());
+        }
         Command::Check => return project::check().await,
         Command::Sdk => return project::restore_sdk(),
         _ => {}
@@ -146,7 +174,7 @@ async fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::Diagnostics { command } => diagnostics::run(&profile, command),
-        Command::Init { .. } | Command::Check | Command::Sdk => {
+        Command::Init { .. } | Command::Guide { .. } | Command::Check | Command::Sdk => {
             unreachable!("offline project command")
         }
         Command::App { command } => dispatch_app(&profile, cli.host.as_deref(), command).await,
@@ -162,7 +190,11 @@ async fn run(cli: Cli) -> Result<()> {
             if let Some(origin) = hosted::target(&profile, cli.host.as_deref())? {
                 hosted::whoami(&profile, origin).await?;
             } else {
-                println!("{}", serde_json::json!({"origin": null, "mode":"local"}));
+                let origin = match profile.connection()? {
+                    Some(connection) if connection.is_ready().await? => Some(connection.origin()),
+                    _ => None,
+                };
+                println!("{}", serde_json::json!({"origin": origin, "mode":"local"}));
             }
             Ok(())
         }

@@ -156,11 +156,15 @@ try {
   const approvalTool = (await writer.listTools()).tools.find(tool => tool.name === "__runtap.approval");
   assert.equal(approvalTool?.annotations?.readOnlyHint, true, "Discover approval status before the first approval");
   assert.ok(!(await reader.listTools()).tools.some(tool => tool.name === "__runtap.approval"));
-  const programClient = await connect(await issue("record", "list", "app_status", "large_result", "account_probe"));
+  const programClient = await connect(await issue("record", "list", "app_status", "large_result", "account_probe", "conditional"));
   const execute = (tools, code) => programClient.callTool({ name: "__runtap.execute", arguments: { tools, code } });
   const granted = await programClient.callTool({ name: "__runtap.inspect", arguments: { tool: "ledger.record" } });
   assert.equal(granted.structuredContent.approvalRequired, true);
   assert.match(granted.structuredContent.version, /^[a-f0-9]{64}$/);
+
+  const inspected = await programClient.callTool({ name: "__runtap.inspect", arguments: { tool: "ledger.conditional" } });
+  assert.equal(inspected.structuredContent.approvalPolicy, "input");
+  assert.equal(inspected.structuredContent.approvalRequired, undefined);
 
   const impersonation = await execute(["ledger.app_status", "ledger.list"],
     "return [await tools.ledger.app_status(), await tools.ledger.list()];");

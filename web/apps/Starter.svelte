@@ -4,6 +4,9 @@
   import { report, session } from "../session.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
 
+  import Mark from "../catalog/Mark.svelte";
+
+  const services = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
   let installing = $state(false);
 
@@ -24,16 +27,31 @@
 </script>
 
 <section class="welcome">
-  <h2>Connect your first service</h2>
-  <p>Choose a service, link your account, then use <strong>Connect agent</strong> to share just the tools your agent needs.</p>
-  {#if session.user?.catalog}
-    <form action="/catalog" class="finder">
-      <Search size={20}/>
-      <input type="search" aria-label="Find a service" name="q" placeholder="Search services or tasks" maxlength="100"/>
-      <button class="primary" aria-label="Search catalog"><ArrowRight size={19}/></button>
-    </form>
-  {/if}
-  <a class="button-link" class:primary={!session.user?.catalog} href="/catalog"><BookOpen size={17}/>Browse catalog</a>
+  <div>
+    <h2>Connect your first service</h2>
+    <p>Choose a service, link your account, then use <strong>Connect agent</strong> to share just the tools your agent needs.</p>
+    {#if session.user?.catalog}
+      <form action="/catalog" class="finder">
+        <Search size={20}/>
+        <input type="search" aria-label="Find a service" name="q" placeholder="Search services or tasks" maxlength="100"/>
+        <button class="primary" aria-label="Search catalog"><ArrowRight size={19}/></button>
+      </form>
+    {/if}
+  </div>
+  {#await services}
+    <p class="muted" role="status">Loading services…</p>
+  {:then entries}
+    {#if entries?.length}
+      <div class="services">
+        {#each entries.slice(0,6) as entry}
+          <a class="button-link" href={"/catalog?" + new URLSearchParams({ q: entry.id })}><Mark {entry} compact/>{entry.title}</a>
+        {/each}
+      </div>
+    {/if}
+    <a class="button-link browse" class:primary={!session.user?.catalog} href="/catalog"><BookOpen size={17}/>Browse catalog{entries?.length ? " · " + entries.length + " apps" : ""}</a>
+  {:catch}
+    <a class="button-link browse" href="/catalog"><BookOpen size={17}/>Browse catalog</a>
+  {/await}
 </section>
 {#await suggestion}
   <p class="muted" role="status">Loading the example app…</p>
@@ -59,8 +77,14 @@
   .finder:focus-within {box-shadow:0 0 0 2px var(--accent)}
   .finder input {border:none;outline:0;box-shadow:none;padding:0;color:var(--color-ink);font-size:16px}
   .finder button {width:44px;padding:0;flex:none}
-  .button-link {margin-top:16px}
-  .finder + a {margin-top:8px;box-shadow:none;background:none;padding:0;color:var(--accent)}
+  .services {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:18px}
+  .services a {width:100%;min-height:50px;justify-content:start;padding:7px 10px;line-height:1.25}
+  .browse {margin-top:12px}
+  .browse:not(.primary) {box-shadow:none;background:none;padding:0;color:var(--accent)}
+  @media(min-width:940px) {
+    .welcome:has(.services) {display:grid;grid-template-columns:minmax(0,1fr) 36%;column-gap:5%}
+    .services {grid-area:1 / 2 / 3;align-self:center;margin-top:0}
+  }
   .example {display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:16px;padding:16px 8px}
   .example p {margin-top:4px;font-size:14px;max-width:60ch}
   @media(max-width:600px){.example {grid-template-columns:auto 1fr;align-items:start;gap:10px}.example button{grid-column:2}.welcome{background:white}}

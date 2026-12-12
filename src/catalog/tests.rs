@@ -307,3 +307,39 @@ fn configured_catalog_origins_are_exact_and_safe_for_source_substitution() {
         );
     }
 }
+
+#[test]
+fn discovery_accepts_only_bounded_path_data_and_tool_names() {
+    let mut entry = index(vec![file("app.ts", "app.ts", CODE)]);
+    entry["apps"][0]["icon"] =
+        json!({"width":24,"height":24,"paths":[{"fill":"#183aBC","d":"M0 0h24v24z"}]});
+    entry["apps"][0]["capabilities"] = json!(["list_issues", "post_message"]);
+    decode_index(&entry).unwrap();
+    for (field, bad) in [
+        ("width", json!(0)),
+        ("height", json!(513)),
+        ("href", json!("https://example.com")),
+        ("paths", json!([])),
+        ("paths", json!([{"fill":"url(#image)","d":"M1 1"}])),
+        ("paths", json!([{"fill":"#111111","d":"<svg>"}])),
+        (
+            "paths",
+            json!([{"fill":"#111111","d":"M0 0","onload":"bad"}]),
+        ),
+        ("paths", json!([{"fill":"#111111","d":"M".repeat(8193)}])),
+    ] {
+        let mut invalid = entry.clone();
+        invalid["apps"][0]["icon"][field] = bad;
+        assert!(decode_index(&invalid).is_err(), "{field}");
+    }
+    for bad in [
+        json!([""]),
+        json!(["read", "read"]),
+        json!(["<a>"]),
+        json!(["a".repeat(129)]),
+    ] {
+        let mut invalid = entry.clone();
+        invalid["apps"][0]["capabilities"] = bad;
+        assert!(decode_index(&invalid).is_err());
+    }
+}

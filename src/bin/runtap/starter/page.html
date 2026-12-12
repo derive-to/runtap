@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Updates</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif }
+    body { max-width: 40rem; margin: 8vh auto; padding: 0 1.25rem }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
+    h1 { margin: 0; letter-spacing: -.04em }
+    button { font: inherit; background: Canvas; color: CanvasText; min-height: 44px;
+      padding: 0 1rem; border: 1px solid GrayText; border-radius: .65rem; cursor: pointer }
+    button:disabled { opacity: .6; cursor: wait }
+    ol { list-style: none; padding: 0 }
+    li { padding: 1rem 0; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+      overflow-wrap: anywhere; white-space: pre-wrap }
+  </style>
+</head>
+<body>
+  <header><h1>Updates</h1><button type="button">Refresh</button></header>
+  <p role="status">Loading updates…</p>
+  <ol aria-label="Recent updates"></ol>
+  <script>
+    function call(tool, input) {
+      return new Promise((resolve, reject) => {
+        const { port1, port2 } = new MessageChannel();
+        const timer = setTimeout(() => {
+          port1.close();
+          reject(new Error("No response. Check your connection and refresh."));
+        }, 30000);
+        port1.onmessage = ({ data }) => {
+          clearTimeout(timer);
+          port1.close();
+          if (data.error) reject(new Error(data.error));
+          else resolve(data.result);
+        };
+        parent.postMessage({
+          type: "runtap:call", channel: location.hash.slice(1), id: crypto.randomUUID(), tool, input
+        }, "*", [port2]);
+      });
+    }
+
+    const button = document.querySelector("button");
+    const notice = document.querySelector('[role="status"]');
+    const list = document.querySelector("ol");
+    async function refresh() {
+      button.disabled = true;
+      notice.textContent = "Loading updates…";
+      try {
+        const { notes } = await call("list", {});
+        list.replaceChildren(...notes.map(note => {
+          const item = document.createElement("li");
+          item.textContent = note.message;
+          return item;
+        }));
+        notice.textContent = notes.length ? "Newest first" : "No updates yet. Use the record tool to add the first one.";
+      } catch (error) {
+        list.replaceChildren();
+        notice.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+    button.addEventListener("click", refresh);
+    refresh();
+  </script>
+</body>
+</html>

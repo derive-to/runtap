@@ -413,9 +413,10 @@ impl ServerHandler for Mcp {
             .collect();
         let management = after.is_none() && !tools.is_empty();
         if management {
+            let example = tools[0].name.clone();
             tools.push(inspect_tool());
             if self.dispatch.programs().is_some() {
-                tools.extend(programs::definitions());
+                tools.extend(programs::definitions(&example));
             }
         }
         if management && (may_require_approval || self.dispatch.approvals().can_list_status(actor))

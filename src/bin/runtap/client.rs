@@ -43,6 +43,16 @@ pub enum AppCommand {
         #[arg(long, default_value = "{}")]
         input: String,
     },
+    /// Start a workflow from a JSON plan, or read an existing run by ID
+    Workflow {
+        id: String,
+        #[arg(long, required_unless_present = "run", conflicts_with = "run")]
+        plan: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// List recurring work, including the latest run IDs
+    Schedules { id: String },
     /// Read the result of a call that paused for approval
     Approval { id: String },
     /// Approve a pending call when terminal approvals are enabled
@@ -307,6 +317,24 @@ impl AppClient {
                 }
                 Ok(outcome)
             }
+            AppCommand::Schedules { id } => {
+                self.send(Method::GET, &["apps", &id, "schedules"], None)
+                    .await
+            }
+            AppCommand::Workflow { id, plan, run } => {
+                if let Some(run) = run {
+                    return self
+                        .send(Method::GET, &["apps", &id, "workflows", &run], None)
+                        .await;
+                }
+                let body: Value =
+                    serde_json::from_slice(&fs::read(plan.ok_or("Specify --plan FILE")?)?)?;
+                if !matches!(body["run_as"].as_str(), Some("personal" | "app")) {
+                    return Err("Choose run_as in your plan. Use personal for your accounts or app for shared accounts.".into());
+                }
+                self.send(Method::POST, &["apps", &id, "workflows"], Some(body))
+                    .await
+            }
             AppCommand::Approval { id } => {
                 self.send(Method::GET, &["mcp", "approvals", &id], None)
                     .await
@@ -338,16 +366,45 @@ impl AppClient {
                         ),
                     }
                 }
-                if let Some(query) = query {
-                    let needle = query.to_lowercase();
-                    entries.retain(|entry| {
-                        ["id", "title", "description"].iter().any(|key| {
-                            entry[key]
-                                .as_str()
-                                .is_some_and(|text| text.to_lowercase().contains(&needle))
+                let query = query.unwrap_or_default().to_lowercase();
+                let matches_tool = |entry: &Value| {
+                    entry["capabilities"].as_array().is_some_and(|tools| {
+                        tools.iter().any(|name| {
+                            name.as_str()
+                                .is_some_and(|name| name.eq_ignore_ascii_case(&query))
                         })
-                    });
-                }
+                    })
+                };
+                let exact_tool = query.contains('_') && entries.iter().any(matches_tool);
+                entries.retain_mut(|entry| {
+                    if let Some(fields) = entry.as_object_mut() {
+                        fields.remove("icon");
+                    }
+                    if exact_tool {
+                        return matches_tool(entry)
+                            || ["id", "title"].iter().any(|key| {
+                                entry[*key]
+                                    .as_str()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(&query))
+                            });
+                    }
+                    if query.is_empty() {
+                        return true;
+                    }
+                    let mut text = ["id", "title", "description"]
+                        .map(|key| entry[key].as_str().unwrap_or_default())
+                        .join(" ");
+                    if let Some(names) = entry["capabilities"].as_array() {
+                        for name in names.iter().filter_map(Value::as_str) {
+                            text.push(' ');
+                            text.push_str(name);
+                        }
+                    }
+                    let text = text.to_lowercase().replace(['_', '-'], " ");
+                    query
+                        .split([' ', '_', '-'])
+                        .all(|word| text.contains(if word == "email" { "mail" } else { word }))
+                });
                 Ok(Value::Array(entries))
             }
             AppCommand::Install(selection) => {

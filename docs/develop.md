@@ -29,6 +29,20 @@ Use `runtap deploy my-app` to target a different ID. Your checkout can use any
 Git remote or live entirely on your machine. The app's **Deployments** tab shows
 the active build digest and its Git commit.
 
+### Build a dashboard
+
+Run `runtap init updates --page` to start with a working dashboard. In
+`updates`, run `runtap check`, commit the files, run `runtap app create updates`
+and `runtap deploy`. Run `runtap app call updates record --input '{"message":"First update"}'`.
+Open **Apps → updates → Open app page** on the same instance.
+
+Edit `page.html` to change the view and `app.ts` to add tools. The page is
+sandboxed. Use the included `call(tool, input)` helper to invoke this
+app's tools as the signed-in viewer. It sends a request over a new
+MessageChannel to the host, which checks the page version and access.
+Keep provider calls and account access in tools. Render returned text with
+`textContent`. Commit and deploy again to refresh the page.
+
 ### Stage a single file
 
 For a new single-file app, use `runtap app stage my-app app.ts` and pass the

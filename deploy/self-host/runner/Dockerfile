@@ -12,6 +12,8 @@ COPY src ./src
 COPY --from=web-build /work/web/dist ./web/dist
 COPY catalog ./catalog
 COPY sdk/src ./sdk/src
+COPY sdk/README.md ./sdk/README.md
+COPY docs ./docs
 COPY tests ./tests
 COPY deploy/self-host/runner/witness.c ./
 RUN cc -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -static witness.c -o /witness

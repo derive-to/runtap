@@ -40,6 +40,7 @@ pub(super) struct ToolInfo {
     pub definition: Tool,
     version: ToolVersion,
     pub approval_required: bool,
+    conditional: bool,
 }
 
 enum ToolVersion {
@@ -58,6 +59,7 @@ impl ToolInfo {
             definition: tool,
             version: ToolVersion::Remote(revision),
             approval_required: false,
+            conditional: false,
         }
     }
 
@@ -82,6 +84,7 @@ impl ToolInfo {
         Some(Self {
             definition: tool,
             version: ToolVersion::Native(version.to_owned()),
+            conditional: definition["approvalPolicy"] == "input",
             approval_required: definition["approval"].as_bool() == Some(true),
         })
     }
@@ -103,7 +106,11 @@ impl ToolInfo {
                 info["connectorRevision"] = json!(revision);
             }
         }
-        info["approvalRequired"] = json!(self.approval_required);
+        if self.conditional {
+            info["approvalPolicy"] = json!("input");
+        } else {
+            info["approvalRequired"] = json!(self.approval_required);
+        }
         info
     }
 }
@@ -249,7 +256,24 @@ impl super::Mcp {
                 .remote
                 .invoke(actor, access, arguments)
                 .await
-                .map(ToolOutcome::Completed);
+                .map(ToolOutcome::Completed)
+                .map_err(|error| {
+                    if error
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| data["reason"] == "account_outside_connection")
+                    {
+                        invocation_error(
+                            InvocationError::Account(
+                                crate::access::AccountError::OutsideConnection,
+                            ),
+                            &self.origin,
+                            &access.app,
+                        )
+                    } else {
+                        error
+                    }
+                });
         }
         let runtime = self
             .dispatch

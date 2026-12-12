@@ -54,12 +54,49 @@ pub struct Catalog {
 pub struct Entry {
     pub id: String,
     pub title: String,
+    icon: Option<Icon>,
+    capabilities: Vec<String>,
     pub description: String,
     pub onboarding: Option<String>,
     pub release: semver::Version,
     pub setup: Option<String>,
     pub configuration: Option<Configuration>,
     files: Vec<Asset>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Icon {
+    width: u16,
+    height: u16,
+    paths: Vec<IconPath>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct IconPath {
+    fill: String,
+    d: String,
+}
+
+impl Icon {
+    fn valid(&self) -> bool {
+        (1..=512).contains(&self.width)
+            && (1..=512).contains(&self.height)
+            && (1..=8).contains(&self.paths.len())
+            && self.paths.iter().map(|path| path.d.len()).sum::<usize>() <= 16 * 1024
+            && self.paths.iter().all(|path| {
+                path.fill
+                    .strip_prefix('#')
+                    .is_some_and(|rgb| rgb.len() == 6 && rgb.bytes().all(|b| b.is_ascii_hexdigit()))
+                    && path.d.starts_with(['M', 'm'])
+                    && path.d.len() <= 8192
+                    && path
+                        .d
+                        .bytes()
+                        .all(|b| b"MmZzLlHhVvCcSsQqTtAa0123456789., +-".contains(&b))
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -87,6 +124,9 @@ struct Index {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IndexEntry {
+    icon: Option<Icon>,
+    #[serde(default)]
+    capabilities: Vec<String>,
     id: String,
     title: String,
     description: String,
@@ -252,6 +292,21 @@ impl Catalog {
             if app.native_format != NATIVE_FORMAT {
                 return Err(CatalogError::UnsupportedNativeFormat(app.native_format));
             }
+            if app.icon.as_ref().is_some_and(|icon| !icon.valid()) {
+                return Err(CatalogError::Invalid("app icon"));
+            }
+            let mut names = HashSet::new();
+            if app.capabilities.len() > 128
+                || app.capabilities.iter().any(|name| {
+                    !(1..=128).contains(&name.len())
+                        || !names.insert(name)
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                })
+            {
+                return Err(CatalogError::Invalid("app capabilities"));
+            }
             if !display_text(&app.title, 80) || !display_text(&app.description, 400) {
                 return Err(CatalogError::Invalid("app title or description"));
             }
@@ -282,6 +337,8 @@ impl Catalog {
             entries.push(Entry {
                 id: app.id,
                 title: app.title,
+                icon: app.icon,
+                capabilities: app.capabilities,
                 description: app.description,
                 onboarding: app.onboarding,
                 release,

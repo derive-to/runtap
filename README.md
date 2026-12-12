@@ -5,6 +5,10 @@ account it can use and grant an MCP client just the tools it needs. Review
 sensitive calls before they run. The same Rust daemon serves the dashboard,
 runs isolated TypeScript apps and stores their data in SQLite.
 
+Run `runtap guide` for the [agent guide](docs/agent.md), including discovery,
+account handoffs and a weekly cross-app workflow. Use `runtap init updates --page`
+to build a dashboard in your editor.
+
 ## Try it on your Mac
 
 Open the extracted **Runtap** distribution on Apple silicon. In Terminal, run

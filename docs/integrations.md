@@ -2,6 +2,15 @@
 
 The standard distribution includes a snapshot of the independent catalog. Open **Catalog** to search it. Choose **Built-in apps** for the offline Ledger example. The standalone runtime ships Ledger alone.
 
+Search for a task like **send email** or an exact tool name. On installed
+integrations, **Connect account** opens Access. A linked account is a saved
+binding. Check its current health in Access when a provider rejects a call.
+
+On the command line, `runtap app catalog` includes the configured catalog and
+built-in apps. Try `runtap app catalog "pull requests"` or
+`runtap app inspect github`. Inspect returns the install arguments for the
+reviewed build. Use an explicit feed when the catalog must be available.
+
 Set `RUNTAP_CATALOG_URL` to a public index URL before starting Runtap
 to open that catalog by default for everyone on the instance. You can also choose
 **Custom catalog** and paste a public index URL. Use a URL without credentials,

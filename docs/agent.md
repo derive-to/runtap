@@ -1,0 +1,81 @@
+# Working with Runtap
+
+Start with the tools your connected agent already lists. Call a single tool
+directly. For several calls, use `__runtap.execute` if granted. Return just
+the fields the user needs. Never ask for a provider credential in chat.
+
+## Find a tool or integration
+
+With permission to use the CLI, run `runtap whoami` to check the destination.
+The CLI and MCP can have different permissions. Do not use the CLI to get
+around a denied MCP request.
+
+- `runtap app list` shows installed apps. `runtap app tools ID` shows the schema.
+- `runtap app catalog github` searches available integrations.
+- `runtap app inspect github` builds a preview. Review the network destinations,
+  account slots and tool descriptions with the user. The returned `install`
+  object identifies the exact release. Use its values with
+  `runtap app install ENTRY ID --feed FEED --index-digest INDEX --reviewed BUILD`.
+  Include `--origin` for a configured service. If the build changed, inspect again.
+- For an offline shared notebook, `runtap app install ledger notes` creates a
+  private app. Open Access in the dashboard to share it with specific people.
+  Confirm the actual saved data with `runtap app call notes list`.
+
+## When a person needs to act
+
+Give the user the returned `action_url` to link an account. For an approval,
+send the `approval_url` and check `__runtap.approval` with the same
+`approval_id`. Resume a paused program with `__runtap.resume` and its program
+ID. Never repeat a write to check its outcome. Earlier calls may have committed.
+
+If a sandbox cannot reach Local, ask the user to open Connection in Runtap,
+select the needed tools and add the settings for their client. Keep the token
+in the client's private environment. A separate local file is not a Runtap app.
+
+## Leave work running
+
+For one future tool call, use `__runtap.schedule` if available. Save the ID
+to check with `__runtap.run` on the same connection. For recurring work,
+declare a schedule in an app and have a person enable it in Runs. Use a
+durable workflow for steps that must resume after restart. A running agent
+program ends when the daemon exits. Report what is enabled, what still needs
+review and where the user can pause it.
+
+## Build and maintain an app
+
+Start with `runtap init my-app` or `runtap init my-app --page` for a dashboard.
+Run `runtap guide develop` for deployment, `runtap guide sdk` for tools,
+approval rules, workflows, webhooks and schedules, or `runtap guide events`
+for subscriptions. Check the actual result after deployment. For local
+failures, use `runtap diagnostics traces --app my-app` and inspect the run
+reference with `runtap diagnostics trace REFERENCE`.
+
+## Connect apps on a schedule
+
+With explicit permission to create recurring work, save a JSON plan. For
+example, with two Ledger installs named updates and notes, this plan records
+a Monday check-in and waits for review before copying the saved text to notes.
+
+```json
+{
+  "run_as": "personal",
+  "cron": { "expression": "0 9 * * MON", "timezone": "UTC" },
+  "steps": [
+    { "tool": "record", "input": { "message": "Weekly check-in" } },
+    { "app_id": "notes", "tool": "record", "input": {},
+      "from_previous": { "message": "/saved" }, "approval_required": true }
+  ]
+}
+```
+
+Run `runtap app workflow updates --plan weekly.json` once. That creates an
+active schedule. Use `runtap app schedules updates` to confirm it and
+`runtap app workflow updates --run ID` with its `last_workflow` after a run.
+Use Runs in the dashboard to review, pause or stop it. A stopped agent is
+fine. The daemon must be running to execute work.
+
+Use at most 16 steps. Omit app_id for the current app. Keys in from_previous
+are input fields, values are JSON pointers into the immediately preceding
+result. Inspect each tool's schema before composing it. Choose personal for
+your own identity or app for explicitly shared access. Never put credentials
+in a plan. For a single run replace cron with due_at in Unix milliseconds.

@@ -25,6 +25,8 @@ WORKDIR /work
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY sdk/src ./sdk/src
+COPY sdk/README.md ./sdk/README.md
+COPY docs ./docs
 COPY --from=web-build /work/web/dist ./web/dist
 COPY catalog ./catalog
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

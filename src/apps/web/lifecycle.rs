@@ -30,7 +30,13 @@ async fn read(
             .app_access(&actor, Some(&id))?
             .pop()
             .ok_or_else(ApiError::not_found)?;
-        super::listing(&state, access).map(Json)
+        super::listing(
+            &state,
+            &actor,
+            &super::ListOptions { connections: false },
+            access,
+        )
+        .map(Json)
     })
     .await
 }

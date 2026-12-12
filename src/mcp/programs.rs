@@ -76,7 +76,7 @@ impl Default for Programs {
     }
 }
 
-pub(super) fn definitions() -> [Tool; 2] {
+pub(super) fn definitions(example: &str) -> [Tool; 2] {
     [
         Tool::new(
             EXECUTE,
@@ -84,8 +84,8 @@ pub(super) fn definitions() -> [Tool; 2] {
             Arc::new(json!({
                 "type":"object", "required":["code"], "additionalProperties":false,
                 "properties":{
-                    "code":{"type":"string", "minLength":1, "maxLength":MAX_SOURCE},
-                    "tools":{"type":"array", "minItems":1, "maxItems":MAX_CALLS, "uniqueItems":true,
+                    "code":{"type":"string", "description":format!("Use exact app.tool names with dots, even if your client shows underscores. Example: return await tools.describe({})", json!(example)), "minLength":1, "maxLength":MAX_SOURCE},
+                    "tools":{"type":"array", "description":format!("Optional allowlist of app.tool names, e.g. {example}"), "minItems":1, "maxItems":MAX_CALLS, "uniqueItems":true,
                         "items":{"type":"string", "minLength":1, "maxLength":MAX_TOOL_NAME}},
                 },
             }).as_object().unwrap().clone()),

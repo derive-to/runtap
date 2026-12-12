@@ -68,6 +68,12 @@ async fn list(
                     "description": entry.description, "index_digest": catalog.digest(),
                     "release": entry.release.to_string(), "setup":entry.setup, "configuration":entry.configuration,
                 });
+                if let Some(icon) = &entry.icon {
+                    listing["icon"] = json!(icon);
+                }
+                if !entry.capabilities.is_empty() {
+                    listing["capabilities"] = json!(entry.capabilities);
+                }
                 if let Some(onboarding) = &entry.onboarding {
                     listing["onboarding"] = json!(onboarding);
                 }

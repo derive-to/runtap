@@ -56,7 +56,7 @@ const TSCONFIG: &str = r#"{
 }
 "#;
 
-pub(super) fn init(id: &str) -> Result<()> {
+pub(super) fn init(id: &str, page: bool) -> Result<()> {
     validate_id(id)?;
     let parent = env::current_dir()?;
     let destination = parent.join(id);
@@ -70,7 +70,17 @@ pub(super) fn init(id: &str) -> Result<()> {
     git(dir, &["init", "--quiet", "--template="], 4096)?;
     install_sdk(&File::open(dir)?)?;
     fs::write(dir.join(".gitignore"), "/node_modules/\n")?;
-    fs::write(dir.join("app.ts"), STARTER)?;
+    let (source, example) = if page {
+        fs::write(dir.join("page.html"), include_str!("starter/page.html"))?;
+        (
+            include_str!("../../../catalog/ledger/app.ts")
+                .replace("name: \"Ledger\"", "name: \"Updates\""),
+            r#"record --input '{"message":"First update"}'"#,
+        )
+    } else {
+        (STARTER.to_owned(), r#"greet --input '{"name":"Ada"}'"#)
+    };
+    fs::write(dir.join("app.ts"), source)?;
     fs::write(dir.join("tsconfig.json"), TSCONFIG)?;
     fs::write(
         dir.join("README.md"),
@@ -78,9 +88,9 @@ pub(super) fn init(id: &str) -> Result<()> {
             "# {id}\n\nEdit `app.ts` in your editor. Run `runtap check` to build the working files and validate tool definitions before committing.\n\n\
          To run the app on your Local instance for the first time:\n\n```sh\n\
          git add .\ngit commit -m 'Initial app'\nruntap start\nruntap app create {id}\nruntap deploy\n\
-         runtap app call {id} greet --input '{{\"name\":\"Ada\"}}'\n```\n\n\
+         runtap app call {id} {example}\n```\n\n\
          For updates, check your changes, commit them and run `runtap deploy` again.\n\n\
-         After cloning, run `runtap sdk` to restore editor types.\n"
+         After cloning, run `runtap sdk` to restore editor types. Read `runtap guide sdk` for workflows and schedules, or `runtap guide develop` for pages and deployment.\n"
         ),
     )?;
     fs::create_dir(&destination)?;

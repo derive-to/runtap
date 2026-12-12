@@ -3,7 +3,7 @@ mod lifecycle;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -192,8 +192,78 @@ pub(crate) fn routes() -> Router<HostState> {
         )
 }
 
+#[derive(Deserialize)]
+struct ListOptions {
+    #[serde(default)]
+    connections: bool,
+}
+
+#[derive(Default, Serialize)]
+struct ConnectionSummary {
+    total: usize,
+    linked: usize,
+    reconnect: usize,
+}
+
+fn connections(
+    state: &HostState,
+    actor: &Principal,
+    app: &AppSummary,
+) -> Reply<Option<ConnectionSummary>> {
+    use crate::access::{HealthCheck, HealthState, Slot};
+    #[derive(Deserialize)]
+    struct Slots {
+        accounts: std::collections::BTreeMap<String, crate::runner::AccountSlot>,
+    }
+    let Some((version, slots)) = state.apps.active_manifest::<Slots>(&app.id)? else {
+        return Ok(None);
+    };
+    if app
+        .active
+        .as_ref()
+        .is_none_or(|active| active.digest != version)
+    {
+        return Ok(None);
+    }
+    let mut status = ConnectionSummary::default();
+    for (name, declaration) in &slots.accounts {
+        let slot = Slot::for_account(name, declaration);
+        let accounts = state.accounts.linked_accounts(&app.id, actor, &slot)?;
+        status.total += 1;
+        status.linked += usize::from(!accounts.is_empty());
+        if !declaration.health {
+            continue;
+        }
+        for account in accounts {
+            let check = HealthCheck {
+                app: &app.id,
+                actor,
+                version: &version,
+                account: &account.id,
+                slot: Slot::for_account(name, declaration),
+            };
+            match state.accounts.account_health(&check) {
+                Ok(Some(health))
+                    if matches!(
+                        health.state,
+                        HealthState::Rejected | HealthState::MissingPermissions
+                    ) =>
+                {
+                    status.reconnect += 1;
+                    break;
+                }
+                Ok(_) | Err(AccountError::Forbidden) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(Some(status))
+}
+
 #[derive(Serialize)]
 struct Listing {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<ConnectionSummary>,
     #[serde(flatten)]
     summary: AppSummary,
     editable: bool,
@@ -202,13 +272,24 @@ struct Listing {
     name: Option<String>,
 }
 
-fn listing(state: &HostState, access: crate::access::AppAccess) -> Reply<Listing> {
+fn listing(
+    state: &HostState,
+    actor: &Principal,
+    options: &ListOptions,
+    access: crate::access::AppAccess,
+) -> Reply<Listing> {
     let mut summary = state.apps.get(&access.id)?;
     if !access.editable {
         summary.copied_from = None;
         summary.catalog = None;
     }
+    let connection = if options.connections && summary.catalog.is_some() {
+        connections(state, actor, &summary)?
+    } else {
+        None
+    };
     Ok(Listing {
+        connection,
         summary,
         editable: access.editable,
         owned: access.owned,
@@ -216,11 +297,15 @@ fn listing(state: &HostState, access: crate::access::AppAccess) -> Reply<Listing
     })
 }
 
-async fn list(State(state): State<HostState>, actor: Principal) -> Reply<Json<Vec<Listing>>> {
+async fn list(
+    State(state): State<HostState>,
+    actor: Principal,
+    Query(options): Query<ListOptions>,
+) -> Reply<Json<Vec<Listing>>> {
     blocking(move || {
         let mut apps = Vec::new();
         for access in state.accounts.app_access(&actor, None)? {
-            match listing(&state, access) {
+            match listing(&state, &actor, &options, access) {
                 Ok(app) => apps.push(app),
                 Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
                 Err(error) => return Err(error),
@@ -253,6 +338,7 @@ async fn copy(
     Ok((
         StatusCode::CREATED,
         Json(Listing {
+            connection: None,
             summary,
             editable: true,
             owned: true,
