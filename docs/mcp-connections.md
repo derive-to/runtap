@@ -7,6 +7,13 @@
 3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
 4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
 
+A scoped MCP connection can call the tools you granted. With scheduling
+enabled, the agent can schedule a single call while its grant is valid.
+Install apps through the dashboard or CLI. To create a [recurring workflow](agent.md#connect-apps-on-a-schedule)
+across apps, use the CLI with explicit permission. If a coding client
+asks to run a terminal command, check its destination and purpose. Allowing
+the command does not approve a pending Runtap tool call.
+
 The stdio settings include the executable and the profile path. Keep the profile running and pass the token to the launched process in `RUNTAP_MCP_STDIO_TOKEN`. Use the HTTP URL shown in the settings and send the token as `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted instances use their HTTPS address.
 
 The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active MCP grants**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.

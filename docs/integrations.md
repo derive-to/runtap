@@ -9,7 +9,23 @@ binding. Check its current health in Access when a provider rejects a call.
 On the command line, `runtap app catalog` includes the configured catalog and
 built-in apps. Try `runtap app catalog "pull requests"` or
 `runtap app inspect github`. Inspect returns the install arguments for the
-reviewed build. Use an explicit feed when the catalog must be available.
+reviewed build. The packaged catalog uses `--feed local`. Built-in apps
+have a null feed. Use `runtap app inspect ledger` without a feed for Ledger.
+
+To check one tool before installing, inspect the preview’s `tools` array by
+name. For example, with [jq](https://jqlang.org/) installed, run
+
+```sh
+runtap app inspect github | jq '.tools[] | select(.name == "get_public_repository")'
+```
+
+This lookup takes `owner` and `repo` and needs no GitHub account. After
+installing GitHub, grant just that tool in **Connection** and ask your agent
+“What's the default branch of rust-lang/rust?” For a recurring log, install
+Ledger too and use a [scheduled workflow](agent.md#connect-apps-on-a-schedule).
+Pass `/defaultBranch` from the lookup to the Ledger `record` tool’s `message`
+field. Use **Runs → Run now** to check the first entry without creating a
+second plan.
 
 Set `RUNTAP_CATALOG_URL` to a public index URL before starting Runtap
 to open that catalog by default for everyone on the instance. You can also choose
