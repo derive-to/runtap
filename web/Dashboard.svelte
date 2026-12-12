@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { Activity, Blocks, BookOpen, Cable, CircleUserRound, KeyRound, Users, Menu, X } from "@lucide/svelte";
+  import { CalendarClock, Activity, Blocks, BookOpen, Cable, CircleUserRound, KeyRound, Users, Menu, X } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -9,7 +9,7 @@
   const view = new URLSearchParams(location.search).get("view");
   const links = [
     ["/apps", "Apps", Blocks], ["/catalog", "Catalog", BookOpen],
-    ["/activity", "Activity", Activity], ["/accounts", "Accounts", KeyRound],
+    ["/automations", "Automations", CalendarClock], ["/activity", "Activity", Activity], ["/accounts", "Accounts", KeyRound],
     ["/connection", "Connection", Cable], ["/connection?view=members", "Members & groups", Users],
     ["/connection?view=profile", "Your profile", CircleUserRound],
   ] as const;
@@ -173,6 +173,7 @@
         : path === "/connection" ? import("./access/Connection.svelte")
         : path === "/device" && session.instance?.hosted ? import("./access/Device.svelte")
         : path === "/accounts" ? import("./access/Accounts.svelte")
+        : path === "/automations" ? import("./runs/Automations.svelte")
         : path === "/activity" ? import("./Activity.svelte")
         : import("./Catalog.svelte"))}
         <p>Loading…</p>

@@ -23,6 +23,7 @@
   const dueJob = (state: string | null) => state === "pending" || state === "claimed" || state === "dispatched";
   const busy = (s: Schedule) => dueJob(s.last_state) || s.last_state === "awaiting_approval";
   const current = (s: Schedule) => s.version === app.active?.digest && !s.steps?.some(step => step.retired);
+  const selected = new URLSearchParams(location.search).get("schedule");
   const target = new URLSearchParams(location.search).get("run");
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
   let cancelling = $state("");
@@ -51,7 +52,15 @@
     return nextRefresh(rows.flatMap(s => current(s) && !s.paused && s.last_state !== "awaiting_approval" && s.next_due !== null ? [s.next_due] : []));
   }
 
-  const recurring = panel(async () => (await api<Schedule[]>(base + "/schedules")).filter(s => !s.cancelled_at),
+  const recurring = panel(async () => {
+    const rows = (await api<Schedule[]>(base + "/schedules")).filter(s => !s.cancelled_at);
+    if (selected && rows.length === 100 && !rows.some(s => s.id === selected)) {
+      const match = (await api<(Schedule & {app_id:string})[]>("/api/automations"))
+        .find(s => s.id === selected && s.app_id === app.id);
+      if (match) rows.unshift(match);
+    }
+    return rows;
+  },
     scheduleRefresh, recheckPermissions, () => {
       void jobs.load();
       if (recurringRows.some(s => s.steps) && !workflows.loading) void workflows.load();
@@ -65,6 +74,16 @@
     Number(right.state === "awaiting_approval") - Number(left.state === "awaiting_approval")));
   const declaredIds = $derived(new Set(declared.data?.map(item => item.schedule?.id)));
   const recurringRows = $derived((recurring.data ?? []).filter(schedule => !declaredIds.has(schedule.id)));
+
+  let focused = false;
+  $effect(() => {
+    if (!selected || focused || !declared.data || !recurring.data) return;
+    const element = document.getElementById("schedule-" + selected);
+    if (element) {
+      focused = true;
+      element.focus();
+    }
+  });
 
   function scheduleState(s: Schedule) {
     if (s.suspended) return "Suspended";
@@ -149,7 +168,7 @@
       {@render readFeedback(recurring, "recurring schedules")}
       <ul id="recurring-schedules" aria-label="Recurring schedules">
         {#each recurringRows as s (s.id)}
-          <li>
+          <li id={"schedule-" + s.id} tabindex="-1">
             <div class="run-row">
               <div class="run-summary">
                 <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
@@ -209,7 +228,7 @@
       <ul class="record-list">
         {#each declared.data ?? [] as d (d.name)}
           {@const endpoint = base + "/declared-schedules/enable"}
-          <li>
+          <li id={d.schedule && "schedule-" + d.schedule.id} tabindex="-1">
             <div class="run-row">
               <div class="run-summary">
                 <strong>{d.name}</strong>

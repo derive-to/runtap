@@ -183,7 +183,7 @@
     #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 264); color:var(--color-ink); text-decoration:none}
     .primary:enabled:hover,a.primary:hover {background:oklch(43% .17 264)}
   }
-  @media (min-width:961px) and (max-width:1150px) {
+  @media (min-width:961px) and (max-width:1270px) {
     #navigation a:not([href*="?view="]) svg {display:none}
     #navigation a {padding:0 8px}
   }
@@ -193,7 +193,8 @@
     #navigation a[href$="profile"] {border-radius:9px}
     #menu {display:flex; box-shadow:none}
     #navigation {display:flex; flex-basis:100%; gap:0; padding:0 0 8px; justify-content:space-between}
-    #navigation:not(.expanded) a:not([href="/apps"],[href="/catalog"],[href="/activity"],[href="/accounts"]) {display:none}
+    #navigation:not(.expanded) a:not([href="/apps"],[href="/catalog"],[href="/automations"],[href="/activity"]) {display:none}
+    #navigation:not(.expanded) a[aria-current] {display:flex}
     #navigation:not(.expanded) a svg {display:none}
     #navigation:not(.expanded) a {justify-content:center; flex:1; padding-inline:4px}
     #navigation.expanded a[href*="?view="] {width:auto; justify-content:start}

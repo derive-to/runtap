@@ -9,10 +9,29 @@ to the new release and restarts the daemon. Reopen the printed pairing link
 if your browser needs access. Add `export PATH="$HOME/.local/bin:$PATH"` to
 your shell profile if needed. No Node installation is required.
 
-To upgrade, run the new distribution’s installer. Installed apps stay on their
-active builds until an editor reviews an update in **Catalog**. If startup
-fails and the daemon is stopped, the installer restores the previous launcher. Fix
-the reported issue, then run `runtap start`.
+To upgrade, back up your profile and keys, then run the new distribution’s
+installer. Installed apps stay on their active builds until an editor reviews
+an update in **Catalog**. Installing the same distribution over a running
+copy returns a fresh pairing link and leaves jobs running. Use `runtap restart`
+to apply changes to environment variables. If startup fails and the daemon
+is stopped, the installer restores the previous launcher. Fix the reported
+issue, then run `runtap start`.
+
+Upgrades keep older releases because another profile may still be using
+one. To reclaim space, stop all profiles and run
+`readlink ~/.local/bin/runtap`. Keep the release folder it points to.
+Move unused `release.*` folders under `~/.local/share/runtap` to the Trash.
+
+## Keep automations running
+
+You can quit Terminal and your agent. The Mac must stay awake and online
+for scheduled work that calls other services. Runtap does not register a
+login item. After a reboot, run `~/.local/bin/runtap start`. Check
+`~/.local/bin/runtap status` for the dashboard address and use
+`~/.local/bin/runtap pair` to sign in again. Treat the pairing link as private.
+
+To shut down deliberately, run `~/.local/bin/runtap stop`. Check the
+dashboard for unfinished work before stopping or upgrading.
 
 ## Back up and restore
 
@@ -28,6 +47,23 @@ missing, restore the original. Runtap will refuse to create a replacement.
 The local port persists across restarts. If another process claims it, use
 `runtap start --port 49152` with an available port and update your HTTP clients
 and OAuth callbacks.
+
+## Uninstall without losing your work
+
+Disconnect Runtap from your agents and revoke their access in the dashboard.
+Stop each profile you use with `~/.local/bin/runtap stop` (add
+`--profile /absolute/path` before `stop` for a separate profile). Verify that
+`~/.local/bin/runtap status` prints `Stopped`.
+
+In Finder, use **Go → Go to Folder** to open `~/.local/bin`. Move the
+`runtap` launcher to the Trash. Then open `~/.local/share` and move the
+`runtap` folder containing the installed releases to the Trash. If you keep
+a custom profile or key file there, back it up separately first.
+
+Your default data in `~/.runtap` and keys in `~/.runtap-keys` remain private
+on this Mac. Reinstall to resume using them. For permanent removal, revoke
+connected services at each provider, then remove the profile and keys only
+after checking that no other profile needs them.
 
 ## Use the standalone runtime
 

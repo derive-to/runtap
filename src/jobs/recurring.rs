@@ -284,14 +284,7 @@ impl JobStore {
              WHERE series.cancelled_at IS NULL AND (series.subject IS NULL OR series.subject=?1)
              ORDER BY series.next_due,series.id"
         ))?;
-        let mut schedules = Vec::new();
-        for row in query.query_map([subject], RecurringSchedule::from_row)? {
-            let rule = row?;
-            if visible(&rule)? {
-                schedules.push(rule);
-            }
-        }
-        Ok(schedules)
+        Self::collect_schedules(query.query([subject])?, usize::MAX, visible)
     }
 
     pub(super) fn recurring_matching(
@@ -310,9 +303,20 @@ impl JobStore {
                 series.subject=?2, ?3
              )) ORDER BY series.cancelled_at IS NOT NULL,series.created_at DESC,series.id"
         ))?;
-        let mut rows = statement.query(params![app, subject, shared])?;
+        Self::collect_schedules(
+            statement.query(params![app, subject, shared])?,
+            limit.min(100) as usize,
+            visible,
+        )
+    }
+
+    fn collect_schedules(
+        mut rows: rusqlite::Rows<'_>,
+        limit: usize,
+        visible: impl Fn(&RecurringSchedule) -> Result<bool>,
+    ) -> Result<Vec<RecurringSchedule>> {
         let mut result = Vec::new();
-        while result.len() < limit.min(100) as usize {
+        while result.len() < limit {
             let Some(row) = rows.next()? else { break };
             let rule = match RecurringSchedule::from_row(row) {
                 Err(rusqlite::Error::FromSqlConversionFailure(14, ..)) => continue,

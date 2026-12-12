@@ -1,11 +1,29 @@
 # MCP connections
 
-## Start with an empty workspace
+## Connect your agent
 
-Open **Connection**. Choose **Connect agent over HTTP** for a client with
+1. Open **Connection** and choose **Connect Codex** or **Connect Claude Code**.
+2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
+3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
+
+Use a current [Codex CLI](https://developers.openai.com/codex/config-reference/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active MCP grants**. Revoking the registration disconnects every linked grant.
+
+In Codex, you can allow just `runtap_request` for the session. It submits proposals for browser review. Keep separate confirmation for tool calls that change data.
+
+### Claude Desktop
+
+Choose **Connect Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
+
+On a Mac running Runtap locally, choose **Connect agent over stdio** and select **Claude Desktop**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
+
+### Other clients
+
+Choose **Connect agent over HTTP** for a client with
 Streamable HTTP, or **Connect agent over stdio** for a client on this Mac.
 Copy the connection settings and store the token privately in the client.
 Reload it and ask “What could you do with GitHub here?”
+
+## What your agent can see
 
 The agent can discover catalog entries, visible apps and personal schedule
 metadata. It can check app code in disposable storage. It starts with no
@@ -21,7 +39,7 @@ It runs under the displayed identity and follows that app’s account links.
 Revoking the agent stops its access. To stop the automation too, open
 **Runs** and pause or cancel it.
 
-For a renewable connection, register an OAuth client below and check
+For another renewable client, register an OAuth client below and check
 **Let this agent discover apps and request access**. Allow specific personal
 accounts under **Registered HTTP clients** when needed. Never paste an
 account credential into the conversation.

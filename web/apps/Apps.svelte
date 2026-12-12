@@ -3,6 +3,7 @@
   import { api, appUrl, RequestError } from "../api";
   import { report, session } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
+  import Automations from "../runs/Automations.svelte";
   import Starter from "./Starter.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App } from "./model";
@@ -150,6 +151,8 @@
     </div>
     {:else if apps?.length === 0}
       <Starter/>
+    {:else if apps}
+      <Automations compact {apps}/>
     {:else if !apps}
       <p>Loading apps…</p>
     {/if}
@@ -160,9 +163,11 @@
       {#each apps?.filter(item => [item.name,item.id].some(value => value?.toLowerCase().includes(filter.toLowerCase()))) ?? [] as item (item.id)}
         <li><button type="button" aria-label={item.name ?? item.id} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
           <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>
-          <span class="min-w-0 [overflow-wrap:anywhere]">{item.name ?? item.id}</span>
+          <span class="min-w-0 [overflow-wrap:anywhere]">{item.name ?? item.id}
+            {#if !app}<small class="block">{item.catalog ? "Catalog" : "Custom app"}{!item.owned ? " · Shared with you" : ""}{item.name && item.name !== item.id ? " · " + item.id : ""}</small>{/if}
+          </span>
           {#if !app}
-            <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? "Deployed" : "Undeployed"}</span>
+            <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
             <ChevronRight size={15}/>
           {/if}
         </button></li>

@@ -15,19 +15,32 @@ Open the extracted **Runtap** distribution on Apple silicon. In Terminal, run
 `./install` from that directory. Open the **Pair** link it prints. If the link
 expires, run `~/.local/bin/runtap pair`.
 
-1. Open **Connection** and choose **Connect agent over HTTP**. Copy the
-   settings into your MCP client and save the token in its private configuration.
+1. Choose **Connect an agent**, then **Connect Codex** or **Connect Claude Code**.
+   Run the displayed command and approve the connection in your browser.
+   For [Claude Desktop and other clients](docs/mcp-connections.md), follow the appropriate setup in **Connection**.
 2. Ask “Track rust-lang/rust every Monday at 9am UTC. Save stars and open
    issues separately and show me the history on a dashboard.”
 3. Review the GitHub installation, app code and weekly plan in the links
    your agent returns. Public repository counts work without a GitHub login.
-   Open the app to see the history and **Runs** to inspect or pause the job.
+   Open the app to see its history. Open **Automations** to inspect or pause the schedule.
 
 You can close the agent. Keep Runtap running for scheduled work. To try
 a single read first, ask for the default branch and URL of rust-lang/rust.
 
 For private tools, open the app’s **Access** tab and link your account.
 [Connect services](docs/integrations.md) · [Configure MCP](docs/mcp-connections.md)
+
+### Come back to your work
+
+Open **Automations** to see recurring schedules across your apps. Check the
+next run in your local time and the schedule in its configured time zone.
+Follow an alert to **Runs** to review the inputs or find the failed step.
+If the outcome is uncertain, check the destination before trying again.
+Use **Activity** for individual tool calls, including one-off work.
+
+Open **Connection** to review active grants and revoke an agent. Its scheduled
+work belongs to the person or app shown in **Runs**. Pause it separately.
+For unattended work while your laptop sleeps, [self-host on Linux](SELF-HOST.md).
 
 ### Work offline
 

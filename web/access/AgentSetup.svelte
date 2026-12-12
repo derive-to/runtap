@@ -1,0 +1,119 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import { Copy, Check } from "@lucide/svelte";
+  import { api } from "../api";
+  import { accountActions } from "../session.svelte";
+
+  const callbacks = {
+    Codex: "http://127.0.0.1:36296/callback",
+    "Claude Code": "http://localhost:36297/callback",
+    "Claude Desktop": "https://claude.ai/api/mcp/auth_callback",
+  };
+  type Agent = keyof typeof callbacks;
+  import type { AccessScope } from "./client-scope";
+  type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
+  let { clients = $bindable(), hosted, url }: {
+    clients: Registration[]; hosted: boolean; url: string;
+  } = $props();
+
+  const { action, pending } = accountActions();
+  let selected = $state<Agent>();
+  let heading = $state<HTMLHeadingElement>();
+  let copied = $state("");
+  let selectedId = $state("");
+  const matches = $derived(clients.filter(client => selected && client.workspace
+    && client.name === selected && client.redirect_uri === callbacks[selected]));
+  const registration = $derived(matches.find(client => client.id === selectedId));
+  const alias = $derived("runtap-" + registration?.id.slice(0, 8));
+  const shellUrl = $derived("'" + url.replaceAll("'", "'\\''") + "'");
+  const command = $derived(selected === "Codex"
+    ? `codex -c mcp_oauth_callback_port=36296 mcp add ${alias} --url ${shellUrl} --oauth-client-id ${registration?.id}`
+    : `claude mcp add --scope user --transport http --client-id ${registration?.id} --callback-port 36297 ${alias} ${shellUrl} && claude mcp login ${alias}`);
+
+  async function connect(agent: Agent, id?: string) {
+    await action("connect", async () => {
+      if (agent !== selected) selectedId = "";
+      selected = agent;
+      if (id) selectedId = id;
+      copied = "";
+      if ((!matches.length || id === "") && (agent !== "Claude Desktop" || hosted)) {
+        const client = { name: agent, redirect_uri: callbacks[agent], workspace: true };
+        const { client_id } = await api<{ client_id: string }>("/api/oauth/clients", "POST", client);
+        selectedId = client_id;
+        clients = [...clients, { ...client, id: client_id, tools: [] }];
+      }
+      await tick();
+      heading?.focus();
+    });
+  }
+
+  async function copy(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copied = value;
+    } catch {
+      copied = "failed";
+    }
+  }
+</script>
+
+<section class="panel setup">
+  <h2>Connect your agent</h2>
+  <p>Let your agent discover services, installed apps and your personal schedules. You review access to tools and accounts separately.</p>
+  <div class="actions">
+    {#each Object.keys(callbacks) as agent}
+      <button type="button" class:primary={selected === agent} aria-pressed={selected === agent}
+        disabled={pending.connect} onclick={() => connect(agent as Agent)}>Connect {agent}</button>
+    {/each}
+  </div>
+  {#if selected}
+    <h3 tabindex="-1" bind:this={heading}>{selected} setup</h3>
+    {#if selected === "Claude Desktop" && !hosted}
+      <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); document.getElementById("workspace-stdio")?.focus()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
+    {:else if matches.length && !registration}
+      <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
+      <div class="actions">
+        {#each matches as match}
+          <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue runtap-{match.id.slice(0, 8)}</button>
+        {/each}
+        <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, "")}>New connection</button>
+      </div>
+    {:else if registration}
+      {#if selected === "Claude Desktop"}
+        <p>Open Settings → Connectors → Add custom connector. Name it Runtap and choose OAuth → Your own OAuth client. Leave the client secret blank.</p>
+        {@render snippetValue("Server URL", url)}
+        {@render snippetValue("Client ID", registration.id)}
+      {:else}
+        <p>Run this in Terminal on the computer where you use {selected}. Approve the connection in this browser.</p>
+        {@render snippetValue("command", command)}
+        <details><summary>Already added?</summary><p>Sign in again with <code>{selected === "Codex" ? "codex -c mcp_oauth_callback_port=36296" : "claude"} mcp login {alias}</code>. This creates a separate grant. Revoke the previous one if you no longer use it.</p></details>
+      {/if}
+      <p>Start a new chat and ask “Which GitHub tools can I use?”</p>
+      {#if selected === "Codex"}
+        <p class="muted">For fewer prompts, allow <code>runtap_request</code> for this session. It only proposes changes. Review each proposal in Runtap.</p>
+      {/if}
+      <small>Access lasts up to 30 days. Revoke it under Registered HTTP clients.</small>
+      {#if copied === "failed"}<p role="status">Clipboard unavailable. Select the text to copy it.</p>{/if}
+    {/if}
+  {/if}
+</section>
+
+{#snippet snippetValue(label: string, value: string)}
+  <div class="value">
+    <code>{value}</code>
+    <button class="primary" type="button" aria-live="polite" onclick={() => copy(value)}>
+      {#if copied === value}<Check size={16}/>Copied{:else}<Copy size={16}/>Copy {label}{/if}
+    </button>
+  </div>
+{/snippet}
+
+<style>
+  .setup h2 { margin:0 }
+  h3 { border-top:1px solid var(--color-line); padding-top:16px; scroll-margin-block:24px }
+  .value { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--color-paper); border:1px solid var(--color-line); padding:12px; border-radius:12px }
+  code { overflow-wrap:anywhere; font-size:13px }
+  .value code { flex:1 1 270px }
+  button, summary { min-height:44px }
+  summary { line-height:44px }
+  @media(max-width:580px) { button { width:100% } }
+</style>

@@ -7,6 +7,7 @@
   import Profile from "./Profile.svelte";
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
+  import AgentSetup from "./AgentSetup.svelte";
   import Approvals from "./Approvals.svelte";
   import ClientScope from "./ClientScope.svelte";
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
@@ -14,7 +15,7 @@
   import { appToolSelection, qualifiedNames, toolScopeLabel, type AccessScope, type AppScope, type Inventory } from "./client-scope";
 
   type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
-  type Client = AccessScope & { id: string; name: string; workspace?: boolean };
+  type Client = AccessScope & { id: string; name: string; redirect_uri: string; workspace?: boolean };
   type Grant = AccessScope & { workspace?: boolean; maintenance?: string[]; id: string; client?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
@@ -163,10 +164,11 @@
   {:else}
     <div id="connection-setup" class="stack">
       <Approvals>
+        {#if inventoryLoaded && !grantResult}<AgentSetup bind:clients {hosted} url={mcpUrl} />{/if}
         <form class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
-            <p>Your agent can browse the catalog, see installed apps and inspect your personal schedules, including timing, tools and status. Access to tools and app data needs your approval.</p>
+            <p>For other clients, create a temporary connection with discovery and reviewed access.</p>
             <div class="transports">
               {#if !hosted}
                 <div>
@@ -175,7 +177,7 @@
                 </div>
               {/if}
               <div>
-                <button id="workspace-http" type="button" class="primary" disabled={pending.issue} onclick={() => issue("http", true)}>Connect agent over HTTP</button>
+                <button id="workspace-http" type="button" disabled={pending.issue} onclick={() => issue("http", true)}>Connect agent over HTTP</button>
                 <small>Streamable HTTP · 7 days</small>
               </div>
             </div>

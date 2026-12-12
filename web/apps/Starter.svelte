@@ -28,8 +28,9 @@
 
 <section class="welcome">
   <div>
-    <h2>Connect your first service</h2>
-    <p>Choose a service, link your account, then use <strong>Connect agent</strong> to share just the tools your agent needs.</p>
+    <h2>What should your agent do?</h2>
+    <p>Start with Codex or Claude. Ask it to track a project or build a weekly report. You review what it can use.</p>
+    <a class="button-link primary start" href="/connection">Connect an agent <ArrowRight size={16}/></a>
     {#if session.user?.catalog}
       <form action="/catalog" class="finder">
         <Search size={20}/>
@@ -70,6 +71,7 @@
 {/await}
 
 <style>
+  .start {margin-top:16px}
   .welcome {padding:clamp(20px,4vw,44px); border-radius:18px; box-shadow:var(--lift); background:linear-gradient(110deg,white 45%,transparent 100%),radial-gradient(#b1c6ec 1px,transparent 1px) 0 0/14px 14px,#edf3ff}
   .welcome h2 {font-size:clamp(23px,3vw,32px);letter-spacing:-.04em}
   p {color:var(--color-subtle);max-width:54ch;margin-top:8px; text-wrap:pretty}

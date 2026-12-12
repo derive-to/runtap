@@ -142,6 +142,7 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
         .route("/apps", get(web::dashboard))
         .route("/catalog", get(web::dashboard))
         .route("/accounts", get(web::dashboard))
+        .route("/automations", get(web::dashboard))
         .route("/activity", get(web::dashboard))
         .route("/assets/{name}", get(web::asset))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
