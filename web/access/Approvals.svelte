@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { api, appUrl } from "../api";
+  import { api, appUrl, RequestError } from "../api";
   import { report, session, refreshInbox } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
@@ -27,12 +27,19 @@
 
   async function load() {
     const current = ++generation;
+    const user = session.user;
+    if (!user) return;
     void refreshInbox();
     void api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.timeout(5000))
       .catch(() => [])
       .then(items => { if (current === generation) grants = items; });
-    const listed = await api<Approval[]>("/api/mcp/approvals");
-    if (current !== generation) return;
+    const listed = await api<Approval[]>("/api/mcp/approvals?" + new URLSearchParams({subject:user.subject})).catch(error => {
+      if (current !== generation || user !== session.user) return;
+      if (!(error instanceof RequestError && error.status === 401)) throw error;
+      session.user = undefined;
+      session.message = "Your session changed. Refresh to continue.";
+    });
+    if (!listed || current !== generation || user !== session.user) return;
     approvals = listed;
     const next: Record<string, string> = {};
     for (const approval of listed) {

@@ -554,7 +554,22 @@ async fn browser_receipt(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
-async fn list(Extension(store): Extension<Arc<Approvals>>, owner: Principal) -> Reply<Response> {
+#[derive(Deserialize)]
+struct Reviewer {
+    subject: Option<String>,
+}
+
+async fn list(
+    Extension(store): Extension<Arc<Approvals>>,
+    owner: Principal,
+    axum::extract::Query(reviewer): axum::extract::Query<Reviewer>,
+) -> Reply<Response> {
+    if reviewer
+        .subject
+        .is_some_and(|subject| subject != owner.subject())
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let db = store.db.lock().map_err(internal)?;
     let mut statement = db.prepare(
         "SELECT id,app,tool,version,input,state,created_at,result,grant_id,program,snapshot

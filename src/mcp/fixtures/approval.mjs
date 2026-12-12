@@ -212,6 +212,7 @@ await tools.ledger.record({message:"must not run"});
     { tool: "ledger.record", status: "outcome_unknown" },
   ]);
   const pendingProgramId = stopped.structuredContent.approval.approval_id;
+  assert.equal((await api("/api/mcp/approvals?subject=another-user")).status, 401);
   const pendingProgram = await api("/api/mcp/approvals").then(res => res.json());
   assert.equal(pendingProgram.length, 1);
   assert.equal(pendingProgram[0].id, pendingProgramId);

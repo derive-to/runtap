@@ -52,8 +52,8 @@
     saving = true;
     try {
       const updated = await api<Connector>(path, method, data);
-      await Promise.all([load(), onSaved()]);
       if (current === selection) open(updated);
+      await Promise.all([load(), onSaved()]);
     } catch (error) {
       report(error);
     } finally {
