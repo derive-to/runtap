@@ -51,6 +51,8 @@
   const { action, fail, pending } = accountActions();
 
   let clientRevision = 0;
+  let clientsLoaded = $state(false);
+  let clientsFailed = $state(false);
   function added(client: Client) {
     clientRevision++;
     clients = [...clients.filter(entry => entry.id !== client.id), client];
@@ -58,13 +60,23 @@
 
   async function loadClients(): Promise<void> {
     const revision = clientRevision;
-    const [list, native, remote] = await Promise.all([
-      api<Client[]>("/api/oauth/clients"),
+    clientsFailed = false;
+    try {
+      const list = await api<Client[]>("/api/oauth/clients");
+      if (revision !== clientRevision) return loadClients();
+      clients = list;
+      clientsLoaded = true;
+    } catch (error) {
+      clientsFailed = true;
+      throw error;
+    }
+  }
+
+  async function loadInventory() {
+    const [native, remote] = await Promise.all([
       api<{ id: string; name?: string; active: unknown }[]>("/api/apps"),
       api<{ id: string; url: string; tools: { name: string }[] }[]>("/api/remote"),
     ]);
-    if (revision !== clientRevision) return loadClients();
-    clients = list;
     inventory = [
       ...native.filter(app => app.active).map((app): [string, string] => [
         app.id, app.name && app.name !== app.id ? `${app.name} (${app.id})` : app.id,
@@ -95,7 +107,7 @@
 
   onMount(() => {
     if (!setup) return;
-    void Promise.all([loadClients(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
+    void Promise.all([loadClients(), loadInventory(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
     const refresh = () => {
       if (!document.hidden) void loadGrants().catch(fail);
     };
@@ -180,7 +192,11 @@
   {:else}
     <div id="connection-setup" class="stack">
       <Approvals>
-        {#if inventoryLoaded && !grantResult}<AgentSetup {clients} {added} {hosted} url={mcpUrl} />{/if}
+        {#if clientsFailed}
+          <button onclick={() => loadClients().catch(fail)}>Retry agent setup</button>
+        {:else if clientsLoaded && !grantResult}
+          <AgentSetup {clients} {added} {hosted} url={mcpUrl} />
+        {/if}
         <form class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
@@ -282,7 +298,7 @@
       </form>
       <section id="mcp-clients" class="panel">
         <h2>Registered HTTP clients</h2>
-        {#if inventoryLoaded && !clients.length}<p>No clients registered.</p>{/if}
+        {#if clientsLoaded && !clients.length}<p>No clients registered.</p>{/if}
         <ul id="mcp-client-list" class="record-list" aria-label="Registered HTTP clients">
           {#each clients as client (client.id)}
             {@const path = `/api/oauth/clients/${encodeURIComponent(client.id)}`}

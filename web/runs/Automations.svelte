@@ -8,9 +8,9 @@
   let { compact = false, apps }: { compact?: boolean; apps?: App[] } = $props();
   type Rule = Schedule & { app_id: string; last_job?: string };
 
-  function destination(rule: Rule) {
+  function destination(rule: Rule, retired: boolean) {
     const query = new URLSearchParams({ view: "runs", schedule: rule.id });
-    if (!rule.steps && rule.last_job && rule.last_state === "awaiting_approval") query.set("run", rule.last_job);
+    if (!retired && !rule.steps && rule.last_job && ["awaiting_approval", "failed", "uncertain"].includes(rule.last_state ?? "")) query.set("run", rule.last_job);
     return appUrl(rule.app_id) + "&" + query;
   }
   async function loadRules() {
@@ -32,15 +32,15 @@
     return rules.flatMap(rule => {
       const app = byId.get(rule.app_id);
       if (!app) return [];
-      const retired = app.active?.digest !== rule.version || rule.steps?.some(step => step.retired);
+      const retired = app.active?.digest !== rule.version || !!rule.steps?.some(step => step.retired);
       const issue = rule.last_state === "uncertain" ? "Check the destination before retrying"
-        : rule.last_state === "awaiting_approval" ? "Review required"
         : retired ? "Version changed"
+        : rule.last_state === "awaiting_approval" ? "Review required"
         : rule.last_failure === "access_denied" ? "Check access"
         : rule.suspended ? "Suspended"
         : rule.last_state === "failed" ? "Last run failed" : "";
       const action = rule.steps?.map(step => step.app_id + "." + step.tool).join(" → ") ?? rule.tool;
-      return [{ rule, app, issue, action }];
+      return [{ rule, app, issue, action, retired }];
     }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue) || Number(a.rule.paused) - Number(b.rule.paused)
       || (a.rule.next_due ?? Infinity) - (b.rule.next_due ?? Infinity));
   }, rows => document.hidden ? undefined : compact || rows.length >= 200 ? 60000 : 15000);
@@ -70,7 +70,7 @@
 {:else}
   <section aria-label="Recurring schedules">
     <div class="section-heading">
-      <p class="muted">Recurring work across your apps. Open a schedule to review runs or pause it.</p>
+      <p class="muted">Recurring work across your apps. Open a schedule to inspect its runs.</p>
       <button onclick={schedules.load} disabled={schedules.loading} aria-label="Refresh automations"><RefreshCw size={16}/></button>
     </div>
     {#if schedules.status}
@@ -87,13 +87,13 @@
     {:else}
       <label>Find a schedule<input type="search" placeholder="Search by app, tool or day" bind:value={filter} oninput={() => limit = 40}></label>
       <ul>
-        {#each visible.slice(0, limit) as {rule, app, issue, action} (rule.id)}
+        {#each visible.slice(0, limit) as {rule, app, issue, action, retired} (rule.id)}
           <li>
-            <a class="rule" href={destination(rule)}>
+            <a class="rule" href={destination(rule, retired)}>
               <div>
                 <strong>{app.name ?? app.id}</strong>
                 <small>{action}</small>
-                <small>{cadence(rule)} · {rule.run_as === "personal" ? "Personal" : "Shared"}</small>
+                <small>{cadence(rule)} · {rule.run_as === "personal" ? "Personal" : app.editable ? "Shared" : "Shared · View only"}</small>
               </div>
               <div class="when">
                 {#if issue}<strong class="attention"><CircleAlert size={15}/>{issue}</strong>{/if}

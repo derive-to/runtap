@@ -35,8 +35,10 @@ if [ "$state" != Stopped ]; then
         echo "Could not confirm the running release. Check $target status and try again." >&2
         exit 1
     fi
+    identified=false
     for current in "$store"/release.*; do
         [ ! -L "$current" ] && [ "$daemon" -ef "$current/libexec/runtap" ] || continue
+        identified=true
         /usr/sbin/mtree -cn -k type,mode,uid,sha256digest -p "$stage/runtap" > "$stage/new"
         changes=$(/usr/sbin/mtree -e -f "$stage/new" -p "$current") || [ "$?" -eq 2 ]
         [ -z "$changes" ] || break
@@ -46,6 +48,10 @@ if [ "$state" != Stopped ]; then
         "$target" pair
         exit 0
     done
+    if [ "$identified" != true ]; then
+        echo 'A different Runtap installation is running. Stop it with its own launcher before installing.' >&2
+        exit 1
+    fi
 fi
 release=$(mktemp -d "$store/release.XXXXXXXX")
 mv "$stage/runtap/"* "$release/"

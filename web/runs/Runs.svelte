@@ -84,7 +84,7 @@
 
   let focused = false;
   $effect(() => {
-    if (target || !selected || focused || !declared.data || !recurring.data) return;
+    if ((target && (!jobs.data || jobs.data.some(job => job.id === target))) || !selected || focused || !declared.data || !recurring.data) return;
     const element = document.getElementById("schedule-" + selected);
     if (element) {
       focused = true;
@@ -169,6 +169,9 @@
 {/snippet}
 
 <div class="stack" data-app-pane="runs">
+  {#if target && jobs.data && !jobs.data.some(job => job.id === target)}
+    <p role="status">This run is unavailable. Check your access or open a more recent run.</p>
+  {/if}
   {#if recurringRows.length || recurring.status}
     <section class="panel runs-panel" aria-labelledby="recurring-title">
       <h3 id="recurring-title">Recurring schedules</h3>
