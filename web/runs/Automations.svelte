@@ -10,7 +10,10 @@
 
   function destination(rule: Rule, retired: boolean) {
     const query = new URLSearchParams({ view: "runs", schedule: rule.id });
-    if (!retired && !rule.steps && rule.last_job && ["awaiting_approval", "failed", "uncertain"].includes(rule.last_state ?? "")) query.set("run", rule.last_job);
+    const inspect = rule.last_state === "failed" || rule.last_state === "uncertain";
+    if (!rule.steps && rule.last_job && (inspect || (!retired && rule.last_state === "awaiting_approval"))) {
+      query.set("run", rule.last_job);
+    }
     return appUrl(rule.app_id) + "&" + query;
   }
   async function loadRules() {

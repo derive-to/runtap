@@ -1,6 +1,5 @@
 <script lang="ts">
   import { cadence, type Cadence, type Schedule } from "./cadence";
-  import { tick } from "svelte";
   import { Plus } from "@lucide/svelte";
   import { api, appPath } from "../api";
   import type { App, Manifest } from "../apps/model";
@@ -16,7 +15,7 @@
     app: App; manifest: Manifest; onSchedule: () => void; onPermissionError: () => void;
   } = $props();
 
-  type Job = { id: string; tool: string; state: string; due_at: number };
+  type Job = { id: string; version: string; tool: string; state: string; due_at: number };
   type Declared = { name: string; tool: string; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
@@ -28,7 +27,6 @@
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
   let cancelling = $state("");
   let modes = $state<Record<string, string>>({});
-  let foundTarget = false;
 
   const recheckPermissions = () => onPermissionError();
 
@@ -44,13 +42,7 @@
       if (result) rows.unshift(result.job);
     }
     return rows;
-  }, rows => {
-    if (target && !foundTarget && rows.some(job => job.id === target)) {
-      foundTarget = true;
-      void tick().then(() => document.getElementById("run-" + target)?.focus());
-    }
-    return nextRefresh(rows.filter(job => dueJob(job.state)).map(job => job.due_at));
-  }, recheckPermissions);
+  }, rows => nextRefresh(rows.filter(job => dueJob(job.state)).map(job => job.due_at)), recheckPermissions);
 
   const workflows = workflowRuns(() => base, recheckPermissions);
 
@@ -84,8 +76,10 @@
 
   let focused = false;
   $effect(() => {
-    if ((target && (!jobs.data || jobs.data.some(job => job.id === target))) || !selected || focused || !declared.data || !recurring.data) return;
-    const element = document.getElementById("schedule-" + selected);
+    if (focused || (!target && !selected)) return;
+    if ([recurring, declared, jobs].some(source => !source.data && !source.loadError)) return;
+    const element = (target && document.getElementById("run-" + target))
+      || (selected && document.getElementById("schedule-" + selected));
     if (element) {
       focused = true;
       element.focus();
@@ -222,9 +216,14 @@
             {/if}
           </div>
           {#if job.state === "awaiting_approval"}
-            <Approval {path} reload={refreshRuns} job>
-              <button type="button" class="quiet-action" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</button>
-            </Approval>
+            {#if job.version !== app.active?.digest}
+              <p>This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
+              <button type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</button>
+            {:else}
+              <Approval {path} reload={refreshRuns} job>
+                <button type="button" class="quiet-action" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</button>
+              </Approval>
+            {/if}
           {/if}
         </li>
       {/each}
