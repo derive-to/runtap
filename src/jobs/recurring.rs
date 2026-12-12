@@ -72,6 +72,8 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
+    #[serde(skip_deserializing)]
+    pub retired: bool,
     pub app_id: String,
     pub version: String,
     pub tool: String,
@@ -157,10 +159,7 @@ impl JobStore {
         mut cadence: Cadence,
         now: i64,
     ) -> Result<RecurringSchedule> {
-        request.validate()?;
-        for step in &request.steps {
-            schedule_input(&step.target, now)?;
-        }
+        validate_plan(&request, version, now)?;
         let due = cadence.initial_due(request.steps[0].target.due_at, now)?;
         let approval_required = request.steps.iter().any(|s| s.approval_required);
         let external = request
@@ -519,13 +518,58 @@ pub(super) struct DueTarget<T> {
     pub pin: Vec<T>,
 }
 
+fn validate_plan(
+    request: &WorkflowRequest,
+    version: &str,
+    now: i64,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    request.validate()?;
+    let mut targets =
+        std::collections::BTreeMap::from([(request.app_id.clone(), version.to_owned())]);
+    for step in &request.steps {
+        let target = &step.target;
+        schedule_input(target, now)?;
+        if targets
+            .insert(target.app_id.clone(), target.version.clone())
+            .is_some_and(|prior| prior != target.version)
+        {
+            return Err(JobError::Invalid("workflow version"));
+        }
+    }
+    Ok(targets)
+}
+
+fn due_versions(row: &Row<'_>, now: i64) -> Result<std::collections::BTreeMap<String, String>> {
+    let app_id = row.get(1)?;
+    let version: String = row.get(2)?;
+    let Some(steps) = crate::sqlite::optional_json(row, 3)? else {
+        return Ok(std::collections::BTreeMap::from([(app_id, version)]));
+    };
+    let personal = row.get(5)?;
+    let owner = row
+        .get::<_, Option<String>>(4)?
+        .map(|subject| WorkflowOwner { subject, personal });
+    if owner.is_none() && personal {
+        return Err(JobError::Invalid("workflow owner"));
+    }
+    validate_plan(
+        &WorkflowRequest {
+            app_id,
+            steps,
+            owner,
+        },
+        &version,
+        now,
+    )
+}
+
 pub(super) fn due_target<T>(
     db: &Connection,
     now: i64,
     mut try_pin: impl FnMut(&str, &str) -> Option<T>,
 ) -> Result<(Option<DueTarget<T>>, bool)> {
     let mut query = db.prepare(&format!(
-        "SELECT series.id,series.app_id,series.version,coalesce(plan.steps,'[]') FROM {JOIN}
+        "SELECT series.id,series.app_id,series.version,plan.steps,series.subject,plan.personal FROM {JOIN}
          WHERE {RESUMABLE} AND {READY} AND series.next_due<=?1
          ORDER BY series.next_due,series.id"
     ))?;
@@ -534,21 +578,16 @@ pub(super) fn due_target<T>(
     let mut invalid = Vec::new();
     let mut selected = None;
     while let Some(row) = rows.next()? {
-        let steps: Vec<ScheduledStep> = match crate::sqlite::json(row, 3) {
-            Err(rusqlite::Error::FromSqlConversionFailure(..)) => {
+        let targets = match due_versions(row, now) {
+            Err(
+                JobError::Invalid(_) | JobError::Sql(rusqlite::Error::FromSqlConversionFailure(..)),
+            ) => {
                 invalid.push(row.get::<_, String>(0)?);
                 continue;
             }
             other => other?,
         };
         due = true;
-        let mut targets = std::collections::BTreeMap::from([(
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        )]);
-        for step in steps {
-            targets.insert(step.app_id, step.version);
-        }
         if let Some(pin) = targets
             .iter()
             .map(|(app, version)| try_pin(app, version))

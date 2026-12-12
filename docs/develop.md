@@ -40,7 +40,10 @@ Edit `page.html` to change the view and `app.ts` to add tools. The page is
 sandboxed. Use the included `call(tool, input)` helper to invoke this
 app's tools as the signed-in viewer. It sends a request over a new
 MessageChannel to the host, which checks the page version and access.
-Keep provider calls and account access in tools. Render returned text with
+Keep provider calls and account access in tools. The sandbox blocks form submissions. Use a button with
+`type="button"` and a click handler, as in the starter. For typed tool
+inputs use a schema declared `as const` and `Input<typeof schema>` on
+the handler argument. Render returned text with
 `textContent`. Commit and deploy again to refresh the page.
 
 ### Stage a single file

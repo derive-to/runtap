@@ -12,6 +12,9 @@
     button { font: inherit; background: Canvas; color: CanvasText; min-height: 44px;
       padding: 0 1rem; border: 1px solid GrayText; border-radius: .65rem; cursor: pointer }
     button:disabled { opacity: .6; cursor: wait }
+    .compose { display: flex; gap: .5rem; margin-top: 1.5rem }
+    input { min-width: 0; flex: 1; font: inherit; padding: .5rem; border-radius: .65rem;
+      border: 1px solid GrayText }
     ol { list-style: none; padding: 0 }
     li { padding: 1rem 0; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
       overflow-wrap: anywhere; white-space: pre-wrap }
@@ -19,6 +22,10 @@
 </head>
 <body>
   <header><h1>Updates</h1><button type="button">Refresh</button></header>
+  <div class="compose">
+    <input required maxlength="160" aria-label="Update" placeholder="What changed?">
+    <button id="save" type="button">Add update</button>
+  </div>
   <p role="status">Loading updates…</p>
   <ol aria-label="Recent updates"></ol>
   <script>
@@ -44,25 +51,38 @@
     const button = document.querySelector("button");
     const notice = document.querySelector('[role="status"]');
     const list = document.querySelector("ol");
-    async function refresh() {
-      button.disabled = true;
+    const input = document.querySelector("input");
+    const save = document.querySelector("#save");
+    async function refresh(message) {
+      button.disabled = save.disabled = input.disabled = true;
       notice.textContent = "Loading updates…";
       try {
+        if (message) {
+          await call("record", { message });
+          input.value = "";
+        }
         const { notes } = await call("list", {});
         list.replaceChildren(...notes.map(note => {
           const item = document.createElement("li");
           item.textContent = note.message;
           return item;
         }));
-        notice.textContent = notes.length ? "Newest first" : "No updates yet. Use the record tool to add the first one.";
+        notice.textContent = notes.length ? "Newest first" : "Add your first update above.";
       } catch (error) {
         list.replaceChildren();
         notice.textContent = error.message;
       } finally {
-        button.disabled = false;
+        button.disabled = save.disabled = input.disabled = false;
       }
     }
-    button.addEventListener("click", refresh);
+    button.addEventListener("click", () => refresh());
+    save.addEventListener("click", () => {
+      input.value = input.value.trim();
+      if (input.reportValidity()) refresh(input.value);
+    });
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing) save.click();
+    });
     refresh();
   </script>
 </body>

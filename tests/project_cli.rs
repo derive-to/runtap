@@ -62,6 +62,20 @@ fn commit(directory: &Path, message: &str) {
 }
 
 #[test]
+fn dashboard_starter_and_guides_are_available_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("no-profile");
+    success(run(root.path(), &profile, &["init", "updates", "--page"]));
+    let project = root.path().join("updates");
+    assert!(project.join("page.html").is_file());
+    assert!(project.join("app.ts").is_file());
+    let guide = success(run(root.path(), &profile, &["guide"]));
+    assert!(guide.contains("runtap app workflow"));
+    assert!(guide.contains("runtap init my-app --page"));
+    assert!(!profile.exists());
+}
+
+#[test]
 fn init_is_offline_and_existing_files_are_preserved() {
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("no-profile");

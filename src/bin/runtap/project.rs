@@ -126,9 +126,18 @@ pub(super) async fn check() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let built = Runner::open(Path::new(&assets), profile.path())?
         .build(&files)
-        .await?;
+        .await
+        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+            if matches!(&error, runtap::runner::RunnerError::BuildFailed(detail) if detail.contains("sandbox-exec: sandbox_apply: Operation not permitted")) {
+                return "The current sandbox prevents Runtap from starting its isolated compiler. Run runtap check in a local terminal.".into();
+            }
+            error.into()
+        })?;
     validate_manifest_input_schemas(&built.manifest)?;
     println!("Checked app.ts");
+    eprintln!(
+        "Validated the bundle and tool schemas. For TypeScript diagnostics, run tsc --noEmit."
+    );
     for tool in &built.manifest.tools {
         println!("  {}", tool.name);
     }

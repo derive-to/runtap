@@ -190,7 +190,7 @@ try {
   const two = path.join(root, "two");
   const denied = path.join(root, "denied");
 
-  async function browserSignIn(profile, mode, refuse = false, scope = "selected") {
+  async function browserSignIn(profile, mode, refuse = false, scope = "selected", workflows = false) {
     const login = command(profile, ["login", "--host", host]);
     const code = await until(() => /Enter code ([A-F0-9-]{14})/.exec(login.output())?.[1]);
     const opened = await page.goto(host + "/device");
@@ -219,6 +219,7 @@ try {
       assert.match(result.error, /denied/);
     } else {
       await page.getByLabel("App access", {exact:true}).selectOption(scope);
+      if (workflows) await page.getByLabel("Create workflows and read runs across apps").check();
       if (scope === "selected") await page.getByRole("checkbox", {name:"notes", exact:true}).check();
       await page.getByRole("button", {name:"Connect device"}).click();
       await page.getByText("Device connected. Return to your terminal.").waitFor();
@@ -245,6 +246,23 @@ try {
   const allBrowser = path.join(root, "browser-all");
   await browserSignIn(allBrowser, "browser", false, "all");
   assert.deepEqual(JSON.parse((await run(allBrowser, ["whoami"])).out).scope.apps, {type:"all"});
+  const plan = path.join(root, "weekly.json");
+  await writeFile(plan, JSON.stringify({
+    run_as: "personal", cron: {expression: "0 9 * * MON", timezone: "UTC"},
+    steps: [{tool: "list", input: {}}, {app_id:"outside", tool:"list", input:{}}],
+  }));
+  const schedule = ["app", "workflow", "notes", "--plan", plan];
+  await run(one, schedule, 1);
+  await run(allBrowser, schedule, 1);
+  await run(allBrowser, ["app", "schedules", "notes"], 1);
+  const planner = path.join(root, "planner");
+  await browserSignIn(planner, "browser", false, "all", true);
+  const weekly = JSON.parse((await run(planner, schedule)).out);
+  assert.equal(weekly.steps[1].app_id, "outside");
+  assert.ok(JSON.parse((await run(planner, ["app","schedules","notes"])).out).some(row => row.id === weekly.id));
+  await run(planner, ["logout"]);
+  assert.equal((await api("/api/apps/notes/schedules/" + weekly.id, "DELETE")).status, 204);
+  console.log("Hosted cross-app scheduling required explicit workflow consent and survived CLI logout.");
   const browserBearer = JSON.parse(await readFile(path.join(allBrowser, "cli-credentials.json"), "utf8"))
     .hosts[host].access_token;
   const catalog = await api("/api/catalog");

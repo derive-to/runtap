@@ -72,6 +72,8 @@ pub(crate) enum ApprovalMode {
 struct Scope {
     apps: Apps,
     approval_mode: ApprovalMode,
+    #[serde(default)]
+    workflows: bool,
 }
 
 #[derive(Clone)]
@@ -101,6 +103,9 @@ impl AuthorizedCli {
         let segments: Vec<_> = path.split('/').skip(1).collect();
         match (method.as_str(), segments.as_slice()) {
             ("GET", ["api", "cli", "whoami"] | ["api", "apps"] | ["api", "catalog"]) => true,
+            ("POST", ["api", "apps", _, "workflows"])
+            | ("GET", ["api", "apps", _, "workflows", _])
+            | ("GET", ["api", "apps", _, "schedules"]) => all && self.scope.workflows,
             ("POST", ["api", "apps"]) => all,
             ("POST", ["api", "catalog", "inspect"]) => true,
             ("POST", ["api", "catalog", "install" | "update"]) => {
@@ -326,7 +331,10 @@ async fn decide(
     flow.decision = Some(match body.scope.take() {
         Some(mut scope) => {
             if let Apps::Selected { apps } = &mut scope.apps {
-                if apps.is_empty() || apps.len() > 128 || apps.iter().any(|app| !valid_app_id(app))
+                if scope.workflows
+                    || apps.is_empty()
+                    || apps.len() > 128
+                    || apps.iter().any(|app| !valid_app_id(app))
                 {
                     return Err(StatusCode::BAD_REQUEST);
                 }

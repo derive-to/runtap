@@ -27,7 +27,7 @@
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
   const dueJob = (state: string | null) => state === "pending" || state === "claimed" || state === "dispatched";
   const busy = (s: Schedule) => dueJob(s.last_state) || s.last_state === "awaiting_approval";
-  const current = (s: Schedule) => s.version === app.active?.digest;
+  const current = (s: Schedule) => s.version === app.active?.digest && !s.steps?.some(step => step.retired);
   const target = new URLSearchParams(location.search).get("run");
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
   let cancelling = $state("");
@@ -52,7 +52,7 @@
   const workflows = workflowRuns(() => base, recheckPermissions);
 
   function scheduleRefresh(rows: Schedule[]) {
-    if (rows.some(s => s.steps && busy(s))) return 4000;
+    if (rows.some(s => s.steps && (busy(s) || !current(s)))) return 4000;
     return nextRefresh(rows.flatMap(s => current(s) && !s.paused && s.last_state !== "awaiting_approval" && s.next_due !== null ? [s.next_due] : []));
   }
 
@@ -95,6 +95,8 @@
   }
 
   function scheduleDetail(s: Schedule) {
+    const blocked = s.steps?.find(step => step.retired);
+    if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
     if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     if (s.next_due !== null && scheduleState(s) === "Enabled") return `Next ${new Date(s.next_due).toLocaleString()}`;
   }

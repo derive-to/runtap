@@ -15,7 +15,7 @@
   type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
   type Client = AccessScope & { id: string; name: string };
   type Grant = AccessScope & { id: string; client?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
-  type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string } };
+  type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
     id: string; token: string; permissions: Permissions; expires: Date; url?: string; launch?: IssuedGrant["launch"];
@@ -251,7 +251,7 @@
           <ul id="cli-session-list" class="record-list" aria-label="CLI sign-ins">
             {#each cliSessions as item (item.id)}
               <li>
-                {item.scope.apps.type === "all" ? "All accessible apps" : item.scope.apps.apps.join(", ")} · {item.scope.approval_mode === "browser" ? "Browser approvals" : "Terminal approvals"}
+                {item.scope.apps.type === "all" ? "All accessible apps" : item.scope.apps.apps.join(", ")} · {item.scope.approval_mode === "browser" ? "Browser approvals" : "Terminal approvals"}{item.scope.workflows ? " · Workflows" : ""}
                 <button type="button" disabled={pending[item.id]} onclick={() => action(item.id, async () => {
                   await api(`/api/cli/sessions/${encodeURIComponent(item.id)}`, "DELETE");
                   await loadCliSessions();

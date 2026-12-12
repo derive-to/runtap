@@ -6,6 +6,7 @@
   let code = $state("");
   let review = $state<{ code: string; apps: string[] }>();
   let scope = $state("selected");
+  let workflows = $state(false);
   let approval = $state("browser");
   let selected = $state<string[]>([]);
   let pending = $state(false);
@@ -21,6 +22,7 @@
     try {
       const current = code;
       const { apps } = await api<{ apps: string[] }>("/api/cli/device/review", "POST", { code: current });
+      workflows = false;
       review = { code: current, apps };
       selected = [];
       scope = apps.length ? "selected" : "all";
@@ -56,6 +58,7 @@
         scope: allow ? {
           apps: scope === "all" ? { type: "all" } : { type: "selected", apps: selected },
           approval_mode: approval,
+          workflows: scope === "all" && workflows,
         } : null,
       });
       code = "";
@@ -90,6 +93,10 @@
             <label><input type="checkbox" value={app} bind:group={selected} />{app}</label>
           {/each}
         </div>
+        {#if scope === "all"}
+          <label><input type="checkbox" bind:checked={workflows}/> Create workflows and read runs across apps</label>
+          <p>Scheduled work continues after this device disconnects. Stop it in Runs.</p>
+        {/if}
         <label for="device-approval-mode">Where to review tool approvals</label>
         <select id="device-approval-mode" bind:value={approval}>
           <option value="browser">In this browser</option>

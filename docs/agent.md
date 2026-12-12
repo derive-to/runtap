@@ -23,7 +23,7 @@ around a denied MCP request.
 
 ## When a person needs to act
 
-Give the user the returned `action_url` to link an account. For an approval,
+Give the user the returned `action_url` to link an account. For an immediate tool approval,
 send the `approval_url` and check `__runtap.approval` with the same
 `approval_id`. Resume a paused program with `__runtap.resume` and its program
 ID. Never repeat a write to check its outcome. Earlier calls may have committed.
@@ -34,8 +34,10 @@ in the client's private environment. A separate local file is not a Runtap app.
 
 ## Leave work running
 
-For one future tool call, use `__runtap.schedule` if available. Save the ID
-to check with `__runtap.run` on the same connection. For recurring work,
+For one future tool call, use `__runtap.schedule` if available. Save `run.id`
+and check with `__runtap.run` if granted on the same connection. For a scheduled
+approval, direct the user to `approval_page` on this instance. If run access
+is absent, ask the user to check Runs. For recurring work,
 declare a schedule in an app and have a person enable it in Runs. Use a
 durable workflow for steps that must resume after restart. A running agent
 program ends when the daemon exits. Report what is enabled, what still needs
@@ -52,7 +54,10 @@ reference with `runtap diagnostics trace REFERENCE`.
 
 ## Connect apps on a schedule
 
-With explicit permission to create recurring work, save a JSON plan. For
+With explicit permission to create recurring work, save a JSON plan.
+On a hosted instance, use a CLI login granted **All apps I can access**
+and **Create workflows and read runs across apps**. Only grant this to a
+trusted device. Signing out leaves scheduled work running. For
 example, with two Ledger installs named updates and notes, this plan records
 a Monday check-in and waits for review before copying the saved text to notes.
 

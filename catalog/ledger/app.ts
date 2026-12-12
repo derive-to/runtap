@@ -1,4 +1,11 @@
-import { defineApp } from "@runtap/sdk";
+import { defineApp, type Input } from "@runtap/sdk";
+
+const note = {
+  type: "object",
+  properties: { message: { type: "string", minLength: 1, maxLength: 160 } },
+  required: ["message"],
+  additionalProperties: false,
+} as const;
 
 export default defineApp({
   name: "Ledger",
@@ -8,13 +15,8 @@ export default defineApp({
   tools: {
     record: {
       description: "Save a note to this ledger.",
-      input: {
-        type: "object",
-        properties: { message: { type: "string", minLength: 1, maxLength: 160 } },
-        required: ["message"],
-        additionalProperties: false,
-      },
-      async run(ctx, { message }) {
+      input: note,
+      async run(ctx, { message }: Input<typeof note>) {
         const saved = message.trim();
         const length = [...saved].length;
         if (length === 0 || length > 160 || saved.includes("\0")) {

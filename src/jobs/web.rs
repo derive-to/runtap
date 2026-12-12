@@ -157,26 +157,41 @@ async fn schedule(
 
 async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
     job_scope(request, |scope| {
-        job_json(
-            scope
-                .store
-                .recurring_matching(scope.app, Some(scope.viewer()), 100, |rule| {
-                    if rule.steps.is_empty() {
-                        return Ok(true);
-                    }
-                    let apps = rule
-                        .steps
-                        .iter()
-                        .map(|s| s.app_id.clone())
-                        .chain([scope.app.into()])
-                        .collect::<Vec<_>>();
-                    Ok(scope.state.accounts.can_run_workflow(
-                        &apps,
-                        scope.actor,
-                        rule.run_as == RunMode::App,
-                    )?)
-                }),
-        )
+        let mut schedules = scope
+            .store
+            .recurring_matching(scope.app, Some(scope.viewer()), 100, |rule| {
+                if rule.steps.is_empty() {
+                    return Ok(true);
+                }
+                let apps = rule
+                    .steps
+                    .iter()
+                    .map(|s| s.app_id.clone())
+                    .chain([scope.app.into()])
+                    .collect::<Vec<_>>();
+                Ok(scope.state.accounts.can_run_workflow(
+                    &apps,
+                    scope.actor,
+                    rule.run_as == RunMode::App,
+                )?)
+            })
+            .map_err(job_error)?;
+        let mut versions = BTreeMap::new();
+        for step in schedules.iter_mut().flat_map(|rule| &mut rule.steps) {
+            let active = match versions.entry(step.app_id.as_str()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let current = match scope.state.apps.active_digest(&step.app_id) {
+                        Ok(current) => current,
+                        Err(crate::apps::StoreError::NotFound(_)) => None,
+                        Err(error) => return Err(error.into()),
+                    };
+                    entry.insert(current)
+                }
+            };
+            step.retired = active.as_deref() != Some(&step.version);
+        }
+        Ok(Json(schedules))
     })
     .await
 }

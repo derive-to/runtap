@@ -1618,7 +1618,13 @@ fn recurring_workflow_requires_all_versions_and_stops_on_downstream_retirement()
 fn malformed_recurring_plan_cannot_block_other_due_work() {
     let (_dir, store) = temp_store();
     let series = weekly_digest(&store);
+    let invalid_bindings = weekly_digest(&store);
     let db = store.connect(false).unwrap();
+    db.execute(
+        "UPDATE recurring_workflows SET steps=json_set(steps,'$[0].from_previous',json(?2)) WHERE id=?1",
+        params![invalid_bindings.id,json!({"message":"/missing"}).to_string()],
+    ).unwrap();
+
     db.execute(
         "UPDATE recurring_workflows SET steps='[{}]' WHERE id=?1",
         [&series.id],
@@ -1629,6 +1635,7 @@ fn malformed_recurring_plan_cannot_block_other_due_work() {
         .unwrap();
     let independent = store.schedule(schedule(15, Effect::Local), 2).unwrap();
     let (due, _) = recurring::due_target(&db, 20, |_, _| Some(())).unwrap();
+    assert!(store.list_recurring("digest", 1).unwrap()[0].suspended);
     assert_eq!(due.unwrap().id, other.id);
     assert_eq!(
         store.claim_due(20).unwrap().unwrap().job().summary.id,

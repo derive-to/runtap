@@ -11,8 +11,8 @@
         {
           "path": "app.ts",
           "source": "ledger/app.ts",
-          "sha256": "0a798c80bac8ac8a2e1fda69ec32bb9d1d3fdb1c1334356489de596384c9ba39",
-          "size": 1342
+          "sha256": "fd39df31aca8bee90fb8348d3521b8b91f79595386c0a020704783a6c0cb8d63",
+          "size": 1373
         },
         {
           "path": "page.html",
@@ -21,7 +21,7 @@
           "size": 2679
         }
       ],
-      "release": "0.1.0"
+      "release": "0.1.1"
     }
   ]
 }

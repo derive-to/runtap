@@ -64,13 +64,15 @@
       <li>
         <div class="step">
           <span><strong>{step.app_id}</strong> · {step.tool}</span>
-          {#if job && !waiting}
+          {#if step.retired}
+            <span class="problem">Retired version</span>
+          {:else if job && !waiting}
             <span class="step-state" class:problem={["failed","uncertain"].includes(job.state)}>{job.state.replaceAll("_", " ")}</span>
           {:else if step.approval_required}
             <span>Approval required</span>
           {/if}
         </div>
-        {#if run && active && index === current && job?.state === "awaiting_approval"}
+        {#if run && active && !step.retired && index === current && job?.state === "awaiting_approval"}
           {#key job.id}
             <Approval job path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
               <button type="button" disabled={runs.pending.has(run.id)} onclick={() => skip(run.id)}>Skip this run</button>
@@ -92,5 +94,5 @@
   .step { display:flex; flex-wrap:wrap; gap:4px 14px; justify-content:space-between; }
   .step > :nth-child(2) { color:var(--color-subtle); }
   .step-state::first-letter { text-transform:uppercase; }
-  .step .problem { color:oklch(43% .12 24); }
+  .step > .problem:nth-child(2) { color:oklch(43% .12 24); }
 </style>
