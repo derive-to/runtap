@@ -71,6 +71,26 @@ try {
     assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));
   }
   await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
+  const call = async (name, args) => (await workspace.callTool({ name, arguments: args })).structuredContent;
+  const install = () => call("runtap_request", { action: "install", app: "journal", entry: "ledger", tools: ["list"] });
+  const denied = await install();
+  const url = id => origin + "/api/mcp/requests/" + id;
+  const decide = (id, approve) => page.request.post(url(id), { headers: { origin }, data: { approve } });
+  assert.equal(denied.status, "pending");
+  assert.equal((await (await decide(denied.request_id, false)).json()).status, "denied");
+  assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
+  assert.equal((await decide(denied.request_id, true)).status(), 409);
+  const proposed = await install();
+  const preview = await (await page.request.get(url(proposed.request_id))).json();
+  assert.equal(preview.review.app, "journal");
+  assert.deepEqual(preview.review.tools, ["list"]);
+  const accepted = await (await decide(proposed.request_id, true)).json();
+  assert.equal(accepted.status, "approved", accepted.error);
+  assert.equal((await decide(proposed.request_id, true)).status(), 409);
+  assert.equal((await call("runtap_status", { request_id: proposed.request_id })).status, "approved");
+  assert.deepEqual(await call("runtap_call", { tool: "journal.list" }), { notes: [] });
+  await assert.rejects(call("runtap_call", { tool: "journal.record", input: { message: "no" } }), /outside the agent grant/);
+  console.log("PASS denied install left zero apps. Approved installation granted only the reviewed tool on the original connection.");
   const grant = page.getByRole("listitem").filter({ hasText: "Workspace discovery" });
   await grant.getByRole("button", { name: "Revoke grant" }).click();
   await grant.waitFor({ state: "detached" });

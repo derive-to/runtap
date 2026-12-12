@@ -184,12 +184,46 @@ impl Accounts {
     pub(crate) fn workspace_allowed(&self, actor: &AuthorizedAgent) -> Result<bool> {
         let db = self.db()?;
         require_current_principal(&db, &actor.caller)?;
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
-             WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3)",
-            params![actor.grant, actor.caller.subject(), now()],
-            |r| r.get(0),
-        )?)
+        workspace_current(&db, actor)
+    }
+
+    pub(crate) fn grant_workspace_tools(
+        &self,
+        actor: &AuthorizedAgent,
+        reviewer: &Principal,
+        app: &str,
+        tools: &[String],
+    ) -> Result<()> {
+        self.write(|tx| {
+            require_current_principal(tx, reviewer)?;
+            if actor.principal().subject() != reviewer.subject() || !workspace_current(tx, actor)? {
+                return Err(AccountError::Forbidden);
+            }
+            for tool in tools {
+                validate_tool_scope(
+                    tx,
+                    reviewer,
+                    &ToolAccess {
+                        app: app.to_owned(),
+                        tool: tool.clone(),
+                    },
+                    &[],
+                )?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO tool_access VALUES (?1,?2,?3)",
+                    params![actor.grant, app, tool],
+                )?;
+            }
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM tool_access WHERE grant_id=?1",
+                [&actor.grant],
+                |r| r.get(0),
+            )?;
+            if count > 256 {
+                return Err(AccountError::Invalid);
+            }
+            Ok(())
+        })
     }
 
     pub fn authenticate_agent(
@@ -425,6 +459,15 @@ pub(super) fn require_tool(
         return Ok(());
     }
     Err(AccountError::Forbidden)
+}
+
+fn workspace_current(db: &rusqlite::Connection, actor: &AuthorizedAgent) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
+             WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3)",
+        params![actor.grant, actor.caller.subject(), now()],
+        |r| r.get(0),
+    )?)
 }
 
 fn write_agent_grant(

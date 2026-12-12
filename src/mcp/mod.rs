@@ -446,7 +446,7 @@ impl ServerHandler for Mcp {
                 .workspace_allowed(actor)
                 .map_err(|_| outside_grant())?
         {
-            tools.push(workspace::search_tool());
+            tools.extend(workspace::definitions());
         }
         let mut result = ListToolsResult::with_all_items(tools).with_ttl_ms(0);
         result.next_cursor = next;
@@ -470,6 +470,21 @@ impl ServerHandler for Mcp {
         let name = request.name.as_ref();
         let arguments = request.arguments.unwrap_or_default();
         let result = match name {
+            workspace::REQUEST => self.request_workspace(actor, arguments).await?,
+            workspace::STATUS => self.workspace_status(actor, arguments)?,
+            workspace::CALL => {
+                self.workspace(actor)?;
+                let call: workspace::Call = serde_json::from_value(Value::Object(arguments))
+                    .map_err(|_| {
+                        ErrorData::invalid_params(
+                            "Provide tool as app.tool and input as an object.",
+                            None,
+                        )
+                    })?;
+                return self
+                    .call_published_tool(actor, &call.tool, call.input, &context)
+                    .await;
+            }
             workspace::SEARCH => self.search_workspace(actor, arguments).await?,
             programs::EXECUTE | programs::RESUME => {
                 let result = tokio::select! {
@@ -521,7 +536,10 @@ pub fn routes(
     dispatch: Arc<PublishedTools>,
     origin: Arc<str>,
 ) -> Router<HostState> {
-    let approval_routes = approvals::routes(dispatch.approvals().clone());
+    let mut approval_routes = approvals::routes(dispatch.approvals().clone());
+    if let Some(workspace) = &dispatch.workspace {
+        approval_routes = approval_routes.merge(workspace::routes(workspace.clone()));
+    }
     let handler = Mcp {
         accounts: accounts.clone(),
         dispatch,

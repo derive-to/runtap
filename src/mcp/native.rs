@@ -116,7 +116,7 @@ impl ToolInfo {
 }
 
 pub struct PublishedTools {
-    pub(super) public_http: PublicHttp,
+    pub(super) workspace: Option<Arc<super::workspace::Workspace>>,
     runtime: Option<AppRuntime>,
     jobs: Option<JobStore>,
     remote: Remote,
@@ -127,6 +127,20 @@ pub struct PublishedTools {
 }
 
 impl PublishedTools {
+    pub(crate) fn for_host(host: &crate::service::HostState) -> rusqlite::Result<Self> {
+        let mut tools = Self::new(
+            host.profile_dir(),
+            host.accounts.clone(),
+            host.runtime.clone(),
+            host.jobs.clone(),
+            host.remote.clone(),
+            host.apps.clone(),
+            host.public_http.clone(),
+        )?;
+        tools.workspace = Some(Arc::new(super::workspace::Workspace::new(host.clone())));
+        Ok(tools)
+    }
+
     pub fn new(
         profile: &Path,
         accounts: Arc<Accounts>,
@@ -137,14 +151,9 @@ impl PublishedTools {
         public_http: PublicHttp,
     ) -> rusqlite::Result<Self> {
         let approvals = Arc::new(Approvals::open(profile, accounts.clone(), runtime.clone())?);
-        let events = Arc::new(Subscriptions::open(
-            profile,
-            apps,
-            accounts,
-            public_http.clone(),
-        )?);
+        let events = Arc::new(Subscriptions::open(profile, apps, accounts, public_http)?);
         Ok(Self {
-            public_http,
+            workspace: None,
             runtime,
             jobs,
             remote,

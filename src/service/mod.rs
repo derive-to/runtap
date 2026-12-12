@@ -269,41 +269,15 @@ async fn serve_instance(
         .transpose()?;
     let oauth = OAuth::new(accounts.clone());
     let remote = Remote::open(profile.dir(), accounts.clone())?;
-    let dispatch = Arc::new(PublishedTools::new(
-        profile.dir(),
-        accounts.clone(),
-        runtime.clone(),
-        jobs.clone(),
-        remote.clone(),
-        apps.clone(),
-        public_http.clone(),
-    )?);
-    let _events = dispatch.spawn_event_delivery();
-    let dashboard_origin: Arc<str> = match &public {
-        Some((origin, _)) => origin.as_str().into(),
-        None => connection.origin().into(),
+    let (origin, authority, pairing, registration) = match public {
+        Some((origin, authority)) => (origin, authority, None, None),
+        None => (
+            connection.origin(),
+            authority(address),
+            Some(Pairing::open(profile.dir())?),
+            Some(connection),
+        ),
     };
-    let mut routes = routes.merge(oauth.routes()).merge(mcp::routes(
-        accounts.clone(),
-        dispatch.clone(),
-        dashboard_origin.clone(),
-    ));
-    let (origin, authority, pairing, registration, stdio) = match public {
-        Some((origin, authority)) => (origin, authority, None, None, None),
-        None => {
-            let stdio =
-                StdioBridge::start(profile.dir(), accounts.clone(), dispatch, dashboard_origin)?;
-            routes = routes.merge(mcp::stdio_grant_routes(accounts.clone()));
-            (
-                connection.origin(),
-                authority(address),
-                Some(Pairing::open(profile.dir())?),
-                Some(connection),
-                Some(stdio),
-            )
-        }
-    };
-    let _stdio = stdio;
     let (updates, update_worker) = if pairing.is_none() {
         updates::start(&profile, &public_http).unzip()
     } else {
@@ -328,6 +302,25 @@ async fn serve_instance(
         stop: Notify::new(),
         updates,
     });
+    let dispatch = Arc::new(PublishedTools::for_host(&state)?);
+    let _events = dispatch.spawn_event_delivery();
+    let dashboard_origin: Arc<str> = state.origin().into();
+    let mut routes = routes.merge(oauth.routes()).merge(mcp::routes(
+        state.accounts.clone(),
+        dispatch.clone(),
+        dashboard_origin.clone(),
+    ));
+    let _stdio = if state.is_hosted() {
+        None
+    } else {
+        routes = routes.merge(mcp::stdio_grant_routes(state.accounts.clone()));
+        Some(StdioBridge::start(
+            profile.dir(),
+            state.accounts.clone(),
+            dispatch,
+            dashboard_origin,
+        )?)
+    };
     let local = if state.is_hosted() {
         None
     } else {

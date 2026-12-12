@@ -26,14 +26,14 @@ struct Feed {
     feed: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Install {
-    feed: Option<String>,
-    entry: String,
-    id: String,
-    index_digest: Option<String>,
-    reviewed: Option<String>,
-    origin: Option<String>,
+#[derive(Clone, Deserialize)]
+pub(crate) struct Install {
+    pub(crate) feed: Option<String>,
+    pub(crate) entry: String,
+    pub(crate) id: String,
+    pub(crate) index_digest: Option<String>,
+    pub(crate) reviewed: Option<String>,
+    pub(crate) origin: Option<String>,
 }
 
 pub(crate) fn routes() -> Router<HostState> {
@@ -86,7 +86,7 @@ async fn list(
     ))
 }
 
-async fn install(
+pub(crate) async fn install(
     State(state): State<HostState>,
     actor: Principal,
     Json(input): Json<Install>,
@@ -181,7 +181,7 @@ async fn download(
     Ok((catalog, files, release))
 }
 
-async fn inspect(
+pub(crate) async fn inspect(
     State(state): State<HostState>,
     _: Principal,
     Json(input): Json<Install>,
