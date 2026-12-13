@@ -515,6 +515,7 @@ fn allowed_during_restore(request: &Request) -> bool {
             path,
             "/api/pair" | "/api/sign-in" | "/api/enroll" | "/api/sso/start" | "/api/sso/callback"
         ),
+        Method::PUT => path == "/api/members/{id}/apps/{app}",
         Method::PATCH => path == "/api/apps/{id}/schedules/{schedule}",
         Method::DELETE => matches!(
             path,

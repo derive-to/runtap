@@ -71,10 +71,12 @@ the backup in place.
 1. Run `runtap stop`. Set aside any current profile. Restore the complete
    snapshot and original keys with private permissions (0700 for directories,
    0600 for keys). Runtap will refuse to create a replacement key.
-2. Run `runtap start --review-restored` for the first start. An ordinary
-   start can execute overdue work immediately. The review hold survives a
+2. Run `runtap start --review-restored`. If profile validation fails,
+   fix the problem and repeat that command. An ordinary start may run
+   overdue work immediately. Once the hold is in place, it survives a
    stop, restart or interrupted startup.
-3. Open the pairing link. Compare **Automations** and each app’s **Runs**
+3. Open the pairing link. If an app owner left, assign a new owner in
+   **Members & groups**. Compare **Automations** and each app’s **Runs**
    with provider records. Cancel pending actions that already happened.
    Pause schedules you need to investigate. Keep work on hold if unsure.
 4. Run `runtap resume-restored` when you’re ready. Check `runtap status`

@@ -183,6 +183,9 @@ history alone cannot tell you what happened.
 
 1. Sign in. Ask each owner to compare their work with provider records
    and any later history from the old server. Normal access rules apply.
+   If an owner left, open **Members & groups**. The operator can assign
+   their apps to an active editor, or take ownership if there are no
+   editors. Review the app’s pending work before resuming.
 2. In **Automations**, pause recurring schedules that could repeat work.
    In each app's **Runs**, cancel pending runs or terminate workflows that
    might already have run. Pausing a schedule leaves existing runs in place.
