@@ -68,7 +68,7 @@ engine() {
 }
 
 restore_notice() {
-  printf 'Restored work is on hold. Stop the old instance. Check Runs and Automations against provider records before running %s resume-restored.\n' "$current"
+  printf 'Restored work is on hold. Stop the old instance. Have each member check Runs and Automations against provider records before running %s resume-restored.\n' "$current"
 }
 
 compose() {

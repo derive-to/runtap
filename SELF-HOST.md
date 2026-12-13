@@ -181,8 +181,9 @@ An action that appears pending in a backup may have finished on the old
 server after the backup. Resuming can repeat that action. The restored
 history alone cannot tell you what happened.
 
-1. Sign in. Ask each owner to compare their work with provider records
-   and any later history from the old server. Normal access rules apply.
+1. Sign in. Ask each member to sign in and compare their work with
+   provider records and any later history from the old server. Only
+   they can see their personal schedules.
    If an owner left, check **Members & groups**. If the backup restored
    their access, revoke it first. This stops their personal work and
    removes account links. App-owned work can still run after you resume.

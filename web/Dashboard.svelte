@@ -263,8 +263,9 @@
     {#if session.user?.restoring}
       <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">
         <strong>Restored backup.</strong> Jobs, webhooks and tool calls are on hold.
-        Check each app’s Runs and <a class="underline" href="/automations">Automations</a> against provider records before resuming.
-        {#if session.instance && !session.instance.hosted}
+        Each member must check their own Runs and <a class="underline" href="/automations">Automations</a> against provider records.
+        Pause schedules and cancel runs that could repeat work.
+        {#if session.user.role === "operator" && session.instance && !session.instance.hosted}
           <span class="mt-1 block">When ready, run <code class="whitespace-nowrap">runtap resume-restored</code> in Terminal.</span>
         {/if}
       </p>

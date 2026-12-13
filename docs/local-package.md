@@ -78,8 +78,9 @@ the backup in place.
 3. Open the pairing link. If an app owner left, check **Members & groups**.
    Revoke any access the backup restored before assigning a new owner.
    Revoking stops personal work and removes account links. Check app-owned
-   work separately. Compare **Automations** and each app’s **Runs** with
-   provider records. Pause schedules that could repeat work, even if
+   work separately. Ask each member to sign in and compare **Automations**
+   and **Runs** with provider records. Only they can see their personal
+   schedules. Pause schedules that could repeat work, even if
    nothing is queued. Cancel pending runs that may already have happened.
    For a removed account, pause affected schedules and cancel their queued
    runs. Keep work on hold if unsure.

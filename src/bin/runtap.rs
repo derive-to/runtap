@@ -365,7 +365,7 @@ async fn start(profile: &Profile, port: u16) -> Result<()> {
 fn restore_notice(profile: &Profile) -> Result<()> {
     if profile.local_restore_hold()? {
         println!(
-            "Restored work is on hold. Check Runs and Automations against provider records before running runtap resume-restored."
+            "Restored work is on hold. Have each member check Runs and Automations against provider records before running runtap resume-restored."
         );
     }
     Ok(())
