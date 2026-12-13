@@ -210,6 +210,7 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
         ("deliver", json!({})),
         ("contact", json!({})),
         ("address", json!({})),
+        ("address", json!({"person":"Sam","team":"Support"})),
         ("priority", json!({"priority":1})),
     ] {
         let incomplete = json!({"due_at":0,"steps":[
