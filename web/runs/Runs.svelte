@@ -82,11 +82,18 @@
       if (recurring.loadError) void jobs.load();
     });
 
-  const jobRows = $derived([...(jobs.data ?? [])].sort((left, right) =>
-    Number(right.id === target) - Number(left.id === target) ||
-    Number(right.state === "awaiting_approval") - Number(left.state === "awaiting_approval")));
   const declaredIds = $derived(new Set(declared.data?.map(item => item.schedule?.id)));
   const recurringRows = $derived((recurring.data ?? []).filter(schedule => !declaredIds.has(schedule.id)));
+  const pinned = $derived(new Set(recurringRows.map(schedule => schedule.last_workflow)));
+  const history = $derived(workflows.data?.filter(run => !pinned.has(run.id)) ?? []);
+  const inWorkflow = $derived(new Set(workflows.data?.flatMap(run =>
+    app.editable || pinned.has(run.id) ? run.steps.map(step => step.id) : [])));
+  const jobRows = $derived((jobs.data ?? []).filter(job =>
+    job.id === target || job.version !== app.active?.digest || job.state !== "awaiting_approval" || !inWorkflow.has(job.id)
+  ).sort((left, right) =>
+    Number(right.id === target) - Number(left.id === target) ||
+    Number(right.state === "awaiting_approval") - Number(left.state === "awaiting_approval")));
+  const standalone = $derived(new Set(jobRows.filter(job => job.state === "awaiting_approval").map(job => job.id)));
 
   let focused = false;
   $effect(() => {
@@ -260,7 +267,7 @@
               {@render controls(s)}
             </div>
             {#if s.steps}
-              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} runs={workflows} refresh={refreshRuns}/>
+              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} {standalone} runs={workflows} refresh={refreshRuns}/>
             {/if}
           </li>
         {/each}
@@ -326,7 +333,7 @@
   {/if}
   <Managed path={base + "/managed-webhooks"} {manifest} shared={app.editable}/>
   {#if !app.editable && workflows.status}<p role="status">{workflows.status}</p>{/if}
-  {#if app.editable}<Workflows {base} runs={workflows} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
+  {#if app.editable}<Workflows {base} {history} {standalone} runs={workflows} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
 </div>
 
 <style>

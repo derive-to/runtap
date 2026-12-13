@@ -5,18 +5,17 @@
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import type {Tool} from "../apps/model";
-  import {api, appPath} from "../api";
+  import {api} from "../api";
   import {panel} from "./panel.svelte";
-  import Approval from "./Approval.svelte";
+  import WorkflowPlan from "./WorkflowPlan.svelte";
+  import type { Workflow, workflowRuns } from "./workflows";
 
-  import type { workflowRuns } from "./workflows";
-
-  let {base, tools, version, refresh, runs}: {
+  let {base, tools, version, refresh, runs, history, standalone}: {
+    history: Workflow[]; standalone: Set<string>;
     base:string; tools:Tool[]; version?:string; refresh:()=>Promise<void>; runs:ReturnType<typeof workflowRuns>
   } = $props();
   type Hook = {id:string; tool:string; version:string; revoked_at?:number};
   type Key = {path:string; key:string};
-  const workflow = $derived(base+"/workflows");
   const hooks = $derived(base+"/webhooks");
   const sources = panel(get => get<Hook[]>(hooks));
   let trigger = $state("");
@@ -28,33 +27,23 @@
 </script>
 
 <Card as="section" id="job-controls" class="stack" aria-label="Workflows and webhooks">
-  <div class="automation-columns">
-    <div class="automation-column">
-      <div class="section-heading"><h3>Workflow runs</h3><Button variant="outline" onclick={refresh}>Refresh runs</Button></div>
-      {#if runs.data?.length === 0}<p class="muted">No workflow runs yet.</p>{/if}
-      <ul class="record-list">
-        {#each runs.data ?? [] as run (run.id)}
-          {@const active = ["waiting","running"].includes(run.state)}
-          {@const current = run.steps.find(step => step.state !== "completed")}
-          <li>{run.state.replaceAll("_"," ")}
-            <ol>
-              {#each run.steps as step (step.id)}
-                <li>{step.app_id}.{step.tool} · {step.state.replaceAll("_"," ")}
-                  {#if active && current === step && step.state === "awaiting_approval"}
-                    <Approval path={appPath(step.app_id)+"/jobs/"+encodeURIComponent(step.id)} reload={refresh}/>
-                  {/if}
-                </li>
-              {/each}
-            </ol>
-            {#if active}<Button variant="outline" disabled={runs.pending.has(run.id)} onclick={() => runs.change(async () => { await api(workflow+"/"+run.id,"DELETE"); await refresh(); },run.id)}>Cancel workflow</Button>{/if}
-          </li>
-        {/each}
-      </ul>
-      <p role="status">{runs.status}</p>
-    </div>
-    <div class="automation-column">
-      <h3>Webhooks</h3>
-      <ul>
+  <div class="section-heading">
+    <h3>Workflow runs</h3>
+    <Button variant="outline" type="button" disabled={runs.loading} onclick={refresh}>Refresh runs</Button>
+  </div>
+  {#if runs.data && !history.length && !runs.data.length}<p class="muted">No workflow runs yet.</p>{/if}
+  {#if history.length}
+    <ul class="record-list">
+      {#each history as occurrence (occurrence.id)}
+        <li><WorkflowPlan {base} {occurrence} {standalone} {runs} {refresh}/></li>
+      {/each}
+    </ul>
+  {/if}
+  {#if runs.status}<p role="status">{runs.status}</p>{/if}
+  <details class="border-t pt-3">
+    <summary class="font-medium">Webhooks{sources.data?.some(hook => !hook.revoked_at) ? " · Active" : ""}</summary>
+    <div class="mt-3 grid gap-3">
+      <ul class="empty:hidden">
         {#each sources.data?.filter(item => !item.revoked_at) ?? [] as hook (hook.id)}
           <li>{hook.tool} · <code>/webhooks/{hook.id}</code>
             {#if version && hook.version !== version} · Retired version{/if}
@@ -75,12 +64,6 @@
         <Button variant="outline" onclick={() => credentials=undefined}>Dismiss key</Button>
       {/if}
     </div>
-  </div>
-  <p role="status">{sources.status}</p>
+  </details>
+  {#if sources.status}<p role="status">{sources.status}</p>{/if}
 </Card>
-
-<style>
-  .automation-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; }
-  .automation-column { display: grid; align-content: start; gap: 14px; }
-  .automation-column > ul:empty { display: none; }
-</style>

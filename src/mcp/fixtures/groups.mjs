@@ -543,10 +543,18 @@ try {
   await reviews.getByRole("link", { name: /team-handoff.post/ }).click();
   await reviews.locator("#jobs").getByRole("button", { name: "Review run input", exact: true }).click();
   await reviews.locator("#jobs").getByText(handoff.message, { exact: false }).waitFor();
+  const reviewButton = /^Review (?:run )?input$/;
+  assert.equal(await reviews.getByRole("button", { name: reviewButton }).count(), 0, "One review per workflow, including inbox links");
   await reviews.close();
   const review = workflow.getByRole("button", { name: "Review input", exact: true });
   const approve = workflow.getByRole("button", { name: "Approve", exact: true });
   await review.waitFor();
+  assert.equal(await operator.getByRole("button", { name: reviewButton }).count(), 1, "One review across scheduled and workflow runs");
+  const createWebhook = workflow.getByRole("button", { name: "Create webhook" });
+  assert.equal(await createWebhook.isVisible(), false);
+  await workflow.locator("summary").filter({hasText: "Webhooks"}).click();
+  assert.equal(await createWebhook.isVisible(), true);
+  await workflow.locator("summary").filter({hasText: "Webhooks"}).click();
   assert.equal(await approve.isEnabled(), false);
   await review.click();
   await workflow.getByText(handoff.message, { exact: false }).waitFor();
