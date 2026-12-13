@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { authoredChildren } from "./authored-children.mjs";
+import { dashboardSession } from "./dashboard.mjs";
 import { planRecovery } from "./plan-recovery.mjs";
 import { selectedWorkflows } from "./selected-workflows.mjs";
 
@@ -240,7 +242,10 @@ async function checkReceiptRecovery(app) {
   const db = profileDatabase("host.sqlite");
   const jobs = profileDatabase("jobs.sqlite");
   const once = await request({});
-  const weekly = await request({name: "Archive reviews", every_seconds: 604800});
+  const weekly = await request({
+    name: "Archive reviews", every_seconds: 604800,
+    steps: [{ tool: "list", input: {} }, { tool: "list", input: {} }],
+  });
   const failed = await request({name: "Uncommitted", every_seconds: 3600});
   let first, saved;
   try {
@@ -278,6 +283,75 @@ async function checkReceiptRecovery(app) {
   const all = await page.request.get(origin + "/api/apps/" + app + "/schedules");
   assert.deepEqual((await all.json()).map(rule => rule.id), [saved.id]);
   console.log("PASS interrupted automation receipts reconcile the committed run and schedule, reject the uncommitted request and never replay.");
+  await checkRunReceiptRecovery(app, rule);
+}
+
+async function checkRunReceiptRecovery(app, workflow) {
+  const { api } = dashboardSession(page, origin);
+  const path = "apps/" + app + "/";
+  const direct = await api(path + "schedules", "POST", {
+    name: "Direct check", run_as: "personal", due_at: Date.now() + 3_600_000,
+    every_seconds: 3600, tool: "list", input: {},
+  });
+  const approve = (proposal, code) => api("mcp/requests/" + proposal.request_id, "POST", { approve: true }, code);
+  const status = proposal => call("runtap_status", { request_id: proposal.request_id });
+  const run = async schedule => {
+    const proposal = await call("runtap_request", { action: "control", app, schedule, command: "run" });
+    await approve(proposal, 500);
+    assert.equal((await status(proposal)).status, "applying");
+    return proposal;
+  };
+  const db = profileDatabase("host.sqlite");
+  const jobs = profileDatabase("jobs.sqlite");
+  const committed = [];
+  let failed, before;
+  const jobIds = async () => (await api(path + "jobs")).map(job => job.id).sort();
+  try {
+    db.exec(`CREATE TRIGGER interrupt_receipt BEFORE UPDATE ON workspace_requests
+        WHEN OLD.receipt->>'status'='applying' BEGIN SELECT RAISE(FAIL, 'interrupted'); END`);
+    for (const schedule of [workflow, workflow, direct]) {
+      const proposal = await run(schedule.id);
+      const signal = AbortSignal.timeout(10000);
+      let rule;
+      do {
+        await delay(50, undefined, { signal });
+        rule = (await api(path + "schedules")).find(row => row.id === schedule.id);
+      } while (rule.last_state !== "completed");
+      const steps = rule.last_workflow
+        ? (await api(path + "workflows/" + rule.last_workflow)).steps
+        : [{ id: rule.last_job }];
+      assert.equal(steps.length, schedule === direct ? 1 : 2);
+      committed.push({ proposal, schedule, job: steps[0].id, count: steps.length });
+    }
+    assert.notEqual(committed[0].job, committed[1].job);
+    before = await jobIds();
+    jobs.exec(`CREATE TRIGGER interrupt_run BEFORE INSERT ON scheduled_jobs
+        BEGIN SELECT RAISE(FAIL, 'interrupted'); END`);
+    failed = await run(workflow.id);
+    await stop();
+    db.exec("DROP TRIGGER interrupt_receipt");
+    jobs.exec("DROP TRIGGER interrupt_run");
+  } finally {
+    db.close();
+    jobs.close();
+  }
+  await start();
+  for (const { proposal, schedule, job, count } of committed) {
+    const href = "/apps?app=" + app + "&view=runs&run=" + job;
+    assert.deepEqual(await status(proposal), {
+      status: "approved", app, schedule: schedule.id, name: schedule.name, command: "run",
+      job, job_app: app, step_count: count, runs_url: origin + href,
+    });
+    await page.goto(proposal.approval_url);
+    const name = count === 1 ? "View run" : "View first step";
+    assert.equal(await page.getByRole("link", { name, exact: true }).getAttribute("href"), href);
+    await approve(proposal, 409);
+  }
+  assert.equal((await status(failed)).status, "failed");
+  await approve(failed, 409);
+  assert.deepEqual(await jobIds(), before);
+  await api(path + "schedules/" + direct.id, "DELETE");
+  console.log("PASS interrupted Run now receipts recover each exact workflow or direct job, distinguish a rolled-back run and reject replay.");
 }
 
 async function checkDeadlines(app) {
