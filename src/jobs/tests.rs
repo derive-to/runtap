@@ -2206,17 +2206,23 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
         let caller = execution.authorize().unwrap();
         let runner = runtime.isolated_runner();
         let occupied = [runner.admit().await.unwrap(), runner.admit().await.unwrap()];
-        let mut pending = Box::pin(execution.tool(
-            caller,
-            review.tool,
-            input,
-            StepAccess::Mutation(authored::MutationLimit::new(
-                spec.remaining_bytes,
-                "requires approval",
-            )),
-            "test".into(),
-            Duration::from_secs(1),
-        ));
+        let mut pending = Box::pin(
+            execution.tool(
+                caller,
+                review.tool,
+                input,
+                StepAccess::Mutation(
+                    authored::CheckpointBudget::for_step(
+                        spec.remaining_bytes,
+                        "requires approval",
+                        "mutation",
+                    )
+                    .unwrap(),
+                ),
+                "test".into(),
+                Duration::from_secs(1),
+            ),
+        );
         assert!(futures::poll!(&mut pending).is_pending());
         if replace_account {
             link(b"other");

@@ -125,7 +125,7 @@ def command(name, env, out):
         return [*CARGO, "--lib", "--", "--ignored", "--test-threads=1", "retired_tool_can",
                 "scheduled_app_runs_recover", "broken_catalog_source_leaves", "busy_app_does",
                 "review_pins_identity", "review_pins_source", "claimed_workspace_install",
-                "restoring_job_storage", "saturated_runner", "event_tools_take"]
+                "restoring_job_storage", "saturated_runner", "event_tools_take", "approval_changes_during_runner"]
     direct = {
         "source": [*CARGO, "--", "--test-threads=1"],
         "unit": [*CARGO, "--lib", "--", "--test-threads=2"],
@@ -162,7 +162,7 @@ def run_checks(names, env, out):
                                 RUNTAP_MCP_BROWSER_EVIDENCE=screenshots)
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
-            minimum = {"unit": 169, "source": 169, "project-cli": 1, "runner-extra": 13, "jobs": 23, "runner": 1,
+            minimum = {"unit": 169, "source": 169, "project-cli": 1, "runner-extra": 14, "jobs": 23, "runner": 1,
                        "updates": 2, "providers": 10, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))
