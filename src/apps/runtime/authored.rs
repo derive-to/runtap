@@ -31,6 +31,7 @@ struct Writes {
     sent: usize,
     acknowledged: usize,
     last_status: Option<u16>,
+    deferred: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -56,34 +57,51 @@ impl ExternalStep {
         Ok(())
     }
 
-    fn close(&self) -> WriteDelivery {
-        let Some(writes) = self.writes.lock().ok().and_then(|mut slot| slot.take()) else {
-            return WriteDelivery::Unconfirmed;
-        };
+    fn close(&self) -> Result<WriteDelivery> {
+        let writes = self
+            .writes
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .ok_or(InvocationError::Uncertain)?;
+        if writes.deferred {
+            return Err(InvocationError::WorkflowStorageUnavailable);
+        }
         if writes.sent != writes.acknowledged
             || self.retrying && !matches!(writes.last_status, Some(200..=299))
         {
-            WriteDelivery::Unconfirmed
-        } else if writes.sent == 1
-            && let Some(status @ (400 | 401 | 403..=405 | 410 | 412..=415 | 422)) =
-                writes.last_status
-        {
-            WriteDelivery::Refused(status)
-        } else {
-            WriteDelivery::Acknowledged
+            return Ok(WriteDelivery::Unconfirmed);
+        }
+        match (writes.sent, writes.last_status) {
+            (1, Some(status @ (400 | 401 | 403..=405 | 410 | 412..=415 | 422))) => {
+                Ok(WriteDelivery::Refused(status))
+            }
+            _ => Ok(WriteDelivery::Acknowledged),
         }
     }
 }
 
 impl WorkflowLease {
-    pub(super) fn dispatch_tool(
+    pub(super) fn dispatch_tool(&self, runtime: &AppRuntime, caller: &InvokeAs) -> Result<()> {
+        let (manifest, _) = self.tool.as_ref().ok_or(InvocationError::Forbidden)?;
+        self.dispatch(runtime, caller, manifest, |_| match self.access {
+            StepAccess::Query => self
+                .store
+                .check_authored_claim(&self.claim, InvocationPhase::BeforeDispatch),
+            StepAccess::Mutation(_) => self.store.mark_mutation_in_flight(&self.claim),
+            StepAccess::External => Err(crate::jobs::JobError::Conflict),
+        })
+    }
+
+    fn dispatch(
         &self,
         runtime: &AppRuntime,
         caller: &InvokeAs,
-        app: &str,
+        manifest: &Manifest,
+        mark: impl FnOnce(&ApprovalBindings) -> crate::jobs::Result<()>,
     ) -> Result<()> {
-        let (manifest, _) = self.tool.as_ref().ok_or(InvocationError::Forbidden)?;
         let job = self.claim.job();
+        let app = &job.summary.app_id;
         runtime
             .accounts
             .try_dispatch_workflow(
@@ -110,14 +128,7 @@ impl WorkflowLease {
                         &links.credentials,
                         InvocationPhase::BeforeDispatch,
                     )?;
-                    let dispatch = match self.access {
-                        StepAccess::Query => self
-                            .store
-                            .check_authored_claim(&self.claim, InvocationPhase::BeforeDispatch),
-                        StepAccess::Mutation(_) => self.store.mark_mutation_in_flight(&self.claim),
-                        StepAccess::External => return Err(InvocationError::Forbidden),
-                    };
-                    dispatch.map_err(|error| match error {
+                    mark(&links.credentials).map_err(|error| match error {
                         crate::jobs::JobError::Conflict => InvocationError::Forbidden,
                         _ => InvocationError::WorkflowStorageUnavailable,
                     })
@@ -231,12 +242,17 @@ impl WorkflowLease {
 
     pub(super) fn before_fetch(
         &self,
+        context: &ApplicationContext,
+        account: Option<(String, &String)>,
         method: &Method,
         keyed: Option<[u8; 32]>,
     ) -> Result<Option<&ExternalStep>> {
         let step = self.external.as_deref().ok_or(InvocationError::Forbidden)?;
         let mut open = step.writes.lock().map_err(|_| InvocationError::Uncertain)?;
         let writes = open.as_mut().ok_or(InvocationError::Forbidden)?;
+        if writes.deferred {
+            return Err(InvocationError::WorkflowStorageUnavailable);
+        }
         if method.is_safe() {
             if keyed.is_some() && (step.retrying || writes.sent != writes.acknowledged) {
                 return Err(InvocationError::Uncertain);
@@ -244,9 +260,23 @@ impl WorkflowLease {
             return Ok(None);
         }
         let single = keyed.filter(|_| writes.sent == 0);
-        self.store
-            .mark_authored_in_flight(&self.claim, single, step.retrying)
-            .map_err(workflow_error)?;
+        let sent = self.dispatch(
+            &context.runtime,
+            &context.caller,
+            &context.manifest,
+            |credentials| {
+                if let Some((key, expected)) = account
+                    && credentials.get(&key) != Some(expected)
+                {
+                    return Err(crate::jobs::JobError::Conflict);
+                }
+                self.store
+                    .mark_authored_in_flight(&self.claim, single, step.retrying)
+            },
+        );
+        writes.deferred =
+            writes.sent == 0 && matches!(sent, Err(InvocationError::WorkflowStorageUnavailable));
+        sent?;
         writes.sent += 1;
         Ok(Some(step))
     }
@@ -612,7 +642,7 @@ impl AuthoredExecution {
                 .unwrap_or(Err(RunnerError::Deadline)),
             None => run.await,
         };
-        let delivery = step.map_or(WriteDelivery::Acknowledged, |step| step.close());
+        let delivery = step.map_or(Ok(WriteDelivery::Acknowledged), |step| step.close())?;
         match result {
             Ok(reply) => Ok(WorkflowReplay { reply, delivery }),
             Err(error) => Err(match delivery {

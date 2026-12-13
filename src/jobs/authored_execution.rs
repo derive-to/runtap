@@ -406,7 +406,10 @@ async fn advance(
                     }
                     _ => Progress::Fail("external step response"),
                 },
-                Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
+                Err(
+                    InvocationError::Runner(RunnerError::Busy)
+                    | InvocationError::WorkflowStorageUnavailable,
+                ) => Progress::Defer(Deferral::Busy),
                 Err(InvocationError::ProviderStatus { .. }) => Progress::ExternalRefusal,
                 Err(InvocationError::Uncertain) => retry_or(&options, Progress::Uncertain),
                 _ => retry_or(&options, Progress::Fail("external step")),

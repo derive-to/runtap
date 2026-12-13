@@ -771,7 +771,17 @@ impl JobStore {
     }
 
     fn transition(&self, sql: &str, values: impl rusqlite::Params) -> Result<()> {
-        if self.connect(false)?.execute(sql, values)? != 1 {
+        self.transition_with_timeout(crate::sqlite::BUSY_TIMEOUT, sql, values)
+    }
+
+    fn transition_with_timeout(
+        &self,
+        timeout: std::time::Duration,
+        sql: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<()> {
+        let db = crate::sqlite::connect_with_timeout(&self.database, false, timeout)?;
+        if db.execute(sql, values)? != 1 {
             return Err(JobError::Conflict);
         }
         Ok(())

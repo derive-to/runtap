@@ -484,7 +484,8 @@ impl JobStore {
     }
 
     pub(super) fn begin_authored_step(&self, claim: &Claim, step: &str) -> Result<()> {
-        self.try_step_transition(
+        self.transition_with_timeout(
+            std::time::Duration::ZERO,
             "UPDATE authored_workflow_runs SET current_step=?3,dispatch=NULL
              WHERE job=?1 AND stopped=0 AND (dispatch IS NULL OR dispatch='mutation')
                AND EXISTS (SELECT 1 FROM scheduled_jobs
@@ -494,7 +495,8 @@ impl JobStore {
     }
 
     pub(crate) fn mark_mutation_in_flight(&self, claim: &Claim) -> Result<()> {
-        self.try_step_transition(
+        self.transition_with_timeout(
+            std::time::Duration::ZERO,
             "UPDATE authored_workflow_runs SET dispatch='mutation'
              WHERE job=?1 AND stopped=0 AND current_step IS NOT NULL AND dispatch IS NULL
                AND NOT EXISTS (SELECT 1 FROM retired_job_apps WHERE app=authored_workflow_runs.app)
@@ -504,15 +506,6 @@ impl JobStore {
         )
     }
 
-    fn try_step_transition(&self, sql: &str, values: impl rusqlite::Params) -> Result<()> {
-        let db =
-            crate::sqlite::connect_with_timeout(&self.database, false, std::time::Duration::ZERO)?;
-        if db.execute(sql, values)? != 1 {
-            return Err(JobError::Conflict);
-        }
-        Ok(())
-    }
-
     pub(crate) fn mark_authored_in_flight(
         &self,
         claim: &Claim,
@@ -520,7 +513,8 @@ impl JobStore {
         retrying: bool,
     ) -> Result<()> {
         let marker = keyed.map(|digest| format!("keyed:{}", hex::encode(digest)));
-        self.transition(
+        self.transition_with_timeout(
+            std::time::Duration::ZERO,
             "UPDATE authored_workflow_runs SET dispatch=?3
              WHERE job=?1 AND stopped=0 AND (NOT ?4 OR dispatch=?3)
                AND NOT EXISTS (SELECT 1 FROM retired_job_apps WHERE app=authored_workflow_runs.app)

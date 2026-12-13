@@ -2127,6 +2127,11 @@ fn mutation_dispatch_yields_to_a_busy_queue_and_rejects_an_expired_claim() {
         Err(JobError::Sql(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
     ));
     assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(matches!(
+        store.mark_authored_in_flight(&claim, Some([1;32]), false),
+        Err(JobError::Sql(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(1));
     writer.execute_batch("ROLLBACK").unwrap();
     store.recover(12).unwrap();
     let current = store.claim_due(13).unwrap().unwrap();

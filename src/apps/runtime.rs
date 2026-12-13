@@ -948,7 +948,7 @@ impl AppRuntime {
                 &tool.name,
                 Some(tool.read_only),
             )?;
-            lease.dispatch_tool(self, &invocation.caller, &invocation.app)?;
+            lease.dispatch_tool(self, &invocation.caller)?;
         }
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
@@ -1970,7 +1970,16 @@ impl ApplicationContext {
         }
         self.confirm()?;
         let write = match &self.authority {
-            ExecutionAuthority::Workflow(workflow) => workflow.before_fetch(&method, keyed)?,
+            ExecutionAuthority::Workflow(workflow) => {
+                let binding = match &account {
+                    Some((selected, slot, approved)) => Some((
+                        slot.binding_key(&selected.id),
+                        approved.as_ref().ok_or(AccountError::StaleApproval)?,
+                    )),
+                    None => None,
+                };
+                workflow.before_fetch(self, binding, &method, keyed)?
+            }
             _ => None,
         };
         let body = init.body.unwrap_or_default().into_bytes();
