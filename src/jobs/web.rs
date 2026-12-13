@@ -1823,6 +1823,161 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
+    async fn unavailable_destination_keeps_healthy_automations_and_hides_unverified_declarations() {
+        use crate::apps::{Build, SourceFile};
+        use crate::jobs::recurring::ScheduleName;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::open(Some(dir.path().join("profile"))).unwrap();
+        let owner = crate::access::users::fixture_principal(profile.dir(), "owner");
+        let member = crate::access::users::fixture_principal(profile.dir(), "member");
+        let users = Arc::new(Users::open(profile.dir()).unwrap());
+        let accounts = Arc::new(Accounts::open(profile.dir()).unwrap());
+        let store = JobStore::open(profile.dir().join("jobs.sqlite")).unwrap();
+        let outbox = profile.dir().join("apps/outbox.sqlite3");
+        let mut host = hosted_test_state(
+            profile,
+            accounts.clone(),
+            users,
+            PublicHttp::new().unwrap(),
+            None,
+            "https://runtap.test",
+        );
+        Arc::get_mut(&mut host).unwrap().jobs = Some(store.clone());
+        let target = |app: &str, user: &Principal, due_at| {
+            accounts.register_app(app, user).unwrap();
+            host.apps.create(app).unwrap();
+            let source = SourceFile {
+                path: "app.ts".into(),
+                bytes: app.into(),
+            };
+            let build = Build {
+                source_revision: host.apps.save_source(app, &[source]).unwrap(),
+                runtime: "fixture".into(),
+                artifact: app.into(),
+                manifest: json!({"migrations":[],"skills":{},"publicOrigins":[],"accounts":{},
+                    "tools":[{"name":"record","input":{"type":"object"}}],
+                    "schedules":{"weekly":{"tool":"record","input":{},"run_as":"app",
+                        "cadence":{"every_seconds":604800}}}}),
+            };
+            let version = host.apps.stage_build(app, &build).unwrap().digest;
+            host.apps.activate(app, &version).unwrap();
+            Schedule {
+                app_id: app.into(),
+                version,
+                tool: "record".into(),
+                effect: Effect::Local,
+                input: json!({}),
+                due_at,
+            }
+        };
+        let source = target("digest", &member, 5000);
+        let destination = target("outbox", &owner, 3000);
+        let access = |role| accounts.set_role("outbox", &owner, &member, role).unwrap();
+        access(Some(AppRole::User));
+        let healthy = store
+            .create_recurring(source.clone(), 60, false, 1)
+            .unwrap();
+        let shared = store
+            .create_recurring_as(
+                destination.clone(),
+                Cadence::Interval {
+                    every_seconds: 604800,
+                },
+                false,
+                1,
+                RunIdentity::App,
+                Some(ScheduleName::Declared {
+                    name: "weekly",
+                    automatic: false,
+                }),
+            )
+            .unwrap();
+        let workflow = WorkflowRequest::new(
+            source.app_id,
+            vec![WorkflowStep {
+                target: destination,
+                selected_accounts: Some(BTreeMap::from([("work".into(), "selected".into())])),
+                approval_required: true,
+                from_previous: Default::default(),
+            }],
+            Some(WorkflowOwner {
+                subject: member.subject().into(),
+                personal: true,
+            }),
+        );
+        let plan = store
+            .schedule_workflow(
+                workflow,
+                &source.version,
+                Cadence::Interval { every_seconds: 60 },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        let overview = || async {
+            automations(
+                Query(AutomationQuery::default()),
+                State(host.clone()),
+                member.clone(),
+            )
+            .await
+            .map_err(|ApiError(status, message)| (status, message))
+            .unwrap()
+            .0
+        };
+        let summary = || async {
+            automation_summary(State(host.clone()), member.clone())
+                .await
+                .map_err(|ApiError(status, message)| (status, message))
+                .unwrap()
+                .0
+        };
+        let rows = overview().await;
+        assert!(
+            rows.iter()
+                .any(|row| row.rule.id == shared.id && !row.can_control)
+        );
+        let db = rusqlite::Connection::open(outbox).unwrap();
+        for (table, column) in [
+            ("__runtap_app", "active_digest"),
+            ("__runtap_builds", "manifest"),
+        ] {
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} RENAME COLUMN {column} TO unavailable"
+            ))
+            .unwrap();
+            let rows = overview().await;
+            assert_eq!(rows.len(), 2);
+            let good = rows.iter().find(|row| row.rule.id == healthy.id).unwrap();
+            assert!(good.can_control && good.issue.is_none());
+            let blocked = rows.iter().find(|row| row.rule.id == plan.id).unwrap();
+            assert_eq!(blocked.issue, Some("Version unavailable"));
+            assert!(blocked.can_control && !blocked.retired && !blocked.rule.steps[0].retired);
+            assert!(!blocked.rule.paused && !blocked.rule.account_changed);
+            assert_eq!(blocked.rule.next_due, None);
+            let counts = summary().await;
+            assert_eq!(
+                (counts.total, counts.attention, counts.next_due),
+                (2, 1, Some(5000))
+            );
+            access(None);
+            let rows = overview().await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].rule.id, healthy.id);
+            assert_eq!(summary().await.total, 1);
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} RENAME COLUMN unavailable TO {column}"
+            ))
+            .unwrap();
+            access(Some(AppRole::User));
+            let counts = summary().await;
+            assert_eq!((counts.total, counts.next_due), (3, Some(3000)));
+        }
+    }
+
+    #[tokio::test]
     async fn revoked_destination_hides_schedules_without_hiding_older_work_or_permitting_cancellation()
      {
         let dir = tempfile::tempdir().unwrap();
