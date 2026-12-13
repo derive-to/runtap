@@ -128,7 +128,7 @@ try {
     await stop();
     await start();
   }});
-  await authoredChildren({ browser, page, origin });
+  await authoredChildren({ browser, page, origin, profileDatabase });
   await page.clock.install();
   await checkReceipts(app);
   await checkDeadlines(app);

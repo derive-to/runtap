@@ -189,7 +189,7 @@ async function checkLineage({ api, authorize }, owner, subject) {
   }
 }
 
-export async function authoredChildren({ browser, page, origin }) {
+export async function authoredChildren({ browser, page, origin, profileDatabase }) {
   const { api: owner } = dashboardSession(page, origin);
   const invite = await owner("members", "POST", { label: "Mira" });
   const member = await browser.newPage();
@@ -211,13 +211,13 @@ export async function authoredChildren({ browser, page, origin }) {
     const session = dashboardSession(member, origin);
     await checkLineage(session, owner, invite.id);
     await checkResultAccess(session);
-    await blockedChild(member, session, origin);
+    await blockedChild(member, session, origin, profileDatabase);
   } finally {
     await member.close();
   }
 }
 
-async function blockedChild(page, { api, authorize }, origin) {
+async function blockedChild(page, { api, authorize }, origin, profileDatabase) {
   const app = "outgoing";
   const base = "apps/" + app;
   const code = `import {defineApp,workflow} from "@runtap/sdk";
@@ -249,6 +249,7 @@ async function blockedChild(page, { api, authorize }, origin) {
         { tool: "start", input: {} },
         { tool: "gate", input: {}, approval_required: true },
         { tool: "read", input: {} },
+        { app_id: targetApp, tool: "counts", input: {} },
       ],
     };
     const request = await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } });
@@ -261,6 +262,27 @@ async function blockedChild(page, { api, authorize }, origin) {
     const action = base + "/jobs/" + review.id;
     assert.notEqual(review.id, child.id);
     const decision = await api(action + "/approval");
+    const gate = flow.steps[1].id;
+    const inspect = () => api(base + "/jobs/" + gate + "/approval");
+    const ready = await inspect();
+    assert.equal(ready.blocked_step, undefined);
+    const storage = profileDatabase("apps/" + targetApp + ".sqlite3");
+    storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable");
+    try {
+      const current = await inspect();
+      assert.equal(current.token, ready.token);
+      assert.deepEqual(current.blocked_step, { app: targetApp, tool: "counts", version_unavailable: true });
+      await page.goto(origin + "/apps?app=" + app + "&view=runs&run=" + gate);
+      const row = page.locator("#run-" + gate);
+      await row.getByRole("button", { name: "Review run input" }).click();
+      await row.getByRole("button", { name: "Approve step" }).waitFor();
+      assert.match(await row.innerText(), /reporting\.counts.*unavailable.*This step can still run/s);
+    } finally {
+      storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN unavailable TO manifest");
+      storage.close();
+    }
+    assert.equal((await inspect()).blocked_step, undefined);
+    console.log("PASS a healthy step stays reviewable when a later app with no accounts is unavailable.");
     await api("accounts/" + id, "PUT", { token: token() });
     const inbox = (await api("mcp/pending")).jobs.find((job) => job.id === review.id);
     assert.equal(inbox.account_change, "replace");
