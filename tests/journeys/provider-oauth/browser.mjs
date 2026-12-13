@@ -86,7 +86,10 @@ async function session(cookie, second = false) {
 
 try {
   const page = await session(fixture.cookie);
-  if (fixture.members) {
+  if (fixture.automatic) {
+    const { automaticConsent } = await import("./team.mjs");
+    await automaticConsent(fixture.origin, page);
+  } else if (fixture.members) {
     const { teamConsent } = await import("./team.mjs");
     await teamConsent(fixture.origin, page, await session(fixture.members[0]), await session(fixture.members[1], true));
   } else if (fixture.slotsApp === "path-credential") {

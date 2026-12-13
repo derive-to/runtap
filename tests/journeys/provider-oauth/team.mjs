@@ -58,6 +58,29 @@ async function whoami(page, expected) {
   await text(page, expected).waitFor();
 }
 
+export async function automaticConsent(origin, page) {
+  await page.goto(origin + "/apps?app=auto-inbox&view=access");
+  const connect = button(page, "Connect Auto Inbox");
+  await connect.waitFor();
+  await expectMemberView(page);
+  await capture(page, "automatic", 390);
+  const post = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/work/authorize"));
+  await connect.click();
+  assert.deepEqual((await post).postDataJSON().client, { automatic: true });
+  const authorize = page.getByRole("link", { name: "Authorize fixture account" });
+  await authorize.waitFor();
+  assert.match(new URL(page.url()).searchParams.get("client_id"), /^dynamic-/);
+  await authorize.click();
+  await text(page, "Your account is connected.").waitFor();
+  await page.getByRole("link", { name: "Return to app access" }).click();
+  await page.locator("#account-health").waitFor();
+  await whoami(page, "first-fixture-user");
+  const [setup] = (await read(page, "provider-oauth/clients")).clients;
+  assert.equal(setup.automatic, true);
+  assert.deepEqual(setup.access[0].audience, { type: "private" });
+  console.log("PASS automatic registration, private consent and a personal tool call with no manual settings");
+}
+
 export async function teamConsent(origin, admin, alice, morgan) {
   const inbox = origin + "/apps?app=team-inbox&view=access&purpose=work";
   const members = origin + "/connection?view=members";
@@ -119,6 +142,12 @@ export async function teamConsent(origin, admin, alice, morgan) {
 
   await morgan.goto(inbox);
   await button(morgan, "Copy setup link").waitFor();
+  await expectMemberView(morgan);
+  await morgan.evaluate(() => Object.defineProperty(navigator, "clipboard", {value: undefined, configurable: true}));
+  await button(morgan, "Copy setup link").click();
+  const manual = morgan.getByRole("textbox", { name: "Copy setup link" });
+  await manual.waitFor();
+  assert.equal(await manual.inputValue(), inbox);
   await expectMemberView(morgan);
   assert.deepEqual((await read(morgan, "provider-oauth/clients")).clients, []);
   await button(alice, "Check again").click();
@@ -185,4 +214,25 @@ export async function teamConsent(origin, admin, alice, morgan) {
   assert.equal(await read(alice, "apps/team-report/accounts/work"), null);
   assert.equal((await read(admin, "provider-oauth/clients")).clients.length, 1);
   console.log("PASS removing setup eligibility blocks new consent, disconnect clears both links, a fresh connection leaves other links untouched");
+
+  await admin.goto(origin + "/accounts");
+  await text(admin, "Provider setup").click();
+  await button(admin, "Edit " + registration.label).click();
+  await button(admin, "Add another permission set").click();
+  await form.getByLabel("Approved API origin").last().fill(registration.access[0].resource);
+  await form.getByLabel("Approved scopes, separated by spaces").last().fill("work:write work:read");
+  await form.getByLabel("Who can connect").last().selectOption("everyone");
+  await button(admin, "Save OAuth client").click();
+  await text(admin, "OAuth client saved.").waitFor();
+  await admin.goto(inbox);
+  await button(admin, "Set up for workspace").click();
+  await form.getByLabel("Who can connect").selectOption("private");
+  assert.match(await form.innerText(), /Everyone can still connect/);
+  await capture(admin, "overlap", 390);
+  await button(admin, "Save setup").click();
+  await button(admin, "Connect Team Inbox").waitFor();
+  const offered = (await read(alice, "apps/team-inbox/accounts/work/authorize")).clients;
+  assert.equal(offered[0].personal, false);
+  assert.equal(offered[0].also_shared, undefined);
+  console.log("PASS an overlapping workspace permission stays visible while narrowing a single audience");
 }

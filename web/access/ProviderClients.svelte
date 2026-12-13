@@ -39,7 +39,7 @@
   onMount(() => { void load(); });
 
   async function remove(client: ProviderClient) {
-    if (removing || !confirm("Remove " + client.label + "? New connections and reconnections will stop. Existing accounts keep their access.")) return;
+    if (removing || !confirm("Remove " + client.label + "? New connections and reconnections will stop. Existing accounts still use the original credentials until you retire them at the provider.")) return;
     removing = client.id;
     try {
       await api(registry + "/" + encodeURIComponent(client.id), "DELETE");
@@ -75,7 +75,7 @@
 {:else if guide}
   {#if ready}{@render form()}{:else}<p role="status">Loading provider setup…</p>{/if}
 {:else}
-  <details id="provider-client-settings" class="border-t pt-2">
+  <details id="provider-client-settings" open={location.hash === "#provider-client-settings"} class="border-t pt-2">
     <summary>{heading}</summary>
     {#if session.operator}
       <p class="text-sm text-muted-foreground">Start from an integration to use its settings. You can also register a provider manually.</p>
@@ -93,6 +93,7 @@
             {/if}
             {#each client.access as use}
               <p class="text-sm wrap-anywhere text-muted-foreground">{client.automatic ? "Automatic · " : ""}{use.audience.type === "private" ? "Only you" : use.audience.type === "groups" ? "Selected groups" : "Everyone"} · {use.resource}</p>
+              <p class="text-sm wrap-anywhere">{use.scopes.join(", ") || "Provider defaults"}</p>
             {/each}
           </div>
           <div class="actions">

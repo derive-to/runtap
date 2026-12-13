@@ -27,7 +27,7 @@ export type OAuth = {
   discovered?: boolean;
   redirect_uri?: string;
   automatic?: boolean;
-  clients?: { id: string; label: string; revision: number; personal: boolean }[];
+  clients?: { id: string; label: string; revision: number; personal: boolean; also_shared?: "everyone" | "groups" }[];
 };
 
 export function accountNames(accounts: AccountLink[]) {

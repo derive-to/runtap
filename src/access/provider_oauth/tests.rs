@@ -785,6 +785,37 @@ async fn team_consent_https_fixture() {
     let node = std::env::var_os("RUNTAP_PROVIDER_BROWSER_NODE").expect("Chromium driver");
     let (host, base) = provider_host();
     let resource = base.origin().ascii_serialization();
+    let (automatic, automatic_base) = provider_host();
+    let declaration = json!({
+        "origin": resource, "scope":"personal",
+        "oauth":{"issuer":automatic_base.join("tenant").unwrap().as_str(),
+                 "scopes":["work:read"],"profileEndpoint":format!("{resource}/custom/profile")}
+    });
+    let source =
+        custom_app_source(declaration).replacen("accounts:", "name: \"Auto Inbox\", accounts:", 1);
+    deploy_source(&automatic, "auto-inbox", &source).await;
+    run_provider_browser(
+        &automatic,
+        &automatic_base,
+        &node,
+        json!({"automatic":true}),
+    )
+    .await;
+    assert_eq!(
+        automatic
+            .accounts
+            .list(&automatic.owner.principal)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        automatic
+            .accounts
+            .list(&automatic.member.principal)
+            .unwrap()
+            .is_empty()
+    );
     let users = Users::open(host.path.path()).unwrap();
     let invite = users
         .invite_member(&host.owner.principal, "Morgan", now_secs())

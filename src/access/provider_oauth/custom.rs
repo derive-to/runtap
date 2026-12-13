@@ -72,6 +72,8 @@ struct ClientChoice {
     label: String,
     revision: i64,
     personal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    also_shared: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -152,13 +154,15 @@ pub(super) async fn options(
             accounts: reusable_accounts,
         }
     } else {
+        let request = account.requested_access()?;
         let clients = state
             .accounts
-            .provider_clients(actor, Some((&server, &account.requested_access()?)))?;
+            .provider_clients(actor, Some((&server, &request)))?;
         let mut eligible = Vec::new();
         for client in clients {
             if !client.automatic || declaration.allowed_origins.is_empty() {
                 eligible.push(ClientChoice {
+                    also_shared: client.other_audience(&request),
                     id: client.id,
                     label: client.label,
                     revision: client.revision,

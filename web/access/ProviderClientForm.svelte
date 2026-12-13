@@ -58,6 +58,8 @@
   let status = $state("");
   let groupError = $state("");
   const extending = !!initial && !!preset;
+  const reviewed = preset?.clients?.find(choice => choice.id === initial?.id);
+  const stale = reviewed && reviewed.revision !== initial?.revision;
   const incomplete = $derived(entries.some(item =>
     item.audience === "groups" && (!groups || !item.groups.length)));
 
@@ -80,7 +82,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || incomplete || stale || entries.length > 16) return;
     saving = true;
     status = "";
     const client = {
@@ -168,7 +170,7 @@
               <p class="font-medium">Access to {item.resource}</p>
               <p>{item.scopes.replaceAll(" ", ", ") || "Provider defaults"}</p>
               {#if item.profile}<p>Verify identity at {item.profile}</p>{/if}
-              {#if extending && existing < 0}
+              {#if extending && existing < 0 && !reviewed?.also_shared}
                 <p class="text-muted-foreground">Other permissions and groups stay unchanged.</p>
               {/if}
             </div>
@@ -201,6 +203,9 @@
               {#if session.user?.role === "admin"}<p class="text-sm text-muted-foreground">Only the operator can change membership in groups with provider access.</p>{/if}
             {/if}
           {/if}
+          {#if preset && reviewed?.also_shared && item.audience !== "everyone"}
+            <p role="status" class="text-sm leading-relaxed">{reviewed.also_shared === "everyone" ? "Everyone can still connect" : "Members of other allowed groups can still connect"} through another permission set. To limit access, review <a href="/accounts#provider-client-settings" class="underline underline-offset-2">all provider permissions</a>.</p>
+          {/if}
           {#if !preset && entries.length > 1}
             <Button class="justify-self-start" variant="ghost" type="button" onclick={() => entries.splice(i, 1)}>Remove access</Button>
           {/if}
@@ -210,14 +215,19 @@
     {#if !preset && entries.length < 16}
       <Button variant="outline" class="justify-self-start" type="button" onclick={() => entries.push(draft())}>Add another permission set</Button>
     {/if}
+    {#if stale}
+      <p role="alert">This setup changed. Cancel and refresh the page to review the current permissions.</p>
+    {:else if entries.length > 16}
+      <p role="alert">This setup has 16 permission sets. Review <a href="/accounts#provider-client-settings" class="underline underline-offset-2">existing permissions</a> or use a new provider app.</p>
+    {/if}
     {#if session.operator}
-      <p class="text-sm leading-relaxed text-muted-foreground">Compatible apps can request these permissions. Each person signs in to their own account. {initial ? "Removing access blocks new connections and reconnections. Existing accounts keep their access." : "This doesn’t share any accounts."}</p>
+      <p class="text-sm leading-relaxed text-muted-foreground">Compatible apps can request these permissions. Each person signs in to their own account. {initial ? "Removing a permission stops new connections through it. Other permission sets and existing accounts keep working." : "This doesn’t share any accounts."}</p>
     {/if}
     {#if initial && !extending}
-      <p class="text-sm text-muted-foreground">Existing accounts still use the original client credentials. Reconnect them before retiring those credentials at the provider.</p>
+      <p class="text-sm text-muted-foreground">Existing accounts still use the original client credentials. Ask each person to reconnect or link a new account before retiring those credentials at the provider.</p>
     {/if}
     <div class="actions">
-      <Button type="submit" id="save-provider-client" disabled={saving || incomplete || entries.length > 16}>{saving ? "Saving…" : preset ? "Save setup" : "Save OAuth client"}</Button>
+      <Button type="submit" id="save-provider-client" disabled={saving || incomplete || stale || entries.length > 16}>{saving ? "Saving…" : preset ? "Save setup" : "Save OAuth client"}</Button>
       <Button variant="outline" type="button" disabled={saving} onclick={onCancel}>Cancel</Button>
     </div>
   </fieldset>

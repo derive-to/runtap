@@ -137,6 +137,33 @@ pub(in crate::access) struct ClientSummary {
     pub(in crate::access) automatic: bool,
 }
 
+impl ClientSummary {
+    pub(in crate::access) fn other_audience(&self, request: &ClientAccess) -> Option<&'static str> {
+        if !self.can_manage {
+            return None;
+        }
+        let profile = request
+            .profile_origin
+            .as_ref()
+            .filter(|origin| *origin != &request.resource);
+        let mut exact = false;
+        let mut other = None;
+        for entry in &self.access {
+            if !exact && entry.scopes == request.scopes && entry.profile_origin.as_ref() == profile
+            {
+                exact = true;
+                continue;
+            }
+            match entry.audience {
+                Audience::Everyone => return Some("everyone"),
+                Audience::Groups { .. } => other = Some("groups"),
+                Audience::Private => {}
+            }
+        }
+        other
+    }
+}
+
 pub(in crate::access) struct ClientRecord {
     pub(in crate::access) summary: ClientSummary,
     pub(in crate::access) secret: Option<Zeroizing<String>>,
