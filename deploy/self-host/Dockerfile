@@ -61,7 +61,7 @@ COPY --from=test-build /runner-test /runner-guards /witness /
 ENTRYPOINT ["/runner-test"]
 
 FROM runtime AS with-catalog
-COPY catalog-release/ /opt/runtap/catalog/
+ADD catalog-*.tar.gz /opt/runtap/catalog/
 ENV RUNTAP_CATALOG_DIR=/opt/runtap/catalog
 COPY --from=build /runtap /usr/local/bin/runtap
 

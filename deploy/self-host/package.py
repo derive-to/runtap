@@ -42,6 +42,19 @@ def image_metadata(image, revision, stamp, image_id):
         return tag, "linux/" + config["architecture"]
 
 
+def verify_catalog(image_id, pinned):
+    with tarfile.open(pinned, "r:gz") as archive:
+        checksums = "".join(
+            f"{hashlib.file_digest(archive.extractfile(item), 'sha256').hexdigest()}  {item.name}\n"
+            for item in archive if item.isfile()
+        )
+    subprocess.run([
+        "docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+        "--workdir=/opt/runtap/catalog", "--entrypoint=sha256sum", image_id,
+        "--check", "--strict", "--quiet", "-",
+    ], input=checksums, text=True, check=True)
+
+
 def assemble(root, image, output, stamp, tag, platform):
     files = {name: root / "deploy/self-host" / name for name in HOST_FILES}
     files.update({str(path.relative_to(root)): path for path in guides(root)})
@@ -69,13 +82,9 @@ def build(catalog, output):
         context = snapshot(stage, revision)
         stamp = version(revision, context)
         pinned = stage / "catalog.tar.gz"
-        stage_catalog(catalog, pinned, context)
+        digest = stage_catalog(catalog, pinned, context)
+        pinned = pinned.rename(context / f"catalog-{digest}.tar.gz")
         iid = stage / "image.id"
-        feed = context / "catalog-release"
-        with tarfile.open(pinned, "r:gz") as files:
-            files.extractall(feed, filter="data")
-        for path in (feed, *feed.rglob("*")):
-            path.chmod(0o755 if path.is_dir() else 0o644)
         subprocess.run([
             "docker", "build", "--platform", platform, "--target", "with-catalog",
             "--build-arg", f"RUNTAP_REVISION={revision}", "--iidfile", iid,
@@ -91,6 +100,7 @@ def build(catalog, output):
         ], text=True).strip()
         if identity != f"runtap {stamp}":
             raise ValueError("The compiled runtime does not match the release revision")
+        verify_catalog(image_id, pinned)
         image = stage / "image.tar.gz"
         with subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE) as docker:
             with gzip.GzipFile(image, "wb", mtime=0, compresslevel=1) as stream:
