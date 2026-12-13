@@ -295,3 +295,88 @@ async fn invalid_resolved_input_never_reaches_a_review() {
         StatusCode::CONFLICT
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn unreadable_destination_does_not_hold_completed_writes_or_starve_other_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let sources = ["first", "second", "third", "fourth"];
+    for app in sources.into_iter().chain(["handoff", "other"]) {
+        value(
+            host.admin(
+                Method::POST,
+                "/api/catalog/install",
+                Some(json!({"entry":"ledger","id":app})),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let mut runs = Vec::new();
+    for app in sources {
+        let path = format!("/api/apps/{app}/workflows");
+        let plan = json!({"due_at":0,"steps":[
+            {"tool":"record","input":{"message":app},"approval_required":true},
+            {"app_id":"handoff","tool":"record","input":{},"from_previous":{"message":"/saved"},"approval_required":true}
+        ]});
+        let run = value(
+            host.admin(Method::POST, &path, Some(plan)).await,
+            StatusCode::CREATED,
+        )
+        .await;
+        let first = run["steps"][0]["id"].as_str().unwrap();
+        let second = run["steps"][1]["id"].as_str().unwrap();
+        runs.push((
+            app,
+            format!("/api/apps/{app}/jobs/{first}"),
+            format!("/api/apps/handoff/jobs/{second}"),
+        ));
+    }
+    let destination = rusqlite::Connection::open(profile.join("apps/handoff.sqlite3")).unwrap();
+    destination
+        .execute_batch("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable")
+        .unwrap();
+    for (_, first, _) in &runs {
+        assert_eq!(host.approve(first).await.status(), StatusCode::NO_CONTENT);
+    }
+    let jobs = "/api/apps/other/jobs";
+    let healthy = value(
+        host.admin(
+            Method::POST,
+            jobs,
+            Some(json!({"tool":"record","input":{"message":"independent"},"due_at":1})),
+        )
+        .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    wait_job(&host, jobs, &healthy["id"]).await;
+    for (app, first, _) in &runs {
+        let saved = wait_workflow(&host, first, |v| v["job"]["state"] == "completed").await;
+        assert_eq!(saved["result"], json!({"id":1,"saved":app}));
+    }
+    drop(host.daemon);
+    destination
+        .execute_batch("ALTER TABLE __runtap_builds RENAME COLUMN unavailable TO manifest")
+        .unwrap();
+    drop(destination);
+    let host = Host::start(&profile).await;
+    for (app, first, second) in runs {
+        let saved = value(host.admin(Method::GET, &first, None).await, StatusCode::OK).await;
+        assert_eq!(saved["job"]["state"], "completed");
+        assert_eq!(saved["result"], json!({"id":1,"saved":app}));
+        let failed = value(host.admin(Method::GET, &second, None).await, StatusCode::OK).await;
+        assert_eq!(failed["failure"], "version_unavailable");
+        assert!(failed["job"]["dispatched_at"].is_null());
+        let list = format!("/api/apps/{app}/tools/list");
+        let notes = value(
+            host.admin(Method::POST, &list, Some(json!({}))).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(notes, json!({"notes":[{"id":1,"message":app}]}));
+    }
+}
