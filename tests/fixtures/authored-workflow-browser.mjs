@@ -154,6 +154,12 @@ try {
   const paused = "Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again.";
   const stale = await request("POST", decision + "/approve", { token: proposal.token }, 409);
   assert.equal(stale.error, paused);
+  const staleClick = page.waitForResponse(response => response.url() === origin + decision + "/approve");
+  await approve.click();
+  assert.equal((await staleClick).status(), 409);
+  await panel.getByText(paused, { exact: true }).waitFor();
+  assert.ok(await approve.isHidden());
+  assert.ok(await panel.getByRole("button", { name: "Decline and stop" }).isVisible());
   await page.reload();
   await panel.getByText("followup · Review paused", { exact: true }).waitFor();
   await panel.getByText(paused, { exact: true }).waitFor();
