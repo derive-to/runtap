@@ -689,16 +689,20 @@ fn due_versions(row: &Row<'_>, now: i64) -> Result<std::collections::BTreeMap<St
     )
 }
 
+pub(super) fn due_query(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
+    db.prepare(&format!(
+        "SELECT series.id,series.app_id,series.version,plan.steps,series.subject,plan.personal FROM {JOIN}
+         WHERE {RESUMABLE} AND {READY} AND series.next_due<=?1
+         ORDER BY series.next_due,series.id"
+    ))
+}
+
 pub(super) fn due_target<T>(
     db: &Connection,
     now: i64,
     mut try_pin: impl FnMut(&str, &str) -> Option<T>,
 ) -> Result<(Option<DueTarget<T>>, bool)> {
-    let mut query = db.prepare(&format!(
-        "SELECT series.id,series.app_id,series.version,plan.steps,series.subject,plan.personal FROM {JOIN}
-         WHERE {RESUMABLE} AND {READY} AND series.next_due<=?1
-         ORDER BY series.next_due,series.id"
-    ))?;
+    let mut query = due_query(db)?;
     let mut rows = query.query([now])?;
     let mut due = false;
     let mut invalid = Vec::new();

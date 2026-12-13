@@ -89,6 +89,7 @@ impl JobStore {
         ))?
         .exists([])?;
         super::impact::schedule_pins(db)?;
+        super::recurring::due_query(db)?;
         Ok(())
     }
 
