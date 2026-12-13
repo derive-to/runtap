@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 arch=${1:-$(docker version --format '{{.Server.Arch}}')}
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

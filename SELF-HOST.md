@@ -19,18 +19,19 @@ pinned Caddy image from Docker Hub and Caddy obtains a certificate.
 
 ## Install
 
-Verify the archive against the checksum from your release channel. On the
-server, substitute your archive path and hostname below. Use lowercase,
-without a trailing slash or `:443`. Keep the extracted directory in place.
-Docker mounts the Caddy configuration from it.
+Verify the archive with the checksum from your trusted release channel.
+Use a new empty directory. Replace the filename and the hostname below.
+Use lowercase and omit both the trailing slash and `:443`.
 
 ```bash
-sudo mkdir /opt/runtap-1
-sudo tar -xzf runtap-linux-amd64.tar.gz -C /opt/runtap-1
-cd /opt/runtap-1/Runtap
-sudo ./runtap-host install https://runtap.example.com
-sudo ./runtap-host status
+sha256sum runtap-linux-amd64.tar.gz
+tar -xzf runtap-linux-amd64.tar.gz
+sudo ./Runtap/runtap-host install https://runtap.example.com
 ```
+
+The installer verifies and loads the image, saves the controls and configuration
+under `/srv/runtap`, and starts both containers. You can delete the extracted
+directory. Keep the original archive with your backups.
 
 Check the public URL from another device. Expect HTTP 204. Certificate
 issuance can take a minute.
@@ -39,7 +40,7 @@ issuance can take a minute.
 curl -fsS -o /dev/null -w '%{http_code}\n' --retry 30 --retry-all-errors --retry-delay 2 --retry-max-time 120 https://runtap.example.com/health
 ```
 
-On the server, run `sudo ./runtap-host invite`. Open the one-use URL
+On the server, run `sudo /srv/runtap/runtap-host invite`. Open the one-use URL
 privately and save the sign-in key in a password manager.
 
 Choose **Install Ledger** under **Apps**. Open **Tools**, run `record` with
@@ -50,17 +51,18 @@ Invite teammates from **Members & groups**. Each member can
 
 ## Operate
 
-Run commands from the installed release directory. The private directory
-`/srv/runtap` contains settings, the vault key, the database and TLS state.
+Run `sudo /srv/runtap/runtap-host status` to see the installed version, running
+version, pending upgrade and container health. The data directory holds settings,
+the vault key, databases, deployment files and TLS state.
 To change configuration, edit `/srv/runtap/runtap.env` and run
-`sudo ./runtap-host start`. See [company sign-in](docs/company-sso.md),
+`sudo /srv/runtap/runtap-host start`. See [company sign-in](docs/company-sso.md),
 [provider OAuth](docs/provider-oauth.md) and [tracing](docs/tracing.md).
 
-- **Unavailable site** — Run `sudo ./runtap-host status`. Use
+- **Unavailable site** — Run `sudo /srv/runtap/runtap-host status`. Use
   `sudo docker logs --tail 80 CONTAINER` with the displayed name.
   Check DNS and open ports for edge errors. If installation saved settings
-  before failing to start, fix the problem and run `sudo ./runtap-host start`.
-- **Lost operator key** — Run `sudo ./runtap-host reset`. This revokes
+  before failing to start, fix the problem and run `sudo /srv/runtap/runtap-host start`.
+- **Lost operator key** — Run `sudo /srv/runtap/runtap-host reset`. This revokes
   the operator's previous access and prints a fresh enrollment URL.
 - **Custom catalog** — Set `RUNTAP_CATALOG_URL` to a trusted public
   HTTPS index to replace the bundled feed in default discovery. Unset it
@@ -82,25 +84,24 @@ the exact release archive used to run this instance.
 ```bash
 sudo install -d -m 0700 /var/backups/runtap
 backup="/var/backups/runtap/runtap-$(date -u +%Y%m%dT%H%M%SZ).tgz"
-sudo ./runtap-host backup "$backup"
+sudo /srv/runtap/runtap-host backup "$backup"
 ```
 
 ## Upgrade
 
-Back up first. Extract the verified new release into a separate directory.
-Run the upgrade there and use that directory for subsequent commands.
+Back up first. Verify and extract the new archive in a fresh directory.
+Run the upgrade from the new release.
 
 ```bash
-sudo mkdir /opt/runtap-2
-sudo tar -xzf /path/to/new/runtap-linux-amd64.tar.gz -C /opt/runtap-2
-cd /opt/runtap-2/Runtap
-sudo ./runtap-host upgrade
-sudo ./runtap-host status
+sudo ./Runtap/runtap-host upgrade
+sudo /srv/runtap/runtap-host status
 ```
 
-Repeat the public health check, sign in and read the earlier Ledger entry.
-If the upgrade is interrupted, rerun it from the new directory before
-backing up again. To roll back, restore the pre-upgrade backup with its matching release.
+An interrupted upgrade leaves the installed command in place. If status
+shows a pending version, run `sudo /srv/runtap/runtap-host upgrade` to
+finish it. If Docker lost its image, run the upgrade from the matching
+extracted archive. Repeat the public health check, sign in and read the earlier
+Ledger entry. To roll back, restore the pre-upgrade backup with its matching release.
 
 ## Restore on a fresh server
 
@@ -109,23 +110,27 @@ Prepare the server and extract the matching release as above. Skip
 Restore leaves the services stopped.
 
 ```bash
-cd /opt/runtap-1/Runtap
-sudo ./runtap-host restore /var/backups/runtap/backup.tgz
+sudo ./Runtap/runtap-host restore /var/backups/runtap/backup.tgz
 ```
 
-Stop the old instance with `sudo ./runtap-host stop` before starting
+Stop the old instance with `sudo /srv/runtap/runtap-host stop` before starting
 the replacement so that scheduled work runs on only one server. Point the
-original DNS name at the replacement and run `sudo ./runtap-host start`
+original DNS name at the replacement and run `sudo /srv/runtap/runtap-host start`
 there. Repeat the public health check. Sign in with an existing key, check
 the schedule and run history, and read the Ledger entry from your agent.
 
-For same-server recovery, use a new data directory. Prefix the restore,
-start and all subsequent commands with `sudo env RUNTAP_DATA=/srv/runtap-restored`
-in place of `sudo`. Keep the original data until recovery is verified.
+For same-server recovery, choose a new directory. Set `RUNTAP_DATA` when you
+run an extracted archive's installer, restore or upgrade command. The installed
+command uses its own directory automatically.
+Keep the original data until recovery is verified.
+
+```bash
+sudo env RUNTAP_DATA=/srv/recovered ./Runtap/runtap-host restore /var/backups/runtap/backup.tgz
+sudo /srv/recovered/runtap-host start
+```
 
 ## Remove
 
-Back up first. Run `sudo ./runtap-host stop` to remove both containers.
-This leaves the data, release directory and Docker images in place.
-After confirming the backup, remove the release directory and any private
-data you no longer need. Retire the DNS record and close unused ports.
+Back up first. Run `sudo /srv/runtap/runtap-host stop` to remove both containers.
+This leaves the data directory and Docker images in place. After confirming
+the backup, remove the private data and any images you no longer need. Retire the DNS record and close unused ports.

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import ssl
 import subprocess
 import tempfile
@@ -205,20 +206,19 @@ class Edge:
 
 def release_directory(data):
     if RELEASE:
-        if "RUNTAP_TEST_SKIP_BUILD" in os.environ or "RUNTAP_TEST_IMAGE" in os.environ:
-            raise ValueError("Use the release alone, without image overrides.")
         return Path(RELEASE).resolve()
 
     source = Path(__file__).resolve().parent
-    image = os.environ.get("RUNTAP_TEST_IMAGE", "runtap:compose-proof")
-    if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
-        docker("build", "-f", source / "Dockerfile", "-t", image, source.parents[1])
+    image = "runtap:compose-proof-" + secrets.token_hex(8)
+    docker("build", "-f", source / "Dockerfile", "-t", image, source.parents[1])
     release = shutil.copytree(source, data / "release")
     platform = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image, capture=True)
+    identity = docker("run", "--rm", "--network=none", image, "--version", capture=True)
+    (release / "VERSION").write_text(identity.removeprefix("runtap "))
     (release / "IMAGE").write_text(image)
     (release / "PLATFORM").write_text(platform)
     archive = release / "image.tar.gz"
-    with gzip.open(archive, "wb", compresslevel=1) as output:
+    with gzip.GzipFile(archive, "wb", compresslevel=1, mtime=0) as output:
         with subprocess.Popen(["docker", "--context", "default", "save", image], stdout=subprocess.PIPE) as proc:
             shutil.copyfileobj(proc.stdout, output)
             if proc.wait():
@@ -236,25 +236,36 @@ def prove(data):
     backup = data / "backup.tgz"
     apparmor = os.environ.get("RUNTAP_TEST_APPARMOR") == "1"
 
-    def operator(*args, capture=False, check=True, **options):
+    def operator(*args, bundle=None, capture=False, check=True, **options):
         return subprocess.run(
-            [release / "runtap-host", *args], check=check, text=True, capture_output=capture,
-            env={**os.environ, "RUNTAP_DATA": str(deployment), **options},
+            [(bundle or deployment) / "runtap-host", *args], check=check, text=True, capture_output=capture,
+            env={**os.environ, **({"RUNTAP_DATA": str(deployment)} if bundle else {}), **options},
         )
 
     def compose(*args, capture=False):
         digest = hashlib.sha256(os.fsencode(deployment)).hexdigest()[:16]
-        env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "RUNTAP_DATA": str(deployment)}
+        control = (deployment / "runtap-host").resolve().parent
+        checksum = (control / "SHA256SUMS").read_text().split()[0]
+        env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+               "RUNTAP_DATA": str(deployment), "RUNTAP_IMAGE": "runtap:" + checksum}
         return docker(
             "compose", "-p", f"runtap-{digest}",
-            "-f", str(release / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
+            "-f", str(control / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
             *args, capture=capture, env=env,
         )
 
     started = time.monotonic()
     edge = Edge(compose, operator)
     try:
-        operator("install", ORIGIN, RUNTAP_HTTP_PORT=str(HTTP_PORT))
+        with tempfile.TemporaryDirectory(dir=data) as extraction:
+            extracted = shutil.copytree(release, Path(extraction) / "Runtap")
+            operator("install", ORIGIN, bundle=extracted, RUNTAP_HTTP_PORT=str(HTTP_PORT))
+        installed = operator("status", capture=True).stdout
+        version = (release / "VERSION").read_text().strip()
+        assert "Installed " + version in installed
+        if RELEASE:
+            assert "Running " + version in installed
+        print("PASS stable operator commands and installed version after deleting the extraction", flush=True)
         old_id = compose("ps", "--all", "-q", "runtap", capture=True).strip()
         inspect = json.loads(docker("inspect", old_id, capture=True))[0]
         if apparmor:
@@ -292,19 +303,31 @@ def prove(data):
         assert tool("ledger.record", {"message": message}) == {"saved": message, "id": 1}
         assert tool("ledger.list", {}) == RECORD
         print(f"Completed the first Ledger MCP task in {time.monotonic() - started:.3f}s", flush=True)
-        operator("upgrade")
+        operator("upgrade", bundle=release)
         initial_id = old_id
         old_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != initial_id
         assert edge.tools(token)("ledger.list", {}) == RECORD
-        pending = deployment / "upgrade.env"
-        wrong_image = "RUNTAP_IMAGE=runtap:other\n"
-        pending.touch(mode=0o600)
-        pending.write_text(wrong_image)
-        refusal = operator("upgrade", capture=True, check=False)
+        pending = deployment / "upgrade"
+        with subprocess.Popen(
+            [release / "runtap-host", "upgrade"], start_new_session=True,
+            env={**os.environ, "RUNTAP_DATA": str(deployment)},
+        ) as process:
+            limit = time.monotonic() + 60
+            while not pending.is_symlink() and process.poll() is None and time.monotonic() < limit:
+                time.sleep(0.01)
+            os.killpg(process.pid, signal.SIGTERM)
+            assert process.wait(timeout=10) != 0
+        assert pending.is_symlink()
+        assert "Upgrade interrupted" in operator("status", capture=True).stdout
+        wrong = data / "different-build"
+        wrong.mkdir()
+        shutil.copy2(release / "runtap-host", wrong)
+        (wrong / "SHA256SUMS").write_text("0" * 64 + "  image.tar.gz\n")
+        target = pending.readlink()
+        refusal = operator("upgrade", bundle=wrong, capture=True, check=False)
         assert refusal.returncode != 0 and "same release" in refusal.stderr
-        assert pending.read_text() == wrong_image
-        shutil.copyfile(deployment / "runtap.env", pending)
+        assert pending.readlink() == target
         refusal = operator("backup", str(backup), capture=True, check=False)
         assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
         assert not backup.exists()
@@ -317,7 +340,9 @@ def prove(data):
         })
         assert scheduled["state"] == "pending"
         operator("upgrade")
-        assert not (deployment / "upgrade.env").exists()
+        assert not pending.is_symlink()
+        assert operator("status", capture=True).stdout.startswith("Installed " + version)
+        print("PASS real interrupted upgrade, refused different image and backup, resumed without extraction", flush=True)
         assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
@@ -355,15 +380,20 @@ def prove(data):
         print("PASS bounded agent code executes a scoped MCP tool through the production Linux runner", flush=True)
         print("PASS hosted login, OAuth MCP, enforced isolation, one durable scheduled run, and persisted session, grant and rows")
 
+        began = time.monotonic()
         operator("backup", str(backup))
         assert backup.stat().st_mode & 0o777 == 0o600
         edge.ready()
+        print(f"Backup to healthy HTTPS in {time.monotonic()-began:.3f}s for {backup.stat().st_size} bytes", flush=True)
         assert edge.tools(token)("ledger.list", {}) == expected
         operator("stop")
         deployment = recovered
         assert not deployment.exists()
-        operator("restore", str(backup))
-        refusal = operator("restore", str(backup), capture=True, check=False)
+        refusal = operator("restore", str(backup), bundle=wrong, capture=True, check=False)
+        assert refusal.returncode != 0 and "release matching" in refusal.stderr
+        assert not deployment.exists()
+        operator("restore", str(backup), bundle=release)
+        refusal = operator("restore", str(backup), bundle=release, capture=True, check=False)
         assert refusal.returncode != 0 and "Data directory already exists" in refusal.stderr
         operator("start")
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s on the restored data directory", flush=True)
@@ -376,7 +406,7 @@ def prove(data):
         edge.sign_in()
         print("PASS private backup resumes service and restores TLS trust, vault, operator sign-in and session, OAuth grant, app rows and job history to a new directory", flush=True)
     except Exception:
-        if deployment.exists():
+        if (deployment / "runtap-host").is_file():
             compose("logs", "--tail", "20")
         raise
     finally:
