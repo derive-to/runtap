@@ -4,6 +4,8 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
@@ -134,6 +136,24 @@ try {
   assert.ok([403, 404].includes((await decide(member)).status()));
   await mine.getByRole("button", { name: "Approve step" }).waitFor({ state: "detached" });
   assert.equal(await count(), 2);
+
+  await page.getByRole("link", { name: "All workflows" }).click();
+  const jobs = new DatabaseSync(join(profile, "jobs.sqlite"), { timeout: 3000 });
+  jobs.exec(`CREATE TRIGGER withhold_checkpoint BEFORE INSERT ON authored_workflow_checkpoints
+    BEGIN SELECT RAISE(ABORT, 'waiting for storage'); END`);
+  await panel.getByLabel("Workflow", { exact: true }).selectOption("quick");
+  await panel.getByLabel("text", { exact: true }).fill("Save once");
+  await panel.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const deadline = AbortSignal.timeout(12000);
+  while (await count() === 2) await delay(50, undefined, { signal: deadline });
+  await panel.getByRole("button", { name: "Terminate run", exact: true }).click();
+  await panel.getByText("quick · Terminating", { exact: true }).waitFor();
+  await panel.getByText("Waiting for the current step to finish. Its changes may still be saved.").waitFor();
+  assert.equal(await panel.getByRole("button", { name: "Terminate run", exact: true }).count(), 0);
+  jobs.exec("DROP TRIGGER withhold_checkpoint");
+  jobs.close();
+  await panel.getByText("quick · Terminated", { exact: true }).waitFor();
+  assert.equal(await count(), 3);
   assert.deepEqual(errors, []);
   console.log("PASS Chromium started, reviewed, resumed and terminated workflows, including three distinct decisions on one URL, one reviewed write, no denied write and loss of member access");
 } finally {

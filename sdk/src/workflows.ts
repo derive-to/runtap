@@ -58,7 +58,7 @@ export interface WorkflowRun {
   readonly app: string;
   readonly workflow: string;
   readonly version: string;
-  readonly status: "queued" | "running" | "waiting" | "complete" | "errored" | "terminated" | "uncertain";
+  readonly status: "queued" | "running" | "waiting" | "complete" | "errored" | "terminating" | "terminated" | "uncertain";
   readonly output?: Json;
   readonly error?: string;
   readonly step?: string;

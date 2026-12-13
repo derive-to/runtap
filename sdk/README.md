@@ -177,6 +177,9 @@ Use `ctx.workflows.get({ run })`, `ctx.workflows.list({ workflow, limit, cursor 
 `ctx.workflows.terminate({ run })` to manage authorized runs. A start key identifies the
 same workflow and input for one app and run identity. Runs keep their starting app
 version and use only accounts that were linked when the run started.
+A stop request can return `terminating` while the current step settles. A local
+write can still commit during this time. Check the run again for `terminated`
+or `uncertain` before deciding whether to start another run.
 Await each step before starting the next. Every SDK start requires a stable key
 of 1 to 128 bytes. Use the same key on retry, such as a provider delivery ID.
 A workflow starts independently of the caller's SQL commit. It can still run

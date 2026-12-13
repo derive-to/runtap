@@ -20,7 +20,7 @@
   };
   const path = $derived(appPath(app.id) + "/workflow-runs");
   type Page = {items:Run[]; next?:string};
-  const labels: Record<string,string> = {queued:"Queued", running:"Running", waiting:"Waiting", complete:"Complete", errored:"Failed", terminated:"Terminated", uncertain:"External outcome unknown"};
+  const labels: Record<string,string> = {queued:"Queued", running:"Running", waiting:"Waiting", complete:"Complete", errored:"Failed", terminating:"Terminating", terminated:"Terminated", uncertain:"External outcome unknown"};
   const active = (run: Run) => ["queued","running","waiting"].includes(run.status);
   let workflow = $state("");
   let identity = $state("personal");
@@ -35,7 +35,7 @@
     if (cursors.length) params.set("cursor", cursors.at(-1)!);
     return get<Page>(path + "?" + params);
   }, page => {
-    if (page.items.some(run => active(run) && !run.review)) return 1000;
+    if (page.items.some(run => run.status === "terminating" || (active(run) && !run.review))) return 1000;
     if (page.items.some(run => run.review)) return 5000;
   }, () => onPermissionError());
 
@@ -86,6 +86,9 @@
           <span>Step: <bdi class="text-foreground">{run.step}</bdi></span>
           {#if run.review}<span>Tool: <bdi class="text-foreground">{run.review.tool}</bdi></span>{/if}
         </div>
+      {/if}
+      {#if run.status === "terminating"}
+        <p>Waiting for the current step to finish. Its changes may still be saved.</p>
       {/if}
       {#if "output" in run}<h4>Result</h4><ToolResult result={run.output}/>{/if}
       {#if run.error}<p>Failure reason: {run.error}</p>{/if}

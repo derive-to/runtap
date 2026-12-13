@@ -354,7 +354,7 @@ impl JobStore {
             .ok_or(JobError::NotFound)?;
         let status = match job.summary.state {
             State::Dispatched if stopped && in_flight => "uncertain",
-            State::Pending | State::Claimed | State::Dispatched if stopped => "terminated",
+            State::Pending | State::Claimed | State::Dispatched if stopped => "terminating",
             State::Pending if job.summary.due_at > now_millis() => "waiting",
             State::AwaitingApproval => "waiting",
             State::Pending => "queued",
