@@ -16,7 +16,7 @@
 <div class="card-stack" data-app-pane="access">
   {#if slot}
     {#key JSON.stringify([slot[0], app.active?.digest])}
-      <AccountSlot path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
+      <AccountSlot version={app.active!.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
         name={slot[0]} definition={slot[1]} bind:locked {onError}>
         {#if slots.length > 1}
           <Label for="slot-name">Slot</Label>

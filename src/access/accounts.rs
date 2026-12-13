@@ -782,6 +782,24 @@ impl Accounts {
         self.change_link(app, principal, slot, account, None, None)
     }
 
+    pub(super) fn connect_token(
+        &self,
+        app: &str,
+        user: &Principal,
+        slot: &Slot<'_>,
+        label: &str,
+        token: &[u8],
+    ) -> Result<Account> {
+        allowed(slot.scope == SlotScope::Personal && !slot.many)?;
+        self.write(|tx| {
+            require_app_access(tx, app, user, false)?;
+            Self::check_link(tx, app, user, slot, None, "")?;
+            let account = self.insert_account(tx, user, slot.provider, label, token, false)?;
+            write_link(tx, app, user, slot, &account.id)?;
+            Ok(account)
+        })
+    }
+
     pub(crate) fn change_link(
         &self,
         app: &str,
@@ -1415,6 +1433,43 @@ mod tests {
         scope: SlotScope::App,
         many: false,
     };
+
+    #[test]
+    fn personal_token_connection_requires_a_vacant_personal_destination() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Accounts::open(home.path()).unwrap();
+        db.unlock(VaultKey::new(Zeroizing::new([1; 32]))).unwrap();
+        let user = crate::access::users::fixture_principal(home.path(), "owner");
+        let guest = crate::access::users::fixture_principal(home.path(), "guest");
+        db.register_app("journal", &user).unwrap();
+        let connect = |actor: &Principal, slot: &Slot| {
+            db.connect_token("journal", actor, slot, "Work", b"fixture")
+        };
+        assert!(connect(&guest, &PERSONAL).is_err());
+        assert!(connect(&user, &APP).is_err());
+        let id = connect(&user, &PERSONAL).unwrap().id;
+        assert!(matches!(
+            connect(&user, &PERSONAL),
+            Err(AccountError::StaleApproval)
+        ));
+        assert_eq!(db.list(&user).unwrap().len(), 1);
+        assert!(db.list(&guest).unwrap().is_empty());
+        assert_eq!(
+            db.resolve("journal", Caller::User(&user), &PERSONAL)
+                .unwrap()
+                .id,
+            id
+        );
+        db.db().unwrap().execute_batch("CREATE TRIGGER reject_link BEFORE INSERT ON account_links BEGIN SELECT RAISE(FAIL,'fixture');END;").unwrap();
+        db.link("journal", &user, &PERSONAL, None).unwrap();
+        assert!(connect(&user, &PERSONAL).is_err());
+        assert_eq!(db.list(&user).unwrap().len(), 1);
+        assert!(
+            db.linked_accounts("journal", &user, &PERSONAL)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn stale_slot_changes_preserve_the_newer_link() {

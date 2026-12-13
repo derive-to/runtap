@@ -12,8 +12,8 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, name, definition, locked = $bindable(false), onError, children }: {
-    path: string; name: string; definition: Slot; locked?: boolean; onError: Failure; children: Snippet;
+  let { path, version, name, definition, locked = $bindable(false), onError, children }: {
+    path: string; version:string; name: string; definition: Slot; locked?: boolean; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
@@ -32,6 +32,7 @@
   let token = $state("");
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
   const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
+  const direct = $derived(!pathPrefix && !definition.oauth && !current && !definition.many && definition.scope === "personal");
   const expectedLink = $derived(definition.many ? undefined : current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
@@ -99,13 +100,23 @@
 
   async function connectToken(event: SubmitEvent) {
     event.preventDefault();
-    if (locked || loading || definition.oauth) return;
+    if (locked || loading || stale || definition.oauth) return;
     locked = true;
     const submitted = token;
     token = "";
     try {
+      const data = { label: nameForToken, token: submitted };
+      if (direct) {
+        const account = await api<Account>(path, "POST", {...data, version}, signal);
+        if (!signal.aborted) {
+          nameForToken = "";
+          await load(account.id);
+          if (!signal.aborted && !failed) session.message = "Personal account connected.";
+        }
+        return;
+      }
       const account = await api<Account>("/api/accounts", "POST", {
-        label: nameForToken, origin: definition.origin, path_prefix: pathPrefix, token: submitted,
+        ...data, origin: definition.origin, path_prefix: pathPrefix,
       }, signal);
       if (signal.aborted) return;
       await load();
@@ -114,7 +125,7 @@
       selected = account.id;
       session.message = "Account saved. Use the link button to connect it to this app.";
     } catch (error) {
-      if (!signal.aborted) onError(error);
+      linkError(error);
       return;
     } finally { if (!signal.aborted) locked = false; }
     await tick();
@@ -189,15 +200,17 @@
     <summary>{accounts.length ? "Connect another account" : pathPrefix ? "Connect a URL path token" : "Connect with an access token"}</summary>
     <form method="post" onsubmit={connectToken}>
       {#if pathPrefix}
-        <p id="app-path-token-risk" class="muted">This slot sends the token in the request URL to {definition.origin}. The provider may record it in URL logs.</p>
+        <p id="app-path-token-risk" class="muted">This integration sends the token in the request URL to {definition.origin}. The provider may record it in URL logs.</p>
+      {:else if direct}
+        <p class="muted">Connect for your own use and for agents you allow.</p>
       {:else}
         <p class="muted">Save a token for {definition.origin}, then confirm which account to link.</p>
       {/if}
       <Label for="app-path-account-name">Account name</Label>
-      <Input id="app-path-account-name" required maxlength={160} bind:value={nameForToken} />
+      <Input id="app-path-account-name" autocomplete="off" disabled={locked} required maxlength={160} bind:value={nameForToken} />
       <Label for="app-path-account-token">Provider access token</Label>
-      <Input id="app-path-account-token" type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
-      <Button variant="outline" type="submit" disabled={locked}>Save token account</Button>
+      <Input id="app-path-account-token" disabled={locked} type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
+      <Button variant={direct ? "default" : "outline"} type="submit" disabled={locked}>{locked ? "Saving…" : direct ? "Connect account" : "Save token account"}</Button>
     </form>
   </details>
 {/if}
