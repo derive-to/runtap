@@ -251,3 +251,38 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
     let done = wait_workflow(&host, &job, |v| v["job"]["state"] == "completed").await;
     assert_eq!(done["result"], json!({"extra":"mapped"}));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn invalid_resolved_input_never_reaches_a_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    ledger(&host).await;
+    let plan = json!({"due_at":0,"steps":[
+        {"tool":"record","input":{"message":"first"}},
+        {"tool":"record","input":{},"from_previous":{"message":"/id"},"approval_required":true},
+        {"tool":"record","input":{"message":"last"}}
+    ]});
+    let path = "/api/apps/ledger/workflows";
+    let created = value(
+        host.admin(Method::POST, path, Some(plan)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let run = format!("{path}/{}", created["id"].as_str().unwrap());
+    let done = wait_workflow(&host, &run, |v| v["steps"][0]["state"] == "completed").await;
+    assert_eq!(done["steps"][1]["state"], "failed");
+    assert_eq!(done["steps"][2]["state"], "cancelled");
+    let step = format!(
+        "/api/apps/ledger/jobs/{}",
+        created["steps"][1]["id"].as_str().unwrap()
+    );
+    let job = value(host.admin(Method::GET, &step, None).await, StatusCode::OK).await;
+    assert_eq!(job["failure"], "invalid_input");
+    assert_eq!(
+        host.admin(Method::GET, &format!("{step}/approval"), None)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+}
