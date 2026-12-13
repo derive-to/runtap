@@ -349,9 +349,31 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const healthy = await api("apps/weekly/jobs", "POST", {
     tool: "record", input: {message: "Weekly update"}, due_at: Date.now(), approval_required: true,
   });
+  const handoff = await api("apps/weekly/workflows", "POST", {
+    ...plan, name: "Weekly handoff", steps: [{ tool: "list", input: {} }, { app_id: app, tool: "report", input: {} }],
+  });
+  const request = command => call("runtap_request", { action: "control", app: "weekly", schedule: handoff.id, command });
+  const pause = await request("pause");
+  const runNow = await request("run");
   const storage = profileDatabase("apps/inbox.sqlite3");
   storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable");
   try {
+    const stop = async proposal => {
+      const { review } = await read(proposal);
+      assert.equal(review.control.schedule.id, handoff.id);
+      assert.equal(review.control.schedule.version_unavailable, true);
+      assert.equal(review.control.execution, undefined);
+      assert.ok(review.control.schedule.steps.every(step => !step.accounts));
+      assert.equal((await api("mcp/requests/" + proposal.request_id, "POST", { approve: true })).status, "approved");
+    };
+    await api("mcp/requests/" + runNow.request_id, "GET", undefined, 409);
+    await api("mcp/requests/" + runNow.request_id, "POST", { approve: false });
+    await stop(pause);
+    assert.equal((await api("automations?id=" + handoff.id))[0].paused, true);
+    await api("apps/weekly/schedules/" + handoff.id, "PATCH", { paused: false }, 409);
+    await stop(await request("cancel"));
+    assert.deepEqual(await api("automations?id=" + handoff.id), []);
+    console.log("PASS a pending pause and a new cancellation remained reviewable during a destination outage.");
     const { jobs } = await api("mcp/pending");
     for (const id of [reviewed.last_job, gate[0].id, delayed]) {
       assert.equal(jobs.find(job => job.id === id).version_unavailable, true);

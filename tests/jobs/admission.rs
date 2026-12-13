@@ -441,6 +441,15 @@ async fn recurring_handoff_waits_for_all_manifests_before_the_first_write() {
     destination
         .execute_batch("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable")
         .unwrap();
+    let run = format!(
+        "/api/apps/ledger/schedules/{}/run",
+        rule["id"].as_str().unwrap()
+    );
+    value(
+        host.admin(Method::POST, &run, None).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
     let queue = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
     let jobs = "/api/apps/ledger/jobs";
     for due in [1, 3600001] {
