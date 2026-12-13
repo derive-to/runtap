@@ -1055,26 +1055,28 @@ impl WorkflowStepBody {
             .build(schema)
             .map_err(|_| ApiError::internal())?;
         let impossible = validator.iter_errors(&partial).any(|error| {
-            let rule = error.evaluation_path().as_str();
-            if error.instance_path().is_empty() {
-                return matches!(
-                    rule,
-                    "" | "/type"
-                        | "/required"
-                        | "/additionalProperties"
-                        | "/propertyNames"
-                        | "/minProperties"
-                        | "/maxProperties"
-                ) || rule.starts_with("/propertyNames/");
+            let mut path = error.evaluation_path().segments();
+            use jsonschema::paths::LocationSegment::Property;
+            while let Some(Property(keyword)) = path.next() {
+                match keyword.as_ref() {
+                    "$ref" | "$dynamicRef" => continue,
+                    "allOf" | "dependentSchemas" => {
+                        path.next();
+                    }
+                    "properties" | "patternProperties" => {
+                        path.next();
+                        return path.next().is_none()
+                            || self.input.pointer(error.instance_path().as_str()).is_some();
+                    }
+                    "additionalProperties" => {
+                        return self.input.pointer(error.instance_path().as_str()).is_some();
+                    }
+                    "type" | "required" | "dependentRequired" | "propertyNames"
+                    | "minProperties" | "maxProperties" => return true,
+                    _ => return false,
+                }
             }
-            let literal = self.input.pointer(error.instance_path().as_str()).is_some();
-            if let Some(field) = rule
-                .strip_prefix("/properties/")
-                .or_else(|| rule.strip_prefix("/patternProperties/"))
-            {
-                return literal || !field.contains('/');
-            }
-            literal && rule.starts_with("/additionalProperties/")
+            true
         });
         if impossible {
             return Err(ApiError(

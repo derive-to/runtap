@@ -36,7 +36,7 @@ impl DeclaredSchedule {
                 RunMode::Agent => false,
             }
             && self.cadence.clone().initial_due(0, now_millis()).is_ok()
-            && super::payload(&self.input).is_ok()
+            && super::scheduled_payload(&self.input).is_ok()
             && jsonschema::options()
                 .offline()
                 .build(&tool.input)
