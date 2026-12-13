@@ -1158,7 +1158,29 @@ async fn account_slots_and_health_https_fixture() {
         .request(Method::GET, &destination, Some(owner), ORIGIN, Value::Null)
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(current, json!({"needs_replacement": true}));
+    assert_eq!(current, Value::Null);
+    let (status, manifest) = host
+        .request(
+            Method::GET,
+            &format!("/api/apps/{app}/manifest"),
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(manifest["replacements"], json!(["shared"]));
+    let (status, member_manifest) = host
+        .request(
+            Method::GET,
+            &format!("/api/apps/{app}/manifest"),
+            Some(member),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(member_manifest.get("replacements").is_none());
     assert_eq!(
         link(
             owner,

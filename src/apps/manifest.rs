@@ -56,6 +56,8 @@ pub(crate) struct Connections {
     reconnect: usize,
     #[serde(skip)]
     pub(crate) tools: BTreeMap<String, Connection>,
+    #[serde(skip)]
+    pub(crate) replacements: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +134,9 @@ impl Requirements {
                 if matches!(caller, Caller::Agent(_)) {
                     Unavailable
                 } else {
+                    if !slot.many && accounts.link_occupied(app, actor, &slot)? {
+                        result.replacements.push(name.clone());
+                    }
                     Connect
                 }
             } else {

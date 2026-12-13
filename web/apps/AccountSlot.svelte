@@ -13,8 +13,8 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, definition, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; definition: Slot; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
+  let { path, version, name, definition, replacement, locked = $bindable(false), onChanged, onError, children }: {
+    path: string; version:string; name: string; definition: Slot; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
@@ -27,7 +27,6 @@
   let linked = $state<AccountLink[]>([]);
   let oauth = $state<OAuth>();
   let selected = $state("");
-  let replacement = $state(false);
   let verify = $state<string>();
   let healthRevision = $state(0);
   let nameForToken = $state("");
@@ -53,12 +52,11 @@
     try {
       const [saved, links] = await Promise.all([
         api<Account[]>("/api/accounts", "GET", undefined, signal),
-        api<AccountLink | AccountLink[] | {needs_replacement:true} | null>(path, "GET", undefined, signal),
+        api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
       ]);
       if (signal.aborted) return;
       visible = saved;
-      linked = Array.isArray(links) ? links : links && "id" in links ? [links] : [];
-      replacement = !!links && "needs_replacement" in links;
+      linked = Array.isArray(links) ? links : links ? [links] : [];
       stale = false;
       selected = current;
       verify = check;
@@ -96,6 +94,7 @@
     if (error instanceof RequestError && error.status === 409) {
       failed = stale = true;
       oauth = undefined;
+      onChanged();
     }
     status = errorMessage(error);
     onError(error);

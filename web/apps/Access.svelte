@@ -37,7 +37,7 @@
     {/if}
     <div class={app.integration && setup ? "grid items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]" : "grid gap-3"}>
       {#key JSON.stringify([slot[0], manifest.digest])}
-        <AccountSlot version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
+        <AccountSlot replacement={manifest.replacements?.includes(slot[0])} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
           name={names[slots.indexOf(slot)]} definition={slot[1]} bind:locked {onChanged} {onError}>
           {#if slots.length > 1}
             <Label for="slot-name">Account purpose</Label>

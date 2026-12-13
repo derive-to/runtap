@@ -28,6 +28,7 @@ export type Manifest = {
   page?: unknown;
   tools: Tool[];
   connections?: Record<string, Connection>;
+  replacements?: string[];
   accounts: Record<string, Slot>;
   webhooks?: Record<string, { account: string; config: unknown }>;
   workflows?: Record<string, { description?: string; input: unknown }>;

@@ -592,6 +592,9 @@ async fn manifest(
         )?;
         if let Some(fields) = manifest.as_object_mut() {
             fields.insert("connections".into(), json!(connections.tools));
+            if !connections.replacements.is_empty() {
+                fields.insert("replacements".into(), json!(connections.replacements));
+            }
             fields.remove("migrations");
             fields.insert("digest".into(), json!(digest));
             fields.insert("page".into(), json!(page));

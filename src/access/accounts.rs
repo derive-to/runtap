@@ -812,7 +812,7 @@ impl Accounts {
             ])?)
     }
 
-    pub(super) fn link_occupied(
+    pub(crate) fn link_occupied(
         &self,
         app: &str,
         user: &Principal,
