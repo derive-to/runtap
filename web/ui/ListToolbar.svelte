@@ -17,12 +17,19 @@
     oninput?: () => void;
     id?: string;
   } = $props();
+  let filtering = $state(false);
+  const showTitle = $derived(emptyTitle && !filtering);
   let field = $state<HTMLInputElement>();
   export function focus() { field?.focus(); }
 </script>
 
-<div class={emptyTitle ? "flex items-center justify-between gap-2" : "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,23%)_auto] [&>[data-slot=native-select-wrapper]]:flex"}>
-  {#if emptyTitle}
+<div
+  onfocusin={() => { if (!emptyTitle) filtering = true; }}
+  onfocusout={event => {
+    if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) filtering = false;
+  }}
+  class={showTitle ? "flex items-center justify-between gap-2" : "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,23%)_auto] [&>[data-slot=native-select-wrapper]]:flex"}>
+  {#if showTitle}
     <h2 class="text-base">{emptyTitle}</h2>
   {:else}
     <Label class="relative max-sm:col-span-full">
