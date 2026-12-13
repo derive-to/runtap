@@ -119,3 +119,36 @@ async fn automatic_approval_cannot_enable_a_denied_declaration() {
         "The app's approval rule denied this input."
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn literal_workflow_steps_apply_policy_before_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    deploy(&host, POLICY).await;
+    let path = "/api/apps/policy/workflows";
+    let mut body = json!({
+        "due_at":runtap::jobs::now_millis() + 3_600_000,
+        "steps":[
+            {"tool":"report","input":{"amount":1}},
+            {"tool":"report","input":{"amount":-1},"approval_required":true}
+        ]
+    });
+    let denied = value(
+        host.admin(Method::POST, path, Some(body.clone())).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(
+        denied["error"],
+        "The app's approval rule denied this input."
+    );
+    body["steps"][1] = json!({"tool":"report","input":{"amount":100}});
+    let accepted = value(
+        host.admin(Method::POST, path, Some(body)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(accepted["steps"][0]["state"], "pending");
+    assert_eq!(accepted["steps"][1]["state"], "awaiting_approval");
+}
