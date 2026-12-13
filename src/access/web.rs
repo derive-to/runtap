@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, put},
 };
@@ -35,8 +35,21 @@ pub(crate) fn routes() -> Router<HostState> {
         )
 }
 
-async fn list(State(state): State<HostState>, actor: Principal) -> Reply<Json<Vec<Account>>> {
-    Ok(Json(state.accounts.list(&actor)?))
+#[derive(Deserialize)]
+struct AccountsQuery {
+    origin: Option<String>,
+}
+
+async fn list(
+    State(state): State<HostState>,
+    actor: Principal,
+    Query(filter): Query<AccountsQuery>,
+) -> Reply<Json<Vec<Account>>> {
+    Ok(Json(
+        state
+            .accounts
+            .list_for_origin(&actor, filter.origin.as_deref())?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -239,13 +252,16 @@ async fn link(
     }
     let changing = linked != input.account.as_deref();
     let eligible = input.account.as_ref().is_none_or(|id| {
-        state.accounts.list(&actor).is_ok_and(|accounts| {
-            accounts.iter().any(|account| {
-                &account.id == id
-                    && (account.provider == target.provider
-                        || account.grants.iter().any(|grant| grant == target.provider))
+        state
+            .accounts
+            .list_for_origin(&actor, target.oauth_origin)
+            .is_ok_and(|accounts| {
+                accounts.iter().any(|account| {
+                    &account.id == id
+                        && (account.provider == target.provider
+                            || account.grants.iter().any(|grant| grant == target.provider))
+                })
             })
-        })
     });
     if changing && eligible {
         crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;

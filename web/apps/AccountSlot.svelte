@@ -63,7 +63,7 @@
     let linksLoaded = false;
     try {
       const [saved, links] = await Promise.all([
-        api<Account[]>("/api/accounts", "GET", undefined, signal),
+        api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, signal),
         api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
       ]);
       if (signal.aborted) return;

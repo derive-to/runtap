@@ -125,7 +125,7 @@ pub(super) async fn options(
         let family = declaration.family(&account.slot.origin)?;
         state
             .accounts
-            .list(actor)?
+            .list_for_origin(actor, Some(&account.slot.origin))?
             .into_iter()
             .filter(|candidate| candidate.provider == family)
             .collect()
@@ -316,13 +316,17 @@ impl ProviderOAuth {
         account.check_expected(&target, input.expected_link.as_deref())?;
         let require_granted_scope = match &target {
             Target::New(_) => false,
-            Target::Existing(id) => !state.accounts.list(actor)?.into_iter().any(|candidate| {
-                candidate.id == *id
-                    && candidate
-                        .grants
-                        .iter()
-                        .any(|grant| grant == account.slot.provider())
-            }),
+            Target::Existing(id) => !state
+                .accounts
+                .list_for_origin(actor, Some(&account.slot.origin))?
+                .into_iter()
+                .any(|candidate| {
+                    candidate.id == *id
+                        && candidate
+                            .grants
+                            .iter()
+                            .any(|grant| grant == account.slot.provider())
+                }),
         };
         let scopes = &declaration.scopes;
         let discovery = self
@@ -652,7 +656,8 @@ impl ProviderOAuth {
         let accounts = &state.accounts;
         let slot = slot_for(&context.name, &context.slot);
         let encoded = bundle.encode()?;
-        let family = context.declaration()?.family(&context.slot.origin)?;
+        let declaration = context.declaration()?;
+        let family = declaration.family(&context.slot.origin)?;
         let linked = context.reviewed_link(&target);
         let save = |target, slot| {
             state
@@ -666,6 +671,7 @@ impl ProviderOAuth {
                             slot,
                             target,
                             client_revision,
+                            allowed_origins: &declaration.allowed_origins,
                             family: &family,
                             identity: bundle.identity(),
                         },
@@ -695,8 +701,7 @@ impl AppAccount {
             .as_deref()
             .map(endpoint)
             .transpose()?
-            .map(|url| url.origin().ascii_serialization())
-            .filter(|origin| origin != resource);
+            .map(|url| url.origin().ascii_serialization());
         Ok(ClientAccess {
             resource: resource.clone(),
             profile_origin,

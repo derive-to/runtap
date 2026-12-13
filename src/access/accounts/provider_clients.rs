@@ -109,9 +109,13 @@ pub(in crate::access) struct ClientAccess {
 
 impl ClientAccess {
     fn permits(&self, request: &Self) -> bool {
-        self.resource == request.resource
-            && (request.profile_origin.is_none() || self.profile_origin == request.profile_origin)
-            && request.scopes.is_empty() == self.scopes.is_empty()
+        self.resource == request.resource && self.permits_scopes(request)
+    }
+
+    fn permits_scopes(&self, request: &Self) -> bool {
+        request.profile_origin.as_ref().is_none_or(|profile| {
+            profile == &self.resource || self.profile_origin == request.profile_origin
+        }) && request.scopes.is_empty() == self.scopes.is_empty()
             && request
                 .scopes
                 .iter()
@@ -373,13 +377,14 @@ impl Accounts {
     }
 }
 
-pub(super) fn check_client_use(
+pub(super) fn approved_resources<'a>(
     db: &Connection,
     actor: &Principal,
     id: &str,
     revision: i64,
-    request: &ClientAccess,
-) -> Result<()> {
+    request: &'a ClientAccess,
+    allowed_origins: &'a [String],
+) -> Result<Vec<&'a str>> {
     let row = read_client(db, actor, id)?;
     allowed(
         row.summary
@@ -390,7 +395,19 @@ pub(super) fn check_client_use(
     if row.summary.revision != revision {
         return Err(AccountError::PolicyChanged);
     }
-    Ok(())
+    let mut resources = vec![request.resource.as_str()];
+    for origin in allowed_origins {
+        if origin != &request.resource
+            && row
+                .summary
+                .access
+                .iter()
+                .any(|entry| &entry.resource == origin && entry.permits_scopes(request))
+        {
+            resources.push(origin);
+        }
+    }
+    Ok(resources)
 }
 
 struct Row {
@@ -489,6 +506,9 @@ fn write_access(
     )?;
     for mut item in access {
         normalize_scopes(&mut item.scopes)?;
+        if item.profile_origin.as_ref() == Some(&item.resource) {
+            item.profile_origin = None;
+        }
         let audience = match item.audience {
             Audience::Private => "private",
             Audience::Everyone => "everyone",

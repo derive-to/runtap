@@ -488,6 +488,7 @@ impl Credential {
 fn oauth_slot(id: &str) -> Slot<'_> {
     Slot {
         name: "remote-oauth",
+        oauth_origin: None,
         provider: id,
         scope: SlotScope::Personal,
         many: false,

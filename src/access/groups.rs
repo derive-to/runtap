@@ -580,6 +580,7 @@ mod tests {
 
         let slot = Slot {
             name: "reports",
+            oauth_origin: None,
             provider: "https://provider.test",
             scope: SlotScope::App,
             many: false,

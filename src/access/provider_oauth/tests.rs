@@ -242,6 +242,7 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
     host.accounts.register_app("receiver", actor).unwrap();
     let mut slot = Slot {
         name: "target",
+        oauth_origin: None,
         provider: "https://provider.test#path:bot",
         scope: SlotScope::Personal,
         many: false,
@@ -1478,6 +1479,7 @@ async fn account_slots_and_health_https_fixture() {
 
     let slot = Slot {
         name: "personal",
+        oauth_origin: None,
         provider: &origin,
         scope: SlotScope::Personal,
         many: true,
@@ -2219,6 +2221,7 @@ async fn scoped_identity_https_fixture() {
 
     let read_scope = Slot {
         name: "work",
+        oauth_origin: Some(&origin),
         provider: connected["account"]["grants"][0].as_str().unwrap(),
         scope: SlotScope::Personal,
         many: false,
@@ -2295,6 +2298,73 @@ async fn scoped_identity_https_fixture() {
         assert_eq!(result["sub"], "first-fixture-user");
     }
 
+    let narrow = json!({"revision":1,"access":[{"resource":origin,"scopes":["work:read"]}]});
+    let path = format!(
+        "/api/provider-oauth/clients/{}",
+        registration["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.request(Method::PATCH, &path, Some(actor), ORIGIN, narrow)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let limited = json!({"id":registration["id"], "revision":2});
+    let connect = |body| consent_for(&host, actor, reports, body, "ok");
+    let (callback, response) = connect(json!({"account_id":account,"client":limited})).await;
+    let reconnect = host.post(&callback, actor, response).await;
+    let (status, result) = host
+        .post("/api/apps/archive/tools/whoami", actor, json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["scope"], "work:read");
+    let (callback, response) = connect(json!({"label":"Reports only","client":limited})).await;
+    let (status, issued) = host.post(&callback, actor, response).await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let other = json!({"account":issued["account"]["id"]});
+    let link = host
+        .request(Method::PUT, archive, Some(actor), ORIGIN, other)
+        .await;
+    assert_eq!(
+        (reconnect.0, link.0),
+        (StatusCode::CONFLICT, StatusCode::NOT_FOUND)
+    );
+    let restricted = host
+        .request(
+            Method::GET,
+            &authorize(archive),
+            Some(actor),
+            ORIGIN,
+            Value::Null,
+        )
+        .await
+        .1;
+    let candidate = restricted["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == issued["account"]["id"])
+        .unwrap();
+    assert!(candidate.get("grants").is_none());
+    let delete = format!(
+        "/api/accounts/{}",
+        issued["account"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.request(Method::DELETE, &delete, Some(actor), ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let restore = json!({"revision":2,"access":registration["access"]});
+    assert_eq!(
+        host.request(Method::PATCH, &path, Some(actor), ORIGIN, restore)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let client = json!({"id":registration["id"], "revision":3});
     let archive_declaration = json!({
         "origin": related, "scope":"personal",
         "oauth": {

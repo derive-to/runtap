@@ -40,6 +40,7 @@ fn local_pairing_uses_shared_operator_permissions_and_preserves_owned_credential
         .unwrap();
     let slot = Slot {
         name: "source",
+        oauth_origin: None,
         provider: "fixture",
         scope: SlotScope::Personal,
         many: false,
@@ -307,6 +308,7 @@ fn revoking_membership_blocks_the_key_session_and_linked_access_across_reopen() 
         .unwrap();
     let slot = Slot {
         name: "shared",
+        oauth_origin: None,
         provider: "fixture",
         scope: SlotScope::App,
         many: false,
@@ -457,6 +459,7 @@ fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
         .unwrap();
     let slot = Slot {
         name: "shared",
+        oauth_origin: None,
         provider: "fixture",
         scope: SlotScope::App,
         many: false,

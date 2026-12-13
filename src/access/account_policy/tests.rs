@@ -15,12 +15,14 @@ const APP: &str = "repo";
 const PROVIDER: &str = "https://api.github.com";
 const PERSONAL: Slot<'_> = Slot {
     name: "personal",
+    oauth_origin: None,
     provider: PROVIDER,
     scope: SlotScope::Personal,
     many: false,
 };
 const SHARED: Slot<'_> = Slot {
     name: "shared",
+    oauth_origin: None,
     provider: PROVIDER,
     scope: SlotScope::App,
     many: false,

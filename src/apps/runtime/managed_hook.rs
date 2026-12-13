@@ -103,6 +103,7 @@ impl AppRuntime {
         let old_slot = managed_slot(&stored, &hook.slot)?;
         let slot = managed_slot(&current, &hook.slot)?;
         if old_slot.provider != slot.provider
+            || old_slot.oauth_origin != slot.oauth_origin
             || old_slot.scope != slot.scope
             || stored.webhooks.get(&hook.name) != current.webhooks.get(&hook.name)
         {
@@ -220,15 +221,7 @@ pub(crate) fn managed_slot<'a>(manifest: &'a Manifest, name: &'a str) -> Result<
         .get(name)
         .filter(|slot| !slot.many)
         .ok_or(InvocationError::Forbidden)?;
-    Ok(Slot {
-        name,
-        provider: slot.provider(),
-        many: false,
-        scope: match slot.scope {
-            AccountScope::App => SlotScope::App,
-            AccountScope::Personal => SlotScope::Personal,
-        },
-    })
+    Ok(Slot::for_account(name, slot))
 }
 
 pub(crate) fn managed_definition<'a>(

@@ -300,6 +300,7 @@ mod tests {
         let slot = Slot {
             name: "work",
             scope: SlotScope::Personal,
+            oauth_origin: None,
             provider: "https://work.example",
             many: false,
         };

@@ -42,6 +42,8 @@ pub enum AccountError {
     Reconnect,
     #[error("Authorize the same provider account or connect a new account")]
     IdentityMismatch,
+    #[error("The provider setup does not cover every linked service")]
+    IncompleteGrant,
     #[error("The account provider is temporarily unavailable")]
     ProviderUnavailable,
     #[error("Account vault is locked")]
@@ -74,6 +76,7 @@ pub enum SlotScope {
 pub struct Slot<'a> {
     pub name: &'a str,
     pub provider: &'a str,
+    pub oauth_origin: Option<&'a str>,
     pub scope: SlotScope,
     pub many: bool,
 }
@@ -83,6 +86,10 @@ impl<'a> Slot<'a> {
         Self {
             name,
             provider: declaration.provider(),
+            oauth_origin: declaration
+                .oauth
+                .as_ref()
+                .map(|_| declaration.origin.as_str()),
             scope: match declaration.scope {
                 crate::runner::AccountScope::Personal => SlotScope::Personal,
                 crate::runner::AccountScope::App => SlotScope::App,
@@ -167,6 +174,7 @@ pub(super) struct CustomAccountSave<'a> {
     pub(super) slot: Slot<'a>,
     pub(super) target: OAuthSaveTarget<'a>,
     pub(super) client_revision: Option<(&'a str, i64, &'a provider_clients::ClientAccess)>,
+    pub(super) allowed_origins: &'a [String],
     pub(super) family: &'a str,
     pub(super) identity: &'a str,
 }
@@ -244,21 +252,17 @@ pub(super) const SCHEMAS: &[&str] = &[
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS provider_oauth_grants (
                  account TEXT NOT NULL REFERENCES native_oauth_accounts(account) ON DELETE CASCADE,
-                 provider TEXT NOT NULL, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL,
+                 provider TEXT NOT NULL, resources TEXT NOT NULL,
+                 nonce BLOB NOT NULL, ciphertext BLOB NOT NULL,
                  PRIMARY KEY(account,provider)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS account_links (
                  app TEXT NOT NULL REFERENCES apps(app) ON DELETE CASCADE,
                  slot TEXT NOT NULL, subject TEXT NOT NULL,
                  account TEXT NOT NULL REFERENCES provider_accounts(id) ON DELETE CASCADE,
-                 PRIMARY KEY(app,slot,subject,account)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS oauth_account_links (
-                 app TEXT NOT NULL, slot TEXT NOT NULL, subject TEXT NOT NULL,
-                 account TEXT NOT NULL, provider TEXT NOT NULL,
-                 FOREIGN KEY(app,slot,subject,account)
-                     REFERENCES account_links(app,slot,subject,account) ON DELETE CASCADE,
-                 FOREIGN KEY(account,provider)
+                 oauth_grant TEXT, oauth_origin TEXT,
+                 CHECK ((oauth_grant IS NULL) = (oauth_origin IS NULL)),
+                 FOREIGN KEY(account,oauth_grant)
                      REFERENCES provider_oauth_grants(account,provider) ON DELETE CASCADE,
                  PRIMARY KEY(app,slot,subject,account)
              ) WITHOUT ROWID;",
@@ -686,6 +690,14 @@ impl Accounts {
     }
 
     pub fn list(&self, owner: &Principal) -> Result<Vec<Account>> {
+        self.list_for_origin(owner, None)
+    }
+
+    pub(super) fn list_for_origin(
+        &self,
+        owner: &Principal,
+        origin: Option<&str>,
+    ) -> Result<Vec<Account>> {
         let db = self.db.lock().map_err(|_| AccountError::Store)?;
         let mut stmt = db.prepare(
             "SELECT id, label, provider, EXISTS(SELECT 1 FROM native_oauth_accounts WHERE account=id)
@@ -703,11 +715,12 @@ impl Accounts {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut grants = db.prepare(
-            "SELECT provider FROM provider_oauth_grants WHERE account=?1 ORDER BY provider",
+            "SELECT provider FROM provider_oauth_grants WHERE account=?1
+             AND (?2 IS NULL OR ?2 IN (SELECT value FROM json_each(resources))) ORDER BY provider",
         )?;
         for account in accounts.iter_mut().filter(|account| account.oauth) {
             account.grants = grants
-                .query_map([&account.id], |row| row.get(0))?
+                .query_map(params![account.id, origin], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
         }
         Ok(accounts)
@@ -1145,9 +1158,8 @@ impl Accounts {
             "SELECT a.id,a.owner,COALESCE(g.nonce,a.nonce),COALESCE(g.ciphertext,a.ciphertext),
              a.label,g.account IS NOT NULL
              FROM account_links l JOIN provider_accounts a ON a.id=l.account
-             LEFT JOIN oauth_account_links o USING(app,slot,subject,account)
-             LEFT JOIN provider_oauth_grants g ON g.account=o.account AND g.provider=o.provider
-             WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3
+             LEFT JOIN provider_oauth_grants g ON g.account=l.account AND g.provider=l.oauth_grant
+             WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.oauth_origin IS ?6
              AND (g.provider=?4 OR (a.provider=?4 AND NOT EXISTS (
                  SELECT 1 FROM native_oauth_accounts WHERE account=a.id
              )))
@@ -1156,7 +1168,14 @@ impl Accounts {
              ORDER BY l.account",
         )?;
         let rows = statement.query_map(
-            params![app, slot.name, subject, slot.provider, selected],
+            params![
+                app,
+                slot.name,
+                subject,
+                slot.provider,
+                selected,
+                slot.oauth_origin
+            ],
             |row| {
                 Ok(Binding {
                     account: row.get(0)?,
@@ -1243,9 +1262,20 @@ impl Accounts {
                     save.linked.unwrap_or_default(),
                 )?;
             }
-            if let Some((id, revision, request)) = save.client_revision {
-                provider_clients::check_client_use(tx, actor, id, revision, request)?;
-            }
+            let origin = save.slot.oauth_origin.ok_or(AccountError::Invalid)?;
+            let resources = if let Some((id, revision, request)) = save.client_revision {
+                provider_clients::approved_resources(
+                    tx,
+                    actor,
+                    id,
+                    revision,
+                    request,
+                    save.allowed_origins,
+                )?
+            } else {
+                vec![origin]
+            };
+            let resources = serde_json::to_string(&resources).map_err(|_| AccountError::Invalid)?;
             let mut account = match save.target {
                 OAuthSaveTarget::New(label) => {
                     let identity = Zeroizing::new(
@@ -1277,12 +1307,25 @@ impl Accounts {
             let provider = save.slot.provider;
             let aad = associated_data(&account.id, actor.subject(), provider, true);
             let sealed = self.vault.seal(&aad, encoded)?;
-            tx.execute(
-                "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4)
-                 ON CONFLICT(account,provider) DO UPDATE SET nonce=excluded.nonce,
-                     ciphertext=excluded.ciphertext",
-                params![account.id, provider, sealed.nonce, sealed.ciphertext],
+            let saved = tx.execute(
+                "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(account,provider) DO UPDATE SET resources=excluded.resources,
+                     nonce=excluded.nonce, ciphertext=excluded.ciphertext
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM account_links WHERE account=?1 AND oauth_grant=?2
+                     AND oauth_origin NOT IN (SELECT value FROM json_each(?3))
+                 )",
+                params![
+                    account.id,
+                    provider,
+                    resources,
+                    sealed.nonce,
+                    sealed.ciphertext
+                ],
             )?;
+            if saved == 0 {
+                return Err(AccountError::IncompleteGrant);
+            }
             account.grants = tx
                 .prepare(
                     "SELECT provider FROM provider_oauth_grants WHERE account=?1 ORDER BY provider",
@@ -1366,20 +1409,18 @@ fn write_link(
     let subject = subject_for(slot.scope, actor.subject());
     allowed(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM provider_accounts a WHERE a.id=?1 AND a.owner=?2 AND
-            ((a.provider=?3 AND NOT EXISTS(SELECT 1 FROM native_oauth_accounts WHERE account=a.id))
-             OR EXISTS(SELECT 1 FROM provider_oauth_grants WHERE account=a.id AND provider=?3)))",
-        params![account, actor.subject(), slot.provider],
+            ((?4 IS NULL AND a.provider=?3 AND NOT EXISTS(SELECT 1 FROM native_oauth_accounts WHERE account=a.id))
+             OR EXISTS(SELECT 1 FROM provider_oauth_grants WHERE account=a.id AND provider=?3
+                       AND ?4 IN (SELECT value FROM json_each(resources)))))",
+        params![account, actor.subject(), slot.provider, slot.oauth_origin],
         |row| row.get(0),
     )?)?;
     if slot.many {
         db.execute(
             "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
-             AND account IN (SELECT id FROM provider_accounts a
-                 WHERE a.provider<>?4 AND NOT EXISTS(
-                     SELECT 1 FROM oauth_account_links o WHERE o.app=?1 AND o.slot=?2
-                         AND o.subject=?3 AND o.account=a.id AND o.provider=?4
-                 ))",
-            params![app, slot.name, subject, slot.provider],
+             AND (oauth_origin IS NOT ?5 OR
+                  COALESCE(oauth_grant,(SELECT provider FROM provider_accounts WHERE id=account))<>?4)",
+            params![app, slot.name, subject, slot.provider, slot.oauth_origin],
         )?;
 
         let count = db.query_row(
@@ -1397,15 +1438,16 @@ fn write_link(
         )?;
     }
     db.execute(
-        "INSERT INTO account_links VALUES (?1,?2,?3,?4)
+        "INSERT INTO account_links VALUES (?1,?2,?3,?4,?5,?6)
          ON CONFLICT(app,slot,subject,account) DO NOTHING",
-        params![app, slot.name, subject, account],
-    )?;
-    db.execute(
-        "INSERT INTO oauth_account_links
-         SELECT ?1,?2,?3,account,provider FROM provider_oauth_grants WHERE account=?4 AND provider=?5
-         ON CONFLICT(app,slot,subject,account) DO UPDATE SET provider=excluded.provider",
-        params![app, slot.name, subject, account, slot.provider],
+        params![
+            app,
+            slot.name,
+            subject,
+            account,
+            slot.oauth_origin.map(|_| slot.provider),
+            slot.oauth_origin
+        ],
     )?;
     Ok(())
 }
@@ -1523,12 +1565,14 @@ mod tests {
 
     const PERSONAL: Slot<'static> = Slot {
         name: "person",
+        oauth_origin: None,
         provider: "fixture-provider",
         scope: SlotScope::Personal,
         many: false,
     };
     const APP: Slot<'static> = Slot {
         name: "service",
+        oauth_origin: None,
         provider: "fixture-provider",
         scope: SlotScope::App,
         many: false,

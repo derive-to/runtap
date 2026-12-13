@@ -412,6 +412,7 @@ async fn access_lost_during_provider_write_cannot_be_reported_as_a_denied_job() 
     let version = deploy(&runtime, &owner, "notes", &source).await;
     let slot = Slot {
         name: "publisher",
+        oauth_origin: None,
         provider: &provider,
         scope: SlotScope::App,
         many: false,
@@ -810,6 +811,7 @@ async fn event_tools_take_account_scope_through_enumeration_and_workflow_history
     deploy(&runtime, &owner, "inbox", source).await;
     let mail = Slot {
         name: "mail",
+        oauth_origin: None,
         provider: "https://mail.example.test",
         many: true,
         scope: SlotScope::Personal,
@@ -1008,6 +1010,7 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
     "#).await;
     let mail = Slot {
         name: "mail",
+        oauth_origin: None,
         provider: "https://mail.example.test",
         many: true,
         scope: SlotScope::Personal,

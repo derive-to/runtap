@@ -2158,6 +2158,7 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
             .unwrap();
         let slot = Slot {
             name: "reporter",
+            oauth_origin: None,
             provider: "https://reporter.example.test",
             scope: SlotScope::Personal,
             many: false,
@@ -2383,6 +2384,7 @@ async fn token_rotation_while_child_start_waits_for_storage_requires_fresh_revie
     accounts.unlock(key()).unwrap();
     let slot = Slot {
         name: "reporter",
+        oauth_origin: None,
         provider: "https://reporter.example.test",
         scope: SlotScope::Personal,
         many: false,

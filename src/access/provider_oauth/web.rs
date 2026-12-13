@@ -68,8 +68,7 @@ fn normalize_access(access: &mut [ClientAccess]) -> Reply<()> {
     for entry in access {
         entry.resource = resource(&entry.resource)?;
         if let Some(origin) = &entry.profile_origin {
-            let origin = resource(origin)?;
-            entry.profile_origin = (origin != entry.resource).then_some(origin);
+            entry.profile_origin = Some(resource(origin)?);
         }
     }
     Ok(())
@@ -224,6 +223,10 @@ impl From<Error> for ApiError {
             Error::Identity | Error::Account(AccountError::IdentityMismatch) => Self(
                 StatusCode::CONFLICT,
                 "Authorize the same provider account or connect a new account.",
+            ),
+            Error::Account(AccountError::IncompleteGrant) => Self(
+                StatusCode::CONFLICT,
+                "This setup doesn’t cover all services using this account. Choose a setup that covers them or connect a separate account.",
             ),
             Error::Account(AccountError::PolicyChanged) => Self(
                 StatusCode::CONFLICT,
