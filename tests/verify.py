@@ -162,8 +162,8 @@ def run_checks(names, env, out):
                                 RUNTAP_MCP_BROWSER_EVIDENCE=screenshots)
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
-            minimum = {"unit": 164, "source": 164, "project-cli": 1, "runner-extra": 12, "jobs": 15, "runner": 1,
-                       "updates": 2, "providers": 8, "remote": 1, "sso": 1}.get(name)
+            minimum = {"unit": 169, "source": 169, "project-cli": 1, "runner-extra": 13, "jobs": 23, "runner": 1,
+                       "updates": 2, "providers": 9, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))
                 if count < minimum:
@@ -171,8 +171,12 @@ def run_checks(names, env, out):
             if name in ("sdk", "portfolio"):
                 report = log.read_text()
                 passed = re.search(r"^# pass (\d+)$", report, re.MULTILINE)
-                if not passed or int(passed[1]) < 12 or re.search(r"^# (?:skipped|todo|cancelled) [1-9]", report, re.MULTILINE):
-                    raise ValueError(f"{name} must exercise all 12 cases")
+                total = re.search(r"^# tests (\d+)$", report, re.MULTILINE)
+                minimum = 13 if name == "portfolio" else 12
+                if not passed or not total or total[1] != passed[1] or int(passed[1]) < minimum:
+                    raise ValueError(f"{name} must pass all cases (at least {minimum})")
+                if re.search(r"^# (?:skipped|todo|cancelled) [1-9]", report, re.MULTILINE):
+                    raise ValueError(f"{name} must exercise all cases")
             if clean_revision(Path.cwd()) != env["RUNTAP_REVISION"]:
                 raise ValueError("The checkout changed during verification")
             state = "passed"
