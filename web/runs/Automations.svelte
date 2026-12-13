@@ -20,11 +20,14 @@
       || (!rule.retired && rule.last_state === "awaiting_approval");
     return runsUrl(rule.app_id, !rule.steps && inspect ? rule.last_job : undefined, rule.id);
   }
+  const connection = new URLSearchParams(location.search).get("connection");
   const schedules = panel(async get => {
     const rules: Rule[] = [];
     let after = "";
     while (true) {
-      const page = await get<Rule[]>("/api/automations?after=" + encodeURIComponent(after));
+      const query = new URLSearchParams({after});
+      if (connection) query.set("connection", connection);
+      const page = await get<Rule[]>("/api/automations?" + query);
       rules.push(...page);
       if (page.length < 200) break;
       after = page[page.length - 1].id;
@@ -78,6 +81,12 @@
 </script>
 
 <section class="grid gap-3" aria-label="Recurring schedules">
+  {#if connection}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <p class="text-muted-foreground">Automations you approved through this connection</p>
+      <Button variant="outline" href="/automations">Show all automations</Button>
+    </div>
+  {/if}
   <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Find a schedule" placeholder="Search by name, app, tool or day"
     emptyTitle={!items.length && !schedules.loadError && !filters.text && !filters.status ? (schedules.data ? "No recurring work yet" : "Recurring work") : undefined}
     refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
@@ -91,12 +100,12 @@
     <p role="alert">Couldn’t load schedules. {schedules.loadError}</p>
   {:else if !schedules.data}
     <LoadingRows label="Loading schedules…"/>
-  {:else if !items.length}
+  {:else if !items.length && !connection}
     <Card class="stack max-w-lg">
       <AgentTask title="Plan a weekly digest" task="Help me set up a weekly digest in Runtap. Ask which sources to use, when to run and where to send it. Show me a sample before scheduling."/>
       <Button variant="outline" href="/apps">Browse apps</Button>
     </Card>
-  {:else}
+  {:else if items.length}
     {#if schedules.status}<p role="alert">{schedules.status}</p>{/if}
     <ul class="divide-y rounded-xl border bg-background shadow-xs">
       {#each visible.slice(0, limit) as {rule, issue, title, detail, tools, retired, schedule, duplicate, label, leadWithTime} (rule.id)}

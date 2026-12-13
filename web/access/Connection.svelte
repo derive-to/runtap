@@ -64,6 +64,7 @@
   let clientPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
   let tokenPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
   let registrationResult = $state("");
+  let revoked = $state<string>();
   let grantResult = $state<GrantResult>();
   const { action, fail, pending } = accountActions();
 
@@ -238,13 +239,19 @@
       {:else if !grantResult && authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
         <AgentTask/>
       {/if}
-      {#if grants.length || grantsStale || (focusGrant && grantsLoaded)}
+      {#if revoked}
+        <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
+      {/if}
+      {#if grants.length || grantsStale || (focusGrant && grantsLoaded && focusGrant !== revoked)}
         <Card as="section">
           <h2>Active access</h2>
+          {#if grants.length}
+            <p class="muted">Revoking a grant blocks new calls{grants.some(grant => grant.permissions.schedule) ? " and pending one-off runs that use it" : ""}. Apps and approved automations continue independently.</p>
+          {/if}
           {#if grantsStale}
             <p role="status">Couldn’t refresh access. These permissions may have changed.</p>
             <Button variant="outline" type="button" onclick={() => loadGrants().catch(fail)}>Refresh grants</Button>
-          {:else if focusGrant && grantsLoaded && !grants.some(grant => grant.id === focusGrant)}
+          {:else if focusGrant && focusGrant !== revoked && grantsLoaded && !grants.some(grant => grant.id === focusGrant)}
             <p role="status">This grant is no longer active.</p>
           {/if}
           <ul id="agent-grants" class="record-list empty:hidden" aria-label="Active MCP grants">
@@ -256,6 +263,7 @@
                     <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
                     <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : grant.workspace ? "Can discover integrations and request access" : "No tools granted")}</p>
                     <small>Expires {new Date(grant.expires_at).toLocaleString()}{grant.client_id ? " · " + grant.id.slice(0,12) : ""}</small>
+                    {#if grant.workspace}<div class="mt-1 text-[13px]">{@render automations(grant.id)}</div>{/if}
                   </div>
                   <div class="actions">
                     {#if grant.client_id && clientIds.has(grant.client_id)}
@@ -264,7 +272,8 @@
                     <Button variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" type="button" disabled={pending[grant.id]} onclick={() => action(grant.id, async () => {
                       await api(`/api/mcp/grants/${encodeURIComponent(grant.id)}`, "DELETE");
                       if (grantResult?.id === grant.id) grantResult = undefined;
-                      session.message = "Grant revoked.";
+                      revoked = grant.workspace ? grant.id : undefined;
+                      if (!revoked) session.message = "Grant revoked.";
                       await loadGrants();
                     })}>Revoke grant</Button>
                   </div>
@@ -400,13 +409,16 @@
       {#if hosted}
         <Card as="section" id="cli-sessions">
           <h2>CLI sign-ins</h2>
+          {#if cliSessions.some(item => item.scope.workflows)}<p class="muted">Revoking CLI access leaves approved workflows running.</p>{/if}
           {#if !cliSessions.length}<p id="empty-cli-sessions" class="muted">No devices connected.</p>{/if}
           <ul id="cli-session-list" class="record-list" aria-label="CLI sign-ins">
             {#each cliSessions as item (item.id)}
               <li>
                 {item.scope.apps.type === "all" ? "All accessible apps" : item.scope.apps.apps.join(", ")} · {item.scope.approval_mode === "browser" ? "Browser approvals" : "Terminal approvals"}{item.scope.workflows ? " · Workflows" : ""}
+                {#if item.scope.workflows}{@render automations("cli:" + item.id)}{/if}
                 <Button variant="outline" type="button" disabled={pending[item.id]} onclick={() => action(item.id, async () => {
                   await api(`/api/cli/sessions/${encodeURIComponent(item.id)}`, "DELETE");
+                  revoked = item.scope.workflows ? "cli:" + item.id : undefined;
                   await loadCliSessions();
                 })}>Revoke CLI access</Button>
               </li>
@@ -426,3 +438,7 @@
     </div>
   {/if}
 </section>
+
+{#snippet automations(id: string)}
+  <a class="font-medium underline underline-offset-4" href={"/automations?connection=" + encodeURIComponent(id)}>View automations</a>
+{/snippet}

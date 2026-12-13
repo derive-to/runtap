@@ -260,7 +260,19 @@ try {
   const weekly = JSON.parse((await run(planner, schedule)).out);
   assert.equal(weekly.steps[1].app_id, "outside");
   assert.ok(JSON.parse((await run(planner, ["app","schedules","notes"])).out).some(row => row.id === weekly.id));
+  await page.goto(host + "/connection");
+  const signIn = page.getByRole("list", {name:"CLI sign-ins"})
+    .getByRole("listitem").filter({hasText:"Workflows"});
+  await signIn.getByRole("link", {name:"View automations"}).click();
+  const scheduleRow = page.getByRole("link").filter({hasText:"Notes"}).filter({hasText:"Outside"});
+  const pauseSchedule = page.getByRole("button", {name:/^Pause /});
+  await pauseSchedule.waitFor();
+  assert.ok((await scheduleRow.getAttribute("href")).includes(weekly.id));
   await run(planner, ["logout"]);
+  await page.reload();
+  await pauseSchedule.click();
+  await page.getByRole("button", {name:/^Resume /}).waitFor();
+  assert.equal((await api("/api/apps/notes/schedules")).json.find(row => row.id === weekly.id).manually_paused, true);
   assert.equal((await api("/api/apps/notes/schedules/" + weekly.id, "DELETE")).status, 204);
   console.log("Hosted cross-app scheduling required explicit workflow consent and survived CLI logout.");
   const browserBearer = JSON.parse(await readFile(path.join(allBrowser, "cli-credentials.json"), "utf8"))

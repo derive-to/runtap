@@ -166,6 +166,7 @@ struct AutomationQuery {
     #[serde(default)]
     after: String,
     id: Option<String>,
+    connection: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -299,7 +300,13 @@ fn visit_automations(
     };
     state
         .jobs()?
-        .visit_active_schedules(actor.subject(), &query.after, query.id.as_deref(), select)
+        .visit_active_schedules(
+            actor.subject(),
+            &query.after,
+            query.id.as_deref(),
+            query.connection.as_deref(),
+            select,
+        )
         .map_err(job_error)
 }
 
@@ -1065,9 +1072,21 @@ pub(super) fn submit_workflow(
         }
         let now = now_millis();
         let saved = if let Some((cadence, version)) = cadence.zip(root) {
+            let cli = actor.cli.as_ref().map(|session| session.grant());
+            let origin = workspace
+                .map(|agent| agent.grant_id())
+                .or(cli.as_deref())
+                .map(|id| (actor.subject(), id));
             serde_json::to_value(
                 store
-                    .schedule_workflow(request, &version, cadence, body.name.as_deref(), now)
+                    .schedule_workflow(
+                        request,
+                        &version,
+                        cadence,
+                        body.name.as_deref(),
+                        origin,
+                        now,
+                    )
                     .map_err(job_error)?,
             )
         } else {
@@ -1572,6 +1591,14 @@ mod tests {
                     &version,
                     Cadence::Interval { every_seconds: 60 },
                     Some("Weekly review"),
+                    Some((
+                        if now == 101 {
+                            editor.subject()
+                        } else {
+                            operator.subject()
+                        },
+                        "connection",
+                    )),
                     now,
                 )
                 .unwrap()
@@ -1597,6 +1624,20 @@ mod tests {
             )
         };
         let summary = |user: &Principal| automation_summary(State(host.clone()), user.clone());
+        let from_connection = |connection: &str| {
+            automations(
+                Query(AutomationQuery {
+                    connection: Some(connection.to_string()),
+                    ..Default::default()
+                }),
+                State(host.clone()),
+                editor.clone(),
+            )
+        };
+        let created = from_connection("connection").await.ok().unwrap().0;
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].rule.id, id);
+        assert!(from_connection("other").await.ok().unwrap().0.is_empty());
         assert_eq!(overview().await.ok().unwrap().0.len(), 101);
         assert_eq!(summary(&editor).await.ok().unwrap().0.total, 101);
         assert_eq!(summary(&operator).await.ok().unwrap().0.total, 0);
@@ -1619,6 +1660,14 @@ mod tests {
         let rows = list().await.ok().unwrap().0;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, visible.id);
+        assert!(
+            from_connection("connection")
+                .await
+                .ok()
+                .unwrap()
+                .0
+                .is_empty()
+        );
         let remaining = overview().await.ok().unwrap().0;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].rule.id, visible.id);

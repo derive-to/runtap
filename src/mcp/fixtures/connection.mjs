@@ -224,10 +224,22 @@ try {
     .filter({ hasText: "journal" }).getByRole("link", { name: /Unlinked HTTP token/ }).click();
   await page.waitForFunction(id => document.activeElement?.id === "grant-" + id, grantId);
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });
+  const automation = await grant.getByRole("link", { name: "View automations" }).getAttribute("href");
+  assert.equal(automation, "/automations?connection=" + grantId);
+  await page.getByText("Apps and approved automations continue independently.", {exact:false}).waitFor();
   await grant.getByRole("button", { name: "Revoke grant" }).click();
   await grant.waitFor({ state: "detached" });
   assert.equal((await page.request.post(origin + "/mcp", { headers: { authorization: "Bearer " + token } })).status(), 401);
+  const remaining = page.getByRole("status").getByRole("link", { name: "View automations" });
+  assert.equal(await remaining.getAttribute("href"), automation);
+  await remaining.click();
+  const created = page.getByRole("link").filter({hasText:"Monday team check-in"});
+  await created.getByText("Version changed").waitFor();
+  await created.getByText("Paused", {exact:true}).waitFor();
+  await page.getByRole("link", {name:"Show all automations"}).click();
+  assert.equal(new URL(page.url()).search, "");
   console.log("PASS empty workspace discovered the catalog and started with no app access. Revocation ended access.");
+  console.log("PASS the owner could identify the disconnected agent’s paused, superseded work without restoring its grant.");
   for (const id of ["ledger", "ledger-2"]) {
     await page.goto(origin + "/catalog");
     const builtIn = page.getByRole("button", { name: "Sample apps", exact: true });

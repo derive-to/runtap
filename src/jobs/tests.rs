@@ -1534,6 +1534,7 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
                 every_seconds: 604800,
             },
             Some("Weekly digest"),
+            None,
             1,
         )
         .unwrap()
@@ -1704,7 +1705,7 @@ fn malformed_recurring_plan_cannot_block_other_due_work() {
     assert!(store.list_recurring("digest", 1).unwrap()[0].suspended);
     let mut active = Vec::new();
     store
-        .visit_active_schedules("member", "", None, |rule| {
+        .visit_active_schedules("member", "", None, None, |rule| {
             active.push(rule);
             Ok(std::ops::ControlFlow::Continue(()))
         })
@@ -1740,6 +1741,7 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
             request,
             VERSION,
             Cadence::Interval { every_seconds: 60 },
+            None,
             None,
             1,
         )

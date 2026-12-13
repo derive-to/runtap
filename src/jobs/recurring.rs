@@ -39,7 +39,9 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS recurring_workflows (
         id TEXT PRIMARY KEY NOT NULL REFERENCES recurring_schedules(id),
         steps TEXT NOT NULL CHECK(json_type(steps)='array' AND json_array_length(steps) BETWEEN 1 AND 16),
-        personal INTEGER NOT NULL CHECK(personal IN (0,1))
+        personal INTEGER NOT NULL CHECK(personal IN (0,1)),
+        created_by TEXT,
+        created_via TEXT
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS active_declaration ON recurring_schedules(app_id,declaration,ifnull(subject,''))
     WHERE cancelled_at IS NULL AND declaration IS NOT NULL;
@@ -173,6 +175,7 @@ impl JobStore {
         version: &str,
         mut cadence: Cadence,
         name: Option<&str>,
+        origin: Option<(&str, &str)>,
         now: i64,
     ) -> Result<RecurringSchedule> {
         validate_plan(&request, version, now)?;
@@ -183,6 +186,7 @@ impl JobStore {
             .iter()
             .any(|s| s.target.effect == Effect::External);
         let owner = request.owner.as_ref();
+        let (created_by, created_via) = origin.unzip();
         let id = random_id::<16>()?;
         let effect = if external {
             Effect::External
@@ -200,8 +204,8 @@ impl JobStore {
                 ],
             )?;
             tx.execute(
-                "INSERT INTO recurring_workflows (id,steps,personal) VALUES (?1,?2,?3)",
-                params![id, serde_json::to_string(&request.steps)?, owner.is_some_and(|o| o.personal)],
+                "INSERT INTO recurring_workflows (id,steps,personal,created_by,created_via) VALUES (?1,?2,?3,?4,?5)",
+                params![id, serde_json::to_string(&request.steps)?, owner.is_some_and(|o| o.personal), created_by, created_via],
             )?;
             read_created(tx, &id)
         })
@@ -289,15 +293,17 @@ impl JobStore {
         subject: &str,
         after: &str,
         id: Option<&str>,
+        connection: Option<&str>,
         visit: impl FnMut(RecurringSchedule) -> Result<ControlFlow<()>>,
     ) -> Result<()> {
         let db = self.connect(false)?;
         let mut query = db.prepare(&format!(
             "SELECT {FIELDS} FROM {JOIN}
              WHERE series.cancelled_at IS NULL AND (series.subject IS NULL OR series.subject=?1)
-             AND series.id>?2 AND (?3 IS NULL OR series.id=?3) ORDER BY series.id"
+             AND series.id>?2 AND (?3 IS NULL OR series.id=?3)
+             AND (?4 IS NULL OR (plan.created_by=?1 AND plan.created_via=?4)) ORDER BY series.id"
         ))?;
-        Self::visit_schedules(query.query(params![subject, after, id])?, visit)
+        Self::visit_schedules(query.query(params![subject, after, id, connection])?, visit)
     }
 
     pub(super) fn recurring_matching(
