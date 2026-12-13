@@ -1024,12 +1024,7 @@ impl AppRuntime {
                 Some(sandbox) => sandbox,
                 None => self.runner.admit().await?,
             };
-            context
-                .confirm()
-                .map_err(|error| match &context.authority {
-                    ExecutionAuthority::Workflow(lease) => lease.dispatch_error(error),
-                    _ => error,
-                })?;
+            context.confirm_at(InvocationPhase::BeforeDispatch)?;
             let reply = sandbox
                 .execute(
                     &build,
@@ -1335,6 +1330,10 @@ fn review_slots<'a>(
         .collect()
 }
 
+fn binding_slot(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(slot, _)| slot)
+}
+
 fn bind_sources(
     sources: &mut ResultSources,
     app: &str,
@@ -1342,7 +1341,7 @@ fn bind_sources(
     bindings: &ApprovalBindings,
 ) -> Result<()> {
     for (key, account) in bindings {
-        let slot = key.split_once('/').map_or(key.as_str(), |(slot, _)| slot);
+        let slot = binding_slot(key);
         let declaration = manifest
             .accounts
             .get(slot)
@@ -1376,6 +1375,11 @@ struct ApplicationContext {
     trace: Option<TraceRecorder>,
     authority: ExecutionAuthority,
     input: Option<FormInput>,
+}
+
+enum InvocationPhase {
+    BeforeDispatch,
+    Running,
 }
 
 enum ExecutionAuthority {
@@ -1520,6 +1524,10 @@ impl ApplicationContext {
     }
 
     fn confirm(&self) -> Result<()> {
+        self.confirm_at(InvocationPhase::Running)
+    }
+
+    fn confirm_at(&self, phase: InvocationPhase) -> Result<()> {
         self.caller.confirm(
             &self.runtime.accounts,
             &self.app,
@@ -1531,7 +1539,7 @@ impl ApplicationContext {
                 Ok(self.runtime.apps.require_active(&self.app, &self.version)?)
             }
             ExecutionAuthority::Workflow(lease) => {
-                lease.confirm(&self.runtime, &self.caller, &self.app)
+                lease.confirm(&self.runtime, &self.caller, &self.app, phase)
             }
             ExecutionAuthority::ManagedWebhook(lease) => {
                 lease.confirm(&self.runtime, &self.caller, &self.manifest)

@@ -131,6 +131,7 @@ pub(crate) struct AuthoredListInput {
     cursor: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct WorkflowAccess {
     pub origin_tool: Option<String>,
     pub bindings: ApprovalBindings,

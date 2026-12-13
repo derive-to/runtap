@@ -2202,7 +2202,7 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
             .begin_authored_step(&claim, "requires approval", true)
             .unwrap();
         let execution = runtime.authored_execution(store, claim, &spec).unwrap();
-        let caller = execution.authorize(&spec.access).unwrap();
+        let caller = execution.authorize().unwrap();
         let runner = runtime.isolated_runner();
         let occupied = [runner.admit().await.unwrap(), runner.admit().await.unwrap()];
         let mut pending = Box::pin(execution.tool(

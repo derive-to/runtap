@@ -277,7 +277,7 @@ async fn advance(
     if spec.review.is_some() != claim.job().approval_bindings.is_some() {
         return Progress::Fail("review unavailable");
     }
-    let authority = execution.authorize(&spec.access);
+    let authority = execution.authorize();
     let can_finish = spec.review.is_none()
         && spec.history.last().is_some_and(|receipt| {
             matches!(
@@ -422,11 +422,6 @@ async fn advance(
             Progress::Fail("app schema changed")
         }
         Err(InvocationError::ApprovalRequired) if claim.job().identity.subject().is_some() => {
-            if spec.review.is_some()
-                && let Err(error) = execution.authorize(&spec.access)
-            {
-                return Progress::Fail(reason(&error));
-            }
             if payload(&next).is_ok() {
                 Progress::Review(next)
             } else {

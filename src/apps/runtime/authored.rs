@@ -21,7 +21,7 @@ pub(super) struct WorkflowLease {
     store: JobStore,
     claim: Arc<Claim>,
     access: StepAccess,
-    origin_tool: Option<String>,
+    scope: Arc<WorkflowAccess>,
     external: Option<Arc<ExternalStep>>,
     reviewed: Option<(Arc<Manifest>, usize)>,
 }
@@ -56,7 +56,13 @@ impl ExternalStep {
 }
 
 impl WorkflowLease {
-    pub(super) fn confirm(&self, runtime: &AppRuntime, caller: &InvokeAs, app: &str) -> Result<()> {
+    pub(super) fn confirm(
+        &self,
+        runtime: &AppRuntime,
+        caller: &InvokeAs,
+        app: &str,
+        phase: InvocationPhase,
+    ) -> Result<()> {
         if !self
             .store
             .authored_live(&self.claim)
@@ -67,30 +73,40 @@ impl WorkflowLease {
         if let Some((manifest, index)) = &self.reviewed {
             let job = self.claim.job();
             runtime.apps.require_active(app, &job.summary.version)?;
-            if !runtime.accounts.approved_links_current(
+            let tool = &manifest.tools[*index];
+            let approved = job
+                .approval_bindings
+                .as_ref()
+                .ok_or(InvocationError::Forbidden)?;
+            if matches!(phase, InvocationPhase::BeforeDispatch) {
+                let (identities, mut credentials) = runtime.accounts.with_workflow_links(
+                    app,
+                    None,
+                    caller.account_caller(),
+                    &review_slots(manifest, caller, None),
+                    self.scope.origin_tool.as_deref(),
+                    |links, credentials| (links, credentials),
+                )?;
+                if identities != self.scope.bindings {
+                    return Err(AccountError::StaleApproval.into());
+                }
+                credentials.retain(|key, _| tool.permits_account(binding_slot(key)));
+                if &credentials != approved {
+                    return Err(InvocationError::ApprovalRequired);
+                }
+            } else if !runtime.accounts.approved_links_current(
                 app,
                 caller.account_caller(),
-                &review_slots(manifest, caller, Some(&manifest.tools[*index])),
-                job.approval_bindings
-                    .as_ref()
-                    .ok_or(InvocationError::Forbidden)?,
+                &review_slots(manifest, caller, Some(tool)),
+                approved,
             )? {
                 return Err(AccountError::StaleApproval.into());
             }
         }
-        if let Some(tool) = &self.origin_tool {
+        if let Some(tool) = &self.scope.origin_tool {
             caller.confirm(&runtime.accounts, app, tool, Some(false))?;
         }
         Ok(())
-    }
-
-    pub(super) fn dispatch_error(&self, error: InvocationError) -> InvocationError {
-        match error {
-            InvocationError::Account(AccountError::StaleApproval) if self.reviewed.is_some() => {
-                InvocationError::ApprovalRequired
-            }
-            other => other,
-        }
     }
 
     pub(super) fn check_output(&self, output: &Value) -> Result<()> {
@@ -156,7 +172,6 @@ pub(crate) struct AuthoredExecution {
     runtime: AppRuntime,
     build: Arc<WorkerdBuild>,
     lease: WorkflowLease,
-    bindings: ApprovalBindings,
 }
 
 enum WorkflowApproval {
@@ -386,7 +401,7 @@ impl AppRuntime {
             store,
             claim: Arc::new(claim),
             access: StepAccess::External,
-            origin_tool: spec.access.origin_tool.clone(),
+            scope: Arc::new(spec.access.clone()),
             external: None,
             reviewed: None,
         };
@@ -394,19 +409,22 @@ impl AppRuntime {
             runtime: self.clone(),
             build,
             lease,
-            bindings: spec.access.bindings.clone(),
         })
     }
 }
 
 impl AuthoredExecution {
-    pub(crate) fn authorize(&self, scope: &WorkflowAccess) -> Result<InvokeAs> {
+    pub(crate) fn authorize(&self) -> Result<InvokeAs> {
         let job = self.lease.claim.job();
         let caller = self
             .runtime
-            .authored_caller(job, self.build.manifest(), scope)?;
-        self.lease
-            .confirm(&self.runtime, &caller, &job.summary.app_id)?;
+            .authored_caller(job, self.build.manifest(), &self.lease.scope)?;
+        self.lease.confirm(
+            &self.runtime,
+            &caller,
+            &job.summary.app_id,
+            InvocationPhase::BeforeDispatch,
+        )?;
         Ok(caller)
     }
 
@@ -430,13 +448,14 @@ impl AuthoredExecution {
             let mut workflow = self.lease.clone();
             workflow.external = step.clone();
             let context: Arc<dyn Capabilities> = Arc::new(ApplicationContext {
-                approved_bindings: Some(self.bindings.clone()),
+                approved_bindings: Some(self.lease.scope.bindings.clone()),
                 authority: ExecutionAuthority::Workflow(workflow),
                 ..ApplicationContext::new(
                     &self.runtime,
                     summary.app_id.clone(),
                     summary.version.clone(),
                     self.lease
+                        .scope
                         .origin_tool
                         .clone()
                         .unwrap_or_else(|| summary.tool.clone()),
@@ -512,9 +531,12 @@ impl AuthoredExecution {
         workflow.access = access;
         if job.approval_bindings.is_some() {
             workflow.reviewed = Some((Arc::clone(self.build.manifest()), tool_index));
-            workflow
-                .confirm(&self.runtime, &caller, &summary.app_id)
-                .map_err(|error| workflow.dispatch_error(error))?;
+            workflow.confirm(
+                &self.runtime,
+                &caller,
+                &summary.app_id,
+                InvocationPhase::BeforeDispatch,
+            )?;
         }
         let prepared = PreparedInvocation {
             sources: job.sources.clone(),
@@ -526,7 +548,7 @@ impl AuthoredExecution {
             build: self.build.clone(),
             receipt_key: matches!(access, StepAccess::Mutation(_)).then_some(key),
             job_id: Some(summary.id.clone()),
-            approved_bindings: Some(self.bindings.clone()),
+            approved_bindings: Some(self.lease.scope.bindings.clone()),
             workflow: Some(workflow),
             forms: None,
         };
@@ -551,9 +573,10 @@ impl ApplicationContext {
         let manifest = self.manifest.clone();
         let runtime = self.runtime.clone();
         let (origin, parent) = match &self.authority {
-            ExecutionAuthority::Workflow(lease) => {
-                (lease.origin_tool.as_ref(), Some(Arc::clone(&lease.claim)))
-            }
+            ExecutionAuthority::Workflow(lease) => (
+                lease.scope.origin_tool.as_ref(),
+                Some(Arc::clone(&lease.claim)),
+            ),
             _ => (None, None),
         };
         let source = origin.unwrap_or(&self.tool).clone();
