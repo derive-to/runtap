@@ -53,19 +53,24 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
 workspace("Follow a catalog task", async ({ page, url, button, capture }) => {
   await page.goto(url.href);
   await page.setViewportSize({ width: 390, height: 844 });
+  const find = page.getByRole("searchbox", { name: "Find an integration" });
+  await find.waitFor();
   const calls = [];
   page.on("request", (request) => {
     if (request.method() === "POST") calls.push(new URL(request.url()).pathname);
   });
-  await page.getByRole("searchbox", { name: "Find an integration" }).fill("GitHub public repository");
+  await find.fill("GitHub public repository");
   await page.getByRole("link", { name: /GitHub.*public repository/i }).press("Enter");
   await button("Install GitHub").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("tool"), "get_public_repository");
+  await page.getByText("Get public repository", { exact: true }).waitFor();
   assert.deepEqual(calls, ["/api/catalog/inspect"]);
   await button("Install GitHub").press("Enter");
   await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
   assert.equal(await button("Tools").getAttribute("aria-pressed"), "true");
   const tool = page.getByLabel("Tool", { exact: true });
   assert.equal(await tool.inputValue(), "get_public_repository");
+  assert.equal(new URL(page.url()).searchParams.get("tool"), "get_public_repository");
   assert.equal(await button("Connect account").count(), 0);
   await capture("public-tool");
 
@@ -101,6 +106,20 @@ workspace("Follow a catalog task", async ({ page, url, button, capture }) => {
   await page.getByText(/tool is unavailable/i).waitFor();
   assert.equal(await button("Run tool").count(), 0);
   assert.deepEqual(calls, ["/api/catalog/inspect", "/api/catalog/install"]);
+
+  await page.goto(url.origin + "/catalog");
+  await search.fill("insert a row");
+  await page.getByText("insert_row", { exact: true }).waitFor();
+  await search.fill("notion.get_page");
+  await button("Install Notion").click();
+  await page.getByText("Get page", { exact: true }).waitFor();
+  await page.locator("#install-catalog").getByRole("button", { name: "Install Notion" }).click();
+  assert.equal(await tool.inputValue(), "get_page");
+  await button("Check account links").click();
+  assert.equal(await button("Overview").getAttribute("aria-pressed"), "true");
+  await button("Tools").click();
+  assert.equal(await tool.inputValue(), "get_page");
+  assert.deepEqual(calls, ["/api/catalog/inspect", "/api/catalog/install", "/api/catalog/inspect", "/api/catalog/install"]);
 });
 
 workspace("Write a note", async ({ page, url, button }) => {
