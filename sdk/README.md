@@ -235,9 +235,10 @@ and return an acknowledgement.
 Declare a schedule with an app tool, its input, a cadence, and
 `run_as: "app"` or `run_as: "personal"`. Open **Runs → App schedules → Review
 schedule** to inspect the tool, timing and proposed input before enabling.
-Editors can enable app-wide runs. Personal schedules default to browser
-approvals when a tool asks for review. Skipping those approvals requires
-an explicit choice.
+Editors can enable app-wide runs. A personal schedule defaults to **Browser
+approvals**. Each run waits for your decision, even **Run now**. Choose
+**Skip approvals** when enabling the schedule to let it run unattended.
+A tool can still deny an input.
 
 ```ts
 schedules: {

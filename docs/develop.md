@@ -38,7 +38,10 @@ operation when possible. A later exception can leave earlier writes in place.
   back if the step fails.
 - An external send can succeed even if its response gets lost. Use a provider
   idempotency key when available. Check the destination before retrying an
-  uncertain run.
+  uncertain run. A rate limit on a GET can leave the next occurrence active.
+  A POST can change data even if the app labels it a read or the server
+  returns a rate limit. Runtap suspends the schedule when it cannot rule
+  out a write.
 
 ## Deploy a Git commit
 

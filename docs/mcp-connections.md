@@ -108,7 +108,12 @@ Expand **Personal accounts** under a registration to limit the client to selecte
 
 ## Review a tool call
 
-When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded` and includes its result. Check that outcome before calling the tool again.
+When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded`. If its JSON result exceeds 64 KiB, the receipt returns `result_omitted: true` instead of a result. The action succeeded. Check its destination before doing anything else.
+
+Keep each MCP request, including the JSON envelope, within 64 KiB. An oversized
+stdio request can time out before it reaches the tool. Use a smaller input or a
+narrower query. The dashboard limits tool inputs to 60 KiB to leave room for
+the request fields.
 
 ## Run several tools together
 

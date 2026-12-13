@@ -22,6 +22,11 @@ Unlinking Work blocks steps that need it. Earlier steps can still run. Restore t
 
 Disconnecting an agent or changing its account selection affects future requests. In **Automations**, pause a schedule to stop future runs. Open it to skip a waiting run or cancel the schedule and its pending steps. Changes already sent to a service can still take effect.
 
+When a schedule needs replacement, open **View plan → Copy saved plan**.
+Give the plan to a trusted agent and specify any changes. Review its proposed
+accounts, time and inputs before approving the new schedule. Cancel the old
+schedule so that restoring an earlier app version cannot run both.
+
 ## Dashboard API
 
 `GET /api/oauth/clients/{id}/accounts` returns the saved `policy`, its `revision`, and eligible `choices` as `{ app, account, label, slots }` entries. Send `{ revision, policy }` with `PUT` to the same URL. Use `{"mode":"linked"}` for all linked accounts or `{"mode":"selected","accounts":[{"app":"reports","account":"…"}]}` for a selection. The owner can save up to 128 eligible accounts. An empty `accounts` array blocks personal account access. A successful write returns the new revision. Reload settings after a revision conflict. Credentials stay in the vault.
