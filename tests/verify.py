@@ -2,6 +2,7 @@
 """Build a clean macOS release and run its acceptance checks."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,15 +14,15 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
-from release import ROOT, catalog_digest, clean_revision, sha256, version
+from release import ROOT, clean_revision, sha256, stage_catalog, version
 
-MCP = ROOT / "tests/journeys/mcp"
-FIXTURES = ROOT / "tests/fixtures"
+MCP = Path("tests/journeys/mcp")
+FIXTURES = Path("tests/fixtures")
 CARGO = ["cargo", "test", "--locked"]
 LANES = [
     ["source", "unit", "runner-extra", "project-cli", "clippy", "sdk", "sdk-types", "version", "jobs", "runner", "updates"],
     ["approvals", "workspace-restart", "forms", "groups", "diagnostics", "installed", "hosted-navigation"],
-    ["remote", "providers", "sso", "telemetry", "mcp"],
+    ["remote", "providers", "sso", "telemetry", "signals", "mcp"],
     ["catalog", "lifecycle", "git", "release", "cli", "connection", "first-run"],
     ["portfolio"],
     ["tool-forms", "managed-webhook-browser", "local-members", "app-copy", "authored-workflow-browser"],
@@ -30,14 +31,15 @@ FIRST = ["programs", "approval-entrypoints", "tool-input"]
 CHECKS = FIRST + [name for lane in LANES for name in lane]
 
 
-def logged(log, command, env, cwd=ROOT):
+def logged(log, command, env, cwd="."):
     print("+", *command, file=log, flush=True)
     subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
 def prepare(out, catalog, revision):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RUNTAP_", "OTEL_"))}
-    env.pop("PYTHONOPTIMIZE", None)
+    for key in ("PYTHONOPTIMIZE", "NODE_OPTIONS", "NODE_TEST_CONTEXT", "NODE"):
+        env.pop(key, None)
     if cache := os.environ.get("RUNTAP_ARCHIVE_DIR"):
         env["RUNTAP_ARCHIVE_DIR"] = str(Path(cache).resolve())
     env.update(
@@ -49,6 +51,8 @@ def prepare(out, catalog, revision):
         CARGO_INCREMENTAL="0", CARGO_TERM_COLOR="never", RUNTAP_REVISION=revision,
         npm_config_cache=env.get("npm_config_cache", str(Path.home() / ".npm")),
     )
+    pinned = out / "catalog.tar.gz"
+    stage_catalog(catalog, pinned)
     runtime = out / "runtime"
     bundle = out / f"runtap-macos-arm64-{revision[:12]}.tar.gz"
     with (out / "prepare.log").open("w") as log:
@@ -67,7 +71,7 @@ def prepare(out, catalog, revision):
         ], text=True, cwd=MCP, env=env).strip()
         run(sys.executable, "deploy/local/package.py", runtime)
         archive, = runtime.glob("*.tar.gz")
-        run(sys.executable, "deploy/local/distribute.py", archive, catalog, out / "Runtap")
+        run(sys.executable, "deploy/local/distribute.py", archive, pinned, out / "Runtap")
         run("tar", "-C", out, "-czf", bundle, "Runtap")
         with tarfile.open(out / "Runtap/runtap.tar.gz") as files:
             files.extractall(runtime, filter="data")
@@ -78,9 +82,10 @@ def prepare(out, catalog, revision):
     info = json.loads((binary / "release.json").read_text())
     if (info["source"], info["source_clean"], info["version"]) != (revision, True, f"runtap {version(revision)}"):
         raise ValueError(f"Unexpected runtime metadata {info}")
-    browser = str(MCP / "node_modules/playwright/index.mjs")
+    browser = str((MCP / "node_modules/playwright/index.mjs").resolve())
     assets = str(binary / "libexec/runner")
     env.update(
+        RUNTAP_PROVIDER_BROWSER_NODE="node", RUNTAP_PROVIDER_PLAYWRIGHT=browser, RUNTAP_PROVIDER_CHROMIUM=executable,
         RUNTAP_BROWSER_MODULE=browser, RUNTAP_MCP_BROWSER_MODULE=browser, RUNTAP_CLI_PLAYWRIGHT=browser,
         RUNTAP_BROWSER_EXECUTABLE=executable, RUNTAP_MCP_BROWSER_EXECUTABLE=executable,
         RUNTAP_CLI_CHROMIUM=executable, RUNTAP_TEST_CHROMIUM=executable,
@@ -103,7 +108,7 @@ def command(name, env, out):
     if name == "installed":
         return ["sh", "deploy/local/prove-install.sh", env["RUNTAP_DISTRIBUTION"]]
     if name == "sdk":
-        return ["node", "--test", *sorted((ROOT / "sdk/tests").glob("*.test.ts"))]
+        return ["node", "--test", "--test-reporter=tap", *sorted(Path("sdk/tests").resolve().glob("*.test.ts"))]
     if name in ("remote", "providers", "sso"):
         script = {"remote": MCP / "remote.sh", "providers": "tests/journeys/provider-oauth/verify.sh",
                   "sso": "tests/journeys/sso/verify.sh"}
@@ -113,11 +118,12 @@ def command(name, env, out):
     if name == "project-cli":
         return [*CARGO, "--test", "project_cli", "--", "--ignored"]
     if name == "portfolio":
-        return ["node", "--test", "--test-concurrency=1", *sorted((MCP / "packed").glob("*.test.mjs"))]
+        return ["node", "--test", "--test-reporter=tap", "--test-concurrency=1", *sorted((MCP / "packed").glob("*.test.mjs"))]
     if name == "runner-extra":
         return [*CARGO, "--lib", "--", "--ignored", "--test-threads=1", "retired_tool_can",
                 "scheduled_app_runs_recover", "broken_catalog_source_leaves", "busy_app_does",
-                "review_pins_identity", "review_pins_source", "claimed_workspace_install"]
+                "review_pins_identity", "review_pins_source", "claimed_workspace_install",
+                "restoring_job_storage", "saturated_runner", "event_tools_take"]
     direct = {
         "source": [*CARGO, "--", "--test-threads=1"],
         "unit": [*CARGO, "--lib", "--", "--test-threads=2"],
@@ -129,6 +135,8 @@ def command(name, env, out):
         "approvals": ["node", MCP / "direct-approval.mjs", binary],
         "workspace-restart": ["node", MCP / "workspace-restart.mjs", binary],
         "telemetry": [sys.executable, "tests/journeys/otlp/verify.py", binary],
+        "signals": [sys.executable, "tests/journeys/otlp/verify_signals.py", binary],
+        "diagnostics": ["node", FIXTURES / "operator-activity.mjs", binary, env["RUNTAP_DASHBOARD_SCREENSHOTS"]],
     }
     if name in direct:
         return direct[name]
@@ -136,7 +144,7 @@ def command(name, env, out):
         script = {"approval-entrypoints": "approval", "mcp": "verify"}.get(name, name)
         return ["node", f"src/mcp/fixtures/{script}.mjs", binary]
     script = {"forms": "tool-elicitation-browser", "catalog": "dashboard-first-run", "first-run": "dashboard-first-run",
-              "lifecycle": "app-lifecycle-browser", "diagnostics": "operator-activity", "git": "git-deploy"}.get(name, name)
+              "lifecycle": "app-lifecycle-browser", "git": "git-deploy"}.get(name, name)
     return ["node", FIXTURES / f"{script}.mjs", binary]
 
 
@@ -151,13 +159,18 @@ def run_checks(names, env, out):
                 settings = dict(env, HOME=home, TMPDIR=home, RUNTAP_DASHBOARD_SCREENSHOTS=screenshots,
                                 RUNTAP_MCP_BROWSER_EVIDENCE=screenshots)
                 args = command(name, settings, out)
-                logged(output, args, settings, cwd=ROOT / "sdk" if name == "sdk" else ROOT)
-            minimum = {"unit": 144, "source": 144, "project-cli": 1, "runner-extra": 7, "jobs": 8, "runner": 1,
+                logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
+            minimum = {"unit": 144, "source": 144, "project-cli": 1, "runner-extra": 10, "jobs": 8, "runner": 1,
                        "updates": 2, "providers": 6, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))
                 if count < minimum:
                     raise ValueError(f"{name} ran only {count} of at least {minimum} tests")
+            if name in ("sdk", "portfolio"):
+                report = log.read_text()
+                passed = re.search(r"^# pass (\d+)$", report, re.MULTILINE)
+                if not passed or int(passed[1]) < 12 or re.search(r"^# (?:skipped|todo|cancelled) [1-9]", report, re.MULTILINE):
+                    raise ValueError(f"{name} must exercise all 12 cases")
             if clean_revision() != env["RUNTAP_REVISION"]:
                 raise ValueError("The checkout changed during verification")
             state = "passed"
@@ -179,17 +192,28 @@ def main():
                         help="Build and run selected checks. Choices include " + ", ".join(CHECKS))
     args = parser.parse_args()
     catalog = args.catalog.resolve()
-    catalog_digest(catalog)
     revision = clean_revision()
     root = ROOT / "target/verify" / revision[:12]
     root.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(dir=root, prefix="run-"))
     print(f"Building {revision} into {out}", flush=True)
+    with (root.parent / "lock").open("a") as lock, tempfile.TemporaryDirectory(dir=out) as checkout:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.run(["git", "clone", "--local", "--quiet", "--no-checkout", ROOT, checkout], check=True)
+        subprocess.run(["git", "switch", "--quiet", "--detach", revision], cwd=checkout, check=True)
+        os.chdir(checkout)
+        try:
+            verify(args.only, out, catalog, revision)
+        finally:
+            os.chdir(ROOT)
+
+
+def verify(selected, out, catalog, revision):
     env = prepare(out, catalog, revision)
     if clean_revision() != revision:
         raise ValueError("The checkout changed during preparation")
-    if args.only:
-        failed = run_checks(args.only, env, out)
+    if selected:
+        failed = run_checks(selected, env, out)
     else:
         failed = run_checks(FIRST, env, out)
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -198,7 +222,7 @@ def main():
                 failed.extend(job.result())
     if failed:
         sys.exit("Failed checks: " + ", ".join(failed))
-    print(f"Passed {len(args.only or CHECKS)} checks for {revision}. Evidence in {out}")
+    print(f"Passed {len(selected or CHECKS)} checks for {revision}. Evidence in {out}")
 
 
 if __name__ == "__main__":

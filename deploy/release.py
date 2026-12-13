@@ -1,6 +1,7 @@
 """Release inputs shared by both platforms."""
 import hashlib
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tomllib
@@ -13,7 +14,14 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def catalog_digest(path):
+def guides(root):
+    for name in ("README.md", "SELF-HOST.md", "ARCHITECTURE.md", "DEVELOPMENT.md", "sdk/README.md"):
+        yield root / name
+    yield from sorted((root / "docs").glob("*.md"))
+
+
+def stage_catalog(source, path):
+    shutil.copyfile(source, path)
     digest, filename = (ROOT / "deploy/catalog.lock").read_text().split()
     if sha256(path) != digest:
         raise ValueError(f"Expected {filename} with SHA-256 {digest}")

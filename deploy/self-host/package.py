@@ -13,7 +13,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release import catalog_digest, clean_revision, sha256, snapshot, version
+from release import clean_revision, guides, sha256, snapshot, stage_catalog, version
 
 HOST_FILES = (
     "runtap-host", "compose.yaml", "Caddyfile", "apparmor.yaml",
@@ -43,7 +43,6 @@ def assemble(root, image, output, revision, tag, platform):
         "IMAGE": tag, "PLATFORM": platform, "VERSION": version(revision),
         "SHA256SUMS": f"{sha256(image)}  image.tar.gz",
     }
-    docs = ["README.md", "SELF-HOST.md", "ARCHITECTURE.md", "sdk/README.md"]
     with tarfile.open(output, "x:gz", compresslevel=1) as bundle:
         def add(source, name):
             member = tarfile.TarInfo(f"Runtap/{name}")
@@ -54,10 +53,8 @@ def assemble(root, image, output, revision, tag, platform):
 
         for name in HOST_FILES:
             add(root / "deploy/self-host" / name, name)
-        for name in docs:
-            add(root / name, name)
-        for path in sorted((root / "docs").glob("*.md")):
-            add(path, f"docs/{path.name}")
+        for path in guides(root):
+            add(path, path.relative_to(root))
         add(image, "image.tar.gz")
         for name, value in metadata.items():
             member = tarfile.TarInfo(f"Runtap/{name}")
@@ -67,21 +64,22 @@ def assemble(root, image, output, revision, tag, platform):
 
 
 def build(catalog, output):
-    digest = catalog_digest(catalog)
     revision = clean_revision()
     platform = subprocess.check_output(
         ["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"], text=True
     ).strip()
     if platform not in ("linux/amd64", "linux/arm64"):
         raise ValueError("Use a native Linux AMD64 or ARM64 Docker engine")
-    tag = f"runtap:{revision[:12]}-{platform.split('/')[1]}-{digest[:12]}"
     output.mkdir(parents=True, exist_ok=True)
     package = output / f"runtap-{platform.replace('/', '-')}-{revision[:12]}.tar.gz"
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         stage = Path(scratch)
+        pinned = stage / "catalog.tar.gz"
+        digest = stage_catalog(catalog, pinned)
+        tag = f"runtap:{revision[:12]}-{platform.split('/')[1]}-{digest[:12]}"
         context = snapshot(stage, revision)
         feed = context / "catalog-release"
-        with tarfile.open(catalog, "r:gz") as files:
+        with tarfile.open(pinned, "r:gz") as files:
             files.extractall(feed, filter="data")
         for path in (feed, *feed.rglob("*")):
             path.chmod(0o755 if path.is_dir() else 0o644)
@@ -99,7 +97,7 @@ def build(catalog, output):
             raise ValueError("The compiled runtime does not match the release revision")
         image = stage / "image.tar.gz"
         with subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE) as docker:
-            with gzip.open(image, "wb", compresslevel=1) as stream:
+            with gzip.GzipFile(image, "wb", mtime=0, compresslevel=1) as stream:
                 shutil.copyfileobj(docker.stdout, stream)
             if docker.wait():
                 raise RuntimeError("Could not save the release image")

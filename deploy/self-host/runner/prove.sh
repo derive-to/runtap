@@ -3,14 +3,14 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 arch=${1:-$(docker version --format '{{.Server.Arch}}')}
-image=runtap-linux-runner-proof:$arch
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 docker info --format 'Docker {{.ServerVersion}} · {{.OSType}}/{{.Architecture}} · kernel {{.KernelVersion}}'
-docker build --platform "linux/$arch" --tag "$image" \
+docker build --platform "linux/$arch" --iidfile "$scratch/iid" \
     --target runner-proof --file "$root/deploy/self-host/Dockerfile" "$root"
 
+image=$(cat "$scratch/iid")
 run_fixture() {
     policy=$1
     executable=$2

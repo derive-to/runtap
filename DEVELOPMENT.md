@@ -30,13 +30,13 @@ RUNTAP_RUNNER_ASSETS="$PWD/target/runner" target/debug/runtap --profile "$(mktem
 Use a new output directory when staging another runner. To work offline,
 populate Cargo and npm caches first, set `CARGO_NET_OFFLINE=true` and
 `npm_config_offline=true`, and point `RUNTAP_ARCHIVE_DIR` at a directory
-with the two archives named in [the runner pins](deploy/runner.json).
+with the two archives named in `deploy/runner.json`.
 Local copies go through the same archive and executable digest checks.
 
 ## Verify a release
 
 Use a clean checkout. Set `CATALOG` to the independently built archive
-named in [deploy/catalog.lock](deploy/catalog.lock). Only the checksum
+named in `deploy/catalog.lock`. Only the checksum
 matters if you rename the file. The runtime can build and run without
 this archive. A full distribution needs it.
 
@@ -47,14 +47,14 @@ python3 tests/verify.py --catalog "$CATALOG"
 python3 tests/verify.py --catalog "$CATALOG" --only approvals approval-entrypoints
 ```
 
-Each invocation builds a package from this checkout, installs locked
+Each invocation clones the commit locally, builds a package, installs locked
 test dependencies and Playwright's Chromium shell, and uses temporary
 homes. The command prints a unique directory under `target/verify/`.
 Find the archive, checksum, check results, logs and screenshots there.
 Treat the evidence as private. OAuth, SSO, webhooks and remote MCP use
-local fixtures. See [the journeys](tests/journeys/README.md) for coverage.
+local fixtures. See `tests/journeys/README.md` for coverage.
 
-On Linux, follow [the Docker release instructions](deploy/self-host/README.md).
+On Linux, follow `deploy/self-host/README.md`.
 Test on the target architecture. A loopback check does not exercise public DNS or TLS.
 
 ## Identify a build

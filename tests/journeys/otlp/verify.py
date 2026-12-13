@@ -138,9 +138,11 @@ def check_http_context(requests):
         assert int(server["startTimeUnixNano"]) <= int(tool["startTimeUnixNano"])
         assert int(tool["endTimeUnixNano"]) <= int(server["endTimeUnixNano"])
     assert not any(span["traceId"] == "1" * 32 for span in spans)
-    [anonymous] = [span for span in spans if span["name"] == "GET /api/apps/{id}/manifest"]
+    unauthorized = {"key": "http.response.status_code", "value": {"intValue": "401"}}
+    [anonymous] = [span for span in spans if span["name"] == "GET /api/apps/{id}/manifest"
+                   and unauthorized in span["attributes"]]
     assert "parentSpanId" not in anonymous
-    assert {"key": "http.response.status_code", "value": {"intValue": "401"}} in anonymous["attributes"]
+    assert anonymous["kind"] == 2
     print("PASS HTTP spans correlated both tool invocations with their supplied parent, ignored duplicate parents, respected sampling and exported only router templates", flush=True)
 
 
