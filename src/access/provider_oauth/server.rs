@@ -105,6 +105,9 @@ impl OAuthAccount {
         if !self.allowed_origins.is_empty() && !self.allowed_origins.contains(&origin) {
             return Err(RunnerError::Invalid("OAuth slot outside allowed origins"));
         }
+        if self.allowed_origins.len() == 1 {
+            self.allowed_origins.clear();
+        }
         if self.authorization_parameters.len() > 16
             || self.authorization_parameters.iter().any(|(key, value)| {
                 key.is_empty()
