@@ -35,33 +35,9 @@ pub(super) struct HookLease {
     jobs: JobStore,
     hook: ManagedHook,
     handling: bool,
-    transaction: Arc<tokio::sync::OnceCell<Arc<InvocationTransaction>>>,
 }
 
 impl HookLease {
-    pub(super) async fn transaction(
-        &self,
-        runtime: &AppRuntime,
-    ) -> Result<Arc<InvocationTransaction>> {
-        let opened = self
-            .transaction
-            .get_or_try_init(|| async {
-                let (store, app, version) = (
-                    runtime.apps.clone(),
-                    self.hook.app.clone(),
-                    self.hook.version.clone(),
-                );
-                let transaction = tokio::task::spawn_blocking(move || {
-                    InvocationTransaction::begin(&store, &app, &version, None)
-                })
-                .await
-                .map_err(|_| StoreError::Invalid("webhook transaction"))??;
-                Ok::<_, InvocationError>(Arc::new(transaction))
-            })
-            .await?;
-        Ok(opened.clone())
-    }
-
     pub(super) fn confirm(
         &self,
         runtime: &AppRuntime,
@@ -175,7 +151,6 @@ impl AppRuntime {
             jobs,
             hook: hook.clone(),
             handling,
-            transaction: Arc::default(),
         };
         lease.confirm(self, &caller, manifest)?;
         let span = self.activity.as_ref().map(|activity| {
@@ -200,7 +175,8 @@ impl AppRuntime {
                 .into(),
             }),
             trace: span.as_ref().map(crate::activity::Span::recorder),
-            authority: ExecutionAuthority::ManagedWebhook(lease.clone()),
+            authority: ExecutionAuthority::ManagedWebhook(lease),
+            transaction: handling.then(OnceCell::new),
             ..ApplicationContext::new(
                 self,
                 hook.app.clone(),
@@ -231,17 +207,8 @@ impl AppRuntime {
                 let accepted = result["status"]
                     .as_u64()
                     .is_some_and(|status| (200..300).contains(&status));
-                let emitted = !context
-                    .events
-                    .lock()
-                    .map_err(|_| StoreError::Invalid("event buffer"))?
-                    .records
-                    .is_empty();
-                if accepted && (lease.transaction.get().is_some() || emitted) {
-                    let transaction = lease.transaction(self).await?;
-                    tokio::task::spawn_blocking(move || context.commit(&transaction, &Value::Null))
-                        .await
-                        .map_err(|_| StoreError::Invalid("webhook commit"))??;
+                if accepted {
+                    return context.commit(result).await;
                 }
             }
             Ok(result)

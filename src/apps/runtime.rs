@@ -12,6 +12,7 @@ use reqwest::{
     header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
 };
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use url::Url;
 
 use crate::{
@@ -867,33 +868,11 @@ impl AppRuntime {
         } = invocation;
         let manifest = build.manifest();
         let tool = &manifest.tools[tool_index];
-        let local_job = receipt_key.is_some();
         let form_input = forms.map(FormInput::new);
         let input_clock = form_input.as_ref().map(|input| input.clock.clone());
-        let transaction = if local_job || !manifest.events.is_empty() {
-            let (store, app, version) = (self.apps.clone(), app.clone(), version.clone());
-            let pinned = workflow.is_some();
-            let opened = tokio::task::spawn_blocking(move || {
-                if pinned {
-                    InvocationTransaction::begin_pinned(
-                        &store,
-                        &app,
-                        &version,
-                        receipt_key.as_deref(),
-                    )
-                } else {
-                    InvocationTransaction::begin(&store, &app, &version, receipt_key.as_deref())
-                }
-            })
-            .await
-            .map_err(|_| StoreError::Invalid("event transaction"))??;
-            Some(Arc::new(opened))
-        } else {
-            None
-        };
         let context = Arc::new(ApplicationContext {
-            transaction: transaction.clone(),
-            local_job,
+            transaction: (receipt_key.is_some() || !manifest.events.is_empty()).then(OnceCell::new),
+            receipt_key,
             approved_bindings,
             authority: workflow.map_or(ExecutionAuthority::Active, ExecutionAuthority::Workflow),
             trace,
@@ -924,16 +903,10 @@ impl AppRuntime {
                     context.failure.lock().ok().and_then(|mut slot| slot.take()),
                 )
             });
-        if let Some(transaction) = transaction {
-            return tokio::task::spawn_blocking(move || {
-                let value = result?;
-                context.commit(&transaction, &value)?;
-                Ok(value)
-            })
-            .await
-            .map_err(|_| StoreError::Invalid("app commit"))?;
-        }
         let value = result?;
+        if context.transaction.is_some() {
+            return context.commit(value).await;
+        }
         if matches!(caller, InvokeAs::User(_) | InvokeAs::Agent(_)) {
             context.confirm()?;
         }
@@ -1167,8 +1140,8 @@ struct ApplicationContext {
     read_only: bool,
     manifest: Arc<Manifest>,
     caller: InvokeAs,
-    transaction: Option<Arc<InvocationTransaction>>,
-    local_job: bool,
+    transaction: Option<OnceCell<Arc<InvocationTransaction>>>,
+    receipt_key: Option<String>,
     approved_bindings: Option<ApprovalBindings>,
     failure: Mutex<Option<InvocationError>>,
     events: Mutex<PendingEvents>,
@@ -1236,7 +1209,7 @@ impl ApplicationContext {
             manifest,
             caller,
             transaction: None,
-            local_job: false,
+            receipt_key: None,
             approved_bindings: None,
             failure: Mutex::new(None),
             events: Mutex::new(PendingEvents::default()),
@@ -1246,26 +1219,44 @@ impl ApplicationContext {
         }
     }
 
-    fn commit(&self, transaction: &InvocationTransaction, value: &Value) -> Result<()> {
-        self.confirm()?;
-        let source: EventSource<&str> =
-            if matches!(self.authority, ExecutionAuthority::ManagedWebhook(_)) {
-                EventSource::ManagedWebhook(&self.tool)
-            } else {
-                EventSource::Tool(&self.tool)
+    async fn commit(self: Arc<Self>, value: Value) -> Result<Value> {
+        let events = std::mem::take(
+            &mut *self
+                .events
+                .lock()
+                .map_err(|_| StoreError::Invalid("event buffer"))?,
+        );
+        if self.receipt_key.is_none()
+            && self.transaction.as_ref().is_none_or(|tx| !tx.initialized())
+            && events.records.is_empty()
+        {
+            self.confirm()?;
+            return Ok(value);
+        }
+        let transaction = self
+            .data_transaction()
+            .await?
+            .ok_or(StoreError::Invalid("app commit"))?;
+        tokio::task::spawn_blocking(move || {
+            self.confirm()?;
+            let source: EventSource<&str> =
+                if matches!(self.authority, ExecutionAuthority::ManagedWebhook(_)) {
+                    EventSource::ManagedWebhook(&self.tool)
+                } else {
+                    EventSource::Tool(&self.tool)
+                };
+            let occurrences = Occurrences {
+                source,
+                version: &self.version,
+                subject: self.caller.principal().map(Principal::subject),
+                accounts: &events.accounts,
+                events: &events.records,
             };
-        let events = self
-            .events
-            .lock()
-            .map_err(|_| StoreError::Invalid("event buffer"))?;
-        let occurrences = Occurrences {
-            source,
-            version: &self.version,
-            subject: self.caller.principal().map(Principal::subject),
-            accounts: &events.accounts,
-            events: &events.records,
-        };
-        Ok(transaction.finish(Some(value), Some(occurrences))?)
+            transaction.finish(Some(&value), Some(occurrences))?;
+            Ok(value)
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("app commit"))?
     }
 
     fn remember_failure(&self, error: InvocationError) {
@@ -1304,6 +1295,19 @@ impl ApplicationContext {
             return Ok(result);
         }
         match &self.authority {
+            ExecutionAuthority::Active
+                if self.transaction.is_some()
+                    && matches!(
+                        request,
+                        CapabilityRequest::Fetch { .. }
+                            | CapabilityRequest::Workflow {
+                                action: crate::runner::WorkflowAction::Terminate { .. }
+                            }
+                    ) =>
+            {
+                self.data_transaction().await?;
+                self.confirm()?;
+            }
             ExecutionAuthority::Active => {}
             ExecutionAuthority::Workflow(lease) => lease.check_capability(&request)?,
             ExecutionAuthority::ManagedWebhook(lease) => lease.check(&request)?,
@@ -1323,7 +1327,7 @@ impl ApplicationContext {
                     .await
             }
             CapabilityRequest::Accounts { .. } | CapabilityRequest::Fetch { .. }
-                if self.local_job =>
+                if self.receipt_key.is_some() =>
             {
                 Err(InvocationError::Forbidden)
             }
@@ -1435,10 +1439,34 @@ impl ApplicationContext {
     }
 
     async fn data_transaction(&self) -> Result<Option<Arc<InvocationTransaction>>> {
-        if let ExecutionAuthority::ManagedWebhook(lease) = &self.authority {
-            return lease.transaction(&self.runtime).await.map(Some);
-        }
-        Ok(self.transaction.clone())
+        let Some(cell) = &self.transaction else {
+            return Ok(None);
+        };
+        let opened = cell
+            .get_or_try_init(|| async {
+                let store = self.runtime.apps.clone();
+                let app = self.app.clone();
+                let version = self.version.clone();
+                let receipt = self.receipt_key.clone();
+                let pinned = matches!(self.authority, ExecutionAuthority::Workflow(_));
+                let transaction = tokio::task::spawn_blocking(move || {
+                    if pinned {
+                        InvocationTransaction::begin_pinned(
+                            &store,
+                            &app,
+                            &version,
+                            receipt.as_deref(),
+                        )
+                    } else {
+                        InvocationTransaction::begin(&store, &app, &version, receipt.as_deref())
+                    }
+                })
+                .await
+                .map_err(|_| StoreError::Invalid("app transaction"))??;
+                Ok::<_, InvocationError>(Arc::new(transaction))
+            })
+            .await?;
+        Ok(Some(opened.clone()))
     }
 
     async fn sql(

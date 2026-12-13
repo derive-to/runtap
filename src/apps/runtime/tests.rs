@@ -276,6 +276,67 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
 
 #[tokio::test]
 #[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn event_tools_take_the_writer_only_for_effects_and_commit_them_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let apps = AppStore::open(dir.path()).unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    apps.create("notes").unwrap();
+    accounts.register_app("notes", &owner).unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        export default defineApp({
+            migrations: ["CREATE TABLE records (note TEXT)"],
+            events: { saved: { payload: { type: "object" } } },
+            tools: {
+                run: {
+                    input: {type:"object"},
+                    async run({sql, emit}, {name, save, fail}) {
+                        if (save) {
+                            await Promise.all(["a", "b"].map(suffix =>
+                                sql.execute("INSERT INTO records VALUES (?)", [name + suffix])));
+                        }
+                        if (name) await emit("saved", {name});
+                        if (fail) throw new Error("cancel");
+                        return {ok:true};
+                    },
+                },
+            },
+        });
+    "#;
+    let version = deploy(&runtime, &owner, "notes", source).await;
+    let call = |input| runtime.invoke("notes", "run", input, InvokeAs::User(owner.clone()));
+    let writer = InvocationTransaction::begin(&apps, "notes", &version.digest, None).unwrap();
+    assert_eq!(call(json!({})).await.unwrap(), json!({"ok":true}));
+    drop(writer);
+
+    call(json!({"name":"signal"})).await.unwrap();
+    let first = apps.next_event("notes", None, "owner", 0).unwrap().unwrap();
+    assert_eq!(first.payload, json!({"name":"signal"}));
+    assert!(
+        call(json!({"name":"cancel", "save":true, "fail":true}))
+            .await
+            .is_err()
+    );
+    assert_eq!(apps.event_head("notes").unwrap(), first.seq);
+    call(json!({"name":"kept","save":true})).await.unwrap();
+    let next = apps
+        .next_event("notes", None, "owner", first.seq)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.payload, json!({"name":"kept"}));
+    let rows = apps
+        .with_data("notes", &version.digest, |db| {
+            query::query(db, "SELECT note FROM records ORDER BY note", &[])
+        })
+        .unwrap();
+    assert_eq!(rows, json!([{"note":"kepta"},{"note":"keptb"}]));
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
 async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path();
@@ -307,18 +368,12 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
     };
     let closed = InvocationTransaction::begin(&runtime.apps, "notes", &first.digest, None).unwrap();
     closed.finish(None, None).unwrap();
-    context.transaction = Some(Arc::new(closed));
+    context.transaction = Some(OnceCell::new_with(Some(Arc::new(closed))));
     assert!(context.workflow_control(start("closed")).await.is_err());
     let missing_key = json!({"kind":"start","workflow":"later","input":{"text":"first"}});
     assert!(serde_json::from_value::<crate::runner::WorkflowAction>(missing_key).is_err());
-    context.local_job = true;
-    let attempt = || {
-        Arc::new(
-            InvocationTransaction::begin(&runtime.apps, "notes", &first.digest, Some("parent"))
-                .unwrap(),
-        )
-    };
-    context.transaction = Some(attempt());
+    context.receipt_key = Some("parent".into());
+    context.transaction = Some(OnceCell::new());
     let child = context.workflow_control(start("same")).await.unwrap();
     drop(context.transaction.take());
     assert!(
@@ -326,7 +381,7 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
             .unwrap()
             .is_none()
     );
-    context.transaction = Some(attempt());
+    context.transaction = Some(OnceCell::new());
     assert_eq!(
         context.workflow_control(start("same")).await.unwrap(),
         child
@@ -335,9 +390,11 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
         .transaction
         .take()
         .unwrap()
+        .into_inner()
+        .unwrap()
         .finish(Some(&child), None)
         .unwrap();
-    context.local_job = false;
+    context.receipt_key = None;
     context.confirm().unwrap();
     deploy(
         &runtime,
