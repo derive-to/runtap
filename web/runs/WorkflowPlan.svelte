@@ -115,6 +115,9 @@
         {#if run && reviewing && !step?.retired && index === current && job}
           {#if standalone.has(job.id)}
             <a href={"#run-" + job.id}>View scheduled run</a>
+          {:else if step && step.version !== job.version}
+            <p class="muted">Restore build {job.version.slice(0, 8)} to review this step, or skip this run without cancelling the schedule.</p>
+            {@render skipButton(run.id)}
           {:else if changed}
             {#if job.account_change && !steps}<p class="muted">{recovery(job.account_change)}</p>{/if}
             {@render skipButton(run.id)}
