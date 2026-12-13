@@ -225,10 +225,12 @@ impl Profile {
                     ("agent_grants", "id,subject,expires_at"),
                 ],
             )?;
+            let jobs = Self::read_database(&self.dir().join("jobs.sqlite"))?;
+            crate::jobs::JobStore::check_queue(&jobs)?;
             check_store(
-                &Self::read_database(&self.dir().join("jobs.sqlite"))?,
+                &jobs,
                 &[
-                    ("scheduled_jobs", "id,app_id,version,state,source_accounts"),
+                    ("scheduled_jobs", "id,generation"),
                     ("recurring_schedules", "id,app_id,version,next_due"),
                     ("authored_workflow_runs", "job,scope,in_flight"),
                     ("authored_workflow_checkpoints", "job,ordinal,receipt"),

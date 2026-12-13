@@ -478,17 +478,20 @@ impl AppStore {
 
 pub(crate) fn verify_store(db: &Connection) -> Result<()> {
     let tx = db.unchecked_transaction()?;
-    if !tx.table_exists(None, "__runtap_app")? {
-        return Err(StoreError::NotFound("app"));
+    for table in ["__runtap_app", "__runtap_sources", "__runtap_builds"] {
+        if !tx.table_exists(None, table)? {
+            return Err(StoreError::NotFound("app"));
+        }
     }
     let base = DeploymentBase::read(&tx)?;
     if let Some(revision) = base.source {
         super::require_source(&tx, &revision)?;
     }
-    if base.active != super::active_digest(&tx)? {
-        return Err(StoreError::NotFound("build"));
+    if pending_page_update(&tx)?.is_none()
+        && let Some(active) = base.active
+    {
+        super::read_verified_build(&tx, &active)?;
     }
-    pending_page_update(&tx)?;
     Ok(())
 }
 
@@ -499,7 +502,7 @@ fn pending_page_update(db: &Connection) -> Result<Option<(String, String)>> {
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     ).optional()?;
     if let Some((old, active)) = &pending
-        && !stored_page_update(db, old, active)?
+        && (old == active || !stored_page_update(db, old, active)?)
     {
         return Err(StoreError::StaleReview);
     }
