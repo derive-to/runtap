@@ -167,36 +167,6 @@ impl JobStore {
         )?)
     }
 
-    pub(crate) fn stop_revoked_work(
-        &self,
-        revoked: Option<crate::access::users::Revocations>,
-        now: i64,
-    ) -> Result<()> {
-        let Some(ids) = revoked else { return Ok(()) };
-        self.write(|tx| {
-            tx.execute(
-                "UPDATE recurring_schedules SET cancelled_at=?2,next_due=NULL
-                 WHERE cancelled_at IS NULL AND subject IN (SELECT value FROM json_each(?1))",
-                params![ids.subjects, now],
-            )?;
-            tx.execute(
-                "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
-                 WHERE finished_at IS NULL AND dispatched_at IS NULL AND state<>'dispatched'
-                   AND (subject IN (SELECT value FROM json_each(?1))
-                     OR workflow IN (SELECT id FROM workflows WHERE subject IN (SELECT value FROM json_each(?1))))",
-                params![ids.subjects,now],
-            )?;
-            tx.execute(
-                "UPDATE managed_webhooks SET status='removal_required'
-                 WHERE status NOT IN ('stopped','removal_required')
-                   AND (subject IN (SELECT value FROM json_each(?1))
-                     OR account IN (SELECT value FROM json_each(?2)))",
-                params![ids.subjects,ids.accounts],
-            )?;
-            Ok(())
-        }).inspect(|_|self.notify())
-    }
-
     pub(crate) fn get_for_agent(
         &self,
         id: &str,

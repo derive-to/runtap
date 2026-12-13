@@ -60,17 +60,6 @@ impl JobStore {
         read_impact(&db, app, version, false)
     }
 
-    pub(crate) fn check_queue(db: &Connection) -> Result<()> {
-        super::QueueRecovery::prepare(db)?;
-        db.prepare(&format!(
-            "SELECT {} FROM scheduled_jobs LIMIT 1",
-            super::FIELDS
-        ))?
-        .exists([])?;
-        schedule_pins(db)?;
-        Ok(())
-    }
-
     pub(crate) fn check_page_schedules(db: &Connection, app: &str, old: &str) -> Result<()> {
         for_each_pin(db, app, old, |_, _| Ok(()))
     }
@@ -113,7 +102,7 @@ const PINNED: &str = "((series.app_id=?1 AND series.version=?2) OR EXISTS (
     WHERE step.value->>'app_id'=?1 AND step.value->>'version'=?2
 ))";
 
-fn schedule_pins(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
+pub(super) fn schedule_pins(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
     db.prepare(&format!(
         "SELECT series.id FROM {JOIN} WHERE {RESUMABLE} AND {PINNED}"
     ))
