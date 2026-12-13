@@ -20,6 +20,8 @@ export default defineApp({
   workflows: {
     refuseRead: workflow({ input: note }, async ({ step }, input) =>
       step.runQuery("read", "refuseRead", input, retryTwice)),
+    deniedRead: workflow({ input: note }, async ({ step }, input) =>
+      step.runQuery("read", "deniedRead", input, retryTwice)),
     refuseWrite: workflow({ input: note }, async ({ step }, input) =>
       step.runMutation("write", "refuseWrite", input, retryTwice)),
     retryRead: workflow({ input: note }, async ({ step }, input) =>
@@ -81,7 +83,12 @@ export default defineApp({
     }),
   },
   tools: {
-    refuseRead: { input: note, readOnly: true, run: refuse },
+    refuseRead: { input: note, readOnly: true, network: {}, run: refuse },
+    deniedRead: {
+      input: note,
+      readOnly: true,
+      run: ({ workflows }) => workflows.get({ run: "0".repeat(32) }).catch(refuse),
+    },
     refuseWrite: {
       input: note,
       async run({ sql }, input) {

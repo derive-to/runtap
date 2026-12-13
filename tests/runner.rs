@@ -88,7 +88,7 @@ fn app_source() -> [SourceFile; 1] {
     [SourceFile {
         path: "app.ts".into(),
         bytes: br##"
-            import { defineApp, graphqlTool } from "@runtap/sdk";
+            import { defineApp, graphqlTool, NonRetryableError } from "@runtap/sdk";
 
             const id = { kind: "SCALAR", name: "ID" };
             const text = { kind: "SCALAR", name: "String" };
@@ -118,6 +118,7 @@ fn app_source() -> [SourceFile; 1] {
                     return {profile, note};
                   },
                 },
+                refusal: { input: true, run() { throw new NonRetryableError("private"); } },
                 localOnly: {
                   network: {},
                   input: true,
@@ -267,7 +268,7 @@ async fn builds_activates_and_invokes_native_app() {
         )
         .await;
     assert!(matches!(refused, Err(RunnerError::InvocationFailed)));
-    for tool in ["localOnly", "mislabeledQuery"] {
+    for tool in ["localOnly", "mislabeledQuery", "refusal"] {
         let result = runner
             .invoke(
                 &artifact,

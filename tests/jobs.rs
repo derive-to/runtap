@@ -873,6 +873,32 @@ async fn non_retryable_tool_errors_stop_workflow_retries() {
         .await;
     assert_eq!(value(count, StatusCode::OK).await["total"], 0);
     assert_eq!(mutation_receipts(&profile), 0);
+
+    let path = start_fixture_workflow(&host, "deniedRead").await;
+    let denied = wait_workflow(&host, &path, |r| r["status"] == "errored").await;
+    assert_eq!(denied["error"], "access denied");
+    assert_eq!(failed_attempts(&host, "deniedRead").await, 1);
+
+    for (tool, state, failure) in [
+        ("refuseRead", "failed", json!("invocation_failed")),
+        ("refuseWrite", "uncertain", Value::Null),
+    ] {
+        let job = json!({"tool":tool,"input":{"text":"A"},"due_at":runtap::jobs::now_millis()});
+        let scheduled = value(
+            host.admin(Method::POST, &format!("{app}/jobs"), Some(job))
+                .await,
+            StatusCode::CREATED,
+        )
+        .await;
+        let path = format!("{app}/jobs/{}", scheduled["id"].as_str().unwrap());
+        let failed = wait_workflow(&host, &path, |r| r["job"]["state"] == state).await;
+        assert_eq!(failed["failure"], failure);
+        assert_eq!(failed_attempts(&host, tool).await, 2);
+    }
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
