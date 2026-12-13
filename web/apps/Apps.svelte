@@ -177,9 +177,9 @@
     document.getElementById("schedule-cadence")?.focus();
   }
 
-  async function scheduled(reviewId?: string) {
-    changePane("runs", {run: reviewId});
-    session.message = reviewId ? "Review the input to approve this run." : "Tool scheduled.";
+  async function scheduled(runId: string | undefined, review: boolean) {
+    changePane("runs", {run: runId});
+    session.message = review ? "Review the input to approve this run." : "Tool scheduled.";
     await tick();
     document.getElementById("scheduled-runs-title")?.focus({ preventScroll: true });
   }

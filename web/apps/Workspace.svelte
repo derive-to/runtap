@@ -16,7 +16,7 @@
   }: {
     app: App; entry?: CatalogEntry; apps: App[]; resumed: number; requestedPane: string; requestedTool: string; expandSchedule: boolean;
     purpose: string; onPane: (pane: string, detail?: {purpose?: string; tool?: string}) => void; onRefresh: () => Promise<boolean>;
-    onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
+    onSchedule: () => void; onScheduled: (runId: string | undefined, review: boolean) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
 

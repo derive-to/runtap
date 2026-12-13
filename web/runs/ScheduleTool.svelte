@@ -8,7 +8,7 @@
   import { onDestroy } from "svelte";
   let {app, digest, stale, tool, readInput, expanded, onScheduled, onPermissionError}: {
     app: App; digest: string; stale: boolean; tool: string; readInput: () => {value: unknown} | undefined; expanded: boolean;
-    onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
+    onScheduled: (runId: string | undefined, review: boolean) => void; onPermissionError: () => void;
   } = $props();
 
   let cadence = $state("interval");
@@ -29,18 +29,19 @@
       if (!input) return;
       pending = true;
       error = "";
+      const oneTime = cadence === "interval";
       const minutes = cadence === "repeat" ? Number(fields.get("minutes")) : undefined;
       const timing = cadence === "cron"
         ? {cron: {expression: fields.get("expression"), timezone: fields.get("timezone")}}
         : {due_at: Date.parse(String(fields.get("due"))), every_seconds: minutes ? minutes * 60 : undefined};
-      const run = await api<{ id: string; state?: string }>(appPath(app.id) + (cadence === "cron" || minutes ? "/schedules" : "/jobs"), "POST", {
+      const run = await api<{ id: string; state?: string }>(appPath(app.id) + (oneTime ? "/jobs" : "/schedules"), "POST", {
         name: fields.get("name")?.toString().trim() || undefined,
         tool, input: input.value, run_as: fields.get("identity") ?? "personal", ...timing,
       }, signal, { "If-Match": `"${digest}"` });
       if (!signal.aborted && selected === tool) {
         form.reset();
         cadence = "interval";
-        onScheduled(run.state === "awaiting_approval" ? run.id : undefined);
+        onScheduled(oneTime ? run.id : undefined, run.state === "awaiting_approval");
       }
     } catch (e) {
       if (signal.aborted) return;

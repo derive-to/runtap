@@ -25,7 +25,7 @@
 
   let { app, tools, selected, onSelect, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
     selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess?: (purpose: string, tool: string) => void;
-    app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
+    app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (runId: string | undefined, review: boolean) => void; onPermissionError: () => void;
   } = $props();
   const connection = $derived(connections?.[selected]);
   const accountAction = $derived(connection === "connect" ? "Connect account"

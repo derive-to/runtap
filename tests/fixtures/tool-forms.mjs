@@ -155,9 +155,14 @@ try {
   const scheduled = await scheduledResponse;
   assert.deepEqual(scheduled.request().postDataJSON().input, typed);
   await page.getByText("Tool scheduled.", exact).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("run"), (await scheduled.json()).id);
+  const { id } = await scheduled.json();
+  assert.equal(new URL(page.url()).searchParams.get("run"), id);
   assert.equal(await button("Runs").getAttribute("aria-pressed"), "true");
-  await page.locator("#jobs").getByText(/record.*pending/).waitFor();
+  const pending = page.locator("#run-" + id);
+  await pending.getByText("Record", exact).waitFor();
+  await pending.getByText("pending", exact).waitFor();
+  await pending.getByRole("button", { name: "Cancel run", ...exact }).press("Enter");
+  await pending.getByText("cancelled", exact).waitFor();
   await button("Tools").click();
 
   await button("Add item to Channels").click();
