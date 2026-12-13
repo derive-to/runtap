@@ -215,8 +215,12 @@ async function checkReceipts(app) {
   console.log("PASS reloaded receipts open the exact schedule or cross-app job. Cancelled schedules and stale controls offer no invalid action.");
 }
 
+function profileDatabase(name) {
+  return new DatabaseSync(join(home, "profile", name), { timeout: 3000 });
+}
+
 function setExpiry(proposal, at) {
-  const db = new DatabaseSync(join(home, "profile", "host.sqlite"));
+  const db = profileDatabase("host.sqlite");
   try {
     assert.equal(db.prepare("UPDATE workspace_requests SET expires_at=? WHERE id=?").run(at, proposal.request_id).changes, 1);
   } finally {
@@ -231,8 +235,8 @@ async function checkReceiptRecovery(app) {
   const approve = proposal => page.request.post(origin + "/api/mcp/requests/" + proposal.request_id,
     {headers: {origin}, data: {approve: true}});
   const status = proposal => call("runtap_status", {request_id: proposal.request_id});
-  const db = new DatabaseSync(join(home, "profile", "host.sqlite"));
-  const jobs = new DatabaseSync(join(home, "profile", "jobs.sqlite"));
+  const db = profileDatabase("host.sqlite");
+  const jobs = profileDatabase("jobs.sqlite");
   const once = await request({});
   const weekly = await request({name: "Archive reviews", every_seconds: 604800});
   const failed = await request({name: "Uncommitted", every_seconds: 3600});
