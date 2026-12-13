@@ -1990,8 +1990,21 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
         store.begin_authored_step(&resumed, "copy", true),
         Err(JobError::Conflict)
     ));
+    let sibling = store.schedule(schedule(18, Effect::Local), 17).unwrap();
+    let deferred = authored::Progress::Defer(authored::Deferral::Receipt);
+    store
+        .record_authored_progress(&resumed, 0, &deferred)
+        .unwrap();
+    let waiting = store.get(&run.id).unwrap();
+    assert_eq!(waiting.summary.dispatched_at, Some(11));
+    assert!(store.claim_due(18).unwrap().is_none());
+    let resumed = store.claim_due(waiting.summary.due_at).unwrap().unwrap();
+    assert_eq!(resumed.job().summary.id, run.id);
+    store
+        .mark_dispatched(&resumed, waiting.summary.due_at)
+        .unwrap();
     let progress = authored::Progress::Checkpoint {
-        due: 18,
+        due: waiting.summary.due_at,
         receipt: json!({"step":{"name":"save","kind":"mutation"},"output":"saved"}),
         sources: Default::default(),
         mutation_key: Some("save".into()),
@@ -2007,6 +2020,8 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
             .status,
         "terminated"
     );
+    let next = store.claim_due(waiting.summary.due_at).unwrap().unwrap();
+    assert_eq!(next.job().summary.id, sibling.id);
     assert_eq!(store.next_due().unwrap(), None);
 }
 
@@ -2092,7 +2107,12 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
     let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
     let source = SourceFile {
         path: "app.ts".into(),
-        bytes: include_bytes!("../../tests/fixtures/authored-workflow.ts").to_vec(),
+        bytes: include_str!("../../tests/fixtures/authored-workflow.ts")
+            .replace(
+                r#""requires approval", "restricted", input)"#,
+                r#""requires approval", "restricted", input, { timeout: "1 second" })"#,
+            )
+            .into_bytes(),
     };
     let revision = apps.save_source("ledger", &[source]).unwrap();
     runtime
@@ -2189,6 +2209,14 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         (None, State::Pending, true)
     );
     drop(occupied);
+    let active = [runner.admit().await.unwrap(), runner.admit().await.unwrap()];
+    execute(&store).await;
+    let waiting = store.get(&gated.id).unwrap();
+    assert_eq!(
+        (waiting.summary.state, waiting.approved()),
+        (State::Pending, true)
+    );
+    drop(active);
     execute(&store).await;
     execute(&store).await;
     assert_eq!(
