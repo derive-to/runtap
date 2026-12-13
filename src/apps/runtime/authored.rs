@@ -23,7 +23,7 @@ pub(super) struct WorkflowLease {
     access: StepAccess,
     scope: Arc<WorkflowAccess>,
     external: Option<Arc<ExternalStep>>,
-    reviewed: Option<(Arc<Manifest>, usize)>,
+    tool: Option<(Arc<Manifest>, usize)>,
 }
 
 #[derive(Default)]
@@ -75,6 +75,54 @@ impl ExternalStep {
 }
 
 impl WorkflowLease {
+    pub(super) fn dispatch_tool(
+        &self,
+        runtime: &AppRuntime,
+        caller: &InvokeAs,
+        app: &str,
+    ) -> Result<()> {
+        let (manifest, _) = self.tool.as_ref().ok_or(InvocationError::Forbidden)?;
+        let job = self.claim.job();
+        runtime
+            .accounts
+            .try_dispatch_workflow(
+                app,
+                caller.account_caller(),
+                &review_slots(manifest, caller, None),
+                self.scope.origin_tool.as_deref(),
+                |links| {
+                    if job.approval_bindings.is_some() {
+                        runtime
+                            .apps
+                            .connect(app, false, std::time::Duration::ZERO)
+                            .and_then(|db| crate::apps::require_active(&db, &job.summary.version))
+                            .map_err(|error| {
+                                if error.busy() {
+                                    InvocationError::WorkflowStorageUnavailable
+                                } else {
+                                    error.into()
+                                }
+                            })?;
+                    }
+                    self.check_links(
+                        &links.identities,
+                        &links.credentials,
+                        InvocationPhase::BeforeDispatch,
+                    )?;
+                    let dispatch = match self.access {
+                        StepAccess::Query => self.store.try_dispatch_query(&self.claim),
+                        StepAccess::Mutation(_) => self.store.mark_mutation_in_flight(&self.claim),
+                        StepAccess::External => return Err(InvocationError::Forbidden),
+                    };
+                    dispatch.map_err(|error| match error {
+                        crate::jobs::JobError::Conflict => InvocationError::Forbidden,
+                        _ => InvocationError::WorkflowStorageUnavailable,
+                    })
+                },
+            )?
+            .ok_or(InvocationError::WorkflowStorageUnavailable)?
+    }
+
     pub(super) fn confirm(
         &self,
         runtime: &AppRuntime,
@@ -82,35 +130,30 @@ impl WorkflowLease {
         app: &str,
         phase: InvocationPhase,
     ) -> Result<()> {
+        self.confirm_claim(runtime, caller, app)?;
+        let Some((manifest, _)) = &self.tool else {
+            return Ok(());
+        };
+        let job = self.claim.job();
+        if job.approval_bindings.is_some() {
+            runtime.apps.require_active(app, &job.summary.version)?;
+        }
+        let links = runtime.accounts.workflow_links(
+            app,
+            caller.account_caller(),
+            &review_slots(manifest, caller, None),
+            self.scope.origin_tool.as_deref(),
+        )?;
+        self.check_links(&links.identities, &links.credentials, phase)
+    }
+
+    fn confirm_claim(&self, runtime: &AppRuntime, caller: &InvokeAs, app: &str) -> Result<()> {
         if !self
             .store
             .authored_live(&self.claim)
             .map_err(workflow_error)?
         {
             return Err(InvocationError::Forbidden);
-        }
-        if let Some((manifest, index)) = &self.reviewed {
-            let job = self.claim.job();
-            runtime.apps.require_active(app, &job.summary.version)?;
-            if matches!(phase, InvocationPhase::BeforeDispatch)
-                || !runtime.accounts.approved_links_current(
-                    app,
-                    caller.account_caller(),
-                    &review_slots(manifest, caller, Some(&manifest.tools[*index])),
-                    job.approval_bindings
-                        .as_ref()
-                        .ok_or(InvocationError::Forbidden)?,
-                )?
-            {
-                runtime.accounts.with_workflow_links(
-                    app,
-                    None,
-                    caller.account_caller(),
-                    &review_slots(manifest, caller, None),
-                    self.scope.origin_tool.as_deref(),
-                    |links, credentials| self.check_links(&links, &credentials, phase),
-                )??;
-            }
         }
         if let Some(tool) = &self.scope.origin_tool {
             caller.confirm(&runtime.accounts, app, tool, Some(false))?;
@@ -135,15 +178,10 @@ impl WorkflowLease {
         credentials: &ApprovalBindings,
         phase: InvocationPhase,
     ) -> Result<()> {
-        let Some((manifest, index)) = &self.reviewed else {
+        let Some(approved) = &self.claim.job().approval_bindings else {
             return Ok(());
         };
-        let approved = self
-            .claim
-            .job()
-            .approval_bindings
-            .as_ref()
-            .ok_or(InvocationError::Forbidden)?;
+        let (manifest, index) = self.tool.as_ref().ok_or(InvocationError::Forbidden)?;
         let tool = &manifest.tools[*index];
         if !credentials
             .iter()
@@ -456,20 +494,18 @@ impl AppRuntime {
                 caller
             }
         };
-        let credentials = self
-            .accounts
-            .with_workflow_links(
-                &summary.app_id,
-                None,
-                caller.account_caller(),
-                &review_slots(manifest, &caller, None),
-                scope.origin_tool.as_deref(),
-                |links, credentials| (links == scope.bindings).then_some(credentials),
-            )?
-            .ok_or(AccountError::StaleApproval)?;
+        let links = self.accounts.workflow_links(
+            &summary.app_id,
+            caller.account_caller(),
+            &review_slots(manifest, &caller, None),
+            scope.origin_tool.as_deref(),
+        )?;
+        if links.identities != scope.bindings {
+            return Err(AccountError::StaleApproval.into());
+        }
         Ok(AuthoredCaller {
             caller,
-            credentials,
+            credentials: links.credentials,
         })
     }
 
@@ -502,7 +538,7 @@ impl AppRuntime {
             access: StepAccess::External,
             scope: Arc::new(spec.access.clone()),
             external: None,
-            reviewed: None,
+            tool: None,
         };
         Ok(AuthoredExecution {
             runtime: self.clone(),
@@ -641,8 +677,8 @@ impl AuthoredExecution {
         validate_tool_input(&definition.input, &input)?;
         let mut workflow = self.lease.clone();
         workflow.access = access;
+        workflow.tool = Some((Arc::clone(self.build.manifest()), tool_index));
         if job.approval_bindings.is_some() {
-            workflow.reviewed = Some((Arc::clone(self.build.manifest()), tool_index));
             self.runtime
                 .apps
                 .require_active(&summary.app_id, &summary.version)?;

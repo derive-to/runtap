@@ -330,11 +330,13 @@ async fn advance(
             .history
             .iter()
             .any(|receipt| receipt["step"]["name"] == name)
-        || store
-            .begin_authored_step(claim, &name, matches!(kind, Step::Mutation { .. }))
-            .is_err()
     {
         return Progress::Fail("workflow step");
+    } else if let Err(error) = store.begin_authored_step(claim, &name) {
+        return match error {
+            super::JobError::Sql(_) | super::JobError::Io(_) => Progress::Defer(Deferral::Busy),
+            _ => Progress::Fail("workflow step"),
+        };
     }
     let caller = match authority {
         Ok(caller) => caller,
@@ -443,7 +445,8 @@ async fn advance(
         }
     };
     match error {
-        InvocationError::Runner(RunnerError::Busy) => Progress::Defer(Deferral::Busy),
+        InvocationError::Runner(RunnerError::Busy)
+        | InvocationError::WorkflowStorageUnavailable => Progress::Defer(Deferral::Busy),
         InvocationError::CheckpointLimit => Progress::Fail("checkpoint size"),
         InvocationError::WorkflowCredentialsChanged => failed("account access changed"),
         InvocationError::Store(StoreError::IncompatibleMigrations) => {
@@ -456,13 +459,11 @@ async fn advance(
                 Progress::Fail("review size")
             }
         }
-        InvocationError::Account(AccountError::StaleApproval)
-        | InvocationError::Store(StoreError::StaleVersion)
-            if spec.review.is_some() =>
-        {
+        InvocationError::Store(StoreError::StaleVersion) if spec.review.is_some() => {
             Progress::Fail(reason(&error))
         }
-        InvocationError::ApprovalRequired
+        InvocationError::Account(AccountError::StaleApproval)
+        | InvocationError::ApprovalRequired
         | InvocationError::ApprovalDenied
         | InvocationError::Forbidden
         | InvocationError::Input => Progress::Fail(reason(&error)),

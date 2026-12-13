@@ -126,7 +126,7 @@ def command(name, env, out):
                 "scheduled_app_runs_recover", "broken_catalog_source_leaves", "busy_app_does",
                 "review_pins_identity", "review_pins_source", "claimed_workspace_install",
                 "restoring_job_storage", "saturated_runner", "event_tools_take", "approval_changes_during_runner",
-                "token_rotation_while_child_start"]
+                "token_rotation_while_child_start", "workflow_commit_reads_links"]
     direct = {
         "source": [*CARGO, "--", "--test-threads=1"],
         "unit": [*CARGO, "--lib", "--", "--test-threads=2"],

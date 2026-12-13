@@ -1892,7 +1892,7 @@ fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
         let run = local_authored_run(&store);
         let claim = store.claim_due(10).unwrap().unwrap();
         store.mark_dispatched(&claim, 11).unwrap();
-        store.begin_authored_step(&claim, "send", false).unwrap();
+        store.begin_authored_step(&claim, "send").unwrap();
         let retry = authored::Progress::Retry(12);
         store.mark_authored_in_flight(&claim, None, false).unwrap();
         if stopping {
@@ -1915,7 +1915,7 @@ fn ready_to_send(store: &JobStore) -> (AuthoredRun, Claim) {
     );
     let claim = store.claim_due(10).unwrap().unwrap();
     store.mark_dispatched(&claim, 11).unwrap();
-    store.begin_authored_step(&claim, "send", false).unwrap();
+    store.begin_authored_step(&claim, "send").unwrap();
     (run, claim)
 }
 
@@ -2000,6 +2000,14 @@ fn retiring_an_app_or_revoking_a_member_preserves_an_unanswered_send() {
             let (_dir, store) = temp_store();
             let (run, claim) = ready_to_send(&store);
             cancel(&store).unwrap();
+            assert!(matches!(
+                store.try_dispatch_query(&claim),
+                Err(JobError::Conflict)
+            ));
+            assert!(matches!(
+                store.mark_mutation_in_flight(&claim),
+                Err(JobError::Conflict)
+            ));
             assert!(matches!(
                 store.mark_authored_in_flight(&claim, Some([1; 32]), false),
                 Err(JobError::Conflict)
@@ -2090,7 +2098,7 @@ fn stopped_query_does_not_require_a_mutation_receipt_after_restart() {
     let run = local_authored_run(&store);
     let claim = store.claim_due(10).unwrap().unwrap();
     store.mark_dispatched(&claim, 11).unwrap();
-    store.begin_authored_step(&claim, "preview", false).unwrap();
+    store.begin_authored_step(&claim, "preview").unwrap();
     store
         .terminate_authored("ledger", &run.id, |_| true)
         .unwrap();
@@ -2105,12 +2113,45 @@ fn stopped_query_does_not_require_a_mutation_receipt_after_restart() {
 }
 
 #[test]
+fn mutation_dispatch_yields_to_a_busy_queue_and_rejects_an_expired_claim() {
+    let (_dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "save").unwrap();
+    let writer = store.connect(false).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    assert!(matches!(
+        store.mark_mutation_in_flight(&claim),
+        Err(JobError::Sql(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    writer.execute_batch("ROLLBACK").unwrap();
+    store.recover(12).unwrap();
+    let current = store.claim_due(13).unwrap().unwrap();
+    store.mark_dispatched(&current, 14).unwrap();
+    assert!(matches!(
+        store.mark_mutation_in_flight(&claim),
+        Err(JobError::Conflict)
+    ));
+    store
+        .terminate_authored("ledger", &run.id, |_| true)
+        .unwrap();
+    assert!(matches!(
+        store.mark_mutation_in_flight(&current),
+        Err(JobError::Conflict)
+    ));
+}
+
+#[test]
 fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     let (dir, store) = temp_store();
     let run = local_authored_run(&store);
     let claim = store.claim_due(10).unwrap().unwrap();
     store.mark_dispatched(&claim, 11).unwrap();
-    store.begin_authored_step(&claim, "save", true).unwrap();
+    store.begin_authored_step(&claim, "save").unwrap();
+    store.mark_mutation_in_flight(&claim).unwrap();
     assert_eq!(store.recover(12).unwrap().queued, 1);
     let stopped = store
         .terminate_authored("ledger", &run.id, |_| true)
@@ -2128,7 +2169,7 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     store.mark_dispatched(&resumed, 17).unwrap();
     assert!(!store.authored_live(&resumed).unwrap());
     assert!(matches!(
-        store.begin_authored_step(&resumed, "copy", true),
+        store.begin_authored_step(&resumed, "copy"),
         Err(JobError::Conflict)
     ));
     let sibling = store.schedule(schedule(18, Effect::Local), 17).unwrap();
@@ -2184,7 +2225,7 @@ fn stopping_an_authored_workflow_waits_for_the_provider_outcome() {
         let run = local_authored_run(&store);
         let claim = store.claim_due(10).unwrap().unwrap();
         store.mark_dispatched(&claim, 11).unwrap();
-        store.begin_authored_step(&claim, "send", false).unwrap();
+        store.begin_authored_step(&claim, "send").unwrap();
         store.mark_authored_in_flight(&claim, None, false).unwrap();
         let stopped = store
             .terminate_authored("ledger", &run.id, |_| true)
@@ -2293,7 +2334,8 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
         access::{AccountError, Caller, Slot, SlotScope},
         apps::runtime::{InvocationError, StepAccess},
     };
-    for replace_account in [false, true] {
+    for (reviewed, replace_account) in [(true, false), (true, true), (false, false), (false, true)]
+    {
         let dir = tempfile::tempdir().unwrap();
         let (store, runtime, accounts, owner) = authored_fixture(dir.path()).await;
         let runtime = runtime.with_activity(crate::activity::Activity::open(dir.path()).unwrap());
@@ -2320,35 +2362,43 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
         };
         let id = link(b"fixture");
         let input = json!({"text":"test"});
+        let (workflow, step) = if reviewed {
+            ("gated", "requires approval")
+        } else {
+            ("quick", "save")
+        };
         let request = AuthoredStartInput {
-            workflow: "gated".into(),
+            workflow: workflow.into(),
             input: input.clone(),
             key: None,
         };
         let run = runtime
             .begin_authored_run(&store, &owner, "ledger", false, request)
             .unwrap();
-        execute_authored(&store, &runtime).await;
-        let review = store
-            .authored_run("ledger", &run.id, |_| true)
-            .unwrap()
-            .review
-            .unwrap();
-        let approval = accounts
-            .workflow_approval_key("ledger", Caller::User(&owner), &slot, &id)
-            .unwrap();
-        let bindings = ApprovalBindings::from([("reporter".into(), approval)]);
-        store
-            .approve_reviewed("ledger", &review.id, &input, &bindings)
-            .unwrap();
+        let tool = if reviewed {
+            execute_authored(&store, &runtime).await;
+            let review = store
+                .authored_run("ledger", &run.id, |_| true)
+                .unwrap()
+                .review
+                .unwrap();
+            let approval = accounts
+                .workflow_approval_key("ledger", Caller::User(&owner), &slot, &id)
+                .unwrap();
+            let bindings = ApprovalBindings::from([("reporter".into(), approval)]);
+            store
+                .approve_reviewed("ledger", &review.id, &input, &bindings)
+                .unwrap();
+            review.tool
+        } else {
+            "record".into()
+        };
         let claim = store.claim_due(now_millis()).unwrap().unwrap();
         let spec = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
             .unwrap()
             .unwrap();
         store.mark_dispatched(&claim, now_millis()).unwrap();
-        store
-            .begin_authored_step(&claim, "requires approval", true)
-            .unwrap();
+        store.begin_authored_step(&claim, step).unwrap();
         let execution = runtime.authored_execution(store, claim, &spec).unwrap();
         let caller = execution.authorize().unwrap();
         let runner = runtime.isolated_runner();
@@ -2356,15 +2406,11 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
         let mut pending = Box::pin(
             execution.tool(
                 caller,
-                review.tool,
+                tool,
                 input,
                 StepAccess::Mutation(
-                    authored::CheckpointBudget::for_step(
-                        spec.remaining_bytes,
-                        "requires approval",
-                        "mutation",
-                    )
-                    .unwrap(),
+                    authored::CheckpointBudget::for_step(spec.remaining_bytes, step, "mutation")
+                        .unwrap(),
                 ),
                 "test".into(),
                 Duration::from_secs(1),
@@ -2378,23 +2424,28 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
         }
         drop(occupied);
         let result = pending.await;
-        if replace_account {
-            assert!(matches!(
-                result,
-                Err(InvocationError::Account(AccountError::StaleApproval))
-            ));
-        } else {
-            assert!(matches!(result, Err(InvocationError::ApprovalRequired)));
-        }
         let activity = Connection::open(dir.path().join("activity.sqlite")).unwrap();
         let attempts: i64 = activity
-            .query_row(
-                "SELECT count(*) FROM tool_runs WHERE tool='restricted'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT count(*) FROM tool_runs", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(attempts, 0);
+        let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM records", [], |row| row.get(0))
+            .unwrap();
+        if !reviewed && !replace_account {
+            assert_eq!(result.unwrap().value, json!({"text":"test"}));
+            assert_eq!((attempts, rows), (1, 1));
+        } else {
+            assert_eq!((attempts, rows), (0, 0));
+            if replace_account {
+                assert!(matches!(
+                    result,
+                    Err(InvocationError::Account(AccountError::StaleApproval))
+                ));
+            } else {
+                assert!(matches!(result, Err(InvocationError::ApprovalRequired)));
+            }
+        }
     }
 }
 
@@ -2618,4 +2669,176 @@ async fn token_rotation_while_child_start_waits_for_storage_requires_fresh_revie
     }
     assert_eq!(read(&store).output, Some(input));
     assert_eq!(effects(&store), (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn saturated_runner_does_not_reserve_receipts_for_an_interrupted_approval() {
+    use crate::runner::RunnerError;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let request = AuthoredStartInput {
+        workflow: "gated".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, request)
+        .unwrap();
+    execute_authored(&store, &runtime).await;
+    let review = store
+        .authored_run("ledger", &run.id, |_| true)
+        .unwrap()
+        .review
+        .unwrap();
+    store.approve("ledger", &review.id).unwrap();
+    {
+        let runner = runtime.isolated_runner();
+        let mut occupied = Box::pin(futures::future::join_all((0..7).map(|_| runner.admit())));
+        assert!(futures::poll!(&mut occupied).is_pending());
+        let queued = async {
+            loop {
+                if let std::task::Poll::Ready(result) = futures::poll!(Box::pin(runner.admit())) {
+                    assert!(matches!(result, Err(RunnerError::Busy)));
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = queued => {}
+            _ = execute_authored(&store, &runtime) => panic!("the mutation must wait for admission"),
+        }
+    }
+    drop(store);
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    assert_eq!(store.recover(now_millis()).unwrap().queued, 1);
+    let sibling = store.schedule(schedule(1, Effect::Local), 1).unwrap();
+    let recovered = store.get(&run.id).unwrap();
+    let eligible = store.claim_due(now_millis()).unwrap().unwrap();
+    assert_eq!(
+        (recovered.summary.dispatched_at, &eligible.job().summary.id),
+        (None, &sibling.id)
+    );
+    store.cancel(&sibling.id, now_millis()).unwrap();
+    let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN result TO unavailable")
+        .unwrap();
+    execute_authored(&store, &runtime).await;
+    let deferred = store.get(&run.id).unwrap();
+    assert!(deferred.approved());
+    assert_eq!(deferred.summary.state, State::Pending);
+    let now = now_millis();
+    let sibling = store.schedule(schedule(now, Effect::Local), now).unwrap();
+    let eligible = store.claim_due(now).unwrap();
+    assert_eq!(
+        (
+            deferred.summary.dispatched_at,
+            eligible.map(|claim| claim.job().summary.id.clone())
+        ),
+        (None, Some(sibling.id.clone()))
+    );
+    store.cancel(&sibling.id, now).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
+        .unwrap();
+    let jobs = store.connect(false).unwrap();
+    for update in [
+        "dispatch ON authored_workflow_runs WHEN NEW.dispatch='mutation'",
+        "current_step ON authored_workflow_runs",
+    ] {
+        jobs.execute_batch(&format!(
+            "CREATE TRIGGER stall_dispatch BEFORE UPDATE OF {update}
+             BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;"
+        ))
+        .unwrap();
+        execute_authored(&store, &runtime).await;
+        let stalled = store.get(&run.id).unwrap();
+        assert_eq!(
+            (
+                stalled.summary.state,
+                stalled.approved(),
+                stalled.summary.dispatched_at
+            ),
+            (State::Pending, true, None)
+        );
+        jobs.execute_batch("DROP TRIGGER stall_dispatch").unwrap();
+    }
+    execute_authored(&store, &runtime).await;
+    execute_authored(&store, &runtime).await;
+    assert_eq!(
+        store.get(&run.id).unwrap().result,
+        Some(json!({"text":"once"}))
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn workflow_commit_reads_links_while_account_storage_has_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (store, runtime, _, owner) = authored_fixture(profile).await;
+    let request = AuthoredStartInput {
+        workflow: "quick".into(),
+        input: json!({"text":"test"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, request)
+        .unwrap();
+    let data = Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
+    let accounts = Connection::open(profile.join("host.sqlite")).unwrap();
+    accounts.execute_batch("BEGIN IMMEDIATE").unwrap();
+    execute_authored(&store, &runtime).await;
+    accounts.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    assert_eq!(
+        data.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let jobs = store.connect(false).unwrap();
+    let dispatched = async {
+        while !jobs
+            .query_row(
+                "SELECT dispatch IS 'mutation' FROM authored_workflow_runs WHERE job=?1",
+                [&run.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    data.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let attempt = execute_authored(&store, &runtime);
+    tokio::pin!(attempt);
+    tokio::select! {
+        _ = dispatched => {}
+        _ = &mut attempt => panic!("the mutation must wait for app storage"),
+    }
+    accounts.execute_batch("BEGIN IMMEDIATE").unwrap();
+    data.execute_batch("ROLLBACK").unwrap();
+    attempt.await;
+    accounts.execute_batch("ROLLBACK").unwrap();
+    let rows = data
+        .query_row("SELECT count(*) FROM records", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(
+        (store.get(&run.id).unwrap().summary.state, rows),
+        (State::Pending, 1)
+    );
+    execute_authored(&store, &runtime).await;
+    assert_eq!(
+        store.get(&run.id).unwrap().result,
+        Some(json!({"text":"test"}))
+    );
 }

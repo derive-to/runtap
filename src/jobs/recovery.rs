@@ -38,7 +38,9 @@ impl<'db> QueueRecovery<'db> {
                      SELECT job FROM authored_workflow_runs WHERE dispatch='external' OR dispatch GLOB 'keyed:*')",
             )?,
             requeue: db.prepare(
-                "UPDATE scheduled_jobs SET state='pending', claimed_at=NULL, generation=generation+1
+                "UPDATE scheduled_jobs SET state='pending', claimed_at=NULL, generation=generation+1,
+                     dispatched_at=CASE WHEN EXISTS (SELECT 1 FROM authored_workflow_runs
+                         WHERE job=scheduled_jobs.id AND dispatch IS NULL) THEN NULL ELSE dispatched_at END
                  WHERE state='claimed' OR (state='dispatched' AND effect='local')",
             )?,
             external: db.prepare(

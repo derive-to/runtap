@@ -144,6 +144,11 @@ pub(crate) struct JobLinks<'a> {
     pub selected: bool,
 }
 
+pub(crate) struct WorkflowLinks {
+    pub identities: BTreeMap<String, String>,
+    pub credentials: BTreeMap<String, String>,
+}
+
 pub(crate) struct ReviewLink {
     pub account: String,
     pub label: String,
@@ -210,6 +215,8 @@ pub(crate) struct AppAccess {
     pub name: Option<String>,
 }
 
+const ACCOUNT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub struct Accounts {
     db: Mutex<Connection>,
     vault: Vault,
@@ -273,7 +280,7 @@ pub(super) const SCHEMAS: &[&str] = &[
 impl Accounts {
     pub fn open(profile: &Path) -> Result<Self> {
         let mut db = Connection::open(profile.join("host.sqlite"))?;
-        db.busy_timeout(Duration::from_secs(2))?;
+        db.busy_timeout(ACCOUNT_BUSY_TIMEOUT)?;
         db.pragma_update(None, "foreign_keys", true)?;
         super::initialize(&mut db)?;
         let mut oauth_retry_key = Zeroizing::new([0; 32]);
@@ -1037,27 +1044,85 @@ impl Accounts {
             if let Some(actor) = actor {
                 require_app_access(db, app, actor, matches!(caller, Caller::Background))?;
             }
-            if let Caller::Agent(agent) = caller {
-                super::grants::require_permission(db, agent, super::AgentPermission::Schedule)?;
-                super::grants::require_tool(
-                    db,
-                    agent,
-                    app,
-                    origin.ok_or(AccountError::Forbidden)?,
-                    Some(false),
-                )?;
+            let links = Self::read_workflow_links(db, app, caller, slots, origin)?;
+            Ok(use_links(links.identities, links.credentials))
+        })
+    }
+
+    pub(crate) fn try_dispatch_workflow<T>(
+        &self,
+        app: &str,
+        caller: Caller<'_>,
+        slots: &[Slot<'_>],
+        origin: Option<&str>,
+        dispatch: impl FnOnce(WorkflowLinks) -> T,
+    ) -> Result<Option<T>> {
+        use std::sync::TryLockError;
+        let db = match self.db.try_lock() {
+            Ok(db) => db,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err(AccountError::Store),
+        };
+        db.busy_timeout(Duration::ZERO)?;
+        let tx = rusqlite::Transaction::new_unchecked(&db, TransactionBehavior::Immediate);
+        db.busy_timeout(ACCOUNT_BUSY_TIMEOUT)?;
+        let tx = match tx {
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                return Ok(None);
             }
-            let mut identities = BTreeMap::new();
-            let mut credentials = BTreeMap::new();
-            let visible = Self::review_links(db, app, caller, slots)?;
-            for (slot, links) in slots.iter().zip(visible) {
-                for link in links {
-                    let key = slot.binding_key(&link.account);
-                    credentials.insert(key.clone(), link.approval_key);
-                    identities.insert(key, link.account);
-                }
+            other => other?,
+        };
+        let links = Self::read_workflow_links(&tx, app, caller, slots, origin)?;
+        Ok(Some(dispatch(links)))
+    }
+
+    pub(crate) fn workflow_links(
+        &self,
+        app: &str,
+        caller: Caller<'_>,
+        slots: &[Slot<'_>],
+        origin: Option<&str>,
+    ) -> Result<WorkflowLinks> {
+        let connection = self.db()?;
+        let db = connection.unchecked_transaction()?;
+        Self::read_workflow_links(&db, app, caller, slots, origin)
+    }
+
+    fn read_workflow_links(
+        db: &Connection,
+        app: &str,
+        caller: Caller<'_>,
+        slots: &[Slot<'_>],
+        origin: Option<&str>,
+    ) -> Result<WorkflowLinks> {
+        if let Caller::Agent(agent) = caller {
+            super::grants::require_permission(db, agent, super::AgentPermission::Schedule)?;
+            super::grants::require_tool(
+                db,
+                agent,
+                app,
+                origin.ok_or(AccountError::Forbidden)?,
+                Some(false),
+            )?;
+        }
+        let mut identities = BTreeMap::new();
+        let mut credentials = BTreeMap::new();
+        let visible = Self::review_links(db, app, caller, slots)?;
+        for (slot, links) in slots.iter().zip(visible) {
+            for link in links {
+                let key = slot.binding_key(&link.account);
+                credentials.insert(key.clone(), link.approval_key);
+                identities.insert(key, link.account);
             }
-            Ok(use_links(identities, credentials))
+        }
+        Ok(WorkflowLinks {
+            identities,
+            credentials,
         })
     }
 

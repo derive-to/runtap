@@ -455,27 +455,60 @@ impl JobStore {
     }
 
     pub(crate) fn authored_live(&self, claim: &Claim) -> Result<bool> {
-        Ok(self.connect(false)?.query_row(
+        self.authored_live_with_timeout(claim, crate::sqlite::BUSY_TIMEOUT)
+    }
+
+    pub(crate) fn try_dispatch_query(&self, claim: &Claim) -> Result<()> {
+        if !self.authored_live_with_timeout(claim, std::time::Duration::ZERO)? {
+            return Err(JobError::Conflict);
+        }
+        Ok(())
+    }
+
+    fn authored_live_with_timeout(
+        &self,
+        claim: &Claim,
+        timeout: std::time::Duration,
+    ) -> Result<bool> {
+        let db = crate::sqlite::connect_with_timeout(&self.database, false, timeout)?;
+        Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM authored_workflow_runs AS w
              JOIN scheduled_jobs AS j ON j.id=w.job
-             WHERE j.id=?1 AND j.generation=?2 AND j.state='dispatched' AND w.stopped=0)",
+             WHERE j.id=?1 AND j.generation=?2 AND j.state='dispatched' AND w.stopped=0
+               AND NOT EXISTS (SELECT 1 FROM retired_job_apps WHERE app=w.app))",
             params![claim.job.summary.id, claim.generation],
             |row| row.get(0),
         )?)
     }
 
-    pub(super) fn begin_authored_step(
-        &self,
-        claim: &Claim,
-        step: &str,
-        mutation: bool,
-    ) -> Result<()> {
-        self.transition(
-            "UPDATE authored_workflow_runs SET current_step=?3,dispatch=CASE WHEN ?4 THEN 'mutation' END
-             WHERE job=?1 AND stopped=0 AND EXISTS (SELECT 1 FROM scheduled_jobs
-                 WHERE id=?1 AND generation=?2 AND state='dispatched')",
-            params![claim.job.summary.id, claim.generation, step, mutation],
+    pub(super) fn begin_authored_step(&self, claim: &Claim, step: &str) -> Result<()> {
+        self.try_step_transition(
+            "UPDATE authored_workflow_runs SET current_step=?3,dispatch=NULL
+             WHERE job=?1 AND stopped=0 AND (dispatch IS NULL OR dispatch='mutation')
+               AND EXISTS (SELECT 1 FROM scheduled_jobs
+                   WHERE id=?1 AND generation=?2 AND state='dispatched')",
+            params![claim.job.summary.id, claim.generation, step],
         )
+    }
+
+    pub(crate) fn mark_mutation_in_flight(&self, claim: &Claim) -> Result<()> {
+        self.try_step_transition(
+            "UPDATE authored_workflow_runs SET dispatch='mutation'
+             WHERE job=?1 AND stopped=0 AND current_step IS NOT NULL AND dispatch IS NULL
+               AND NOT EXISTS (SELECT 1 FROM retired_job_apps WHERE app=authored_workflow_runs.app)
+               AND EXISTS (SELECT 1 FROM scheduled_jobs
+                   WHERE id=?1 AND generation=?2 AND state='dispatched')",
+            params![claim.job.summary.id, claim.generation],
+        )
+    }
+
+    fn try_step_transition(&self, sql: &str, values: impl rusqlite::Params) -> Result<()> {
+        let db =
+            crate::sqlite::connect_with_timeout(&self.database, false, std::time::Duration::ZERO)?;
+        if db.execute(sql, values)? != 1 {
+            return Err(JobError::Conflict);
+        }
+        Ok(())
     }
 
     pub(crate) fn mark_authored_in_flight(

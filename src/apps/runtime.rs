@@ -76,6 +76,8 @@ pub enum InvocationError {
     ApprovalDenied,
     #[error("Account credentials changed while the workflow step was running")]
     WorkflowCredentialsChanged,
+    #[error("Could not record workflow dispatch")]
+    WorkflowStorageUnavailable,
     #[error("This step exceeds the workflow history limit")]
     CheckpointLimit,
     #[error("App storage is unavailable")]
@@ -943,12 +945,7 @@ impl AppRuntime {
                 &tool.name,
                 Some(tool.read_only),
             )?;
-            lease.confirm(
-                self,
-                &invocation.caller,
-                &invocation.app,
-                InvocationPhase::BeforeDispatch,
-            )?;
+            lease.dispatch_tool(self, &invocation.caller, &invocation.app)?;
         }
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
