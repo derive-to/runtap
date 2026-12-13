@@ -933,6 +933,7 @@ fn deployment_requires_the_queue_recovery_schema() {
         ("authored_workflow_runs", "stopped"),
         ("managed_webhooks", "account"),
         ("workflows", "subject"),
+        ("recurring_workflows", "personal"),
     ] {
         rusqlite::Connection::open(&jobs)
             .unwrap()
