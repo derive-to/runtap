@@ -140,7 +140,7 @@
     {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
   </Card>
 {/if}
-<section id="agent-approvals" class:panel={!otherRequests || approvals.length > 0 || !!requested || !!active}>
+<section id="agent-approvals" data-slot={!otherRequests || approvals.length || requested || active ? "card" : undefined}>
   <div class="row justify-between">
     {#if !otherRequests || approvals.length || requested}<h2>Tool approvals</h2>{/if}
     <Button variant="outline" id="refresh-approvals" class="ml-auto" type="button" onclick={() => load().catch(report)}>Refresh approvals</Button>

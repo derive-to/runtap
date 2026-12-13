@@ -199,19 +199,21 @@
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
-        <li class="flex items-center gap-2 py-1"><Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left" aria-label={name} onclick={() => open(item.id)}>
+        <li class="flex items-center gap-2 py-1"><Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left" aria-label={name} aria-describedby={item.page ? undefined : "status-" + item.id} onclick={() => open(item.id)}>
           {#if entry}<Mark {entry}/>{:else}
           <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-card font-semibold shadow-xs" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
-          <span class="min-w-0 [overflow-wrap:anywhere]">{name}
+          <span class="min-w-0 flex-1 wrap-anywhere">
+            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>{name}</span>
+              {#if !item.page}
+                <Badge id={"status-" + item.id} variant={item.active ? "secondary" : "outline"}>
+                  {item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}
+                </Badge>
+              {/if}
+            </span>
             <small class="block font-normal">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
           </span>
-          {#if !item.page}
-            <Badge variant={item.active ? "secondary" : "outline"} class="ml-auto max-sm:border-none max-sm:bg-transparent max-sm:p-0">
-              <span class={["size-1.5 rounded-full", item.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>
-              <span class="max-sm:sr-only">{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
-            </Badge>
-            <ChevronRight class="text-muted-foreground" size={15}/>
-          {/if}
+          {#if !item.page}<ChevronRight class="text-muted-foreground" size={15}/>{/if}
         </Button>
           {#if item.page}
             <Button variant="outline" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</Button>
