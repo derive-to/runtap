@@ -50,7 +50,7 @@
   }
 </script>
 
-<Dialog bind:ref={dialog} aria-labelledby="account-edit-title" oncancel={e => { if (busy) e.preventDefault(); }} onclose={() => value = ""}>
+<Dialog bind:ref={dialog} aria-labelledby="account-edit-title" oncancel={e => { if (busy) e.preventDefault(); }} onclose={() => { if (!dialog?.open) value = ""; }}>
   {#if account}
     <form method="post" onsubmit={save}>
       <h2 id="account-edit-title">{edit === "Replace token" ? "Replace token for" : edit} <bdi>{name}</bdi>{edit === "Disconnect" ? "?" : ""}</h2>
