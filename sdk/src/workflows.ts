@@ -16,7 +16,7 @@ export class NonRetryableError extends Error {
 }
 
 export type WorkflowStepContext<Slot extends string = string> =
-  Pick<AppContext<Slot>, "caller" | "http" | "account"> & {
+  Pick<AppContext<Slot>, "caller" | "http" | "account" | "accounts"> & {
     readonly runId: string;
     readonly stepId: string;
     readonly idempotencyKey: string;
