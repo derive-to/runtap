@@ -202,7 +202,11 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
         export default defineApp({
           tools: {
             nonnull: {
-              input: {type:"object", additionalProperties: {if:{type:"null"}, then:false}},
+              input: {
+                type: "object",
+                propertyNames: { pattern: "^extra" },
+                additionalProperties: { if: { type: "null" }, then: false }
+              },
               run: async (_,input) => input,
             },
             copy: {
@@ -233,6 +237,10 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
         assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     }
     plan["steps"][1]["input"] = json!({"title":"kept"});
+    let mut invalid_name = plan.clone();
+    invalid_name["steps"][2]["from_previous"] = json!({"typo":"/item-a"});
+    let reply = host.admin(Method::POST, path, Some(invalid_name)).await;
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     let created = value(
         host.admin(Method::POST, path, Some(plan)).await,
         StatusCode::CREATED,
