@@ -43,15 +43,10 @@ impl ExternalStep {
         Ok(())
     }
 
-    fn finish(&self) -> Result<()> {
-        let mut pending = self
-            .pending
+    fn close_and_confirm(&self) -> bool {
+        self.pending
             .lock()
-            .map_err(|_| InvocationError::Uncertain)?;
-        if pending.take() != Some(0) {
-            return Err(InvocationError::Uncertain);
-        }
-        Ok(())
+            .is_ok_and(|mut pending| pending.take() == Some(0))
     }
 }
 
@@ -181,7 +176,7 @@ impl WorkflowLease {
         method: &Method,
         idempotent: bool,
     ) -> Result<Option<&ExternalStep>> {
-        if idempotent || matches!(*method, Method::GET | Method::HEAD) {
+        if matches!(*method, Method::GET | Method::HEAD) {
             return Ok(None);
         }
         let step = self.external.as_deref().ok_or(InvocationError::Forbidden)?;
@@ -190,9 +185,11 @@ impl WorkflowLease {
             .lock()
             .map_err(|_| InvocationError::Uncertain)?;
         let count = pending.as_mut().ok_or(InvocationError::Forbidden)?;
-        self.store
-            .mark_authored_in_flight(&self.claim)
-            .map_err(workflow_error)?;
+        if !idempotent {
+            self.store
+                .mark_authored_in_flight(&self.claim)
+                .map_err(workflow_error)?;
+        }
         *count += 1;
         Ok(Some(step))
     }
@@ -201,6 +198,11 @@ impl WorkflowLease {
 pub(crate) struct AuthoredCaller {
     pub(super) caller: InvokeAs,
     credentials: ApprovalBindings,
+}
+
+pub(crate) struct WorkflowReplay {
+    pub reply: Value,
+    pub pending_writes: bool,
 }
 
 pub(crate) struct AuthoredExecution {
@@ -483,7 +485,7 @@ impl AuthoredExecution {
         &self,
         history: &[Value],
         external: Option<(&str, &str, AuthoredCaller, std::time::Duration)>,
-    ) -> Result<Value> {
+    ) -> Result<WorkflowReplay> {
         let job = self.lease.claim.job();
         let summary = &job.summary;
         let mut attempt = json!({"run":summary.id,"input":job.input,"history":history});
@@ -530,10 +532,15 @@ impl AuthoredExecution {
                 .unwrap_or(Err(RunnerError::Deadline)),
             None => run.await,
         };
-        if let Some(step) = step {
-            step.finish()?;
+        let pending_writes = step.is_some_and(|step| !step.close_and_confirm());
+        match result {
+            Ok(reply) => Ok(WorkflowReplay {
+                reply,
+                pending_writes,
+            }),
+            Err(_) if pending_writes => Err(InvocationError::Uncertain),
+            Err(error) => Err(error.into()),
         }
-        result.map_err(Into::into)
     }
 
     pub(crate) fn validate_output(&self, output: &Value) -> Result<()> {

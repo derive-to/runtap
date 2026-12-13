@@ -293,7 +293,7 @@ async fn advance(
     let next = match &spec.review {
         Some(action) => action.clone(),
         None => match execution.replay(&spec.history, None).await {
-            Ok(value) => value,
+            Ok(replay) => replay.reply,
             Err(InvocationError::Runner(RunnerError::Busy)) => {
                 return Progress::Defer(Deferral::Busy);
             }
@@ -374,8 +374,24 @@ async fn advance(
                     Some((&name, &key, caller, options.timeout())),
                 )
                 .await;
+            let retry_unknown = || {
+                options
+                    .retry_time(spec.attempts)
+                    .map_or(Progress::Uncertain, Progress::Retry)
+            };
             return match output {
-                Ok(reply) => match serde_json::from_value::<ExternalReply>(reply) {
+                Ok(replay) => match serde_json::from_value::<ExternalReply>(replay.reply) {
+                    Ok(ExternalReply::Failed {
+                        failed: true,
+                        retryable: false,
+                    }) => {
+                        if replay.pending_writes {
+                            Progress::Uncertain
+                        } else {
+                            Progress::Fail("external step")
+                        }
+                    }
+                    _ if replay.pending_writes => retry_unknown(),
                     Ok(ExternalReply::Complete { output }) => {
                         checkpoint(&name, tag, output.into(), now_millis())
                     }
@@ -383,14 +399,10 @@ async fn advance(
                         failed: true,
                         retryable: true,
                     }) => retry(&options, "external step"),
-                    Ok(ExternalReply::Failed {
-                        failed: true,
-                        retryable: false,
-                    }) => Progress::Fail("external step"),
                     _ => Progress::Fail("external step response"),
                 },
                 Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
-                Err(InvocationError::Uncertain) => Progress::Uncertain,
+                Err(InvocationError::Uncertain) => retry_unknown(),
                 _ => retry(&options, "external step"),
             };
         }
