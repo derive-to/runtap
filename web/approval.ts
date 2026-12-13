@@ -1,7 +1,10 @@
 import { api } from "./api";
 import type { Destinations } from "./ActionPreview.svelte";
 
-export type Review = { app: string; tool: string; state: string; id: string; input: unknown; input_json: string; destinations?: Destinations; result?: unknown };
+export type Review = {
+  app: string; tool: string; state: string; id: string; input: unknown; input_json: string;
+  destinations?: Destinations; result?: unknown;
+} & ({ result_omitted: true; message: string } | { result_omitted?: false });
 
 export const approvalPath = (id: string) => "/api/mcp/approvals/" + encodeURIComponent(id);
 

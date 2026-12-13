@@ -133,6 +133,11 @@ try {
       input: {type:"object"},
       run: () => ({body:"x".repeat(65536)}),
     },
+    reviewed_result: {
+      approval: true,
+      input: {type:"object",properties:{characters:{type:"integer"}},required:["characters"]},
+      run: (_, {characters}) => characters ? "Ω".repeat(characters) : null,
+    },
     account_probe: {
       input: {type:"object"},
       run: async ctx => {
@@ -180,6 +185,19 @@ try {
   assert.equal(oversized.structuredContent.status, "failed");
   assert.match(oversized.structuredContent.error, /48 KiB/);
   assert.deepEqual(oversized.structuredContent.calls, [{ tool: "ledger.large_result", status: "succeeded" }]);
+
+  const largeInput = await execute(["ledger.record"], 'return await tools.ledger.record({message:"x".repeat(65536)});');
+  assert.equal(largeInput.structuredContent.status, "failed");
+  assert.match(largeInput.structuredContent.error, /64 KiB/);
+  const expanded = await fetch(origin + "/api/apps/ledger/tools/reviewed_result/dashboard-run", {
+    method: "POST", headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+    body: '{"characters":0,"values":[' + Array(10000).fill("1e4").join(",") + ']}',
+    ...deadline(),
+  });
+  assert.equal(expanded.status, 413);
+  const sizeError = await expanded.json();
+  assert.equal(sizeError.reason, "approval_input_too_large");
+  assert.match(sizeError.error, /64 KiB/);
 
   await assert.rejects(programClient.callTool({ name: "ledger.account_probe" }),
     error => {
@@ -251,6 +269,11 @@ await tools.ledger.record({message:"must not run"});
   assert.equal(restored.id, pending);
   assert.equal(restored.state, "waiting");
   assert.equal((await resolveApproval(pending, "approve", { input: { message: 4 } })).status, 422);
+  const tooLarge = await resolveApproval(pending, "approve", { input: { message: "Ω".repeat(32768) } });
+  assert.equal(tooLarge.status, 413);
+  assert.deepEqual(await tooLarge.json(), sizeError);
+  assert.equal((await receipt(writer, pending)).status, "waiting");
+  assert.deepEqual((await api("/api/mcp/approvals/" + pending).then(res => res.json())).input, { message: "original input" });
   const decisions = await Promise.all([
     resolveApproval(pending, "approve", { input: { message: "first approved input" } }),
     resolveApproval(pending, "approve", { input: { message: "second approved input" } }),
@@ -364,6 +387,26 @@ await tools.ledger.record({message:"must not run"});
   const rawRun = await api("/api/apps/ledger/tools/conditional", "POST", { amount: 35 });
   assert.equal(rawRun.status, 409);
 
+  const sizes = await connect(await issue("reviewed_result"));
+  async function reviewedResult(characters) {
+    const proposal = await sizes.callTool({ name: "ledger.reviewed_result", arguments: { characters } });
+    const id = proposal.structuredContent.approval_id;
+    assert.equal((await resolveApproval(id, "approve")).status, 202);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const result = await receipt(sizes, id);
+      if (result.status === "succeeded") return result;
+      await delay(50);
+    }
+    assert.fail("Reviewed tool did not finish");
+  }
+  assert.equal((await reviewedResult(32767)).result, "Ω".repeat(32767));
+  const omitted = await reviewedResult(32768);
+  assert.equal(omitted.result_omitted, true);
+  assert.match(omitted.message, /64 KiB/);
+  assert.ok(!Object.hasOwn(omitted, "result"));
+  assert.equal((await reviewedResult(0)).result, null);
+  console.log("PASS approval limits preserve the pending input, JSON null and exactly 64 KiB of result.");
+
   if (process.env.RUNTAP_MCP_BROWSER_MODULE) {
     const { chromium } = await import(process.env.RUNTAP_MCP_BROWSER_MODULE);
     const browser = await chromium.launch({ executablePath: process.env.RUNTAP_MCP_BROWSER_EXECUTABLE });
@@ -457,6 +500,21 @@ await tools.ledger.record({message:"must not run"});
       assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { amount: 38 });
       assert.deepEqual((await notes(reader)).slice(updated.length).map(row => row.message), ["conditional 38"]);
       console.log("PASS Chromium displays the exact conditional approval proposal before an approved write and shows its result.");
+
+      await page.locator("#tool-name").selectOption("reviewed_result");
+      await page.getByRole("spinbutton", { name: "characters" }).fill("32768");
+      await page.locator("#run-tool-button").click();
+      await page.getByRole("button", { name: "Approve and run" }).click();
+      await page.getByRole("heading", { name: "Run completed" }).waitFor();
+      await page.locator("#tool-feedback").getByText(/64 KiB/).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Copy result" }).count(), 0);
+      assert.equal(await page.locator("#tool-result").count(), 0);
+      await page.getByRole("spinbutton", { name: "characters" }).fill("0");
+      await page.locator("#run-tool-button").click();
+      await page.getByRole("button", { name: "Approve and run" }).click();
+      await page.getByRole("heading", { name: "Run completed" }).waitFor();
+      assert.equal(await page.locator("#tool-result").textContent(), "null");
+      console.log("PASS Chromium distinguishes an omitted approval result from a stored JSON null.");
     } finally {
       await browser.close();
     }

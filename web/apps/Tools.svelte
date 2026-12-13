@@ -21,7 +21,7 @@
     | { state: "running"; form: string }
     | { state: "unknown"; form: string; retry: () => void }
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
-    | { state: "complete"; result: unknown; approvedInput?: string };
+    | { state: "complete"; result: unknown; approvedInput?: string; notice?: string };
 
   let { app, manifest, selected, onSelect, connections, onAccess, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
     selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess?: (purpose: string, tool: string) => void;
@@ -105,11 +105,11 @@
     if (failure instanceof RequestError && [401, 403, 404].includes(failure.status)) onPermissionError();
   }
 
-  function finish(result: unknown, approvedInput?: string) {
+  function finish(result: unknown, approvedInput?: string, notice?: string) {
     drafts.delete(selected);
     copied = false;
-    run = { state: "complete", result, approvedInput };
-    announcement = "Run completed. The response is available below the tool form.";
+    run = { state: "complete", result, approvedInput, notice };
+    announcement = notice ?? "Run completed. The response is available below the tool form.";
   }
 
   async function submit(event: SubmitEvent) {
@@ -153,8 +153,9 @@
         run = { state: "review", proposal: outcome, deciding: false };
         error = "Your decision didn’t reach Runtap. Review the request and try again.";
       } else if (outcome.state === "succeeded") {
-        finish(outcome.result ?? "Tool call completed.", showInputs ? outcome.input_json : undefined);
-        if (showInputs) announcement = "Approval confirmed. Review the inputs used for this run below.";
+        const notice = outcome.result_omitted ? outcome.message : undefined;
+        finish(outcome.result, showInputs ? outcome.input_json : undefined, notice);
+        if (showInputs && !notice) announcement = "Approval confirmed. Review the inputs used for this run below.";
       } else if (outcome.state === "denied") failed(new Error("Tool call declined."), signal);
       else failed(new Error("The run outcome is uncertain. Check Activity before trying again."), signal);
     } catch (failure) {
@@ -279,15 +280,21 @@
       <section id="tool-feedback" class="space-y-3 p-4 sm:p-5" hidden={run.state !== "complete"}>
         <div class="section-heading">
           <h3 class="flex items-center gap-2"><CircleCheck class="text-emerald-700" size={18} aria-hidden="true"/>Run completed</h3>
-          <Button variant="ghost" size="icon" type="button" aria-label="Copy result" title="Copy result" onclick={copyResult}>
-            {#if copied}<Check size={16}/>{:else}<Copy size={16}/>{/if}
-          </Button>
+          {#if run.state === "complete" && !run.notice}
+            <Button variant="ghost" size="icon" type="button" aria-label="Copy result" title="Copy result" onclick={copyResult}>
+              {#if copied}<Check size={16}/>{:else}<Copy size={16}/>{/if}
+            </Button>
+          {/if}
         </div>
         {#if run.state === "complete" && run.approvedInput}
           <p>Approval confirmed. The form still shows your original inputs.</p>
           <details open><summary>Inputs used for this run</summary><pre>{run.approvedInput}</pre></details>
         {/if}
-        <ToolResult id="tool-result" result={run.state === "complete" ? run.result : undefined} />
+        {#if run.state === "complete" && run.notice}
+          <p>{run.notice}</p>
+        {:else}
+          <ToolResult id="tool-result" result={run.state === "complete" ? run.result : undefined} />
+        {/if}
       </section>
       </div>
     </form>
