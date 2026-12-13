@@ -487,19 +487,24 @@ impl Workspace {
                 let result =
                     crate::jobs::workspace_control(host, reviewer, actor, app, &review["control"])
                         .await?;
-                return Ok(
-                    json!({"status":"approved","app":app,"schedule":result["id"],"job":result["job"]["id"]}),
-                );
+                let receipt = json!({
+                    "schedule":result["id"], "command":result["action"],
+                    "name":review["control"]["schedule"]["name"],
+                });
+                return Ok(self.work_receipt(app, receipt, &result["job"]));
             }
             Change::Workflow => {
                 let workflow = &review["workflow"];
                 let run =
                     crate::jobs::activate_workflow(host, reviewer, actor, app, workflow.clone())
                         .await?;
-                return Ok(
-                    json!({"status":"approved","app":app,"id":run["id"],"name":run["name"],"next_due":run["next_due"],
-                    "runs_url":format!("{}/apps?app={app}&view=runs",host.origin())}),
-                );
+                let mut receipt = json!({
+                    "id":run["id"], "name":run["name"], "next_due":run["next_due"],
+                });
+                if run.get("next_due").is_some() {
+                    receipt["schedule"] = run["id"].clone();
+                }
+                return Ok(self.work_receipt(app, receipt, &run["steps"][0]));
             }
         };
         let linked = host
@@ -535,6 +540,22 @@ impl Workspace {
             receipt["use_runtap_query_for"] = json!(reads);
         }
         Ok(receipt)
+    }
+
+    fn work_receipt(&self, app: &str, mut receipt: Value, job: &Value) -> Value {
+        receipt["status"] = json!("approved");
+        receipt["app"] = json!(app);
+        receipt["job"] = job["id"].clone();
+        let origin = self.host.origin();
+        if let (Some(target), Some(id)) = (job["app_id"].as_str(), job["id"].as_str()) {
+            receipt["job_app"] = json!(target);
+            receipt["runs_url"] = json!(format!("{origin}/apps?app={target}&view=runs&run={id}"));
+        } else if let Some(id) = receipt["schedule"].as_str()
+            && receipt["command"] != "cancel"
+        {
+            receipt["runs_url"] = json!(format!("{origin}/apps?app={app}&view=runs&schedule={id}"));
+        }
+        receipt
     }
 }
 

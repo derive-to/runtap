@@ -124,11 +124,63 @@ try {
     await start();
   }});
   await authoredChildren({ browser, page, origin });
+  await checkReceipts(app);
   await checkDeadlines(app);
 } finally {
   await stop();
   await browser.close();
   await rm(home, { recursive: true, force: true });
+}
+
+async function checkReceipts(app) {
+  const request = data => call("runtap_request", { app, ...data });
+  const approve = async proposal => {
+    await page.goto(proposal.approval_url);
+    await page.getByRole("button", { name: "Approve request" }).press("Enter");
+    await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+    const receipt = await call("runtap_status", { request_id: proposal.request_id });
+    assert.equal(receipt.status, "approved");
+    return receipt;
+  };
+  const open = async (receipt, target, type, id) => {
+    const link = page.getByRole("link", { name: "View " + type, exact: true });
+    const path = "/apps?app=" + target + "&view=runs&" + type + "=" + id;
+    assert.equal(receipt.runs_url, origin + path);
+    assert.equal(await link.getAttribute("href"), path);
+    await page.reload();
+    assert.equal(await link.getAttribute("href"), path);
+    await link.press("Enter");
+    await page.locator("#" + type + "-" + id + ":focus-within").waitFor();
+    assert.equal(page.url(), origin + path);
+  };
+  const plan = {
+    run_as: "personal", due_at: Date.now() + 3_600_000,
+    steps: [{ app_id: "reporting", tool: "counts", input: {} }, { tool: "list", input: {} }],
+  };
+  const once = await approve(await request({ action: "workflow", plan }));
+  const flow = await (await page.request.get(origin + "/api/apps/" + app + "/workflows/" + once.id)).json();
+  assert.equal(once.job, flow.steps[0].id);
+  await open(once, "reporting", "run", once.job);
+  const schedule = await approve(await request({ action: "workflow", plan: { ...plan, every_seconds: 3600, name: "Weekly report" } }));
+  await open(schedule, app, "schedule", schedule.id);
+  const control = command => request({ action: "control", schedule: schedule.id, command });
+  for (const command of ["pause", "resume"]) {
+    await open(await approve(await control(command)), app, "schedule", schedule.id);
+  }
+  const launched = await approve(await control("run"));
+  await open(launched, "reporting", "run", launched.job);
+  const stale = await control("pause");
+  const cancelled = await approve(await control("cancel"));
+  assert.equal(cancelled.schedule, schedule.id);
+  await page.reload();
+  await page.getByText("Schedule cancelled.").waitFor();
+  assert.equal(await page.getByRole("link", { name: "View schedule" }).count(), 0);
+  await page.goto(stale.approval_url);
+  await page.getByRole("alert").filter({ hasText: /no longer available/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Approve request" }).count(), 0);
+  await page.getByRole("button", { name: "Deny request" }).click();
+  await page.getByRole("status").filter({ hasText: "Request denied" }).waitFor();
+  console.log("PASS reloaded receipts open the exact schedule or cross-app job. Cancelled schedules and stale controls offer no invalid action.");
 }
 
 async function checkDeadlines(app) {

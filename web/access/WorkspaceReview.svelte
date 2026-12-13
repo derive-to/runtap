@@ -1,10 +1,11 @@
 <script lang="ts">
   import DecisionDeadline from "./DecisionDeadline.svelte";
+  import Identifier from "../ui/identifier.svelte";
   import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
-  import { api, appUrl, errorMessage, RequestError } from "../api";
+  import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
   import { session } from "../session.svelte";
   import { isRecord, type Manifest, type Slot } from "../apps/model";
   import ActionPreview, { needsExact } from "../ActionPreview.svelte";
@@ -53,6 +54,11 @@
   };
   type Request = {
     id?: string;
+    name?: string | null;
+    job?: string | null;
+    job_app?: string;
+    schedule?: string;
+    command?: string;
     grant?: { client: string | null; id: string; transport: string; expires_at: number };
     review: Review;
     error?: string;
@@ -151,8 +157,19 @@
     {:else if request.status === "approved" || request.status === "uncertain"}
       {#if request.status === "approved"}<p>Return to your agent to continue.</p>{/if}
       {#if request.review.action === "workflow" || request.review.action === "control"}
-        {#if request.id}<p>Run or schedule ID <code>{request.id}</code></p>{/if}
-        <Button variant="outline" href={appUrl(request.review.app) + "&view=runs"}>View runs</Button>
+        {@const app = request.review.app}
+        {#if request.name}<p><bdi>{request.name}</bdi></p>{/if}
+        {#if request.job}
+          <Identifier label="Run ID" value={request.job} />
+          <Button variant="outline" href={runsUrl(request.job_app ?? app, request.job)}>View run</Button>
+        {:else if request.schedule && request.command !== "cancel"}
+          <Identifier label="Schedule ID" value={request.schedule} />
+          <Button variant="outline" href={runsUrl(app, undefined, request.schedule)}>View schedule</Button>
+        {:else}
+          {#if request.command === "cancel"}<p>Schedule cancelled.</p>{/if}
+          {#if request.id}<Identifier label="Run or schedule ID" value={request.id} />{/if}
+          <Button variant="outline" href={runsUrl(app)}>View runs</Button>
+        {/if}
       {:else}
         <Button variant="outline" href={appUrl(request.review.app)}>Open {request.review.app}</Button>
       {/if}
