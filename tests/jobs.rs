@@ -3094,3 +3094,6 @@ async fn authored_final_sql_result_is_independent_of_activity_write_delay() {
 
 #[path = "jobs/admission.rs"]
 mod admission;
+
+#[path = "jobs/restore.rs"]
+mod restore;
