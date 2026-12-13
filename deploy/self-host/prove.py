@@ -505,6 +505,18 @@ def prove(data):
         assert f"Run {deployment}/runtap-host start." in status
         refusal = operator("restore", str(backup), bundle=release, capture=True, check=False)
         assert refusal.returncode != 0 and "Data directory already exists" in refusal.stderr
+        path = deployment / "profile"
+        saved = path.rename(deployment / "saved-profile")
+        try:
+            path.mkdir(mode=0o700)
+            os.chown(path, saved.stat().st_uid, saved.stat().st_gid)
+            refusal = operator("start", capture=True, check=False)
+            assert refusal.returncode != 0 and "No initialized Runtap profile" in refusal.stderr, refusal
+            assert not list(path.iterdir()) and not compose("ps", "-aq", "runtap", capture=True).strip()
+        finally:
+            path.rmdir()
+            saved.rename(path)
+        print("PASS start refused an empty restored profile before creating a container", flush=True)
         operator("start")
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s on the restored data directory", flush=True)
         assert compose("ps", "-q", "runtap", capture=True).strip() != new_id
