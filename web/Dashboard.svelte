@@ -235,7 +235,7 @@
       {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="ghost" id="leave" class="text-muted-foreground" disabled={busy} onclick={leave}><LogOut/>Sign out</Button>{/if}
     </div>
     {#if session.user && title === "Connections"}
-      <nav class="tabs mb-5" aria-label="Connections">
+      <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
         {#each tabs as [href, label]}
           <Button variant="tab" size="compact" {href} aria-current={path === href ? "page" : undefined}>{label}</Button>
         {/each}

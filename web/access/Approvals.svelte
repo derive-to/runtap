@@ -1,6 +1,6 @@
 <script lang="ts">
   import Badge from "../ui/badge.svelte";
-  import { ArrowRight } from "@lucide/svelte";
+  import { ArrowRight, RefreshCw } from "@lucide/svelte";
   import Card from "../ui/card.svelte";
   import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
@@ -113,85 +113,87 @@
   }
 </script>
 
-{#if session.inbox === null}
-  <p role="alert">Couldn’t load requests and scheduled runs. Refresh approvals to try again.</p>
-{:else if session.inbox?.requests.length}
-  <Card as="section" class="mb-5">
-    <h2>Agent requests</h2>
-    <ul class="record-list">
-      {#each session.inbox.requests as item (item.id)}
-        <li><Button variant="ghost" class="min-h-11 w-full justify-between text-left" href={"/connection?request=" + item.id}>
-          <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span class="inline-flex shrink-0 items-center gap-2">Review <ArrowRight size={15} aria-hidden="true" /></span>
-        </Button></li>
-      {/each}
-    </ul>
-  </Card>
-{/if}
-{#if session.inbox?.jobs.length}
-  <Card as="section" class="mb-5">
-    <h2>Scheduled runs</h2>
-    <ul class="record-list">
-      {#each session.inbox.jobs as job (job.id)}
-        <li><Button variant="ghost" class="min-h-11 w-full justify-between text-left" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
-          <bdi>{job.app}.{job.tool}</bdi><span class="inline-flex shrink-0 items-center gap-2">Review <ArrowRight size={15} aria-hidden="true" /></span>
-        </Button></li>
-      {/each}
-    </ul>
-    {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
-  </Card>
-{/if}
-<section id="agent-approvals" data-slot={!otherRequests || approvals.length || requested || active ? "card" : undefined}>
-  <div class="row justify-between">
-    {#if !otherRequests || approvals.length || requested}<h2>Tool approvals</h2>{/if}
-    <Button variant="outline" id="refresh-approvals" class="ml-auto" type="button" onclick={() => load().catch(report)}>Refresh approvals</Button>
-  </div>
-  {#if loaded && requested && !approvals.some(item => item.id === requested)}
-    <p role="status">This request is no longer in your approval list.</p>
-  {:else if loaded && !approvals.length && !otherRequests}
-    <p class="muted"><strong>No tool approvals.</strong> New requests appear here automatically.</p>
+<div class="relative">
+  <Button variant="ghost" size="icon" id="refresh-approvals" class="absolute top-2 right-2 text-muted-foreground" aria-label="Refresh approvals" title="Refresh approvals" onclick={() => load().catch(report)}><RefreshCw/></Button>
+  {#if session.inbox === null}
+    <p class="min-h-14 py-3 pr-14" role="alert">Couldn’t load requests and scheduled runs. Refresh approvals to try again.</p>
+  {:else if session.inbox?.requests.length}
+    <Card as="section" class="mb-5">
+      <h2 class="pr-10 text-base">Agent requests</h2>
+      <ul class="divide-y border-t">
+        {#each session.inbox.requests as item (item.id)}
+          <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={"/connection?request=" + item.id}>
+            <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">Review <ArrowRight size={15} aria-hidden="true" /></span>
+          </Button></li>
+        {/each}
+      </ul>
+    </Card>
   {/if}
-  <ul id="approval-list" class="record-list" aria-label="Tool approvals">
-    {#each approvals as approval (approval.id)}
-      <li id={`approval-${approval.id}`} tabindex="-1" class="grid scroll-my-4 gap-3 rounded-sm focus:outline-offset-4">
-        <p class="flex flex-wrap items-center gap-2"><strong>{approval.app}.{approval.tool}</strong><Badge variant="secondary">{approval.state === "waiting" ? "Needs review" : approval.state}</Badge></p>
-        <p class="-mt-2 text-[13px] text-muted-foreground"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
-        {#if approval.state === "waiting"}
-          {@const editable = isRecord(approval.input) && !needsExact(approval.input) ? approval.input : undefined}
-          {@const draft = editable ? parseDraft(drafts[approval.id]) : undefined}
-          {#if !editable || draft}
-            <ActionPreview input={draft ?? approval.input} exact={approval.input_json} destinations={approval.destinations}
-              disabled={pending[approval.id]}
-              edit={draft ? (key, value) => drafts[approval.id] = JSON.stringify({ ...draft, [key]: value }, null, 2) : undefined} />
-          {:else}
-            <p role="alert">Use a JSON object with valid numbers. Put large identifiers in quotes.</p>
-          {/if}
-          {#if editable}
-            {@const original = JSON.stringify(approval.input, null, 2)}
-            {#if drafts[approval.id] !== original}
-              <div class="actions">
-                <strong>Edited input</strong>
-                <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => drafts[approval.id] = original}>Restore original input</Button>
-              </div>
+  {#if session.inbox?.jobs.length}
+    <Card as="section" class="mb-5">
+      <h2 class="pr-10 text-base">Scheduled runs</h2>
+      <ul class="divide-y border-t">
+        {#each session.inbox.jobs as job (job.id)}
+          <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
+            <bdi>{job.app}.{job.tool}</bdi><span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">Review <ArrowRight size={15} aria-hidden="true" /></span>
+          </Button></li>
+        {/each}
+      </ul>
+      {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
+    </Card>
+  {/if}
+  <section id="agent-approvals" data-slot={!otherRequests || approvals.length || requested || active ? "card" : undefined}>
+    {#if !otherRequests || approvals.length || requested}
+      <h2 class="pr-10 text-base">Tool approvals</h2>
+    {/if}
+    {#if loaded && requested && !approvals.some(item => item.id === requested)}
+      <p role="status">This request is no longer in your approval list.</p>
+    {:else if loaded && !approvals.length && !otherRequests}
+      <p class="muted"><strong>No tool approvals.</strong> New requests appear here automatically.</p>
+    {/if}
+    <ul id="approval-list" class="record-list empty:hidden" aria-label="Tool approvals">
+      {#each approvals as approval (approval.id)}
+        <li id={`approval-${approval.id}`} tabindex="-1" class="grid scroll-my-4 gap-3 rounded-sm focus:outline-offset-4">
+          <p class="flex flex-wrap items-center gap-2"><strong>{approval.app}.{approval.tool}</strong><Badge variant="secondary">{approval.state === "waiting" ? "Needs review" : approval.state}</Badge></p>
+          <p class="-mt-2 text-[13px] text-muted-foreground"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
+          {#if approval.state === "waiting"}
+            {@const editable = isRecord(approval.input) && !needsExact(approval.input) ? approval.input : undefined}
+            {@const draft = editable ? parseDraft(drafts[approval.id]) : undefined}
+            {#if !editable || draft}
+              <ActionPreview input={draft ?? approval.input} exact={approval.input_json} destinations={approval.destinations}
+                disabled={pending[approval.id]}
+                edit={draft ? (key, value) => drafts[approval.id] = JSON.stringify({ ...draft, [key]: value }, null, 2) : undefined} />
+            {:else}
+              <p role="alert">Use a JSON object with valid numbers. Put large identifiers in quotes.</p>
             {/if}
-            <details open={Object.values(editable).some(value => typeof value !== "string" && typeof value !== "boolean")}>
-              <summary>Edit input as JSON</summary>
-              <Textarea class="font-mono field-sizing-fixed" rows={5} spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]} />
+            {#if editable}
+              {@const original = JSON.stringify(approval.input, null, 2)}
+              {#if drafts[approval.id] !== original}
+                <div class="actions">
+                  <strong>Edited input</strong>
+                  <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => drafts[approval.id] = original}>Restore original input</Button>
+                </div>
+              {/if}
+              <details open={Object.values(editable).some(value => typeof value !== "string" && typeof value !== "boolean")}>
+                <summary>Edit input as JSON</summary>
+                <Textarea class="font-mono field-sizing-fixed" rows={5} spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]} />
+              </details>
+            {/if}
+            <div class="actions border-t pt-3 max-sm:[&>button]:flex-1">
+              <Button type="button" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</Button>
+              <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</Button>
+            </div>
+          {:else}
+            <details>
+              <summary>Reviewed input</summary>
+              <ActionPreview input={approval.input} exact={approval.input_json} destinations={approval.destinations} />
             </details>
           {/if}
-          <div class="actions border-t pt-3 max-sm:[&>button]:flex-1">
-            <Button type="button" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</Button>
-            <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</Button>
-          </div>
-        {:else}
-          <details>
-            <summary>Reviewed input</summary>
-            <ActionPreview input={approval.input} exact={approval.input_json} destinations={approval.destinations} />
-          </details>
-        {/if}
-      </li>
-    {/each}
-  </ul>
-  {#if active}
-    {#key active}<div id="connection-tool-input"><ToolPrompt id={active} /></div>{/key}
-  {/if}
-</section>
+        </li>
+      {/each}
+    </ul>
+    {#if active}
+      {#key active}<div id="connection-tool-input"><ToolPrompt id={active} /></div>{/key}
+    {/if}
+  </section>
+</div>

@@ -6,7 +6,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import ListToolbar from "../ui/ListToolbar.svelte";
   import LoadingRows from "../ui/LoadingRows.svelte";
-  import { CalendarClock, ChevronRight, CircleAlert, Pause, Play } from "@lucide/svelte";
+  import { CalendarClock, ChevronRight, CircleAlert, Pause } from "@lucide/svelte";
   import { api, appPath, appUrl } from "../api";
   import { displayName } from "../apps/Field.svelte";
   import type { App } from "../apps/model";
@@ -95,7 +95,7 @@
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void schedules.load() }}/>
 {#if compact}
   {#if items.length || schedules.status}
-    <a class="summary flex items-center gap-3 rounded-lg border px-4 py-3 shadow-xs transition-colors hover:bg-accent hover:no-underline" href="/automations">
+    <a class="summary flex min-h-11 items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm transition-colors hover:bg-accent hover:no-underline" href="/automations">
       {#if attention || schedules.status}<CircleAlert size={18}/>{:else}<CalendarClock size={18}/>{/if}
       {#if schedules.status}Check automation status
       {:else}{items.length} {items.length === 1 ? "automation" : "automations"}
@@ -131,22 +131,22 @@
       <ul class="divide-y rounded-xl border bg-background shadow-xs">
         {#each visible.slice(0, limit) as {rule, app, issue, action, schedule, tools, retired, owner, duplicate, label} (rule.id)}
           <li class="flex items-center gap-2 pr-2">
-            <a class="rule grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg px-3 py-2 transition-colors hover:bg-accent/60 hover:no-underline focus-visible:-outline-offset-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,35%)_auto] sm:gap-3 sm:px-4 sm:only:mr-28" href={destination(rule, retired)}>
+            <a class="rule grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg px-3 py-2 transition-colors hover:bg-accent/60 hover:no-underline focus-visible:-outline-offset-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,35%)_auto] sm:gap-3 sm:px-4 sm:only:mr-12" href={destination(rule, retired)}>
               <div>
-                <strong class="font-semibold" title={tools}>{action}</strong>
+                <strong class="font-medium" title={tools}>{action}</strong>
                 <small class="block font-normal">{schedule} · {owner}{duplicate ? " · " + rule.id.slice(0,8) : ""}</small>
               </div>
               <div class="grid justify-items-start gap-0.5 font-normal sm:justify-items-end sm:text-right">
                 {#if issue}<Badge variant="outline"><CircleAlert/>{issue}</Badge>{/if}
                 {#if rule.manually_paused}<Badge variant="secondary"><Pause/>Paused</Badge>
-                {:else if rule.next_due !== null && !retired && rule.last_state !== "awaiting_approval"}<span class="text-[13px] text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
+                {:else if rule.next_due !== null && !retired && rule.last_state !== "awaiting_approval"}<span class="text-[13px] tabular-nums text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
                 {#if !issue && rule.last_state}<small>Last run · {rule.last_state.replaceAll("_"," ")}</small>{/if}
               </div>
               <ChevronRight size={16} class="text-muted-foreground max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1"/>
             </a>
             {#if !rule.suspended && (!retired || !rule.manually_paused) && (rule.run_as === "personal" || app.editable)}
-              <Button variant="ghost" class="min-w-16 text-muted-foreground max-sm:px-1 max-sm:[&_svg]:hidden sm:min-w-26" disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)} aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label + (duplicate ? " " + rule.id.slice(0,8) : "")}>
-                {#if rule.manually_paused}<Play size={16}/><span>Resume</span>{:else}<Pause size={16}/><span>Pause</span>{/if}
+              <Button variant="ghost" size={rule.manually_paused ? "sm" : "icon"} class="text-muted-foreground" title={rule.manually_paused ? "Resume" : "Pause"} disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)} aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label + (duplicate ? " " + rule.id.slice(0,8) : "")}>
+                {#if rule.manually_paused}Resume{:else}<Pause size={16}/>{/if}
               </Button>
             {/if}
           </li>
