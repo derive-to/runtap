@@ -3,7 +3,6 @@
 
 import argparse
 import gzip
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,12 +14,8 @@ import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+sys.path.insert(0, str(HERE.parent))
+from release import ROOT, clean_revision, sha256, version
 
 
 def write_archive(output, files):
@@ -63,9 +58,7 @@ def build(destination):
     compiler = subprocess.check_output([rustc, "--version"], cwd=ROOT, env=environment, text=True).strip()
     if compiler.split()[1] != "1.96.0":
         raise ValueError("The Local archive build uses Rust 1.96.0")
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
-        raise ValueError("Build the release from a clean Git checkout")
+    revision = clean_revision()
     environment["RUNTAP_REVISION"] = revision
     target = build_binary(environment)
 
@@ -75,8 +68,8 @@ def build(destination):
         binary = stage / "runtap"
         shutil.copy2(target, binary)
         subprocess.run(["/usr/bin/lipo", binary, "-verify_arch", "arm64"], check=True)
-        version = subprocess.check_output([binary, "--version"], text=True).strip()
-        if not version.endswith("+" + revision[:12]):
+        identity = subprocess.check_output([binary, "--version"], text=True).strip()
+        if identity != f"runtap {version(revision)}":
             raise ValueError("The compiled runtime does not match the release revision")
         launcher = stage / "launcher"
         shutil.copyfile(HERE / "runtap", launcher)
@@ -91,7 +84,7 @@ def build(destination):
             files["licenses/" + license_name] = license_file
         metadata = stage / "release.json"
         metadata.write_text(json.dumps({
-            "version": version, "source": revision, "source_clean": True,
+            "version": identity, "source": revision, "source_clean": True,
             "platform": "macos-arm64", "compiler": compiler,
         }, indent=2) + "\n")
         files["release.json"] = metadata
@@ -102,6 +95,8 @@ def build(destination):
         archive = stage / filename
         write_archive(archive, files)
         result = destination / filename
+        if clean_revision() != revision:
+            raise ValueError("The checkout changed during packaging")
         archive.replace(result)
         print(f"{sha256(result)}  {result}")
         print(f"{result.stat().st_size} compressed bytes")

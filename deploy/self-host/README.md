@@ -1,20 +1,14 @@
 # Build the Linux distribution
 
-Run from the repository root with a native Linux Docker Engine, Compose,
-Python 3.11+ and a verified independent catalog archive. Use a fresh checkout
-and a distinct image tag per release. See [Self-host](../../SELF-HOST.md)
-for installation.
+Use a clean Git checkout, native Linux Docker Engine, Compose and Python 3.12+.
+Set `CATALOG` to the verified archive named in [the catalog lock](../catalog.lock).
+The builder checks its SHA-256, uses the committed source as the Docker context
+and compares the image's CLI version with the Git revision.
 
 ```bash
 set -eo pipefail
-mkdir catalog-release
-tar -xzf /path/to/verified-catalog.tar.gz -C catalog-release
-chmod -R a+rX catalog-release
-tag="runtap:$(git rev-parse --short=12 HEAD)-$(uname -m)-$(sha256sum catalog-release/index.json | cut -c1-12)"
-docker build --target with-catalog -f deploy/self-host/Dockerfile -t "$tag" .
-docker save "$tag" | gzip > image.tar.gz
-output="runtap-linux-$(docker image inspect "$tag" --format '{{.Architecture}}').tar.gz"
-python3 deploy/self-host/distribute.py image.tar.gz "$output"
+python3 deploy/self-host/package.py --catalog "$CATALOG"
+output="dist/runtap-linux-$(docker version --format '{{.Server.Arch}}')-$(git rev-parse --short=12 HEAD).tar.gz"
 sha256sum "$output"
 ```
 
