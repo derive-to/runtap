@@ -172,6 +172,16 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(&dir.path().join("profile")).await;
     ledger(&host).await;
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        export default defineApp({tools:{
+            deliver: {
+                input:{ type:"object", allOf:[{required:["recipient"]}] },
+                run: (_, input) => input,
+            }
+        }});
+    "#;
+    deploy(&host, source).await;
     let path = "/api/apps/ledger/workflows";
     for (input, field) in [
         (json!({}), "mesage"),
@@ -184,6 +194,12 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
         let reply = host.admin(Method::POST, path, Some(plan)).await;
         assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     }
+    let incomplete = json!({"due_at":0,"steps":[
+        {"tool":"record","input":{"message":"first"}},
+        {"app_id":"policy","tool":"deliver","input":{},"from_previous":{"message":"/saved"}}
+    ]});
+    let rejected = host.admin(Method::POST, path, Some(incomplete)).await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     let runs = value(host.admin(Method::GET, path, None).await, StatusCode::OK).await;
     assert_eq!(runs, json!([]));
     let list = host

@@ -1025,6 +1025,21 @@ mod tool_network_tests {
     }
 
     #[test]
+    fn declared_schedule_inputs_must_fit_the_job_store() {
+        let mut app = mixed();
+        let declaration = |n| {
+            serde_json::from_value(json!({
+                "tool":"cache", "input":{"text":"a".repeat(n)}, "run_as":"app",
+                "cadence":{"every_seconds":3600}
+            })).unwrap()
+        };
+        app.schedules.insert("daily".into(), declaration(230 * 1024));
+        validate_manifest(&app).unwrap();
+        app.schedules.insert("daily".into(), declaration(250 * 1024));
+        assert!(validate_manifest(&app).is_err());
+    }
+
+    #[test]
     fn custom_account_purpose_is_short_display_text() {
         let mut manifest = mixed();
         for (text, valid) in [
