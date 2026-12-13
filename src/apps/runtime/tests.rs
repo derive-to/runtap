@@ -767,3 +767,163 @@ fn javascript_cannot_round_a_reviewed_recipient() {
         1.25
     ])));
 }
+
+#[tokio::test]
+#[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn event_tools_take_account_scope_through_enumeration_and_workflow_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let jobs = JobStore::open(profile.join("jobs.sqlite")).unwrap();
+    let apps = AppStore::open(profile).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    accounts
+        .unlock(crate::access::VaultKey::new(zeroize::Zeroizing::new(
+            [2; 32],
+        )))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(profile, "owner");
+    apps.create("inbox").unwrap();
+    accounts.register_app("inbox", &owner).unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone())
+        .unwrap()
+        .with_jobs(Some(jobs.clone()));
+    let source = r#"
+        import { defineApp, workflow } from "@runtap/sdk";
+        const input = {type:"object"};
+        const read = async ctx => ({ids:(await ctx.accounts("mail")).map(item=>item.id).sort()});
+        const emit = async (ctx, data) => {await ctx.emit("listed", data); return data};
+        export default defineApp({
+            accounts: { mail: { origin:"https://mail.example.test", scope:"personal", many:true } },
+            events: {listed:{payload:input}},
+            workflows: {
+              later: workflow({input}, async ({step}) =>
+                step.runMutation("publish", "publish", await step.do("read", read))),
+            },
+            tools: {
+              direct:{input, run:async ctx => emit(ctx,await read(ctx))},
+              publish:{input, network:{}, run:emit},
+            },
+        });
+    "#;
+    deploy(&runtime, &owner, "inbox", source).await;
+    let mail = Slot {
+        name: "mail",
+        provider: "https://mail.example.test",
+        many: true,
+        scope: SlotScope::Personal,
+    };
+    let mut ids = ["Personal", "Work"].map(|label| {
+        let saved = accounts
+            .create_account(&owner, mail.provider, label, b"fixture")
+            .unwrap();
+        accounts
+            .link("inbox", &owner, &mail, Some(&saved.id))
+            .unwrap();
+        saved.id
+    });
+    ids.sort();
+    runtime
+        .invoke("inbox", "direct", json!({}), InvokeAs::User(owner.clone()))
+        .await
+        .unwrap();
+    let scheduler = Scheduler::spawn(jobs.clone(), runtime.clone()).unwrap();
+    let run = runtime
+        .begin_authored_run(
+            &jobs,
+            &owner,
+            "inbox",
+            false,
+            crate::jobs::AuthoredStartInput {
+                workflow: "later".into(),
+                input: json!({}),
+                key: None,
+            },
+        )
+        .unwrap();
+    let job = terminal(&jobs, &run.id).await;
+    scheduler.stop().await;
+    assert_eq!(job.summary.state, State::Completed);
+    let next = |seq| {
+        apps.next_event("inbox", None, "owner", seq)
+            .unwrap()
+            .unwrap()
+    };
+    let first = next(0);
+    let later = next(first.seq);
+    for event in [&first, &later] {
+        assert_eq!(event.payload, json!({"ids":ids}));
+    }
+    assert_eq!([first.accounts.len(), later.accounts.len()], [2, 2]);
+    use crate::access::{
+        AgentPermissions, ConnectionAccount, ToolAccess, Transport,
+        oauth::{ClientRegistration, OAuth},
+    };
+    let oauth = OAuth::new(accounts.clone());
+    let subscriber = |label: &str, allowed: &[String]| {
+        let client = oauth
+            .register_client(
+                &owner,
+                ClientRegistration {
+                    name: label.into(),
+                    redirect_uri: "http://127.0.0.1:49197/callback".into(),
+                    app_tools: vec![],
+                    tools: ["direct", "publish"]
+                        .map(|tool| ToolAccess {
+                            app: "inbox".into(),
+                            tool: tool.into(),
+                        })
+                        .into(),
+                    permissions: AgentPermissions {
+                        subscribe: true,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        let receiver = "https://runtap.test/mcp";
+        let grant = accounts
+            .issue_oauth_fixture_grant(&owner, &client, receiver, &[])
+            .unwrap();
+        let account_list = allowed
+            .iter()
+            .map(|id| ConnectionAccount {
+                account: id.clone(),
+                app: "inbox".into(),
+            })
+            .collect::<Vec<_>>();
+        accounts
+            .replace_oauth_account_policy(&owner, &client, &account_list)
+            .unwrap();
+        accounts
+            .authenticate_agent(grant.access.token(), receiver, Transport::Http)
+            .unwrap()
+    };
+    let both = subscriber("Both", &ids);
+    let limited = subscriber("Only one", &ids[..1]);
+    for event in [first, later] {
+        for (recipient, allowed) in [(&both, true), (&limited, false)] {
+            let epoch = accounts
+                .require_agent_app_event(recipient, "inbox", "listed")
+                .unwrap();
+            assert_eq!(
+                accounts
+                    .authorize_app_event_delivery(
+                        recipient,
+                        "inbox",
+                        "listed",
+                        epoch,
+                        &event.accounts
+                    )
+                    .unwrap(),
+                allowed
+            );
+        }
+        assert!(
+            event
+                .accounts
+                .iter()
+                .all(|link| link.slot == "mail" && link.personal && ids.contains(&link.account))
+        );
+    }
+}

@@ -165,15 +165,6 @@ impl AppRuntime {
         });
         let context = Arc::new(ApplicationContext {
             approved_bindings: Some([(hook.slot.clone(), hook.account.clone())].into()),
-            events: Mutex::new(PendingEvents {
-                records: Vec::new(),
-                accounts: [EventAccountBinding {
-                    account: hook.account.clone(),
-                    slot: hook.slot.clone(),
-                    personal: !hook.subject.is_empty(),
-                }]
-                .into(),
-            }),
             trace: span.as_ref().map(crate::activity::Span::recorder),
             authority: ExecutionAuthority::ManagedWebhook(lease),
             transaction: handling.then(OnceCell::new),

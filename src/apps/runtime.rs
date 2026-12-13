@@ -1363,7 +1363,7 @@ impl ApplicationContext {
     }
 
     async fn commit(self: Arc<Self>, value: Value) -> Result<Value> {
-        let events = std::mem::take(
+        let mut events = std::mem::take(
             &mut *self
                 .events
                 .lock()
@@ -1382,6 +1382,25 @@ impl ApplicationContext {
             .ok_or(StoreError::Invalid("app commit"))?;
         tokio::task::spawn_blocking(move || {
             self.confirm()?;
+            if !events.records.is_empty() && !matches!(self.authority, ExecutionAuthority::Active) {
+                let origin = self
+                    .approved_bindings
+                    .as_ref()
+                    .ok_or(InvocationError::Forbidden)?;
+                for (key, account) in origin {
+                    let slot = key.split_once('/').map_or(key.as_str(), |(slot, _)| slot);
+                    let declaration = self
+                        .manifest
+                        .accounts
+                        .get(slot)
+                        .ok_or(InvocationError::Forbidden)?;
+                    events.accounts.insert(EventAccountBinding {
+                        slot: slot.to_owned(),
+                        account: account.clone(),
+                        personal: declaration.scope == AccountScope::Personal,
+                    });
+                }
+            }
             let source: EventSource<&str> =
                 if matches!(self.authority, ExecutionAuthority::ManagedWebhook(_)) {
                     EventSource::ManagedWebhook(&self.tool)
@@ -1496,6 +1515,7 @@ impl ApplicationContext {
                 if let Some(bindings) = &self.approved_bindings {
                     ids.retain(|id| bindings.contains_key(&requirement.binding_key(id)));
                 }
+                self.track_accounts(&requirement, &ids)?;
                 Ok(json!(ids))
             }
             CapabilityRequest::Fetch { via, url, init } => self.fetch(via, &url, init).await,
@@ -1604,6 +1624,25 @@ impl ApplicationContext {
             filters,
         });
         Ok(Value::Null)
+    }
+
+    fn track_accounts(&self, slot: &Slot<'_>, ids: &[String]) -> Result<()> {
+        if self.manifest.events.is_empty() || !matches!(self.authority, ExecutionAuthority::Active)
+        {
+            return Ok(());
+        }
+        let mut events = self
+            .events
+            .lock()
+            .map_err(|_| StoreError::Invalid("event buffer"))?;
+        events
+            .accounts
+            .extend(ids.iter().map(|account| EventAccountBinding {
+                slot: slot.name.to_owned(),
+                account: account.clone(),
+                personal: slot.scope == SlotScope::Personal,
+            }));
+        Ok(())
     }
 
     async fn data_transaction(&self) -> Result<Option<Arc<InvocationTransaction>>> {
@@ -1744,17 +1783,7 @@ impl ApplicationContext {
                         approved_binding.as_deref(),
                     )
                     .await?;
-                if !self.manifest.events.is_empty() {
-                    let mut events = self
-                        .events
-                        .lock()
-                        .map_err(|_| StoreError::Invalid("event buffer"))?;
-                    events.accounts.insert(EventAccountBinding {
-                        account: selected.id.clone(),
-                        slot: slot.clone(),
-                        personal: slot_requirement.scope == SlotScope::Personal,
-                    });
-                }
+                self.track_accounts(&slot_requirement, std::slice::from_ref(&selected.id))?;
                 (
                     &account.origin,
                     account.authorization.as_deref(),

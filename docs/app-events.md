@@ -32,7 +32,10 @@ export default defineApp({
 });
 ```
 
-Events from a user invocation are visible to that caller by default. An event declaration can use `visibility: "app"` to share an event with other authorized users of the emitting tool. Apps with personal provider slots keep user events private. Deliveries also require every account binding used by the invocation to remain accessible.
+Events from a user invocation are visible to that caller by default. An event declaration can use `visibility: "app"` to share an event with other authorized users of the emitting tool. Apps with personal provider slots keep user events private. The receiving connection must still have access to every account used by the
+invocation. Listing accounts with `ctx.accounts` includes all returned identities.
+Events from an authored workflow inherit the run’s account scope because later
+steps can reuse results from earlier ones.
 
 The app's SQL writes and emitted events commit together when a tool succeeds. A scheduled local invocation commits its replay receipt in the same transaction. An external provider's side effects depend on that provider. Keep a tool's external operations small and support retries where its provider offers an idempotency key.
 
