@@ -6,10 +6,7 @@ use serde_json::Value;
 
 use crate::{
     access::{Accounts, Principal},
-    apps::{
-        StoreError,
-        runtime::{AppRuntime, InvocationError},
-    },
+    apps::runtime::{AppRuntime, InvocationError},
 };
 
 use super::{
@@ -319,8 +316,6 @@ pub(super) fn resolve_next_input(
             match runtime.validate_workflow_input(&app, &version, &tool, &value) {
                 Ok(()) => Ok(encoded),
                 Err(InvocationError::Input) => Err(Failure::InvalidInput),
-                Err(InvocationError::Store(StoreError::Sql(error))) => return Err(error.into()),
-                Err(InvocationError::Store(StoreError::Io(error))) => return Err(error.into()),
                 Err(_) => Err(Failure::VersionUnavailable),
             }
         }
