@@ -23,7 +23,7 @@
     owner: string;
     plan_json: string;
     selected_accounts: boolean;
-    steps: { app_id: string; tool: string; approval_required: boolean; approval_policy?: string }[];
+    steps: { app_id: string; tool: string; account_slots: string[]; approval_required: boolean; approval_policy?: string }[];
     apps: Record<string, {
       accounts: { slot: string; scope: string; label: string | null; hint?: string; origin: string }[];
       public_origins: string[];
@@ -206,6 +206,12 @@
                 <strong>{i + 1}. <bdi>{step.app_id}.{step.tool}</bdi></strong>
                 {#if step.approval_required}<Badge variant="outline">Approval required</Badge>{:else if step.approval_policy}<Badge variant="outline">Approval depends on input</Badge>{/if}
               </div>
+              {#if workflow.steps.length > 1}
+                {@const linked = workflow.apps[step.app_id]?.accounts.filter(account => account.label && step.account_slots.includes(account.slot))}
+                {#each linked ?? [] as account}
+                  <small><bdi>{account.label}</bdi> · {account.scope === "app" ? "Shared" : "Personal"}{account.hint ? " · " + account.hint : ""}</small>
+                {/each}
+              {/if}
               {#if preview !== undefined}
                 <ActionPreview input={preview} exact={JSON.stringify(preview, null, 2)} />
               {/if}

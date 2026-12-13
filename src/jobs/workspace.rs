@@ -136,7 +136,13 @@ impl WorkflowReview {
                 .iter()
                 .find(|tool| tool.name == target.tool)
                 .ok_or_else(ApiError::not_found)?;
+            let account_slots: Vec<_> = slots[target.app_id.as_str()]
+                .iter()
+                .filter(|slot| tool.permits_account(slot.name))
+                .map(|slot| slot.name)
+                .collect();
             steps.push(json!({
+                "account_slots":account_slots,
                 "app_id":target.app_id,"tool":target.tool,
                 "approval_required":step.approval_required,"approval_policy":tool.approval_policy,
             }));

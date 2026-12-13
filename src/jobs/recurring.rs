@@ -74,6 +74,13 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
     coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration)";
 
+#[derive(Debug, Serialize)]
+struct StepAccount {
+    slot: String,
+    label: Option<String>,
+    hint: String,
+}
+
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -81,7 +88,9 @@ pub struct ScheduledStep {
     #[serde(skip_deserializing)]
     pub retired: bool,
     #[serde(skip_serializing)]
-    pub(super) selected_accounts: Option<super::ApprovalBindings>,
+    selected_accounts: Option<super::ApprovalBindings>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    accounts: Vec<StepAccount>,
     pub app_id: String,
     pub version: String,
     pub tool: String,
@@ -116,9 +125,41 @@ pub struct RecurringSchedule {
     pub manually_paused: bool,
     pub suspended: bool,
     pub selected_accounts: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub account_changed: bool,
 }
 
 impl RecurringSchedule {
+    pub(super) fn show_accounts(
+        &mut self,
+        labels: &mut Option<crate::access::PersonalLabels>,
+        accounts: &crate::access::Accounts,
+        actor: &crate::access::Principal,
+    ) -> Result<()> {
+        if !self.selected_accounts {
+            return Ok(());
+        }
+        let current = match labels {
+            Some(current) => current,
+            None => labels.insert(accounts.personal_labels(actor)?),
+        };
+        for step in &mut self.steps {
+            for (key, pin) in step.selected_accounts.iter().flatten() {
+                let slot = key.split('/').next().unwrap_or(key).to_owned();
+                let label = current
+                    .get(&(step.app_id.clone(), slot.clone(), pin.clone()))
+                    .cloned();
+                self.account_changed |= label.is_none();
+                step.accounts.push(StepAccount {
+                    slot,
+                    label,
+                    hint: pin.chars().take(8).collect(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn restricted(&self) -> bool {
         self.steps
             .iter()
@@ -166,6 +207,7 @@ impl RecurringSchedule {
             created_at: row.get(7)?,
             cancelled_at,
             last_job: row.get(9)?,
+            account_changed: false,
             selected_accounts: steps.iter().any(|step| {
                 step.selected_accounts
                     .as_ref()

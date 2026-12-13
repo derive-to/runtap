@@ -184,12 +184,18 @@ struct Binding {
     oauth: bool,
 }
 
+pub(crate) type PersonalLabels = BTreeMap<(String, String, String), String>;
+
+fn approval_key(account: &str, token_nonce: Option<&[u8]>) -> String {
+    match token_nonce {
+        Some(nonce) => format!("{account}:{}", hex::encode(nonce)),
+        None => account.to_owned(),
+    }
+}
+
 impl Binding {
     fn approval_key(&self) -> String {
-        if self.oauth {
-            return self.account.clone();
-        }
-        format!("{}:{}", self.account, hex::encode(&self.sealed.nonce))
+        approval_key(&self.account, (!self.oauth).then_some(&self.sealed.nonce))
     }
 }
 
@@ -452,6 +458,29 @@ impl Accounts {
     pub fn can_edit(&self, app: &str, principal: &Principal) -> Result<bool> {
         let db = self.db()?;
         Ok(principal.session_current(&db)? && can_use(&db, app, principal.subject(), true)?)
+    }
+
+    pub(crate) fn personal_labels(&self, actor: &Principal) -> Result<PersonalLabels> {
+        let db = self.db()?;
+        let mut query = db.prepare(
+            "SELECT l.app,l.slot,l.account,a.label,CASE WHEN o.account IS NULL THEN a.nonce END
+             FROM account_links l JOIN provider_accounts a ON a.id=l.account
+             LEFT JOIN oauth_account_links o USING(app,slot,subject,account)
+             WHERE l.subject=?1 AND a.owner=?1",
+        )?;
+        let labels = query.query_map([actor.subject()], |row| {
+            let account: String = row.get(2)?;
+            let nonce: Option<Vec<u8>> = row.get(4)?;
+            Ok((
+                (
+                    row.get(0)?,
+                    row.get(1)?,
+                    approval_key(&account, nonce.as_deref()),
+                ),
+                row.get(3)?,
+            ))
+        })?;
+        Ok(labels.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn with_job_access<'a, T>(

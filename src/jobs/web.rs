@@ -243,6 +243,7 @@ fn visit_automations(
         .collect();
     let mut declarations = BTreeMap::new();
     let mut versions = BTreeMap::new();
+    let mut labels = None;
     let select = |mut rule: RecurringSchedule| {
         let Some((editor, name)) = apps.get(&rule.app_id) else {
             return Ok(ControlFlow::Continue(()));
@@ -280,9 +281,11 @@ fn visit_automations(
             step.app_name = name.clone();
         }
         let retired = mark_retired(state, &mut versions, &mut rule)?;
+        rule.show_accounts(&mut labels, &state.accounts, actor)?;
         let issue = match rule.last_state {
             Some(Uncertain) => Some("Check the destination before retrying"),
             _ if retired => Some("Version changed"),
+            _ if rule.account_changed => Some("Account changed"),
             Some(AwaitingApproval) => Some("Review required"),
             _ if rule.last_failure == Some(Failure::AccessDenied) => Some("Check access"),
             _ if rule.last_failure == Some(Failure::InvalidInput) => Some("Check inputs"),
@@ -311,7 +314,7 @@ fn visit_automations(
 }
 
 async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
-    listed_schedules(request, true).await.map(Json)
+    listed_schedules(request, None).await.map(Json)
 }
 
 fn visible_schedule(
@@ -366,8 +369,14 @@ fn mark_retired(
 
 async fn listed_schedules(
     request: JobRequest,
-    allow_shared: bool,
+    workspace: Option<&AuthorizedAgent>,
 ) -> Reply<Vec<RecurringSchedule>> {
+    let (State(state), _, Path(app)) = &request;
+    let allow_shared = match workspace {
+        Some(agent) => state.accounts.workspace_editor(agent, app)?,
+        None => true,
+    };
+    let show_accounts = workspace.is_none();
     job_scope(request, move |scope| {
         let mut schedules = scope
             .store
@@ -376,8 +385,13 @@ async fn listed_schedules(
             })
             .map_err(job_error)?;
         let mut versions = BTreeMap::new();
+        let mut labels = None;
         for rule in &mut schedules {
             mark_retired(scope.state, &mut versions, rule).map_err(job_error)?;
+            if show_accounts {
+                rule.show_accounts(&mut labels, &scope.state.accounts, scope.actor)
+                    .map_err(job_error)?;
+            }
         }
         Ok(schedules)
     })
@@ -394,7 +408,7 @@ pub(crate) async fn workspace_schedules(
         actor.principal().clone(),
         Path(app.into()),
     );
-    let rows = listed_schedules(request, state.accounts.workspace_editor(actor, app)?).await?;
+    let rows = listed_schedules(request, Some(actor)).await?;
     if !state.accounts.workspace_allowed(actor)? {
         return Err(ApiError::not_found());
     }

@@ -104,6 +104,7 @@
     if (s.suspended) return "Suspended";
     if (!current(s)) return s.manually_paused ? "Paused" : "Retired version";
     if (s.manually_paused || s.paused) return "Paused";
+    if (s.account_changed) return "Account changed";
     if (s.last_state === "awaiting_approval") return "Awaiting approval";
     return busy(s) ? "Run active" : "Enabled";
   }
@@ -115,6 +116,7 @@
     if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     const blocked = s.steps?.find(step => step.retired);
     if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
+    if (s.account_changed) return "Restore the original account link or cancel this schedule and request a replacement.";
     if (s.next_due !== null && scheduleState(s) === "Enabled") return `Next ${new Date(s.next_due).toLocaleString()}`;
   }
 
@@ -156,13 +158,14 @@
   {@const path = schedulePath(s)}
   {@const pending = mutating(path)}
   {@const paused = fromDeclared ? s.paused : s.manually_paused}
+  {@const ready = current(s) && !s.account_changed}
   <div class="actions">
     {#if s.steps && cancelling === path}
       <Button variant="outline" type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</Button>
       <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</Button>
     {:else}
-      {#if !s.suspended && (fromDeclared || current(s) || !paused)}
-        {#if fromDeclared || (current(s) && !paused && !busy(s))}
+      {#if !s.suspended && (fromDeclared || ready || !paused)}
+        {#if fromDeclared || (ready && !paused && !busy(s))}
           <Button variant="outline" type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</Button>
         {/if}
         <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</Button>

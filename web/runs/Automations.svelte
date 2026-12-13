@@ -46,7 +46,8 @@
       const other = identities.get(action);
       identities.set(action, {tools: other && other.tools !== tools ? "" : tools, repeated: !!other});
       const key = [rule.name, tools, schedule, owner].join(" ");
-      const search = [rule.app_name, rule.app_id, key, action, weekdayTerms(rule), issue, rule.last_state, rule.id,
+      const accounts = rule.steps?.flatMap(step => step.accounts?.map(account => account.label) ?? []);
+      const search = [rule.app_name, rule.app_id, key, action, accounts, weekdayTerms(rule), issue, rule.last_state, rule.id,
         rule.manually_paused ? "paused" : ""].join(" ").toLowerCase();
       counts.set(key, (counts.get(key) ?? 0) + 1);
       return { rule, issue, action, schedule, tools, retired, owner, search, key };
@@ -89,7 +90,7 @@
       <Button variant="outline" href="/automations">Show all automations</Button>
     </div>
   {/if}
-  <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Find a schedule" placeholder="Search by name, app, tool or day"
+  <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Find a schedule" placeholder="Name, app, account, tool or day"
     emptyTitle={!items.length && !schedules.loadError && !filters.text && !filters.status ? emptyTitle : undefined}
     refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
     <NativeSelect aria-label="Automation status" bind:value={filters.status} onchange={() => limit = 40}>
@@ -121,12 +122,12 @@
               {#if !leadWithTime}<span class="text-[13px] tabular-nums">{schedule}</span>{/if}
               {#if issue}<Badge variant="outline"><CircleAlert/>{issue}</Badge>{/if}
               {#if rule.manually_paused}<Badge variant="secondary"><Pause/>Paused</Badge>
-              {:else if rule.next_due !== null && !retired && rule.last_state !== "awaiting_approval"}<span class="text-[13px] tabular-nums text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
+              {:else if rule.next_due !== null && !retired && !rule.account_changed && rule.last_state !== "awaiting_approval"}<span class="text-[13px] tabular-nums text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
               {#if !issue && rule.last_state}<small>Last run · {rule.last_state.replaceAll("_"," ")}</small>{/if}
             </div>
             <ChevronRight size={16} class="text-muted-foreground max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1"/>
           </a>
-          {#if !rule.suspended && (!retired || !rule.manually_paused) && rule.can_control}
+          {#if !rule.suspended && (!rule.manually_paused || (!retired && !rule.account_changed)) && rule.can_control}
             <Button variant="ghost" size="icon" class="text-muted-foreground" title={rule.manually_paused ? "Resume" : "Pause"} disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)} aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label}>
               {#if rule.manually_paused}<Play size={16}/>{:else}<Pause size={16}/>{/if}
             </Button>

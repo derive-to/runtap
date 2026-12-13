@@ -31,6 +31,8 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
         start:{input:{type:"object"},run:({workflows},input)=>workflows.start({workflow:"collect",input,key:"weekly-child"})},
         children:{readOnly:true,input:{type:"object"},run:async({workflows})=>({ids:(await workflows.list()).items.map(x=>x.id)})},
         gate:{readOnly:true,network:{},input:{type:"object"},run:()=>({ready:true})},
+        readInbox:{readOnly:true,network:{accounts:['inbox']},input:{type:"object"},run:async(ctx)=>({seen:(await ctx.accounts('inbox')).length})},
+        archive:{readOnly:true,network:{accounts:['archive']},input:{type:"object"},run:async(ctx)=>({seen:(await ctx.accounts('archive')).length})},
         inspect:{readOnly:true,input:{type:"object"},run:readAccounts},
         report:{input:{type:'object',properties:{}},async run(ctx){
           const result=await readAccounts(ctx);
@@ -163,7 +165,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const jobResult = async (id) => (await wait(path + "/jobs/" + id, (view) => view.job.state === "completed")).result;
   const accounts = { personal: [work], shared: [team], archive: [] };
   const runs = async () => (await api(path + "/tools/history", "POST", {})).rows;
-  let series, pending, delayed, gate;
+  let series, pending, delayed, gate, digest, archive;
   try {
     await select();
     const local = (
@@ -230,6 +232,39 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     assert.ok(other.id);
     const children = await jobResult(await firstJob(await approve(await once("children"))));
     assert.deepEqual(children.ids, [child.id]);
+    archive = await connect("Archive", "archive");
+    await select(work, archive);
+    const digestProposal = await schedule({
+      ...plan,
+      name: "Archive digest",
+      due_at: Date.now(),
+      steps: [
+        { tool: "readInbox", input: {}, approval_required: true },
+        { tool: "archive", input: {} },
+      ],
+    });
+    await page.goto(digestProposal.approval_url);
+    const proposed = page.locator("ol.steps > li");
+    await proposed.nth(1).waitFor();
+    assert.match(await proposed.nth(0).innerText(), /Work/);
+    assert.doesNotMatch(await proposed.nth(0).innerText(), /Archive/);
+    assert.match(await proposed.nth(1).innerText(), /Archive/);
+    assert.doesNotMatch(await proposed.nth(1).innerText(), /Work/);
+    if (process.env.RUNTAP_MCP_BROWSER_EVIDENCE)
+      await page.screenshot({
+        path: process.env.RUNTAP_MCP_BROWSER_EVIDENCE + "/selected-steps-review.png",
+        fullPage: true,
+      });
+    await page.getByRole("button", { name: "Approve request", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+    digest = await read(digestProposal);
+    await select(work);
+    const { schedules } = (await client.callTool({ name: "runtap_read", arguments: { topic: "schedules", app } }))
+      .structuredContent;
+    const metadata = schedules.find((rule) => rule.id === digest.id);
+    assert.ok(metadata);
+    assert.ok(!metadata.steps.some((step) => step.accounts || step.selected_accounts));
+    assert.ok(!JSON.stringify(metadata).includes(archive.slice(0, 8)));
     assert.deepEqual(await runs(), []);
     console.log(
       "PASS restricted workspace proposals, stale policy and selected accounts inherited by a child workflow.",
@@ -239,7 +274,6 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   }
   await api("oauth/clients/" + client_id, "DELETE");
   const travel = await connect("Travel", "inbox");
-  await api(path + "/accounts/archive", "PUT", { account: home });
   await restart();
   const jobPath = path + "/jobs/" + pending;
   const step = await api(jobPath + "/approval");
@@ -255,12 +289,32 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.deepEqual(await jobResult(pending), accounts);
   const control = (command) => call("runtap_request", { action: "control", app, schedule: series.id, command });
   const schedulePath = path + "/schedules/" + series.id;
+  const reviewed = (await api(path + "/schedules")).find((rule) => rule.id === digest.id);
+  assert.equal(reviewed.last_state, "awaiting_approval");
+  assert.deepEqual(
+    reviewed.steps.map((step) => step.accounts),
+    [
+      [{ slot: "inbox", label: "Work", hint: work.slice(0, 8) }],
+      [{ slot: "archive", label: "Archive", hint: archive.slice(0, 8) }],
+    ],
+  );
+  assert.equal((await api("automations?id=" + digest.id))[0].issue, "Review required");
+  const dashboard = origin + "/apps?app=" + app + "&view=runs&schedule=" + digest.id;
+  const digestRow = page.locator("#schedule-" + digest.id);
+  await page.goto(dashboard);
+  await digestRow.getByRole("button", { name: "Review run input" }).waitFor();
+  const shown = digestRow.getByRole("list", { name: "Workflow steps" }).locator("li");
+  assert.match(await shown.nth(0).innerText(), /Work/);
+  assert.match(await shown.nth(1).innerText(), /Archive/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
+  if (evidence) await digestRow.screenshot({ path: evidence + "/selected-steps.png" });
   const selected = (await api(path + "/schedules")).find((rule) => rule.id === series.id);
   assert.equal(selected.selected_accounts, true);
   assert.ok(!JSON.stringify(selected).includes(work));
   assert.deepEqual(await api(path + "/tools/inspect", "POST", {}), {
     personal: [work, home, travel].sort(),
-    archive: [home],
+    archive: [archive],
     shared: [team],
   });
   await page.goto(origin + "/automations");
@@ -269,8 +323,10 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     .first()
     .waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-  const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
   if (evidence) await page.screenshot({ path: evidence + "/selected-automation.png", fullPage: true });
+  await page.getByLabel("Find a schedule").fill("Work");
+  await page.getByText("Archive digest", { exact: true }).waitFor();
+  await page.getByLabel("Find a schedule").fill("");
   await api(schedulePath, "PATCH", { paused: true });
   await approve(await control("resume"));
   const run = await approve(await control("run"));
@@ -288,6 +344,27 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const local = await api(gateJob + "/approval");
   assert.deepEqual(local.accounts, []);
   await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
+  const unavailable = (await api("automations?id=" + digest.id))[0];
+  assert.equal(unavailable.issue, "Account changed");
+  assert.equal(unavailable.account_changed, true);
+  assert.equal(unavailable.last_state, "awaiting_approval");
+  assert.equal(unavailable.steps[0].accounts[0].label, null);
+  assert.equal(unavailable.steps[1].accounts[0].label, "Archive");
+  await page.goto(dashboard);
+  await digestRow.getByText(/Restore the original account link/).waitFor();
+  await digestRow.getByRole("button", { name: "Skip this run" }).waitFor();
+  assert.equal(await digestRow.getByRole("button", { name: "Review run input" }).count(), 0);
+  assert.equal(await digestRow.getByRole("button", { name: "Run now" }).count(), 0);
+  await digestRow.getByText("Blocked", { exact: true }).waitFor();
+  if (evidence) await digestRow.screenshot({ path: evidence + "/selected-steps-changed.png" });
+  await digestRow.getByRole("button", { name: "Cancel schedule" }).click();
+  await digestRow.getByRole("button", { name: "Confirm cancellation" }).click();
+  await digestRow.waitFor({ state: "hidden" });
+  assert.deepEqual(await api("automations?id=" + digest.id), []);
+  assert.equal((await api(path + "/jobs/" + reviewed.last_job)).job.state, "cancelled");
+  console.log(
+    "PASS owner can identify each step after restart. Waiting approval flags replacement instead of offering a stale action.",
+  );
   const blocked = await api(delayedPath + "/approval", "GET", undefined, 409);
   assert.match(blocked.error, /Restore the original link/);
   assert.deepEqual(await api(delayedPath + "/approve", "POST", { token: before.token }, 409), blocked);
