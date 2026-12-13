@@ -1,21 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { dashboardSession } from "./dashboard.mjs";
 
 export async function selectedWorkflows({ page, origin, restart, call }) {
   const app = "inbox";
   const service = "https://runtap-account-fixture.invalid";
-  const api = async (path, method = "GET", data, expected) => {
-    const response = await page.request.fetch(origin + "/api/" + path, { method, data, headers: { origin } });
-    const text = await response.text();
-    assert.ok(
-      expected ? response.status() === expected : response.ok(),
-      method + " " + path + " " + response.status() + " " + text.slice(0, 200),
-    );
-    return text ? JSON.parse(text) : null;
-  };
+  const { api, authorize } = dashboardSession(page, origin);
   const path = "apps/" + app;
   const code = `import {defineApp,workflow} from "@runtap/sdk";
     async function readAccounts(ctx) {
@@ -57,54 +48,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const work = await connect("Work", "inbox");
   const home = await connect("Personal", "inbox");
   const team = await connect("Team", "board");
-  const redirect_uri = "http://127.0.0.1:39147/callback";
-  const resource = origin + "/mcp";
-  const { client_id } = await api("oauth/clients", "POST", {
-    name: "My work agent",
-    workspace: true,
-    tools: [],
-    redirect_uri,
-  });
-  const policyPath = "oauth/clients/" + client_id + "/accounts";
-  const select = async (...accounts) => {
-    const { revision } = await api(policyPath);
-    await api(policyPath, "PUT", {
-      revision,
-      policy: { mode: "selected", accounts: accounts.map((account) => ({ app, account })) },
-    });
-  };
-  await select(work);
-  const verifier = randomBytes(32).toString("base64url");
-  const options = new URLSearchParams({
-    response_type: "code",
-    client_id,
-    redirect_uri,
-    resource,
-    code_challenge_method: "S256",
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-  });
-  await page.route(redirect_uri + "?*", (route) => route.fulfill({ body: "Callback received" }));
-  await page.goto(origin + "/oauth/authorize?" + options);
-  await page.getByRole("button", { name: "Allow", exact: true }).click();
-  await page.waitForURL((url) => url.origin + url.pathname === redirect_uri);
-  await page.unroute(redirect_uri + "?*");
-  const grant = await page.request.post(origin + "/oauth/token", {
-    form: {
-      grant_type: "authorization_code",
-      client_id,
-      resource,
-      redirect_uri,
-      code_verifier: verifier,
-      code: new URL(page.url()).searchParams.get("code"),
-    },
-  });
-  assert.equal(grant.status(), 200);
-  const client = new Client({ name: "My work agent", version: "1" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(resource), {
-      requestInit: { headers: { authorization: "Bearer " + (await grant.json()).access_token } },
-    }),
-  );
+  const { client, client_id, select } = await authorize("My work agent", { workspace: true }, { app, account: work });
   const schedule = async (plan) =>
     (await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } })).structuredContent;
   const read = (proposal) => api("mcp/requests/" + proposal.request_id);

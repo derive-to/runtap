@@ -9,6 +9,7 @@ import { chromium } from "playwright";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { authoredChildren } from "./authored-children.mjs";
 import { selectedWorkflows } from "./selected-workflows.mjs";
 
 const binary = resolve(process.argv[2]);
@@ -100,6 +101,7 @@ try {
     await stop();
     await start();
   }});
+  await authoredChildren({ browser, page, origin });
 } finally {
   await stop();
   await browser.close();
