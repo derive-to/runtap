@@ -214,6 +214,41 @@ impl Profile {
         if local && !sealed {
             return Err(INVALID_PROFILE.into());
         }
+        if require_complete {
+            check_store(
+                &db,
+                &[
+                    ("hosted_users", "id,operator,revoked_at"),
+                    ("apps", "app,owner"),
+                    ("remote_connectors", "app,url"),
+                    ("provider_accounts", "id,owner,ciphertext"),
+                    ("agent_grants", "id,subject,expires_at"),
+                ],
+            )?;
+            check_store(
+                &Self::read_database(&self.dir().join("jobs.sqlite"))?,
+                &[
+                    ("scheduled_jobs", "id,app_id,version,state,source_accounts"),
+                    ("recurring_schedules", "id,app_id,version,next_due"),
+                    ("authored_workflow_runs", "job,scope,in_flight"),
+                    ("authored_workflow_checkpoints", "job,ordinal,receipt"),
+                ],
+            )?;
+            check_store(
+                &Self::read_database(&self.dir().join("activity.sqlite"))?,
+                &[
+                    ("tool_runs", "id,app,tool,started_at,outcome"),
+                    ("run_traces", "run,detail"),
+                ],
+            )?;
+            check_store(
+                &Self::read_database(&self.dir().join("events.sqlite"))?,
+                &[
+                    ("event_subscriptions", "id,grant_id,next_attempt"),
+                    ("event_subscription_cursors", "subscription,app,position"),
+                ],
+            )?;
+        }
         self.check_apps(&db, require_complete)
     }
 
@@ -241,9 +276,7 @@ impl Profile {
                     );
                 }
                 if require_complete
-                    && Self::read_database(&file)?
-                        .query_row("SELECT 1 FROM __runtap_app WHERE id=1", [], |_| Ok(()))
-                        .is_err()
+                    && crate::apps::verify_store(&Self::read_database(&file)?).is_err()
                 {
                     return Err(format!(
                         "The app database for {id} is incomplete. Restore a complete profile backup."
@@ -357,6 +390,17 @@ impl Profile {
         fs::rename(stage, &target)?;
         Ok(Registration(target))
     }
+}
+
+fn check_store(db: &rusqlite::Connection, tables: &[(&str, &str)]) -> Result<()> {
+    for &(table, columns) in tables {
+        if !db.table_exists(None, table)? {
+            return Err(INVALID_PROFILE.into());
+        }
+        db.prepare(&format!("SELECT {columns} FROM {table} LIMIT 1"))?
+            .exists([])?;
+    }
+    Ok(())
 }
 
 fn profile_path(path: Option<PathBuf>) -> Result<PathBuf> {

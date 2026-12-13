@@ -467,21 +467,43 @@ impl AppStore {
 
     fn recover_page_update(&self, id: &str, jobs: &JobStore) -> Result<()> {
         let db = self.app(id)?;
-        let pending = db.query_row(
-            "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        ).optional()?;
-        if let Some((old, active)) = pending {
-            if !stored_page_update(&db, &old, &active)? {
-                return Err(StoreError::StaleReview);
-            }
+        if let Some((old, active)) = pending_page_update(&db)? {
             jobs.recover_page_schedules(id, &old, &active)
                 .map_err(|error| StoreError::Io(std::io::Error::other(error)))?;
             clear_predecessor(&db, &active);
         }
         Ok(())
     }
+}
+
+pub(crate) fn verify_store(db: &Connection) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    if !tx.table_exists(None, "__runtap_app")? {
+        return Err(StoreError::NotFound("app"));
+    }
+    let base = DeploymentBase::read(&tx)?;
+    if let Some(revision) = base.source {
+        super::require_source(&tx, &revision)?;
+    }
+    if base.active != super::active_digest(&tx)? {
+        return Err(StoreError::NotFound("build"));
+    }
+    pending_page_update(&tx)?;
+    Ok(())
+}
+
+fn pending_page_update(db: &Connection) -> Result<Option<(String, String)>> {
+    let pending = db.query_row(
+        "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
+        [],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ).optional()?;
+    if let Some((old, active)) = &pending
+        && !stored_page_update(db, old, active)?
+    {
+        return Err(StoreError::StaleReview);
+    }
+    Ok(pending)
 }
 
 impl StoredReview {
@@ -976,6 +998,13 @@ mod tests {
                 .iter()
                 .all(|rule| rule.version == next.digest)
         );
+        let db = apps.app("notes").unwrap();
+        verify_store(&db).unwrap();
+        assert_eq!(
+            pending_page_update(&db).unwrap(),
+            Some((next.digest.clone(), change.digest.clone()))
+        );
+        drop(db);
         let newer = page("v4", "one", json!({"migrations":[]}));
         let base = apps.deployment_base("notes").unwrap();
         assert!(matches!(

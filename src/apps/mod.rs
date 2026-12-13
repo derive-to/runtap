@@ -23,7 +23,7 @@ use std::{
 };
 
 pub use copy::CopyOrigin;
-pub(crate) use deployment::ReviewedUpdate;
+pub(crate) use deployment::{ReviewedUpdate, verify_store};
 pub use source::{
     GIT_UPLOAD_LIMIT, MAX_SOURCE_FILES, SourceFile, count_git_upload, git_blob_fields,
     sorted_snapshot,
@@ -626,12 +626,7 @@ impl AppStore {
 
     fn app(&self, id: &str) -> Result<Connection> {
         let db = self.connect(id, false, crate::sqlite::BUSY_TIMEOUT)?;
-        let initialized: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='__runtap_app' AND type='table')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !initialized {
+        if !db.table_exists(None, "__runtap_app")? {
             return Err(StoreError::NotFound("app"));
         }
         Ok(db)
