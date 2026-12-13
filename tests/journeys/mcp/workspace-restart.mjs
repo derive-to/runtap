@@ -69,6 +69,8 @@ async function call(name, args) {
 
 try {
   await start();
+  const samples = await call("runtap_search", { query: "notes" });
+  assert.ok(samples.integrations.some(item => item.id === "ledger" && item.tools.includes("record")), "Notes should find the bundled notebook");
   const app = "weekly";
   const { files } = await call("runtap_read", { topic: "starter" });
   const proposal = await call("runtap_request", { action: "deploy", app, files, tools: ["list", "record"] });
@@ -85,7 +87,11 @@ try {
   await page.getByRole("heading", { name: /Deploy weekly/ }).waitFor();
   await page.getByRole("button", { name: "Approve request", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
-  assert.equal((await status()).status, "approved");
+  const ready = await status();
+  assert.equal(ready.status, "approved");
+  assert.deepEqual(ready.granted_tools.map(tool => tool.name).sort(), ["list", "record"]);
+  assert.deepEqual(ready.granted_tools.find(tool => tool.name === "record").input.required, ["message"]);
+  assert.equal(ready.granted_tools.find(tool => tool.name === "list").readOnly, true);
   const input = { message: "Only once" };
   assert.equal((await call("runtap_call", { tool: app + ".record", input })).saved, input.message);
   await stop();

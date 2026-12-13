@@ -337,16 +337,15 @@ impl Workspace {
                 json!("This is a past approval. Search again to check current access.");
             return;
         }
-        if let [name] = names.as_slice()
-            && let Ok(Some((active, manifest))) = self.host.apps.active_manifest::<Value>(app)
+        if let Ok(Some((active, manifest))) = self.host.apps.active_manifest::<Value>(app)
             && active == version
-            && let Some(tool) = manifest::tool(&manifest, name)
-            && super::fits(tool.definition)
         {
-            let mut advice = json!({"tool":tool.definition});
-            if self
-                .annotate_tool(actor, app, Some(&active), &manifest, &mut advice)
-                .is_ok()
+            let mut advice = json!({});
+            super::inline_tools(&mut advice, app, &manifest, &names, &names);
+            if advice.get("tool").is_none()
+                || self
+                    .annotate_tool(actor, app, Some(&active), &manifest, &mut advice)
+                    .is_ok()
             {
                 receipt
                     .as_object_mut()

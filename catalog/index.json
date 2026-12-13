@@ -4,7 +4,7 @@
     {
       "id": "ledger",
       "title": "Ledger",
-      "description": "A shared notebook for you and your agent.",
+      "description": "A shared notebook to save and read notes with your agent.",
       "icon": {
         "width": 32,
         "height": 32,

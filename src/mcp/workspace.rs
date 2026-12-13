@@ -418,6 +418,10 @@ impl Mcp {
                 && let Some((version, manifest)) = preview
                 && (dotted.is_none() || qualified.is_some())
             {
+                let granted = granted
+                    .iter()
+                    .map(|tool| tool.tool.as_str())
+                    .collect::<Vec<_>>();
                 inline_tools(&mut response, app, &manifest, &matched_tools[app], &granted);
                 if response.get("tool").is_some() {
                     workspace
@@ -446,10 +450,11 @@ fn inline_tools(
     response: &mut Value,
     app: &str,
     manifest: &Value,
-    matches: &[String],
-    granted: &[crate::access::ToolAccess],
+    matches: &[impl AsRef<str>],
+    granted: &[&str],
 ) {
     if let [name] = matches {
+        let name = name.as_ref();
         if let Some(tool) = crate::apps::manifest::tool(manifest, name)
             && fits(tool.definition)
         {
@@ -467,7 +472,7 @@ fn inline_tools(
         }
     } else if (1..=4).contains(&granted.len()) {
         let definitions: Vec<_> = crate::apps::manifest::tools(manifest)
-            .filter(|tool| granted.iter().any(|grant| grant.tool == tool.name))
+            .filter(|tool| granted.contains(&tool.name))
             .map(|tool| tool.definition)
             .collect();
         if fits(&definitions) {
