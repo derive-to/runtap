@@ -257,11 +257,9 @@ async fn execute(
         match &result {
             Ok(output) => {
                 store.complete_with_sources(claim, &output.value, &output.sources, now)?;
-                if effect == Effect::Local
-                    && let Err(error) = runtime.release_receipt(&claim.job().summary)
-                    && !error.busy()
-                {
-                    eprintln!("runtap: could not reclaim completed job receipt");
+                if effect == Effect::Local {
+                    let job = &claim.job().summary;
+                    runtime.release_receipt(job, &job.id);
                 }
                 Ok(())
             }

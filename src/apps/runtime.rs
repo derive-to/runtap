@@ -724,14 +724,22 @@ impl AppRuntime {
         Ok(reviewed)
     }
 
-    pub(crate) fn release_receipt(&self, job: &JobSummary) -> super::Result<()> {
-        self.apps
-            .connect(&job.app_id, false, std::time::Duration::ZERO)?
-            .execute(
-                "DELETE FROM __runtap_job_receipts WHERE job=?1 AND version=?2",
-                [&job.id, &job.version],
-            )?;
-        Ok(())
+    pub(crate) fn release_receipt(&self, job: &JobSummary, key: &str) {
+        let deleted = self
+            .apps
+            .connect(&job.app_id, false, std::time::Duration::ZERO)
+            .and_then(|db| {
+                db.execute(
+                    "DELETE FROM __runtap_job_receipts WHERE job=?1 AND version=?2",
+                    [key, &job.version],
+                )
+                .map_err(Into::into)
+            });
+        if let Err(error) = deleted
+            && !error.busy()
+        {
+            eprintln!("runtap: could not reclaim committed job receipt");
+        }
     }
 
     pub(crate) fn prepare_job(&self, job: &Job) -> Result<ScheduledInvocation> {

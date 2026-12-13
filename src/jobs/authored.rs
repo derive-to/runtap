@@ -131,6 +131,7 @@ pub(super) enum Progress {
         due: i64,
         receipt: Value,
         sources: EventAccounts,
+        mutation_key: Option<String>,
     },
     Retry(i64),
     Fail(&'static str),

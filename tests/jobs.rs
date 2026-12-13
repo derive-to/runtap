@@ -332,6 +332,17 @@ async fn link_reporter(host: &Host, id: &str) {
     assert_eq!(reply.status(), StatusCode::NO_CONTENT);
 }
 
+fn mutation_receipts(profile: &Path) -> i64 {
+    rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM __runtap_job_receipts WHERE job GLOB 'workflow-*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 async fn interrupt_reviewed_write(
     host: Host,
     profile: &Path,
@@ -367,6 +378,7 @@ async fn interrupt_reviewed_write(
     let interrupted = value(host.admin(Method::GET, run, None).await, StatusCode::OK).await;
     assert_eq!(interrupted["status"], "running");
     assert_eq!(interrupted["step"], "save");
+    assert_eq!(mutation_receipts(profile), 1);
     link_reporter(&host, replacement).await;
     drop(host.daemon);
     db.execute_batch("DROP TRIGGER unavailable_checkpoint")
@@ -411,6 +423,7 @@ async fn receipt_recovery_does_not_authorize_another_workflow_step() {
     .await;
     assert_eq!(stopped["error"], "account access changed");
     assert_eq!(stopped["step"], "copy");
+    assert_eq!(mutation_receipts(&profile), 0);
     let count = host
         .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
         .await;
@@ -587,6 +600,7 @@ async fn authored_approvals_bind_each_resolved_step_once_across_restart() {
     .await;
     assert_eq!(done["status"], "complete", "{done}");
     assert_eq!(done["output"], resolved);
+    assert_eq!(mutation_receipts(&profile), 0);
     link_reporter(&host, &work).await;
     assert!(done.get("review").is_none());
     assert_eq!(
@@ -684,6 +698,7 @@ async fn authored_workflow_runs_through_app_tool_and_resumes_after_restart() {
     let run = format!("{routes}/{}", first["id"].as_str().unwrap());
     let sleeping = wait_workflow(&host, &run, |receipt| receipt["status"] == "waiting").await;
     assert_eq!(sleeping["step"], "wait");
+    assert_eq!(mutation_receipts(&profile), 0);
     drop(host.daemon);
 
     let host = Host::start(&profile).await;

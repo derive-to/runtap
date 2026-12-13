@@ -181,7 +181,15 @@ pub(super) async fn execute(
     };
     let progress = advance(&store, &runtime, &claim, &spec).await;
     persist_transition(&stop, (store, claim), move |(store, claim)| {
-        store.record_authored_progress(claim, spec.history.len(), &progress)
+        store.record_authored_progress(claim, spec.history.len(), &progress)?;
+        if let Progress::Checkpoint {
+            mutation_key: Some(key),
+            ..
+        } = &progress
+        {
+            runtime.release_receipt(&claim.job().summary, key);
+        }
+        Ok(())
     })
     .await?;
     Ok(())
@@ -213,6 +221,7 @@ async fn advance(
                 due,
                 receipt,
                 sources,
+                mutation_key: (kind == "mutation").then(|| key(name)),
             }
         } else {
             Progress::Fail("checkpoint size")
