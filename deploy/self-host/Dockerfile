@@ -38,6 +38,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp "$(awk -F '[()]' '/Executable tests\/runner.rs / {print $2}' /test-build.log)" /runner-test
 
 FROM source AS build
+ARG RUNTAP_REVISION
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/work/target,sharing=locked \
     find build.rs deploy src sdk web catalog docs -type f -exec touch {} + \
@@ -49,6 +50,8 @@ RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends bubblewrap=0.8.0-2+deb12u1 ca-certificates \
     && apt-get clean \
     && find /var/lib/apt/lists -type f -delete
+ARG RUNTAP_REVISION
+LABEL org.opencontainers.image.revision=$RUNTAP_REVISION
 COPY --from=assets /runner /opt/runtap/runner
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/runtap"]

@@ -24,6 +24,21 @@ fn runner_pins() {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=RUNTAP_REVISION");
+    let revision = env::var("RUNTAP_REVISION").unwrap_or_default();
+    let build = if revision.is_empty() {
+        "dev"
+    } else {
+        assert!(
+            revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "RUNTAP_REVISION must be a full Git commit hash"
+        );
+        &revision[..12]
+    };
+    println!(
+        "cargo:rustc-env=RUNTAP_VERSION={}+{build}",
+        env!("CARGO_PKG_VERSION")
+    );
     runner_pins();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

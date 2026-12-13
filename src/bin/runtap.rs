@@ -23,7 +23,7 @@ use runtap::service::{self, Connection, Profile, Result};
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("RUNTAP_VERSION"),
     about = "Run apps and connect your tools to AI clients",
     after_help = "Start with runtap start. Run runtap pair for a fresh dashboard link or runtap guide connect for agent setup."
 )]

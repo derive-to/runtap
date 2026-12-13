@@ -64,11 +64,9 @@ def build(destination):
     if compiler.split()[1] != "1.96.0":
         raise ValueError("The Local archive build uses Rust 1.96.0")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    source_changes = subprocess.check_output(
-        ["git", "status", "--short", "--", "Cargo.toml", "Cargo.lock", "build.rs", "src", "web",
-         "catalog", "sdk/src", "deploy/local"],
-        cwd=ROOT, text=True,
-    )
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        raise ValueError("Build the release from a clean Git checkout")
+    environment["RUNTAP_REVISION"] = revision
     target = build_binary(environment)
 
     destination.mkdir(parents=True, exist_ok=True)
@@ -78,6 +76,8 @@ def build(destination):
         shutil.copy2(target, binary)
         subprocess.run(["/usr/bin/lipo", binary, "-verify_arch", "arm64"], check=True)
         version = subprocess.check_output([binary, "--version"], text=True).strip()
+        if not version.endswith("+" + revision[:12]):
+            raise ValueError("The compiled runtime does not match the release revision")
         launcher = stage / "launcher"
         shutil.copyfile(HERE / "runtap", launcher)
         files = {"runtap": launcher, "libexec/runtap": binary}
@@ -91,14 +91,14 @@ def build(destination):
             files["licenses/" + license_name] = license_file
         metadata = stage / "release.json"
         metadata.write_text(json.dumps({
-            "version": version, "source": revision, "source_clean": not source_changes,
+            "version": version, "source": revision, "source_clean": True,
             "platform": "macos-arm64", "compiler": compiler,
         }, indent=2) + "\n")
         files["release.json"] = metadata
         checksums = stage / "SHA256SUMS"
         checksums.write_text("".join(f"{sha256(path)}  {name}\n" for name, path in sorted(files.items())))
         files["SHA256SUMS"] = checksums
-        filename = f"runtap-{version.split()[1]}-macos-arm64-{revision[:12]}.tar.gz"
+        filename = f"runtap-macos-arm64-{revision[:12]}.tar.gz"
         archive = stage / filename
         write_archive(archive, files)
         result = destination / filename
