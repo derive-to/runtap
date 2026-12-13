@@ -6,7 +6,7 @@
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
-  import { session } from "../session.svelte";
+  import { refreshAt, refreshInbox, session, type DecisionTime } from "../session.svelte";
   import { isRecord, type Manifest, type Slot } from "../apps/model";
   import ActionPreview, { needsExact } from "../ActionPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
@@ -57,6 +57,7 @@
     name?: string | null;
     job?: string | null;
     job_app?: string;
+    step_count?: number;
     next_due?: number | null;
     schedule?: string;
     command?: string;
@@ -64,9 +65,16 @@
     review: Review;
     error?: string;
   } & (
-    | { status: "pending"; decision_due_at: number; server_time: number }
+    | ({ status: "pending" } & DecisionTime)
     | { status: "approved" | "denied" | "applying" | "uncertain" | "failed" }
   );
+
+  function approvedSchedule(request: Request) {
+    if (request.review.action === "workflow") {
+      return request.schedule ?? (request.next_due != null ? request.id : undefined);
+    }
+    if (request.command && request.command !== "cancel") return request.schedule;
+  }
 
   function stepInputs({ input, from_previous }: Plan["steps"][number]) {
     const mappings = Object.entries(from_previous ?? {});
@@ -86,15 +94,16 @@
   let busy = $state(false);
   let result = $state<HTMLElement>();
   let failure = $state("");
-  let stale = $state(false);
+  let stale = $state<DecisionTime>();
+  let deadline = $state<number>();
   const heading = { install: "Install", access: "Grant access to", deploy: "Deploy", workflow: "Start a workflow in" };
   const controls = { pause: "Pause the schedule in", resume: "Resume the schedule in", cancel: "Cancel the schedule in", run: "Run the schedule now in" };
 
   onMount(() => { void load(); });
 
   $effect(() => {
-    if (request?.status !== "pending") return;
-    const timer = setTimeout(() => void load(), request.decision_due_at - request.server_time);
+    if (!deadline) return;
+    const timer = setTimeout(() => void load(), deadline - Date.now());
     return () => clearTimeout(timer);
   });
 
@@ -104,26 +113,43 @@
       failure = "This review link is incomplete. Ask your agent for a new one.";
       return;
     }
+    let started = Date.now();
     busy = true;
     failure = "";
-    stale = false;
+    stale = undefined;
+    deadline = undefined;
     try {
       const path = "/api/mcp/requests/" + id;
       request = approve === undefined ? await api<Request>(path) : await api<Request>(path, "POST", { approve });
     } catch (error) {
       request = undefined;
-      stale = error instanceof RequestError && error.status === 409 && approve === undefined;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Sign in again to review this request.";
       } else if (error instanceof RequestError && [403, 404, 410].includes(error.status)) {
         failure = "This request expired or is unavailable. Check your signed-in account or ask your agent for a new link.";
-      } else if (stale) {
+      } else if (error instanceof RequestError && error.status === 409 && approve === undefined) {
+        const inbox = await refreshInbox();
+        const item = inbox?.requests.find(item => item.id === id);
+        if (inbox && item?.status === "pending") {
+          started = inbox.started;
+          stale = item;
+        }
         failure = errorMessage(error);
       } else {
         failure = errorMessage(error) + " Refresh the status before trying again.";
       }
     } finally {
+      const pending = request?.status === "pending" ? request : stale;
+      if (pending) {
+        const next = refreshAt(pending, started);
+        if (next > Date.now()) deadline = next;
+        else {
+          request = undefined;
+          stale = undefined;
+          failure = "This request may have expired. Refresh the status to check the outcome.";
+        }
+      }
       busy = false;
       if (approve !== undefined) {
         await tick();
@@ -133,11 +159,12 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={() => { if (!document.hidden && request?.status === "pending") void load(); }} />
+<svelte:document onvisibilitychange={() => { if (!document.hidden && deadline) void load(); }} />
 
 <Card as="section" class="stack w-full max-w-[46rem] [&>section]:grid [&>section]:gap-2 [&>section]:border-t [&>section]:pt-4" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
     <p role="alert" tabindex="-1" bind:this={result}>{failure}</p>
+    {#if stale}<p><DecisionDeadline at={stale.decision_due_at} {id}/></p>{/if}
     <div class="actions justify-end border-t pt-4 max-sm:[&>button]:w-full">
       {#if stale}<Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>{/if}
       <Button variant="outline" disabled={busy} onclick={() => load()}>Refresh status</Button>
@@ -159,12 +186,20 @@
       {#if request.status === "approved"}<p>Return to your agent to continue.</p>{/if}
       {#if request.review.action === "workflow" || request.review.action === "control"}
         {@const app = request.review.app}
-        {@const schedule = request.schedule ?? (request.next_due != null ? request.id : undefined)}
+        {@const schedule = approvedSchedule(request)}
         {#if request.name}<p><bdi>{request.name}</bdi></p>{/if}
         {#if request.job && request.job_app}
           <Identifier label={request.id ? "Workflow ID" : "Run ID"} value={request.id ?? request.job} />
-          <Button variant="outline" href={runsUrl(request.job_app, request.job)}>View run</Button>
-        {:else if schedule && request.command !== "cancel"}
+          {@const multiple = (request.step_count ?? 1) > 1}
+          <div class="actions">
+            <Button variant="outline" href={runsUrl(request.job_app, request.job)}>{multiple ? "View first step" : "View run"}</Button>
+            {#if multiple && schedule}
+              <Button variant="ghost" href={runsUrl(app, undefined, schedule)}>View schedule</Button>
+            {:else if multiple && request.job_app !== app}
+              <Button variant="ghost" href={runsUrl(app)}>All runs in {app}</Button>
+            {/if}
+          </div>
+        {:else if schedule}
           <Identifier label="Schedule ID" value={schedule} />
           <Button variant="outline" href={runsUrl(app, undefined, schedule)}>View schedule</Button>
         {:else}

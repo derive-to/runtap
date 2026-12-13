@@ -3,19 +3,30 @@ import { api, errorMessage, RequestError } from "./api";
 export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; origin: string};
 export type Instance = {version: string; name: string; slug: string; hosted: boolean; icon_version: string | null};
 
+export type DecisionTime = { decision_due_at: number; server_time: number };
+export const refreshAt = (time: DecisionTime, started: number) => started + (time.decision_due_at - time.server_time);
+
 type Inbox = {
   subject: string;
   tools: number;
   jobs: {id:string; app:string; tool:string; account_change?:string; workflow?:{id:string; step:string}}[];
   requests: ({ id: string; app: string; action: string } & (
-    | { status: "pending"; name: string | null; command: string | null; decision_due_at: number; server_time: number }
+    | ({ status: "pending"; name: string | null; command: string | null; tool_count?: number; edit?: boolean } & DecisionTime)
     | { status: "uncertain" }
   ))[];
 };
+type InboxSnapshot = Inbox & { started: number };
+
+export function expireRequests(inbox: InboxSnapshot) {
+  const now = Date.now();
+  inbox.requests = inbox.requests.filter(item => item.status !== "pending" || refreshAt(item, inbox.started) > now);
+}
+
 let revision = 0;
 export async function refreshInbox() {
   const identity = session.user;
   const current = ++revision;
+  const started = Date.now();
   try {
     const result = await api<Inbox>("/api/mcp/pending", "GET", undefined, AbortSignal.timeout(5000));
     if (identity !== session.user || current !== revision) return;
@@ -24,7 +35,10 @@ export async function refreshInbox() {
       session.message = "This browser switched accounts. Refresh to continue.";
       return;
     }
-    session.inbox = result;
+    const inbox = { ...result, started };
+    expireRequests(inbox);
+    session.inbox = inbox;
+    return inbox;
   } catch {
     if (identity === session.user && current === revision) session.inbox = null;
   }
@@ -32,7 +46,7 @@ export async function refreshInbox() {
 
 export const session = $state({
   integrationOpen: false,
-  inbox: undefined as Inbox | null | undefined,
+  inbox: undefined as InboxSnapshot | null | undefined,
   user: undefined as Identity | undefined,
   instance: undefined as Instance | undefined,
   message: "Checking your connection…",

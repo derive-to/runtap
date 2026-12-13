@@ -124,6 +124,7 @@ try {
     await start();
   }});
   await authoredChildren({ browser, page, origin });
+  await page.clock.install();
   await checkReceipts(app);
   await checkDeadlines(app);
 } finally {
@@ -143,7 +144,8 @@ async function checkReceipts(app) {
     return receipt;
   };
   const open = async (receipt, target, type, id) => {
-    const link = page.getByRole("link", { name: "View " + type, exact: true });
+    const name = type === "run" ? "View first step" : "View schedule";
+    const link = page.getByRole("link", { name, exact: true });
     const path = "/apps?app=" + target + "&view=runs&" + type + "=" + id;
     assert.equal(receipt.runs_url, origin + path);
     assert.equal(await link.getAttribute("href"), path);
@@ -157,10 +159,21 @@ async function checkReceipts(app) {
     run_as: "personal", due_at: Date.now() + 3_600_000,
     steps: [{ app_id: "reporting", tool: "counts", input: {} }, { tool: "list", input: {} }],
   };
+  const read = path => page.request.get(origin + "/api/apps/" + app + "/" + path).then(r => r.json());
+  const openStep = async (receipt, workflow) => {
+    const { steps } = await read("workflows/" + workflow);
+    assert.equal(receipt.job, steps[0].id);
+    assert.equal(receipt.job_app, steps[0].app_id);
+    await open(receipt, steps[0].app_id, "run", steps[0].id);
+  };
   const once = await approve(await request({ action: "workflow", plan }));
-  const flow = await (await page.request.get(origin + "/api/apps/" + app + "/workflows/" + once.id)).json();
-  assert.equal(once.job, flow.steps[0].id);
-  await open(once, "reporting", "run", once.job);
+  if (process.env.RUNTAP_MCP_BROWSER_EVIDENCE) {
+    await page.screenshot({path: join(process.env.RUNTAP_MCP_BROWSER_EVIDENCE, "cross-app-receipt.png"), fullPage: true});
+  }
+  await page.getByText("Workflow ID", { exact: false }).click();
+  await page.getByText(once.id, { exact: true }).waitFor();
+  await page.getByRole("link", { name: "All runs in " + app }).waitFor();
+  await openStep(once, once.id);
   const schedule = await approve(await request({ action: "workflow", plan: { ...plan, every_seconds: 3600, name: "Weekly report" } }));
   await open(schedule, app, "schedule", schedule.id);
   const control = command => request({ action: "control", schedule: schedule.id, command });
@@ -168,8 +181,11 @@ async function checkReceipts(app) {
     await open(await approve(await control(command)), app, "schedule", schedule.id);
   }
   const launched = await approve(await control("run"));
-  await open(launched, "reporting", "run", launched.job);
+  const rule = (await read("schedules")).find(row => row.id === schedule.id);
+  assert.ok(rule.last_workflow);
+  await openStep(launched, rule.last_workflow);
   const stale = await control("pause");
+  const pending = await control("resume");
   const cancelled = await approve(await control("cancel"));
   assert.equal(cancelled.schedule, schedule.id);
   await page.reload();
@@ -180,7 +196,23 @@ async function checkReceipts(app) {
   assert.equal(await page.getByRole("button", { name: "Approve request" }).count(), 0);
   await page.getByRole("button", { name: "Deny request" }).click();
   await page.getByRole("status").filter({ hasText: "Request denied" }).waitFor();
+  await page.goto(pending.approval_url);
+  await page.getByRole("button", { name: "Deny request" }).waitFor();
+  await page.getByText(/Decide by/).waitFor();
+  setExpiry(pending, 0);
+  await page.clock.fastForward(900_001);
+  await page.getByRole("alert").filter({ hasText: /expired/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Deny request" }).count(), 0);
   console.log("PASS reloaded receipts open the exact schedule or cross-app job. Cancelled schedules and stale controls offer no invalid action.");
+}
+
+function setExpiry(proposal, at) {
+  const db = new DatabaseSync(join(home, "profile", "host.sqlite"));
+  try {
+    assert.equal(db.prepare("UPDATE workspace_requests SET expires_at=? WHERE id=?").run(at, proposal.request_id).changes, 1);
+  } finally {
+    db.close();
+  }
 }
 
 async function checkDeadlines(app) {
@@ -189,7 +221,6 @@ async function checkDeadlines(app) {
   } });
   const first = await request("Monday report");
   const second = await request("Weekly planning");
-  await page.clock.install();
   await page.goto(origin + "/connection?view=approvals");
   const row = name => page.getByRole("link", { name });
   await row(/Weekly planning/).waitFor();
@@ -197,14 +228,9 @@ async function checkDeadlines(app) {
   await row(/Weekly planning/).click();
   await page.getByRole("heading", { name: /Weekly planning/ }).waitFor();
   assert.equal(page.url(), second.approval_url);
-  const db = new DatabaseSync(join(home, "profile", "host.sqlite"));
-  try {
-    assert.equal(db.prepare("UPDATE workspace_requests SET expires_at=0 WHERE id=?").run(second.request_id).changes, 1);
-  } finally {
-    db.close();
-  }
+  setExpiry(second, 0);
   await page.clock.fastForward(900_001);
-  const expired = page.getByRole("alert").filter({hasText: /expired/});
+  const expired = page.getByRole("alert").filter({ hasText: /expired/ });
   await expired.waitFor();
   await page.reload();
   await expired.waitFor();
@@ -212,8 +238,32 @@ async function checkDeadlines(app) {
   const refused = await page.request.post(origin + "/api/mcp/requests/" + second.request_id,
     { headers: { origin }, data: { approve: true } });
   assert.equal(refused.status(), 404);
+  setExpiry(first, Date.now() + 15_000);
   await page.goto(origin + "/connection?view=approvals");
   await row(/Monday report/).waitFor();
   assert.equal(await row(/Weekly planning/).count(), 0);
+  setExpiry(first, 0);
+  const refresh = Promise.withResolvers();
+  await page.route(origin + "/api/mcp/pending", async route => {
+    await refresh.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await page.clock.fastForward(15_001);
+    await row(/Monday report/).waitFor({ state: "detached", timeout: 3000 });
+  } finally {
+    refresh.resolve();
+  }
+
+  const delayed = await request("Delayed response");
+  await page.route(origin + "/api/mcp/requests/" + delayed.request_id, async route => {
+    const response = await route.fetch();
+    setExpiry(delayed, 0);
+    await page.clock.fastForward(900_001);
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.goto(delayed.approval_url);
+  await expired.waitFor();
+  assert.equal(await page.getByRole("button", { name: /^(Approve|Deny) request$/ }).count(), 0);
   console.log("PASS distinct requests for the same app, decision deadline across restart, expiry in an open review and after reload.");
 }

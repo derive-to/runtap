@@ -245,7 +245,7 @@ impl Workspace {
             "status":"pending",
             "request_id":id,
             "approval_url":format!("{}/connection?request={id}",self.host.origin()),
-            "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. The link expires 15 minutes after the original request or when the connection ends, whichever comes first."
+            "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. The user must decide within 15 minutes of the original request and before the connection expires."
         });
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
@@ -414,8 +414,11 @@ impl Workspace {
                 "SELECT r.id,r.review->>'action',r.review->>'app',r.receipt->>'status',
                         min(r.expires_at,g.expires_at) AS deadline,
                         coalesce(r.review->>'$.workflow.plan.name',r.review->>'$.control.schedule.name',
+                                 CASE WHEN json_array_length(r.review,'$.workflow.steps')=1 THEN r.review->>'$.workflow.steps[0].tool' END,
+                                 CASE WHEN json_array_length(r.review,'$.control.schedule.steps')=1 THEN r.review->>'$.control.schedule.steps[0].tool' END,
                                  CASE WHEN json_array_length(r.review,'$.tools')=1 THEN r.review->>'$.tools[0]' END),
-                        r.review->>'$.control.action'
+                        r.review->>'$.control.action', json_array_length(r.review,'$.tools'),
+                        r.review->>'action'='access' AND coalesce(r.review->>'edit',0)
                  FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
                  WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2
                    AND (r.pending IS NOT NULL OR r.receipt->>'status'='uncertain')
@@ -431,6 +434,14 @@ impl Workspace {
                 decision_deadline(&mut item, row.get(4)?);
                 item["name"] = json!(row.get::<_, Option<String>>(5)?);
                 item["command"] = json!(row.get::<_, Option<String>>(6)?);
+                if let Some(count) = row.get::<_, Option<i64>>(7)?
+                    && count > 1
+                {
+                    item["tool_count"] = json!(count);
+                }
+                if row.get::<_, bool>(8)? {
+                    item["edit"] = json!(true);
+                }
             }
             Ok(item)
         })
@@ -486,11 +497,11 @@ impl Workspace {
                 let result =
                     crate::jobs::workspace_control(host, reviewer, actor, app, &review["control"])
                         .await?;
+                let schedule = &review["control"]["schedule"];
                 let receipt = json!({
-                    "schedule":result["id"], "command":result["action"],
-                    "name":review["control"]["schedule"]["name"],
+                    "schedule":result["id"], "command":result["action"], "name":schedule["name"],
                 });
-                return Ok(self.work_receipt(app, receipt, &result["job"]));
+                return Ok(self.work_receipt(app, receipt, result.get("job"), &schedule["steps"]));
             }
             Change::Workflow => {
                 let workflow = &review["workflow"];
@@ -500,10 +511,13 @@ impl Workspace {
                 let mut receipt = json!({
                     "id":run["id"], "name":run["name"], "next_due":run["next_due"],
                 });
-                if run.get("next_due").is_some() {
+                let job = if run.get("next_due").is_some() {
                     receipt["schedule"] = run["id"].clone();
-                }
-                return Ok(self.work_receipt(app, receipt, &run["steps"][0]));
+                    None
+                } else {
+                    run["steps"].get(0)
+                };
+                return Ok(self.work_receipt(app, receipt, job, &run["steps"]));
             }
         };
         let linked = host
@@ -541,13 +555,21 @@ impl Workspace {
         Ok(receipt)
     }
 
-    fn work_receipt(&self, app: &str, mut receipt: Value, job: &Value) -> Value {
+    fn work_receipt(
+        &self,
+        app: &str,
+        mut receipt: Value,
+        job: Option<&Value>,
+        steps: &Value,
+    ) -> Value {
         receipt["status"] = json!("approved");
         receipt["app"] = json!(app);
-        receipt["job"] = job["id"].clone();
         let origin = self.host.origin();
+        let job = job.unwrap_or(&Value::Null);
+        receipt["job"] = job["id"].clone();
         if let (Some(target), Some(id)) = (job["app_id"].as_str(), job["id"].as_str()) {
             receipt["job_app"] = json!(target);
+            receipt["step_count"] = json!(steps.as_array().map_or(1, Vec::len));
             receipt["runs_url"] = json!(format!("{origin}/apps?app={target}&view=runs&run={id}"));
         } else if let Some(id) = receipt["schedule"].as_str()
             && receipt["command"] != "cancel"

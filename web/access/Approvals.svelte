@@ -6,7 +6,7 @@
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
-  import { report, session, refreshInbox } from "../session.svelte";
+  import { expireRequests, report, session, refreshAt, refreshInbox } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
@@ -77,11 +77,13 @@
   });
 
   $effect(() => {
-    const next = session.inbox?.requests.find(item => item.status === "pending");
-    if (!next) return;
+    const inbox = session.inbox;
+    const next = inbox?.requests.find(item => item.status === "pending");
+    if (!inbox || !next) return;
     const timer = setTimeout(() => {
+      expireRequests(inbox);
       if (!document.hidden) void refreshInbox();
-    }, next.decision_due_at - next.server_time);
+    }, refreshAt(next, inbox.started) - Date.now());
     return () => clearTimeout(timer);
   });
 
@@ -138,8 +140,9 @@
           {@const review = item.status === "pending" ? item : undefined}
           <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={"/connection?request=" + item.id}>
             <span class="grid min-w-0 gap-0.5 wrap-anywhere">
-              <span>{actions[review?.command ?? item.action] ?? item.action} <bdi>{item.app}</bdi></span>
-              {#if review?.name}<bdi class="font-normal">{review.name}</bdi>{/if}
+              <span>{review?.edit ? "Maintain" : actions[review?.command ?? item.action] ?? item.action} <bdi>{item.app}</bdi></span>
+              {#if review?.name}<bdi class="font-normal">{review.name}</bdi>
+              {:else if review?.tool_count}<span class="font-normal">{review.tool_count} tools</span>{/if}
               <span class="text-[13px] font-normal text-muted-foreground">
                 {#if review}<DecisionDeadline at={review.decision_due_at} id={item.id}/>
                 {:else}Request <code>{item.id.slice(0, 8)}</code>{/if}
