@@ -2,7 +2,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -1084,7 +1084,7 @@ impl AppRuntime {
             Ok(value) => context.confirm().map(|()| value.into()),
             Err(error) => Err(error),
         };
-        if external_job && outcome.is_err() && context.effect_started.load(Ordering::Acquire) {
+        if external_job && outcome.is_err() && context.possible_writes.load(Ordering::Acquire) > 0 {
             return Err(InvocationError::Uncertain);
         }
         outcome
@@ -1396,7 +1396,7 @@ struct ApplicationContext {
     transaction_mode: Mode,
     approved_bindings: Option<ApprovalBindings>,
     failure: Mutex<Option<InvocationError>>,
-    effect_started: AtomicBool,
+    possible_writes: AtomicUsize,
     events: Mutex<PendingEvents>,
     trace: Option<TraceRecorder>,
     authority: ExecutionAuthority,
@@ -1465,7 +1465,7 @@ impl ApplicationContext {
             transaction_mode: Mode::Active(None),
             approved_bindings: None,
             failure: Mutex::new(None),
-            effect_started: AtomicBool::new(false),
+            possible_writes: AtomicUsize::new(0),
             events: Mutex::new(PendingEvents::default()),
             trace: None,
             authority: ExecutionAuthority::Active,
@@ -1526,7 +1526,7 @@ impl ApplicationContext {
                 events: &events.records,
             };
             if !self.read_only {
-                self.effect_started.store(true, Ordering::Release);
+                self.possible_writes.fetch_add(1, Ordering::Release);
             }
             transaction.finish(Some(&output), Some(occurrences))?;
             Ok(output)
@@ -1603,7 +1603,7 @@ impl ApplicationContext {
             } => self.emit(name, payload, filters),
             CapabilityRequest::SqlExecute { statement, params } => {
                 if self.transaction.is_none() {
-                    self.effect_started.store(true, Ordering::Release);
+                    self.possible_writes.fetch_add(1, Ordering::Release);
                 }
                 self.sql(TransactionBehavior::Immediate, move |data| {
                     query::execute(data, &statement, &params)
@@ -1639,14 +1639,24 @@ impl ApplicationContext {
             }
             CapabilityRequest::Fetch { via, url, init } => self.fetch(via, &url, init).await,
             CapabilityRequest::Workflow { action } => {
-                if matches!(
+                use crate::runner::WorkflowAction;
+                if !matches!(
                     action,
-                    crate::runner::WorkflowAction::Start { .. }
-                        | crate::runner::WorkflowAction::Terminate { .. }
+                    WorkflowAction::Start { .. } | WorkflowAction::Terminate { .. }
                 ) {
-                    self.effect_started.store(true, Ordering::Release);
+                    return self.workflow_control(action).await;
                 }
-                self.workflow_control(action).await
+                self.possible_writes.fetch_add(1, Ordering::Release);
+                let result = self.workflow_control(action).await;
+                if matches!(
+                    result,
+                    Err(InvocationError::Forbidden
+                        | InvocationError::Input
+                        | InvocationError::Account(_))
+                ) {
+                    self.possible_writes.fetch_sub(1, Ordering::Release);
+                }
+                result
             }
             CapabilityRequest::Elicit { .. } => unreachable!(),
             _ => Err(InvocationError::Forbidden),
@@ -1992,7 +2002,7 @@ impl ApplicationContext {
         };
         let body = init.body.unwrap_or_default().into_bytes();
         if !method.is_safe() {
-            self.effect_started.store(true, Ordering::Release);
+            self.possible_writes.fetch_add(1, Ordering::Release);
         }
         let reply = self
             .runtime

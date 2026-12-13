@@ -750,14 +750,7 @@ async fn token(
                 .rotate_oauth_grant(&client_id, &expected_resource, &refresh_token)
                 .map_err(|error| match error {
                     AccountError::Forbidden => OAuthError::Grant,
-                    AccountError::Sql(rusqlite::Error::SqliteFailure(code, _))
-                        if matches!(
-                            code.code,
-                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                        ) =>
-                    {
-                        OAuthError::Busy
-                    }
+                    AccountError::Sql(error) if crate::sqlite::busy(&error) => OAuthError::Busy,
                     _ => OAuthError::Store,
                 })?;
             return match tokens {

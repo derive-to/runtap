@@ -218,15 +218,17 @@ impl Accounts {
             if bundle.grant.provider != resource {
                 return Err(AccountError::Cipher);
             }
-            let fresh = bundle.grant
-                .refresh(&http, bundle.refresh_token(), bundle.identity()).await
+            let fresh = bundle
+                .grant
+                .refresh(&http, bundle.refresh_token(), bundle.identity())
+                .await
                 .map_err(|error| match error {
                     Error::Unavailable | Error::Busy => AccountError::ProviderUnavailable,
                     _ => AccountError::Reconnect,
                 })?;
             let encoded = fresh.encode()?;
             let stored = accounts.replace_oauth(&resource, &version, &encoded);
-            if matches!(&stored, Err(AccountError::Sql(rusqlite::Error::SqliteFailure(error, _))) if matches!(error.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) {
+            if matches!(&stored, Err(AccountError::Sql(error)) if crate::sqlite::busy(error)) {
                 accounts.replace_oauth(&resource, &version, &encoded)?;
             } else {
                 stored?;

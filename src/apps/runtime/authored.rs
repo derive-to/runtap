@@ -146,7 +146,12 @@ impl WorkflowLease {
     ) -> Result<()> {
         self.store
             .check_authored_claim(&self.claim, phase)
-            .map_err(workflow_error)?;
+            .map_err(|error| match error {
+                crate::jobs::JobError::Sql(ref e) if crate::sqlite::busy(e) => {
+                    InvocationError::WorkflowStorageUnavailable
+                }
+                other => workflow_error(other),
+            })?;
         if let Some(tool) = &self.scope.origin_tool {
             caller.confirm(&runtime.accounts, app, tool, Some(false))?;
         }
@@ -861,7 +866,10 @@ impl ApplicationContext {
                         transaction.as_deref(),
                     )?;
                     if !sources_allowed(&run.sources) {
-                        return Err(InvocationError::Forbidden);
+                        return Err(match caller {
+                            InvokeAs::ScheduledAgent(_) => InvocationError::Uncertain,
+                            _ => InvocationError::Forbidden,
+                        });
                     }
                     encode(run)
                 }

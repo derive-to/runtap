@@ -82,16 +82,7 @@ impl StoreError {
     }
 
     pub(crate) fn busy(&self) -> bool {
-        matches!(
-            self,
-            Self::Sql(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error {
-                    code: rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
-                    ..
-                },
-                _
-            ))
-        )
+        matches!(self, Self::Sql(error) if crate::sqlite::busy(error))
     }
 }
 

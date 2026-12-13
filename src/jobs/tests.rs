@@ -2553,6 +2553,52 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
 
 #[tokio::test]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn busy_claim_read_defers_without_misreporting_an_unavailable_build() {
+    use authored::{Deferral, Progress};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let input = AuthoredStartInput {
+        workflow: "quick".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    let claim = store.claim_due(now_millis()).unwrap().unwrap();
+    let spec = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+        .unwrap()
+        .unwrap();
+    store.mark_dispatched(&claim, now_millis()).unwrap();
+    let hold = Connection::open(dir.path().join("jobs.sqlite")).unwrap();
+    hold.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let progress = authored_execution::advance(&store, &runtime, &claim, &spec).await;
+    drop(hold);
+    if let Progress::Fail(reason) = progress {
+        panic!("transient jobs lock reported as {reason}");
+    }
+    assert!(matches!(progress, Progress::Defer(Deferral::Busy)));
+    store
+        .record_authored_progress(&claim, 0, &progress)
+        .unwrap();
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    execute_authored(&store, &runtime).await;
+    execute_authored(&store, &runtime).await;
+    let done = store.authored_run("ledger", &run.id, |_| true).unwrap();
+    assert_eq!(done.status, "complete");
+    assert_eq!(done.output, Some(json!({"text":"once"})));
+    let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_write() {
     use crate::runner::RunnerError;
     let dir = tempfile::tempdir().unwrap();

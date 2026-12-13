@@ -1069,14 +1069,7 @@ impl Accounts {
         let tx = rusqlite::Transaction::new_unchecked(&db, TransactionBehavior::Immediate);
         db.busy_timeout(ACCOUNT_BUSY_TIMEOUT)?;
         let tx = match tx {
-            Err(error)
-                if matches!(
-                    error.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) =>
-            {
-                return Ok(None);
-            }
+            Err(error) if crate::sqlite::busy(&error) => return Ok(None),
             other => other?,
         };
         let links = Self::read_workflow_links(&tx, app, caller, slots, origin)?;

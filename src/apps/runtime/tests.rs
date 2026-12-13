@@ -1228,12 +1228,19 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
             let child = last.result.unwrap();
             child_id = child["id"].clone();
             let id = child["id"].as_str().unwrap();
-            let state = terminal(&jobs, id).await.summary.state;
+            let child = terminal(&jobs, id).await.summary;
             assert_eq!(
-                state,
+                child.state,
                 State::Completed,
-                "child outcome: {:?}",
-                jobs.authored_run("reports", id, |_| true).unwrap().error
+                "child step, error and elapsed ms: {:?}",
+                {
+                    let run = jobs.authored_run("reports", id, |_| true).unwrap();
+                    (
+                        run.step,
+                        run.error,
+                        child.finished_at.map(|at| at - child.created_at),
+                    )
+                }
             );
         }
         scheduler.stop().await;

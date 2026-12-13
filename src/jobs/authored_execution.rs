@@ -225,7 +225,7 @@ pub(super) async fn execute(
     Ok(())
 }
 
-async fn advance(
+pub(super) async fn advance(
     store: &JobStore,
     runtime: &AppRuntime,
     claim: &Claim,
@@ -277,7 +277,10 @@ async fn advance(
     if spec.review.is_some() != claim.job().approval_bindings.is_some() {
         return Progress::Fail("review unavailable");
     }
-    let authority = execution.authorize();
+    let authority = match execution.authorize() {
+        Err(InvocationError::WorkflowStorageUnavailable) => return Progress::Defer(Deferral::Busy),
+        result => result,
+    };
     let can_finish = spec.review.is_none()
         && spec.history.last().is_some_and(|receipt| {
             matches!(

@@ -4,6 +4,13 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub(crate) fn busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
 pub(crate) fn connect(path: &Path, create: bool) -> rusqlite::Result<Connection> {
     connect_with_timeout(path, create, BUSY_TIMEOUT)
 }
