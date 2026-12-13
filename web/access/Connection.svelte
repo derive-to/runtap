@@ -417,6 +417,7 @@
       <details class="border-t pt-2">
         <summary class="w-full justify-start text-muted-foreground hover:text-foreground">Instance details</summary>
         <dl class="grid gap-2 [&>div]:grid [&>div]:grid-cols-[8rem_1fr] [&>div]:gap-3">
+          <div><dt>Runtap version</dt><dd>{session.instance?.version}</dd></div>
           <div><dt>Profile</dt><dd id="profile-name">{user.profile}</dd></div>
           <div><dt>Runtap address</dt><dd id="service-address">{user.origin}</dd></div>
           <div><dt>User ID</dt><dd id="user-id">{user.subject}</dd></div>

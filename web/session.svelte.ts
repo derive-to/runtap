@@ -1,7 +1,7 @@
 import { api, errorMessage, RequestError } from "./api";
 
 export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; origin: string};
-export type Instance = {name: string; slug: string; hosted: boolean; icon_version: string | null};
+export type Instance = {version: string; name: string; slug: string; hosted: boolean; icon_version: string | null};
 
 type Inbox = { subject:string; tools: number; jobs: {id:string; app:string; tool:string}[]; requests: {id: string; app: string; action: string}[] };
 let revision = 0;

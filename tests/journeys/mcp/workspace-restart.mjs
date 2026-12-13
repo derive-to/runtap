@@ -5,11 +5,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
+import { chromium } from "playwright";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
 const binary = resolve(process.argv[2]);
 const home = await mkdtemp(join(tmpdir(), "runtap-resume-"));
 const browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });

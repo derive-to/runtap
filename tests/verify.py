@@ -20,7 +20,7 @@ FIXTURES = ROOT / "tests/fixtures"
 CARGO = ["cargo", "test", "--locked"]
 LANES = [
     ["source", "unit", "runner-extra", "project-cli", "clippy", "sdk", "sdk-types", "version", "jobs", "runner", "updates"],
-    ["approvals", "forms", "groups", "diagnostics", "installed", "hosted-navigation"],
+    ["approvals", "workspace-restart", "forms", "groups", "diagnostics", "installed", "hosted-navigation"],
     ["remote", "providers", "sso", "telemetry", "mcp"],
     ["catalog", "lifecycle", "git", "release", "cli", "connection", "first-run"],
     ["portfolio"],
@@ -127,6 +127,7 @@ def command(name, env, out):
         "sdk-types": ["npm", "--prefix", "sdk", "run", "typecheck"],
         "cli": ["node", "tests/journeys/hosted-cli/verify.mjs"],
         "approvals": ["node", MCP / "direct-approval.mjs", binary],
+        "workspace-restart": ["node", MCP / "workspace-restart.mjs", binary],
         "telemetry": [sys.executable, "tests/journeys/otlp/verify.py", binary],
     }
     if name in direct:

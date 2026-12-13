@@ -96,6 +96,7 @@ runtap app call notes list
 | Task | Guide |
 | --- | --- |
 | Start, upgrade, back up or repair a Mac installation | [Local package](docs/local-package.md) |
+| Build and verify Runtap | [Development and release checks](DEVELOPMENT.md) |
 | Write an app, deploy a Git commit or roll back | [Developer guide](docs/develop.md) · [TypeScript SDK](sdk/README.md) |
 | Share one Linux instance over HTTPS | [Self-hosting](SELF-HOST.md) · [Company sign-in](docs/company-sso.md) |
 | Configure provider sign-in | [OAuth](docs/provider-oauth.md) |
