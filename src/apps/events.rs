@@ -196,14 +196,20 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let install = |source: u8| {
+        let install = |source: u8, page: &str| {
             let revision = store
                 .save_source(
                     app,
-                    &[SourceFile {
-                        path: "app.ts".into(),
-                        bytes: vec![source],
-                    }],
+                    &[
+                        SourceFile {
+                            path: "app.ts".into(),
+                            bytes: vec![source],
+                        },
+                        SourceFile {
+                            path: "page.html".into(),
+                            bytes: page.as_bytes().to_vec(),
+                        },
+                    ],
                 )
                 .unwrap();
             let version = store
@@ -240,14 +246,14 @@ mod tests {
                 )
                 .unwrap();
         };
-        let before = install(1);
+        let before = install(1, "Notes");
         emit(&before.digest, "retired payload", None);
         let retired = store
             .next_event(app, Some("note.saved"), "member", 0)
             .unwrap()
             .unwrap();
         assert_eq!(retired.filters, json!({}));
-        let after = install(2);
+        let after = install(2, "Notes");
         assert!(
             store
                 .next_event(app, Some("note.saved"), "member", 0)
@@ -264,5 +270,20 @@ mod tests {
         assert_eq!(event.version, after.digest);
         assert_eq!(event.payload, "current payload");
         assert_eq!(event.filters, filters);
+
+        let page = install(2, "Updated notes");
+        emit(&page.digest, "after page update", None);
+        let next = reopened
+            .next_event(app, Some("note.saved"), "member", retired.seq)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.payload, "after page update");
+        store.activate(app, &after.digest).unwrap();
+        assert!(
+            reopened
+                .next_event(app, Some("note.saved"), "member", next.seq)
+                .unwrap()
+                .is_none()
+        );
     }
 }
