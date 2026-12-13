@@ -1867,9 +1867,7 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
     );
 }
 
-#[test]
-fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
-    let (dir, store) = temp_store();
+fn local_authored_run(store: &JobStore) -> AuthoredRun {
     let request = AuthoredStart {
         sources: Default::default(),
         target: schedule(10, Effect::Local),
@@ -1879,7 +1877,76 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
         bindings: Default::default(),
         selected_accounts: None,
     };
-    let run = store.start_authored(request, true).unwrap();
+    store.start_authored(request, true).unwrap()
+}
+
+#[test]
+fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
+    for stopping in [false, true] {
+        let (_dir, store) = temp_store();
+        let run = local_authored_run(&store);
+        let claim = store.claim_due(10).unwrap().unwrap();
+        store.mark_dispatched(&claim, 11).unwrap();
+        store.begin_authored_step(&claim, "send").unwrap();
+        let retry = authored::Progress::Retry(12);
+        store.mark_authored_in_flight(&claim).unwrap();
+        if stopping {
+            store
+                .terminate_authored("ledger", &run.id, |_| true)
+                .unwrap();
+        }
+        store.record_authored_progress(&claim, 0, &retry).unwrap();
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+        assert!(store.claim_due(12).unwrap().is_none());
+    }
+}
+
+#[test]
+fn workflow_deadlines_and_app_retries_keep_independent_limits_after_restart() {
+    use authored::{Deferral, Progress};
+    let (dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let advance = |store: &JobStore, progress: Progress, attempts| {
+        let due = store.next_due().unwrap().unwrap();
+        let claim = store.claim_due(due).unwrap().unwrap();
+        let db = store.connect(false).unwrap();
+        let state = JobStore::authored_state_on(&db, &claim).unwrap().unwrap();
+        assert_eq!(state.attempts, attempts);
+        store.mark_dispatched(&claim, due).unwrap();
+        store
+            .record_authored_progress(&claim, state.history.len(), &progress)
+            .unwrap();
+    };
+    advance(&store, Progress::Retry(11), 0);
+    for _ in 0..3 {
+        advance(&store, Progress::Defer(Deferral::Busy), 1);
+        advance(&store, Progress::Defer(Deferral::ReplayDeadline), 1);
+    }
+    advance(
+        &store,
+        Progress::Checkpoint {
+            due: 12,
+            receipt: json!({"step":{"name":"preview","kind":"query"},"output":"ok"}),
+            sources: Default::default(),
+            mutation_key: None,
+        },
+        1,
+    );
+    for _ in 0..3 {
+        advance(&store, Progress::Defer(Deferral::ReplayDeadline), 0);
+    }
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    store.recover(now_millis()).unwrap();
+    advance(&store, Progress::Defer(Deferral::ReplayDeadline), 0);
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Failed);
+    assert_eq!(store.next_due().unwrap(), None);
+}
+
+#[test]
+fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
+    let (dir, store) = temp_store();
+    let run = local_authored_run(&store);
     let claim = store.claim_due(10).unwrap().unwrap();
     store.mark_dispatched(&claim, 11).unwrap();
     store.begin_authored_step(&claim, "save").unwrap();
@@ -2043,9 +2110,13 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         Some("save")
     );
     let runner = runtime.isolated_runner();
-    let mut occupied = Box::pin(futures::future::join_all((0..8).map(|_| runner.admit())));
-    assert!(futures::poll!(&mut occupied).is_pending());
-    assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
+    let saturate = async || {
+        let mut occupied = Box::pin(futures::future::join_all((0..8).map(|_| runner.admit())));
+        assert!(futures::poll!(&mut occupied).is_pending());
+        assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
+        occupied
+    };
+    let occupied = saturate().await;
     for _ in 0..4 {
         execute(&store).await;
         assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
@@ -2063,6 +2134,55 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         db.query_row("SELECT count(*) FROM records", [], |row| row
             .get::<_, i64>(0))
             .unwrap(),
+        1
+    );
+
+    let input = AuthoredStartInput {
+        workflow: "gated".into(),
+        input: json!({"text":"approved"}),
+        key: None,
+    };
+    let gated = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    execute(&store).await;
+    let review = store
+        .authored_run("ledger", &gated.id, |_| true)
+        .unwrap()
+        .review
+        .unwrap();
+    store.approve("ledger", &review.id).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN result TO unavailable")
+        .unwrap();
+    execute(&store).await;
+    let deferred = store.get(&gated.id).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
+        .unwrap();
+    let occupied = saturate().await;
+    execute(&store).await;
+    let blocked = store.get(&gated.id).unwrap();
+    assert_eq!(
+        (
+            deferred.summary.dispatched_at,
+            blocked.summary.state,
+            blocked.approved()
+        ),
+        (None, State::Pending, true)
+    );
+    drop(occupied);
+    execute(&store).await;
+    execute(&store).await;
+    assert_eq!(
+        store.get(&gated.id).unwrap().result,
+        Some(json!({"text":"approved"}))
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM records WHERE text='approved'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
         1
     );
 }

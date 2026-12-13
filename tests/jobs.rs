@@ -590,6 +590,42 @@ async fn interrupted_mutation_stopped_before_restart_keeps_only_the_committed_st
     .await;
     assert_eq!(stopped["status"], "terminated");
     crash_before_checkpoint(host, &db);
+    let app_db = rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3")).unwrap();
+    let result: String = app_db
+        .query_row("SELECT result FROM __runtap_job_receipts", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    app_db
+        .execute_batch("UPDATE __runtap_job_receipts SET result='{}'")
+        .unwrap();
+    let due = || {
+        db.query_row("SELECT due_at FROM scheduled_jobs", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let initial = due();
+    let recovering = Host::start(&profile).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while due() == initial {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("first recovery attempt finishes");
+    assert_eq!(
+        value(
+            recovering.admin(Method::GET, &path, None).await,
+            StatusCode::OK
+        )
+        .await,
+        stopped
+    );
+    drop(recovering.daemon);
+    app_db
+        .execute("UPDATE __runtap_job_receipts SET result=?1", [result])
+        .unwrap();
     let host = Host::start(&profile).await;
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
