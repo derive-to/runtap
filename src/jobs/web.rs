@@ -131,46 +131,24 @@ async fn schedule(
     let due = body
         .due_at
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "Choose a run time."))?;
-    let run_as = body.run_as;
-    let enqueue =
-        move |scope: JobScope<'_>, identity: RunIdentity, target: Schedule, review: bool| {
-            let pins = [(scope.app.to_owned(), target.version.clone())];
-            let saved = scope.enqueue(pins, run_as == RunMode::App, || {
-                scope
-                    .store
-                    .schedule_as(target, now_millis(), review, identity)
-            })?;
-            Ok((StatusCode::CREATED, Json(saved)))
-        };
-    let Some(version) = crate::service::api::expected_version(&headers)? else {
-        return job_scope(request, move |scope| {
-            let identity = scope.run_identity(run_as)?;
-            let (target, review) = schedule_target(scope.state, scope.app, body, due, None)?;
-            enqueue(scope, identity, target, review)
-        })
-        .await;
-    };
-    let (State(state), actor, Path(app)) = &request;
-    let identity = job_scope(
-        (State(state.clone()), actor.clone(), Path(app.clone())),
-        move |scope| scope.run_identity(run_as),
+    let (target, review, identity) = schedule_target(
+        &request,
+        &body.tool,
+        body.input,
+        body.run_as,
+        due,
+        body.approval_required,
+        crate::service::api::expected_version(&headers)?,
     )
     .await?;
-    let runtime = state.runtime()?;
-    let call = runtime
-        .prepare_invocation(
-            app,
-            &body.tool,
-            body.input,
-            crate::apps::runtime::InvokeAs::User(actor.clone()),
-            Some(version),
-        )
-        .await?;
-    let (target, review) = runtime
-        .plan_run(call, due, run_as, body.approval_required)
-        .await?;
     job_scope(request, move |scope| {
-        enqueue(scope, identity, target, review)
+        let pins = [(scope.app.to_owned(), target.version.clone())];
+        let saved = scope.enqueue(pins, identity.mode() == RunMode::App, || {
+            scope
+                .store
+                .schedule_as(target, now_millis(), review, identity)
+        })?;
+        Ok((StatusCode::CREATED, Json(saved)))
     })
     .await
 }
@@ -566,26 +544,30 @@ async fn recur(
     headers: HeaderMap,
     Json(body): Json<ScheduleBody>,
 ) -> Reply<(StatusCode, Json<RecurringSchedule>)> {
+    let (cadence, due_at) = recurrence(body.every_seconds, body.cron, body.due_at)?;
+    validate_schedule_name(body.name.as_deref())?;
+    let (target, review, identity) = schedule_target(
+        &request,
+        &body.tool,
+        body.input,
+        body.run_as,
+        due_at,
+        body.approval_required,
+        crate::service::api::expected_version(&headers)?,
+    )
+    .await?;
     job_scope(request, move |scope| {
-        let identity = scope.run_identity(body.run_as)?;
-        let JobScope {
-            state, store, app, ..
-        } = scope;
-        let version = crate::service::api::expected_version(&headers)?;
-        let mut body = body;
-        let (cadence, due_at) = recurrence(body.every_seconds, body.cron.take(), body.due_at)?;
-        let name = body.name.take();
-        validate_schedule_name(name.as_deref())?;
-        let (target, approval_required) = schedule_target(state, app, body, due_at, version)?;
-        let pins = [(app.to_owned(), target.version.clone())];
+        let pins = [(scope.app.to_owned(), target.version.clone())];
         let rule = scope.enqueue(pins, identity.mode() == RunMode::App, || {
-            store.create_recurring_as(
+            scope.store.create_recurring_as(
                 target,
                 cadence,
-                approval_required,
+                review,
                 now_millis(),
                 identity,
-                name.as_deref().map(super::recurring::ScheduleName::Label),
+                body.name
+                    .as_deref()
+                    .map(super::recurring::ScheduleName::Label),
             )
         })?;
         Ok((StatusCode::CREATED, Json(rule)))
@@ -770,28 +752,36 @@ fn with_schedule_execution<T>(
     })
 }
 
-fn schedule_target(
-    state: &HostState,
-    app: &str,
-    body: ScheduleBody,
+pub(super) async fn schedule_target(
+    request: &JobRequest,
+    tool: &str,
+    input: Value,
+    run_as: RunMode,
     due_at: i64,
+    require_review: bool,
     expected: Option<String>,
-) -> Reply<(Schedule, bool)> {
-    let (version, manifest) = active_target(state, app)?;
-    if expected.is_some_and(|digest| digest != version) {
-        return Err(crate::apps::StoreError::StaleVersion.into());
-    }
-    check_input_numbers(&body.input)?;
-    let tool = validate_tool(&manifest, &body.tool, Some(&body.input))?;
-    let target = Schedule {
-        app_id: app.into(),
-        version,
-        tool: body.tool,
-        input: body.input,
-        due_at,
-        effect: effect(&manifest, tool, body.run_as != RunMode::App),
-    };
-    Ok((target, body.approval_required || tool.static_approval()))
+) -> Reply<(Schedule, bool, RunIdentity)> {
+    let (state, actor, Path(app)) = request;
+    let identity = job_scope(
+        (state.clone(), actor.clone(), Path(app.clone())),
+        move |scope| scope.run_identity(run_as),
+    )
+    .await?;
+    check_input_numbers(&input)?;
+    let runtime = state.runtime()?;
+    let call = runtime
+        .prepare_invocation(
+            app,
+            tool,
+            input,
+            crate::apps::runtime::InvokeAs::User(actor.clone()),
+            expected,
+        )
+        .await?;
+    let (target, review) = runtime
+        .plan_run(call, due_at, run_as, require_review)
+        .await?;
+    Ok((target, review, identity))
 }
 
 async fn cancel(request: JobItem) -> Reply<StatusCode> {

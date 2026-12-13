@@ -1,5 +1,6 @@
 use axum::{
     Json, Router,
+    extract::Path,
     http::StatusCode,
     routing::{get, post},
 };
@@ -7,13 +8,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{
-    apps::runtime::effect, runner::ToolDefinition, service::HostState, service::api::ApiError,
-};
+use crate::{runner::ToolDefinition, service::HostState, service::api::ApiError};
 
 use super::{
     Cadence, JobError, RecurringSchedule, Result, RunMode, Schedule, now_millis,
-    web::{JobRequest, JobScope, active_target, job_error, job_scope, validate_tool},
+    web::{JobRequest, JobScope, active_target, job_error, job_scope, schedule_target},
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -146,51 +145,56 @@ async fn enable(
     scope: JobRequest,
     Json(request): Json<Enable>,
 ) -> std::result::Result<(StatusCode, Json<RecurringSchedule>), ApiError> {
+    let (state, actor, Path(app)) = &scope;
+    let (declaration, request) = job_scope(
+        (state.clone(), actor.clone(), Path(app.clone())),
+        move |scope| {
+            let (version, mut manifest) = active_target(scope.state, scope.app)?;
+            if version != request.version {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "The app changed. Review the current schedule and inputs before enabling it.",
+                ));
+            }
+            let declaration = manifest
+                .schedules
+                .remove(&request.name)
+                .ok_or_else(ApiError::not_found)?;
+            Ok((declaration, request))
+        },
+    )
+    .await?;
+    let automatic =
+        declaration.run_as == RunMode::Personal && request.browser_approval == Some(false);
+    let now = now_millis();
+    let due_at = match &declaration.cadence {
+        Cadence::Interval { every_seconds } => now + i64::from(*every_seconds) * 1000,
+        Cadence::Calendar { .. } => now,
+    };
+    let (target, review, identity) = schedule_target(
+        &scope,
+        &declaration.tool,
+        declaration.input,
+        declaration.run_as,
+        due_at,
+        false,
+        Some(request.version),
+    )
+    .await?;
     job_scope(scope, move |scope| {
-        let JobScope {
-            state, store, app, ..
-        } = scope;
-        let (version, mut manifest) = active_target(state, app)?;
-        if version != request.version {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "The app changed. Review the current schedule and inputs before enabling it.",
-            ));
-        }
-        let declaration = manifest
-            .schedules
-            .remove(&request.name)
-            .ok_or_else(ApiError::not_found)?;
-        let identity = scope.run_identity(declaration.run_as)?;
-        super::web::check_input_numbers(&declaration.input)?;
-        let tool = validate_tool(&manifest, &declaration.tool, Some(&declaration.input))?;
-        let effect = effect(&manifest, tool, declaration.run_as != RunMode::App);
         let registration = super::recurring::ScheduleName::Declared {
             name: &request.name,
-            automatic: declaration.run_as == RunMode::Personal
-                && request.browser_approval == Some(false),
-        };
-        let now = now_millis();
-        let due_at = match &declaration.cadence {
-            Cadence::Interval { every_seconds } => now + i64::from(*every_seconds) * 1000,
-            Cadence::Calendar { .. } => now,
+            automatic,
         };
         let safe = scope.enqueue(
-            [(app.to_owned(), version.clone())],
+            [(scope.app.to_owned(), target.version.clone())],
             declaration.run_as == RunMode::App,
             || {
-                store.create_recurring_as(
-                    Schedule {
-                        app_id: app.to_owned(),
-                        version,
-                        tool: declaration.tool,
-                        input: declaration.input,
-                        due_at,
-                        effect,
-                    },
+                scope.store.create_recurring_as(
+                    target,
                     declaration.cadence,
-                    false,
-                    now,
+                    review && !automatic,
+                    now_millis(),
                     identity,
                     Some(registration),
                 )
