@@ -20,22 +20,22 @@ def guides(root):
     yield from sorted((root / "docs").glob("*.md"))
 
 
-def stage_catalog(source, path):
+def stage_catalog(source, path, root=ROOT):
     shutil.copyfile(source, path)
-    digest, filename = (ROOT / "deploy/catalog.lock").read_text().split()
+    digest, filename = (root / "deploy/catalog.lock").read_text().split()
     if sha256(path) != digest:
         raise ValueError(f"Expected {filename} with SHA-256 {digest}")
     return digest
 
 
-def clean_revision():
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+def clean_revision(root=ROOT):
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=root):
         raise ValueError("Build the release from a clean Git checkout")
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
 
-def version(revision):
-    package = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]
+def version(revision, root=ROOT):
+    package = tomllib.loads((root / "Cargo.toml").read_text())["package"]
     return f"{package['version']}+{revision[:12]}"
 
 

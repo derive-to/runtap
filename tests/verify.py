@@ -52,7 +52,7 @@ def prepare(out, catalog, revision):
         npm_config_cache=env.get("npm_config_cache", str(Path.home() / ".npm")),
     )
     pinned = out / "catalog.tar.gz"
-    stage_catalog(catalog, pinned)
+    stage_catalog(catalog, pinned, Path.cwd())
     runtime = out / "runtime"
     bundle = out / f"runtap-macos-arm64-{revision[:12]}.tar.gz"
     with (out / "prepare.log").open("w") as log:
@@ -80,7 +80,7 @@ def prepare(out, catalog, revision):
         run(*CARGO, "--no-run")
     binary = runtime / "runtap"
     info = json.loads((binary / "release.json").read_text())
-    if (info["source"], info["source_clean"], info["version"]) != (revision, True, f"runtap {version(revision)}"):
+    if (info["source"], info["source_clean"], info["version"]) != (revision, True, f"runtap {version(revision, Path.cwd())}"):
         raise ValueError(f"Unexpected runtime metadata {info}")
     browser = str((MCP / "node_modules/playwright/index.mjs").resolve())
     assets = str(binary / "libexec/runner")
@@ -171,7 +171,7 @@ def run_checks(names, env, out):
                 passed = re.search(r"^# pass (\d+)$", report, re.MULTILINE)
                 if not passed or int(passed[1]) < 12 or re.search(r"^# (?:skipped|todo|cancelled) [1-9]", report, re.MULTILINE):
                     raise ValueError(f"{name} must exercise all 12 cases")
-            if clean_revision() != env["RUNTAP_REVISION"]:
+            if clean_revision(Path.cwd()) != env["RUNTAP_REVISION"]:
                 raise ValueError("The checkout changed during verification")
             state = "passed"
         except (ValueError, subprocess.CalledProcessError) as error:
@@ -210,13 +210,13 @@ def main():
 
 def verify(selected, out, catalog, revision):
     env = prepare(out, catalog, revision)
-    if clean_revision() != revision:
+    if clean_revision(Path.cwd()) != revision:
         raise ValueError("The checkout changed during preparation")
     if selected:
         failed = run_checks(selected, env, out)
     else:
         failed = run_checks(FIRST, env, out)
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             jobs = [pool.submit(run_checks, lane, env, out) for lane in LANES]
             for job in jobs:
                 failed.extend(job.result())
