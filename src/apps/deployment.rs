@@ -488,8 +488,8 @@ pub(crate) fn verify_store(db: &Connection, id: &str) -> Result<Option<String>> 
     if let Some((old, _)) = pending_page_update(&tx)? {
         return Ok(Some(old));
     }
-    if let Some(active) = summary.active {
-        super::read_verified_build(&tx, &active.digest)?;
+    if let Some(active) = DeploymentBase::read(&tx)?.active {
+        super::read_verified_build(&tx, &active)?;
     }
     Ok(None)
 }
