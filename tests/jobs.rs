@@ -970,6 +970,84 @@ async fn delayed_mutation_keeps_the_reviewed_schema_after_activation() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn inactive_workflow_steps_never_offer_new_reviews_or_retry_an_obsolete_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let sleeping = start_fixture_workflow(&host, "delayedReview").await;
+    let wait = wait_workflow(&host, &sleeping, |r| {
+        r["status"] == "waiting" && r["step"] == "wait"
+    })
+    .await;
+    let queued = start_fixture_workflow(&host, "retrySave").await;
+    let review = wait_workflow(&host, &queued, |r| r["review"].is_object()).await;
+    set_workflow_due(&profile, &review, "awaiting_approval", i64::MAX);
+    assert_eq!(
+        host.approve(&step_review(&review)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let updated =
+        include_str!("fixtures/authored-workflow.ts").replace("Workflow ledger", "Updated ledger");
+    let migrated = updated.replace(
+        r#"NOT NULL)"]"#,
+        r#"NOT NULL)", "CREATE INDEX by_text ON records(text)"]"#,
+    );
+    let path = format!("{app}/source");
+    for (code, migrations) in [(updated, 0), (migrated, 1)] {
+        let mut files = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+        files["files"][0]["base64"] = json!(STANDARD.encode(code));
+        let saved = value(
+            host.admin(Method::PUT, &path, Some(files)).await,
+            StatusCode::OK,
+        )
+        .await;
+        let proposal = value(
+            host.admin(Method::POST, &format!("{app}/deploy"), Some(saved))
+                .await,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        assert_eq!(proposal["review"]["migrations"], migrations);
+        let token = json!({"token":proposal["review"]["token"]});
+        let active = host
+            .admin(
+                Method::POST,
+                &format!("{app}/activation-review"),
+                Some(token),
+            )
+            .await;
+        assert_eq!(active.status(), StatusCode::OK);
+    }
+    drop(host.daemon);
+    set_workflow_due(&profile, &wait, "pending", 0);
+    set_workflow_due(&profile, &review, "pending", 0);
+
+    let host = Host::start(&profile).await;
+    for run in [&sleeping, &queued] {
+        let failed = wait_workflow(&host, run, |r| {
+            matches!(
+                r["status"].as_str(),
+                Some("waiting" | "errored" | "complete")
+            )
+        })
+        .await;
+        assert_eq!(failed["error"], "app version unavailable", "{failed}");
+        assert_eq!(failed["step"], "save");
+        assert!(failed.get("review").is_none());
+    }
+    let pending = host.admin(Method::GET, "/api/mcp/pending", None).await;
+    assert_eq!(value(pending, StatusCode::OK).await["jobs"], json!([]));
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn receipt_recovery_does_not_authorize_another_workflow_step() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");

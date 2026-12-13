@@ -137,6 +137,34 @@ try {
   await mine.getByRole("button", { name: "Approve step" }).waitFor({ state: "detached" });
   assert.equal(await count(), 2);
 
+  await panel.getByRole("link", { name: "All workflows" }).click();
+  await (await startReview(panel, "followup", "Pause for migration")).click();
+  await panel.getByText("Pause for migration", { exact: true }).waitFor();
+  const app = "/api/apps/workflow-ledger";
+  const [pending] = (await request("GET", "/api/mcp/pending", undefined, 200)).jobs;
+  const decision = app + "/jobs/" + pending.id;
+  const proposal = await request("GET", decision + "/approval", undefined, 200);
+  const files = await request("GET", app + "/source", undefined, 200);
+  const migrated = Buffer.from(source, "base64").toString().replace('NOT NULL)"]', 'NOT NULL)", "CREATE INDEX by_text ON records(text)"]');
+  files.files[0].base64 = Buffer.from(migrated).toString("base64");
+  const next = await request("PUT", app + "/source", files, 200);
+  const { review: activation } = await request("POST", app + "/deploy", next, 202);
+  assert.equal(activation.migrations, 1);
+  await request("POST", app + "/activation-review", { token: activation.token }, 200);
+  const paused = "Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again.";
+  const stale = await request("POST", decision + "/approve", { token: proposal.token }, 409);
+  assert.equal(stale.error, paused);
+  await page.reload();
+  await panel.getByText("followup · Review paused", { exact: true }).waitFor();
+  await panel.getByText(paused, { exact: true }).waitFor();
+  assert.ok(await approve.isHidden());
+  await panel.getByRole("button", { name: "Terminate run", exact: true }).click();
+  await panel.getByText("followup · Terminated", { exact: true }).waitFor();
+  await request("POST", decision + "/approve", { token: proposal.token }, 404);
+  assert.deepEqual((await request("GET", "/api/mcp/pending", undefined, 200)).jobs, []);
+  assert.equal(await count(), 2);
+  console.log("PASS Inactive workflow review paused after a migration, rejected a stale approval and terminated without writing");
+
   await page.getByRole("link", { name: "All workflows" }).click();
   const jobs = new DatabaseSync(join(profile, "jobs.sqlite"), { timeout: 3000 });
   jobs.exec(`CREATE TRIGGER withhold_checkpoint BEFORE INSERT ON authored_workflow_checkpoints

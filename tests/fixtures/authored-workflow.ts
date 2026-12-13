@@ -29,6 +29,10 @@ export default defineApp({
       await step.sleep("wait", "1 hour");
       return step.runMutation("save", "record", input);
     }),
+    delayedReview: workflow({ input: note }, async ({ step }, input) => {
+      await step.sleep("wait", "1 hour");
+      return step.runMutation("save", "restricted", input);
+    }),
     summary: workflow({ input: note, output: note }, async ({ step }, input) =>
       step.do("format", async () => ({ text: input.text.toUpperCase() }))),
     quick: workflow({ input: note, output: note }, async ({ step }, input) =>
