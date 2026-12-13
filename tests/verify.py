@@ -14,7 +14,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
-from release import ROOT, clean_revision, sha256, stage_catalog, version
+from release import ROOT, clean_revision, sha256, stage_catalog, version, write_archive
 
 MCP = Path("tests/journeys/mcp")
 FIXTURES = Path("tests/fixtures")
@@ -41,7 +41,7 @@ def prepare(out, catalog, revision):
     for key in ("PYTHONOPTIMIZE", "NODE_OPTIONS", "NODE_TEST_CONTEXT", "NODE"):
         env.pop(key, None)
     if cache := os.environ.get("RUNTAP_ARCHIVE_DIR"):
-        env["RUNTAP_ARCHIVE_DIR"] = str(Path(cache).resolve())
+        env["RUNTAP_ARCHIVE_DIR"] = str((ROOT / cache).resolve())
     env.update(
         PLAYWRIGHT_BROWSERS_PATH=env.get("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / "Library/Caches/ms-playwright")),
         COPYFILE_DISABLE="1",
@@ -72,7 +72,9 @@ def prepare(out, catalog, revision):
         run(sys.executable, "deploy/local/package.py", runtime)
         archive, = runtime.glob("*.tar.gz")
         run(sys.executable, "deploy/local/distribute.py", archive, pinned, out / "Runtap")
-        run("tar", "-C", out, "-czf", bundle, "Runtap")
+        distribution = out / "Runtap"
+        files = {str(path.relative_to(distribution)): path for path in distribution.rglob("*") if path.is_file()}
+        write_archive(bundle, "Runtap", files, {"install"})
         with tarfile.open(out / "Runtap/runtap.tar.gz") as files:
             files.extractall(runtime, filter="data")
         with tarfile.open(out / "Runtap/catalog.tar.gz") as files:

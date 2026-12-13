@@ -2,7 +2,6 @@
 """Build a relocatable Runtap archive for macOS ARM64."""
 
 import argparse
-import gzip
 import json
 import os
 from pathlib import Path
@@ -10,24 +9,11 @@ import platform
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release import ROOT, clean_revision, sha256, snapshot, version
-
-
-def write_archive(output, files):
-    with output.open("wb") as stream:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0, compresslevel=6) as compressed:
-            with tarfile.open(fileobj=compressed, mode="w") as archive:
-                for name, path in sorted(files.items()):
-                    entry = tarfile.TarInfo(f"runtap/{name}")
-                    entry.size = path.stat().st_size
-                    entry.mode = 0o755 if name == "runtap" or name.startswith("libexec/") else 0o644
-                    with path.open("rb") as content:
-                        archive.addfile(entry, content)
+from release import ROOT, clean_revision, sha256, snapshot, version, write_archive
 
 
 def build_binary(source, environment):
@@ -72,7 +58,7 @@ def build(destination):
         shutil.copy2(target, binary)
         subprocess.run(["/usr/bin/lipo", binary, "-verify_arch", "arm64"], check=True)
         identity = subprocess.check_output([binary, "--version"], text=True).strip()
-        if identity != f"runtap {version(revision)}":
+        if identity != f"runtap {version(revision, source)}":
             raise ValueError("The compiled runtime does not match the release revision")
         launcher = stage / "launcher"
         shutil.copyfile(local / "runtap", launcher)
@@ -96,7 +82,8 @@ def build(destination):
         files["SHA256SUMS"] = checksums
         filename = f"runtap-macos-arm64-{revision[:12]}.tar.gz"
         archive = stage / filename
-        write_archive(archive, files)
+        executable = {"runtap", *(name for name in files if name.startswith("libexec/"))}
+        write_archive(archive, "runtap", files, executable, compression=6)
         result = destination / filename
         if clean_revision() != revision:
             raise ValueError("The checkout changed during packaging")

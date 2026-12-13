@@ -2,7 +2,6 @@
 """Build a Linux distribution from the current commit and pinned independent catalog."""
 import argparse
 import gzip
-import io
 import json
 from pathlib import Path
 import shutil
@@ -13,7 +12,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release import clean_revision, guides, sha256, snapshot, stage_catalog, version
+from release import clean_revision, guides, sha256, snapshot, stage_catalog, version, write_archive
 
 HOST_FILES = (
     "runtap-host", "compose.yaml", "Caddyfile", "apparmor.yaml",
@@ -21,7 +20,7 @@ HOST_FILES = (
 )
 
 
-def image_metadata(image, revision):
+def image_metadata(image, revision, stamp):
     with tarfile.open(image, "r:gz") as archive:
         entry, = json.load(archive.extractfile("manifest.json"))
         tag, = entry["RepoTags"]
@@ -31,36 +30,21 @@ def image_metadata(image, revision):
         if "RUNTAP_CATALOG_DIR=/opt/runtap/catalog" not in config["config"]["Env"]:
             raise ValueError("Build the image with --target with-catalog.")
         labels = config["config"]["Labels"]
-        if labels.get("org.opencontainers.image.revision") != revision:
+        if (labels.get("org.opencontainers.image.revision") != revision
+                or labels.get("org.opencontainers.image.version") != stamp):
             raise ValueError("The saved image does not match the release revision")
         return tag, "linux/" + config["architecture"]
 
 
-def assemble(root, image, output, revision, tag, platform):
-    if image_metadata(image, revision) != (tag, platform):
-        raise ValueError("Unexpected image tag or platform")
-    metadata = {
-        "IMAGE": tag, "PLATFORM": platform, "VERSION": version(revision),
-        "SHA256SUMS": f"{sha256(image)}  image.tar.gz",
-    }
-    with tarfile.open(output, "x:gz", compresslevel=1) as bundle:
-        def add(source, name):
-            member = tarfile.TarInfo(f"Runtap/{name}")
-            member.mode = 0o755 if name == "runtap-host" else 0o644
-            member.size = source.stat().st_size
-            with source.open("rb") as stream:
-                bundle.addfile(member, stream)
-
-        for name in HOST_FILES:
-            add(root / "deploy/self-host" / name, name)
-        for path in guides(root):
-            add(path, path.relative_to(root))
-        add(image, "image.tar.gz")
-        for name, value in metadata.items():
-            member = tarfile.TarInfo(f"Runtap/{name}")
-            data = (value + "\n").encode()
-            member.size = len(data)
-            bundle.addfile(member, io.BytesIO(data))
+def assemble(root, image, output, stamp, tag, platform):
+    files = {name: root / "deploy/self-host" / name for name in HOST_FILES}
+    files.update({str(path.relative_to(root)): path for path in guides(root)})
+    files.update({
+        "IMAGE": f"{tag}\n".encode(), "PLATFORM": f"{platform}\n".encode(),
+        "VERSION": f"{stamp}\n".encode(), "image.tar.gz": image,
+        "SHA256SUMS": f"{sha256(image)}  image.tar.gz\n".encode(),
+    })
+    write_archive(output, "Runtap", files, {"runtap-host"})
 
 
 def build(catalog, output):
@@ -74,10 +58,11 @@ def build(catalog, output):
     package = output / f"runtap-{platform.replace('/', '-')}-{revision[:12]}.tar.gz"
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         stage = Path(scratch)
-        pinned = stage / "catalog.tar.gz"
-        digest = stage_catalog(catalog, pinned)
-        tag = f"runtap:{revision[:12]}-{platform.split('/')[1]}-{digest[:12]}"
         context = snapshot(stage, revision)
+        stamp = version(revision, context)
+        pinned = stage / "catalog.tar.gz"
+        digest = stage_catalog(catalog, pinned, context)
+        tag = f"runtap:{revision[:12]}-{platform.split('/')[1]}-{digest[:12]}"
         feed = context / "catalog-release"
         with tarfile.open(pinned, "r:gz") as files:
             files.extractall(feed, filter="data")
@@ -86,14 +71,14 @@ def build(catalog, output):
         subprocess.run([
             "docker", "build", "--platform", platform, "--target", "with-catalog",
             "--build-arg", f"RUNTAP_REVISION={revision}", "--tag", tag,
-            "--label", f"org.opencontainers.image.version={version(revision)}",
+            "--label", f"org.opencontainers.image.version={stamp}",
             "-f", context / "deploy/self-host/Dockerfile", context,
         ], check=True)
         identity = subprocess.check_output([
             "docker", "run", "--rm", "--network=none", "--read-only",
             "--cap-drop=ALL", tag, "--version",
         ], text=True).strip()
-        if identity != f"runtap {version(revision)}":
+        if identity != f"runtap {stamp}":
             raise ValueError("The compiled runtime does not match the release revision")
         image = stage / "image.tar.gz"
         with subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE) as docker:
@@ -101,7 +86,9 @@ def build(catalog, output):
                 shutil.copyfileobj(docker.stdout, stream)
             if docker.wait():
                 raise RuntimeError("Could not save the release image")
-        assemble(context, image, stage / package.name, revision, tag, platform)
+        if image_metadata(image, revision, stamp) != (tag, platform):
+            raise ValueError("Unexpected image tag or platform")
+        assemble(context, image, stage / package.name, stamp, tag, platform)
         if clean_revision() != revision:
             raise ValueError("The checkout changed during packaging")
         (stage / package.name).replace(package)
