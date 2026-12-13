@@ -172,7 +172,7 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   assert.equal(await tool.inputValue(), "get_public_repository");
   assert.equal(await button("Connect account").count(), 0);
   await tool.selectOption("get_repository");
-  const owner = page.locator("#tool-fields input").first();
+  const owner = page.getByRole("textbox", { name: "Repository owner", exact: true });
   await owner.fill("rust-lang");
   await button("Connect account").click();
   await page.getByLabel("Provider access token", {exact:true}).waitFor();
