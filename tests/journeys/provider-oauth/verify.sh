@@ -27,6 +27,7 @@ cargo test --locked --lib access::provider_oauth::tests::scoped_identity_https_f
 cargo test --locked --lib access::provider_oauth::tests::custom_https_fixture -- --ignored --nocapture
 if [ -n "${RUNTAP_TEST_ASSETS:-}" ]; then
   cargo test --locked --lib apps::runtime::tests::access_lost_during_provider_write_cannot_be_reported_as_a_denied_job -- --ignored --nocapture
+  cargo test --locked --lib apps::runtime::tests::caught_provider_disconnect_does_not_confirm_a_workflow_write -- --ignored --nocapture
   cargo test --locked --lib access::provider_oauth::tests::account_slots_and_health_https_fixture -- --ignored --nocapture
   cargo test --locked --lib mcp::events::tests::signed_event_delivery_survives_retry_and_drops_rolled_back_events -- --ignored --nocapture
   cargo test --locked --lib mcp::events::tests::shared_sql_handoff_rechecks_source_access_after_restart -- --ignored --nocapture

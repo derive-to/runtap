@@ -110,6 +110,10 @@ class Provider(BaseHTTPRequestHandler):
                     "deletes": MANAGED_DELETES.get(identity, 0),
                 })
                 return
+            if url.path == "/workflow-received":
+                received = LOCK.wait_for(lambda: REQUESTS.get("/workflow-slow", 0) > 0, timeout=4)
+                self.reply({}, 200 if received else 503)
+                return
             if url.path == "/requests":
                 self.reply(REQUESTS)
                 return
@@ -223,6 +227,17 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({}, 200)
             return
         with LOCK:
+            if self.path in {"/workflow-lost", "/workflow-ack", "/workflow-slow"}:
+                REQUESTS[self.path] = REQUESTS.get(self.path, 0) + 1
+                if self.path == "/workflow-ack":
+                    self.reply({}, 201)
+                else:
+                    if self.path == "/workflow-slow":
+                        generation = RELEASED
+                        LOCK.notify_all()
+                        LOCK.wait_for(lambda: RELEASED > generation, timeout=6)
+                    self.close_connection = True
+                return
             if self.path == "/test-publish":
                 assert self.headers["Authorization"] == "Bearer fixture-token"
                 generation = RELEASED

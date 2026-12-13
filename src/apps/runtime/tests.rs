@@ -1208,3 +1208,109 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
         ]
     );
 }
+
+#[tokio::test]
+#[ignore = "Requires approved runner assets and the local HTTPS provider fixture"]
+async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let port: u16 = env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ca = std::fs::read(env::var_os("RUNTAP_PROVIDER_FIXTURE_CA").unwrap()).unwrap();
+    let provider = format!("https://remote.runtap.test:{port}");
+    let http = PublicHttp::fixture(
+        ([127, 0, 0, 1], port).into(),
+        reqwest::Certificate::from_pem(&ca).unwrap(),
+    );
+    let client = http.client();
+    let apps = AppStore::open(dir.path()).unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    apps.create("notes").unwrap();
+    accounts.register_app("notes", &owner).unwrap();
+    let runtime = AppRuntime::with_client(Path::new(&assets), apps, accounts, http).unwrap();
+    let source = r#"
+        import { defineApp, workflow } from "@runtap/sdk";
+        export default defineApp({
+            publicOrigins: ["PROVIDER"],
+            workflows: {
+                publish: workflow({input:{type:"object"}}, async ({step}, {mode}) => {
+                    await step.do("send", { retries: { limit: 2, delay: 1 } }, async ({http}) => {
+                        const post = path => http.fetch("PROVIDER/workflow-" + path, { method: "POST" });
+                        if (mode === "lost") {
+                            try {
+                                await post("lost");
+                            } catch {
+                                await post("ack");
+                            }
+                        } else if (mode === "slow") {
+                            void post("slow");
+                            await http.fetch("PROVIDER/workflow-received");
+                        } else {
+                            await Promise.all([post("ack"), post("ack")]);
+                        }
+                        return mode;
+                    });
+                    return step.do("after", async () => ({mode}));
+                }),
+            },
+            tools: {noop: {input: {type:"object"}, run: () => ({})}},
+        });
+    "#.replace("PROVIDER", &provider);
+    deploy(&runtime, &owner, "notes", &source).await;
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    let scheduler = Scheduler::spawn(store.clone(), runtime.clone()).unwrap();
+    let mut outcomes = Vec::new();
+    for mode in ["ack", "lost", "slow"] {
+        let run = runtime
+            .begin_authored_run(
+                &store,
+                &owner,
+                "notes",
+                false,
+                crate::jobs::AuthoredStartInput {
+                    workflow: "publish".into(),
+                    input: json!({"mode":mode}),
+                    key: None,
+                },
+            )
+            .unwrap();
+        let job = terminal(&store, &run.id).await;
+        let view = store.authored_run("notes", &run.id, |_| true).unwrap();
+        outcomes.push((job.summary.state, view.step, view.output));
+    }
+    scheduler.stop().await;
+    client
+        .get(format!("{provider}/release"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let reply = client
+        .get(format!("{provider}/requests"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let counts = serde_json::from_slice::<Value>(&reply).unwrap();
+    assert_eq!(counts["/workflow-ack"], 3);
+    assert_eq!(counts["/workflow-lost"], 1);
+    assert_eq!(counts["/workflow-slow"], 1);
+    assert_eq!(
+        outcomes,
+        [
+            (
+                State::Completed,
+                Some("after".into()),
+                Some(json!({"mode":"ack"}))
+            ),
+            (State::Uncertain, Some("send".into()), None),
+            (State::Uncertain, Some("send".into()), None)
+        ]
+    );
+}
