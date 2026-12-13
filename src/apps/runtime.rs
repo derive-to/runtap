@@ -11,6 +11,7 @@ use reqwest::{
     Method,
     header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
 };
+use rusqlite::TransactionBehavior;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use url::Url;
@@ -35,7 +36,7 @@ use super::{
     AppData, AppStore, Build, StoreError, Version,
     events::{EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents},
     manifest, query,
-    transaction::InvocationTransaction,
+    transaction::{InvocationTransaction, Mode},
 };
 
 pub(crate) enum DeploymentInput {
@@ -886,9 +887,22 @@ impl AppRuntime {
         let tool = &manifest.tools[tool_index];
         let form_input = forms.map(FormInput::new);
         let input_clock = form_input.as_ref().map(|input| input.clock.clone());
+        let transaction =
+            (receipt_key.is_some() || !manifest.events.is_empty()).then(OnceCell::new);
+        let transaction_mode = if workflow.is_some() {
+            Mode::Pinned(receipt_key)
+        } else if transaction.is_some()
+            && receipt_key.is_none()
+            && tool.read_only
+            && effect(manifest, tool, caller.principal().is_some()) == Effect::Local
+        {
+            Mode::Snapshot
+        } else {
+            Mode::Active(receipt_key)
+        };
         let context = Arc::new(ApplicationContext {
-            transaction: (receipt_key.is_some() || !manifest.events.is_empty()).then(OnceCell::new),
-            receipt_key,
+            transaction,
+            transaction_mode,
             approved_bindings,
             authority: workflow.map_or(ExecutionAuthority::Active, ExecutionAuthority::Workflow),
             trace,
@@ -1208,7 +1222,7 @@ struct ApplicationContext {
     manifest: Arc<Manifest>,
     caller: InvokeAs,
     transaction: Option<OnceCell<Arc<InvocationTransaction>>>,
-    receipt_key: Option<String>,
+    transaction_mode: Mode,
     approved_bindings: Option<ApprovalBindings>,
     failure: Mutex<Option<InvocationError>>,
     effect_started: AtomicBool,
@@ -1277,7 +1291,7 @@ impl ApplicationContext {
             manifest,
             caller,
             transaction: None,
-            receipt_key: None,
+            transaction_mode: Mode::Active(None),
             approved_bindings: None,
             failure: Mutex::new(None),
             effect_started: AtomicBool::new(false),
@@ -1295,7 +1309,7 @@ impl ApplicationContext {
                 .lock()
                 .map_err(|_| StoreError::Invalid("event buffer"))?,
         );
-        if self.receipt_key.is_none()
+        if !self.transaction_mode.has_receipt()
             && self.transaction.as_ref().is_none_or(|tx| !tx.initialized())
             && events.records.is_empty()
         {
@@ -1389,7 +1403,9 @@ impl ApplicationContext {
             } => self.emit(name, payload, filters),
             CapabilityRequest::SqlExecute { statement, params } => {
                 let result = self
-                    .sql(move |data| query::execute(data, &statement, &params))
+                    .sql(TransactionBehavior::Immediate, move |data| {
+                        query::execute(data, &statement, &params)
+                    })
                     .await?;
                 if self.transaction.is_none() {
                     self.effect_started.store(true, Ordering::Release);
@@ -1397,11 +1413,13 @@ impl ApplicationContext {
                 Ok(result)
             }
             CapabilityRequest::SqlQuery { statement, params } => {
-                self.sql(move |data| query::query(data, &statement, &params))
-                    .await
+                self.sql(TransactionBehavior::Deferred, move |data| {
+                    query::query(data, &statement, &params)
+                })
+                .await
             }
             CapabilityRequest::Accounts { .. } | CapabilityRequest::Fetch { .. }
-                if self.receipt_key.is_some() =>
+                if self.transaction_mode.has_receipt() =>
             {
                 Err(InvocationError::Forbidden)
             }
@@ -1532,19 +1550,9 @@ impl ApplicationContext {
                 let store = self.runtime.apps.clone();
                 let app = self.app.clone();
                 let version = self.version.clone();
-                let receipt = self.receipt_key.clone();
-                let pinned = matches!(self.authority, ExecutionAuthority::Workflow(_));
+                let mode = self.transaction_mode.clone();
                 let transaction = tokio::task::spawn_blocking(move || {
-                    if pinned {
-                        InvocationTransaction::begin_pinned(
-                            &store,
-                            &app,
-                            &version,
-                            receipt.as_deref(),
-                        )
-                    } else {
-                        InvocationTransaction::begin(&store, &app, &version, receipt.as_deref())
-                    }
+                    InvocationTransaction::begin(&store, &app, &version, mode)
                 })
                 .await
                 .map_err(|_| StoreError::Invalid("app transaction"))??;
@@ -1556,6 +1564,7 @@ impl ApplicationContext {
 
     async fn sql(
         &self,
+        behavior: TransactionBehavior,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<Value> + Send + 'static,
     ) -> Result<Value> {
         let store = self.runtime.apps.clone();
@@ -1582,8 +1591,9 @@ impl ApplicationContext {
             };
             match transaction {
                 Some(transaction) => transaction.sql(checked),
-                None if pinned => store.with_pinned_data(&app, checked),
-                None => store.with_data(&app, &version, checked),
+                None => {
+                    store.data_transaction(&app, (!pinned).then_some(&version), behavior, checked)
+                }
             }
         })
         .await

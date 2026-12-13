@@ -564,6 +564,12 @@ async fn event_tools_take_the_writer_only_for_effects_and_commit_them_together()
             migrations: ["CREATE TABLE records (note TEXT)"],
             events: { saved: { payload: { type: "object" } } },
             tools: {
+                count: {
+                    input: {type:"object"}, readOnly: true,
+                    async run({sql}) {
+                        return (await sql.query("SELECT count(*) AS n FROM records"))[0].n;
+                    },
+                },
                 run: {
                     input: {type:"object"},
                     async run({sql, emit}, {name, save, fail}) {
@@ -581,8 +587,14 @@ async fn event_tools_take_the_writer_only_for_effects_and_commit_them_together()
     "#;
     let version = deploy(&runtime, &owner, "notes", source).await;
     let call = |input| runtime.invoke("notes", "run", input, InvokeAs::User(owner.clone()));
-    let writer = InvocationTransaction::begin(&apps, "notes", &version.digest, None).unwrap();
+    let writer =
+        InvocationTransaction::begin(&apps, "notes", &version.digest, Mode::Active(None)).unwrap();
     assert_eq!(call(json!({})).await.unwrap(), json!({"ok":true}));
+    writer
+        .sql(|db| db.execute("INSERT INTO records VALUES ('hidden')", []))
+        .unwrap();
+    let count = || runtime.invoke("notes", "count", json!({}), InvokeAs::User(owner.clone()));
+    assert_eq!(count().await.unwrap(), json!(0));
     drop(writer);
 
     call(json!({"name":"signal"})).await.unwrap();
@@ -606,6 +618,17 @@ async fn event_tools_take_the_writer_only_for_effects_and_commit_them_together()
         })
         .unwrap();
     assert_eq!(rows, json!([{"note":"kepta"},{"note":"keptb"}]));
+
+    let plain = source.replace("events: { saved: { payload: { type: \"object\" } } },", "");
+    let version = deploy(&runtime, &owner, "notes", &plain).await;
+    let writer =
+        InvocationTransaction::begin(&apps, "notes", &version.digest, Mode::Active(None)).unwrap();
+    writer
+        .sql(|db| db.execute("INSERT INTO records VALUES ('later')", []))
+        .unwrap();
+    assert_eq!(count().await.unwrap(), json!(2));
+    writer.finish(Some(&json!({})), None).unwrap();
+    assert_eq!(count().await.unwrap(), json!(3));
 }
 
 #[tokio::test]
@@ -639,13 +662,15 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
         input: json!({"text":"first"}),
         key: key.into(),
     };
-    let closed = InvocationTransaction::begin(&runtime.apps, "notes", &first.digest, None).unwrap();
+    let closed =
+        InvocationTransaction::begin(&runtime.apps, "notes", &first.digest, Mode::Active(None))
+            .unwrap();
     closed.finish(None, None).unwrap();
     context.transaction = Some(OnceCell::new_with(Some(Arc::new(closed))));
     assert!(context.workflow_control(start("closed")).await.is_err());
     let missing_key = json!({"kind":"start","workflow":"later","input":{"text":"first"}});
     assert!(serde_json::from_value::<crate::runner::WorkflowAction>(missing_key).is_err());
-    context.receipt_key = Some("parent".into());
+    context.transaction_mode = Mode::Active(Some("parent".into()));
     context.transaction = Some(OnceCell::new());
     let child = context.workflow_control(start("same")).await.unwrap();
     drop(context.transaction.take());
@@ -667,7 +692,7 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
         .unwrap()
         .finish(Some(&child), None)
         .unwrap();
-    context.receipt_key = None;
+    context.transaction_mode = Mode::Active(None);
     context.confirm().unwrap();
     deploy(
         &runtime,

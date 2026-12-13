@@ -583,26 +583,19 @@ impl AppStore {
         digest: &str,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
-        self.data_transaction(id, Some(digest), operation)
-    }
-
-    fn with_pinned_data<T>(
-        &self,
-        id: &str,
-        operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
-    ) -> Result<T> {
-        self.data_transaction(id, None, operation)
+        self.data_transaction(id, Some(digest), TransactionBehavior::Immediate, operation)
     }
 
     fn data_transaction<T>(
         &self,
         id: &str,
         active: Option<&str>,
+        behavior: TransactionBehavior,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
         let mut db = self.app(id)?;
         let gate = sql::Gate::install(&mut db)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.transaction_with_behavior(behavior)?;
         if let Some(version) = active {
             require_active(&tx, version)?;
         }

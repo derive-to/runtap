@@ -159,7 +159,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::apps::{Build, SourceFile, transaction::InvocationTransaction};
+    use crate::apps::{
+        Build, SourceFile,
+        transaction::{InvocationTransaction, Mode},
+    };
 
     #[test]
     fn only_events_from_the_active_build_are_deliverable() {
@@ -198,7 +201,8 @@ mod tests {
             store.activate(app, &version.digest).unwrap()
         };
         let emit = |version: &str, data: &str, filters: Option<Value>| {
-            let transaction = InvocationTransaction::begin(&store, app, version, None).unwrap();
+            let transaction =
+                InvocationTransaction::begin(&store, app, version, Mode::Active(None)).unwrap();
             transaction
                 .finish(
                     Some(&Value::Null),
