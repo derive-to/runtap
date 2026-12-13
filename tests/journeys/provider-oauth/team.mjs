@@ -133,7 +133,9 @@ export async function teamConsent(origin, admin, alice, morgan) {
 
   await admin.goto(members);
   await add("Morgan");
-  await button(morgan, "Check again").click();
+  await morgan.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await button(morgan, "Connect Team Inbox").waitFor({ timeout: 5000 });
+  await expectMemberView(morgan);
   const second = await consent(morgan);
   assert.notEqual(first, second);
   await whoami(morgan, "second-fixture-user");
