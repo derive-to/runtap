@@ -216,20 +216,21 @@ impl Workspace {
                 "Unknown tool. Search for the integration and use its exact tool names without the app prefix.",
             ));
         }
-        if let Change::Access(version) = &change
-            && host.accounts.workspace_covers(
-                actor,
-                &app,
-                version,
-                &tools.iter().map(String::as_str).collect::<Vec<_>>(),
-                review["edit"] == true,
-            )?
-            && host.apps.active_digest(&app)?.as_ref() == Some(version)
-        {
-            let mut receipt =
-                json!({"status":"approved","app":app,"tools":tools,"already_granted":true});
-            self.next_tool(actor, &mut receipt)?;
-            return Ok(receipt);
+        if let Change::Access(version) = &change {
+            let edit = review["edit"] == true;
+            let names = tools.iter().map(String::as_str).collect::<Vec<_>>();
+            let current = if names.is_empty() {
+                edit && host.accounts.workspace_editor(actor, &app)?
+            } else {
+                host.accounts
+                    .workspace_covers(actor, &app, version, &names, edit)?
+                    && host.apps.active_digest(&app)?.as_ref() == Some(version)
+            };
+            if current {
+                let mut receipt = json!({"status":"approved","app":app,"tools":tools,"already_granted":true,"version":version});
+                self.describe_access(actor, &mut receipt);
+                return Ok(receipt);
+            }
         }
         review["app"] = json!(app);
         review["tools"] = json!(tools);
@@ -298,38 +299,56 @@ impl Workspace {
         drop(db);
         let mut result: Value = serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
         if result["status"] == "approved" {
-            self.next_tool(actor, &mut result)?;
+            self.describe_access(actor, &mut result);
         }
         Ok(result)
     }
 
-    fn next_tool(&self, actor: &AuthorizedAgent, receipt: &mut Value) -> Reply<()> {
-        let Some([item]) = receipt["tools"].as_array().map(Vec::as_slice) else {
-            return Ok(());
+    fn describe_access(&self, actor: &AuthorizedAgent, receipt: &mut Value) {
+        let (Some(app), Some(version), Some(tools)) = (
+            receipt["app"].as_str(),
+            receipt["version"].as_str(),
+            receipt["tools"].as_array(),
+        ) else {
+            return;
         };
-        let name = item.as_str().ok_or_else(ApiError::internal)?;
-        let app = receipt["app"]
-            .as_str()
-            .ok_or_else(ApiError::internal)?
-            .to_owned();
-        if self.host.accounts.can_use(&app, actor.principal())?
-            && let Some((version, manifest)) = self.host.apps.active_manifest::<Value>(&app)?
-            && self
-                .host
-                .accounts
-                .workspace_covers(actor, &app, &version, &[name], false)?
-            && let Some(tool) = manifest::tool(&manifest, name)
-        {
-            if super::fits(tool.definition) {
-                receipt["tool"] = tool.definition.clone();
-                self.annotate_tool(actor, &app, Some(&version), &manifest, receipt)?;
-            }
-        } else {
-            receipt["next"] = json!(
-                "Access has changed since this approval. Search again to check current access."
-            );
+        if tools.is_empty() {
+            return;
         }
-        Ok(())
+        let names = tools.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        let current = self
+            .host
+            .accounts
+            .workspace_covers(actor, app, version, &names, false);
+        if names.len() != tools.len()
+            || !matches!(current, Ok(true))
+            || !matches!(self.host.apps.active_digest(app),Ok(Some(v)) if v==version)
+        {
+            receipt
+                .as_object_mut()
+                .unwrap()
+                .remove("use_runtap_query_for");
+            receipt["next"] =
+                json!("This is a past approval. Search again to check current access.");
+            return;
+        }
+        if let [name] = names.as_slice()
+            && let Ok(Some((active, manifest))) = self.host.apps.active_manifest::<Value>(app)
+            && active == version
+            && let Some(tool) = manifest::tool(&manifest, name)
+            && super::fits(tool.definition)
+        {
+            let mut advice = json!({"tool":tool.definition});
+            if self
+                .annotate_tool(actor, app, Some(&active), &manifest, &mut advice)
+                .is_ok()
+            {
+                receipt
+                    .as_object_mut()
+                    .unwrap()
+                    .append(advice.as_object_mut().unwrap());
+            }
+        }
     }
 
     fn request(&self, id: &str, user: &Principal) -> Reply<Request> {
@@ -482,7 +501,7 @@ impl Workspace {
                 manifest::tool(&review["manifest"], tool).is_some_and(|entry| entry.read_only())
             })
             .collect();
-        let mut receipt = json!({"status":"approved","app":app,"tools":tools,"app_url":format!("{}/apps?app={app}",host.origin())});
+        let mut receipt = json!({"status":"approved","app":app,"tools":tools,"version":version,"app_url":format!("{}/apps?app={app}",host.origin())});
         if !reads.is_empty() {
             receipt["use_runtap_query_for"] = json!(reads);
         }

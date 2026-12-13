@@ -34,7 +34,9 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   ] });
   assert.equal(checked.valid, true);
   assert.equal(checked.results[1].output.notes[0].message, "test only");
-  await approve(call, await request("deploy", { files, tools }), "new-app");
+  const initial = await request("deploy", { files, tools });
+  const published = await approve(call, initial, "new-app");
+  assert.ok(published.version);
   const prompts = async () => (await workspace.listPrompts()).prompts.map(p => p.name);
   assert.ok((await prompts()).includes("teamlog.recent"));
   const invoke = (client, tool, input = {}) => client("runtap_call", { tool: app + "." + tool, input });
@@ -82,7 +84,10 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   const source = () => next("runtap_read", { topic:"source", app });
   await assert.rejects(source(), /Request access with edit=true from an app editor to maintain this app/);
   await assert.rejects(next("runtap_status", { request_id:proposal.request_id }), /Request unavailable/);
-  await approve(next, await next("runtap_request", { action:"access",app,tools:["list"],edit:true }), "maintenance");
+  const maintenance=await next("runtap_request", { action:"access",app,tools:["list"],edit:true });
+  const permission=await approve(next, maintenance, "maintenance");
+  assert.equal(permission.tool.name,"list");
+  assert.equal(permission.version,published.version);
   const previous = await source();
   assert.deepEqual(previous.files, files);
   const { schedules } = await next("runtap_read", { topic:"schedules", app });
@@ -94,6 +99,17 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await approve(next, await next("runtap_request", update), "update");
   assert.deepEqual((await invoke(next,"list")).notes.map(note=>note.message),["preserve this"]);
   await assert.rejects(invoke(call,"list"));
+  const old=await next("runtap_status",{request_id:maintenance.request_id});
+  const first=await call("runtap_status",{request_id:initial.request_id});
+  for (const receipt of [old,first]){
+    assert.equal(receipt.status,"approved");
+    assert.equal(receipt.version,published.version);
+    assert.equal(receipt.tool,undefined);
+    assert.equal(receipt.use_runtap_query_for,undefined);
+    assert.match(receipt.next,/past approval/);
+  }
+  assert.ok((await request("access",{edit:true})).already_granted);
+  assert.deepEqual((await call("runtap_read",{topic:"source",app})).files,update.files);
   assert.ok(!(await prompts()).includes("teamlog.recent"));
   await assert.rejects(workspace.getPrompt({name:"teamlog.recent"}));
   const stale = await call("runtap_search", {query:app});

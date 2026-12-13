@@ -250,7 +250,7 @@
       {#if revoked}
         <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
       {:else if connected}
-        <p role="status">{grantName(connected)} connected. Start a new chat to use Runtap.</p>
+        <p role="status">{grantName(connected)} authorized. Start a new chat to use Runtap.</p>
       {/if}
       {#if grantResult?.desktop}
         <Card as="section" class="stack">{@render credentials(grantResult)}</Card>

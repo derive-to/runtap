@@ -420,8 +420,14 @@ impl Mcp {
             "No matching tool. Use runtap_read with topic app and the app ID, omitting tool to list available names."
         } else if ids.is_empty() {
             "Try fewer words or omit query to browse. For custom apps use runtap_read topic starter."
+        } else if installed.is_empty()
+            && results
+                .iter()
+                .any(|entry| entry.get("without_account").is_some())
+        {
+            "No tools granted here yet. Prefer a matching read in without_account. Before calling it, use runtap_request with action access, app and tools for one review."
         } else if installed.is_empty() {
-            "Prefer a matching tool in without_account. Use runtap_request action access with app and tools for one installation and access review."
+            "No tools granted here yet. Inspect with runtap_read topic app or request access with the app ID and bare tool names."
         } else if matched_tools.values().all(Vec::is_empty) {
             "No installed tools matched. Try a different task or check whether the app has been deployed."
         } else {
@@ -444,15 +450,6 @@ impl Mcp {
                         .annotate_tool(actor, app, Some(&version), &manifest, &mut response)
                         .map_err(|e| ErrorData::internal_error(e.1, None))?;
                 }
-            }
-            if response.get("without_account").is_some() {
-                response["next"] = json!(
-                    "For a matching public task prefer a tool in without_account. Request only the tool needed with runtap_request action access."
-                );
-            } else if !granted.is_empty() && response.get("setup_url").is_some() {
-                response["next"] = json!(
-                    "Share setup_url so the user can resolve account access before using the tool."
-                );
             }
         }
         if !unverified.is_empty() {

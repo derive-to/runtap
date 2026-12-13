@@ -169,11 +169,12 @@ impl Workspace {
             manifest::Requirements::deserialize(manifest).map_err(|_| ApiError::internal())?;
         let name = response["tool"]["name"]
             .as_str()
-            .ok_or_else(ApiError::internal)?;
+            .ok_or_else(ApiError::internal)?
+            .to_owned();
         let accounts = &self.host.accounts;
-        let state = match (requirements.preview(name), version) {
+        let state = match (requirements.preview(&name), version) {
             (Connect, Some(version))
-                if accounts.workspace_covers(actor, app, version, &[name], false)? =>
+                if accounts.workspace_covers(actor, app, version, &[&name], false)? =>
             {
                 let states = requirements.resolve(
                     accounts,
@@ -182,7 +183,7 @@ impl Workspace {
                     version,
                     false,
                 )?;
-                *states.tools.get(name).ok_or_else(ApiError::internal)?
+                *states.tools.get(&name).ok_or_else(ApiError::internal)?
             }
             (Connect, Some(_)) => MayUse,
             (state, _) => state,
@@ -191,23 +192,27 @@ impl Workspace {
         if matches!(state, NoAccount | Connected | Choose | Shared) {
             return Ok(());
         }
-        if state == Unavailable {
-            response["setup_url"] = json!(format!(
-                "{}/connection?grant={}",
-                self.host.origin(),
-                actor.grant_id()
-            ));
-            response["next"] = json!(
-                "No personal account is available to this connection. The user can connect an account or adjust agent access if the task needs one."
-            );
-        }
-        if state == Reconnect {
-            response["setup_url"] =
-                json!(format!("{}/apps?app={app}&view=access", self.host.origin()));
-            response["next"] = json!("Share setup_url so the user can reconnect the account.");
+        let origin = self.host.origin();
+        if matches!(state, Unavailable | Reconnect) {
+            response["setup_url"] = json!(format!("{origin}/apps?app={app}&view=access"));
+            if state == Unavailable && !accounts.workspace_info(actor)?["client"].is_null() {
+                response["connection_url"] =
+                    json!(format!("{origin}/connection?grant={}", actor.grant_id()));
+                response["next"] = json!(
+                    "If needed, the user can connect an account at setup_url and select it for this agent at connection_url."
+                );
+            } else {
+                response["next"] = json!(
+                    "Share setup_url if the task needs the user to connect or repair an account."
+                );
+            }
         }
         if response["tool"]["readOnly"] == true {
-            let choices = requirements.account_free_reads();
+            let mut choices = requirements.account_free_reads();
+            choices.retain(|candidate| {
+                name.split('_')
+                    .all(|word| candidate.split('_').any(|other| other == word))
+            });
             if !choices.is_empty() {
                 response["without_account"] = json!(choices);
                 if let [name] = choices.as_slice()

@@ -36,7 +36,7 @@ pub(crate) fn tool<'a>(manifest: &'a Value, name: &str) -> Option<Tool<'a>> {
     tools(manifest).find(|tool| tool.name == name)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Connection {
     NoAccount,
@@ -74,15 +74,30 @@ impl Requirements {
     }
 
     pub(crate) fn preview(&self, name: &str) -> Connection {
-        let Some(tool) = self.tools.iter().find(|t| t.name == name) else {
-            return Connection::MayUse;
+        self.tools
+            .iter()
+            .find(|t| t.name == name)
+            .map_or(Connection::MayUse, |t| {
+                self.state(t, |_| Connection::Connect)
+            })
+    }
+
+    fn state(&self, tool: &ToolDefinition, status: impl Fn(&str) -> Connection) -> Connection {
+        let mut allowed = self
+            .accounts
+            .keys()
+            .filter(|name| tool.permits_account(name));
+        let Some(first) = allowed.next() else {
+            return Connection::NoAccount;
         };
-        if !self.accounts.keys().any(|key| tool.permits_account(key)) {
-            Connection::NoAccount
-        } else if tool.network.is_none() {
-            Connection::MayUse
+        if tool.network.is_none() {
+            return Connection::MayUse;
+        }
+        let state = status(first);
+        if allowed.all(|name| status(name) == state) {
+            state
         } else {
-            Connection::Connect
+            Connection::MayUse
         }
     }
 
@@ -101,11 +116,11 @@ impl Requirements {
             Caller::Background => return Err(AccountError::Forbidden),
         };
         let mut result = Connections::default();
-        let mut states = Vec::new();
+        let mut states = BTreeMap::new();
         for (name, declaration) in &self.accounts {
             let slot = Slot::for_account(name, declaration);
             if slot.scope == SlotScope::App && !editable {
-                states.push((name, Shared));
+                states.insert(name.as_str(), Shared);
                 continue;
             }
             result.total += 1;
@@ -154,18 +169,10 @@ impl Requirements {
                     Connected
                 }
             };
-            states.push((name, state));
+            states.insert(name.as_str(), state);
         }
         for tool in &self.tools {
-            let state = match self.preview(&tool.name) {
-                Connect => states
-                    .iter()
-                    .filter(|(name, _)| tool.permits_account(name))
-                    .map(|(_, status)| *status)
-                    .max()
-                    .unwrap_or(NoAccount),
-                other => other,
-            };
+            let state = self.state(tool, |name| states[name]);
             result.tools.insert(tool.name.clone(), state);
         }
         Ok(result)

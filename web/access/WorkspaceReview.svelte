@@ -263,7 +263,7 @@
       </section>
       {#if manifest}
         <section>
-          <h3>App permissions</h3>
+          <h3>{review.action === "access" && !review.edit ? "Tool permissions" : "App permissions"}</h3>
           {#if Object.keys(manifest.accounts ?? {}).length}
             <p>Calls use the app’s linked accounts, subject to connection permissions. Changing a link can change which account an agent uses.</p>
           {/if}
@@ -271,7 +271,7 @@
             <div>
               <strong>{account.scope === "app" ? "Shared" : "Personal"} account · {name}</strong>
               {#if review.linked?.[name]}
-                <p>Available to this agent · <bdi>{review.linked[name].join(", ") || "No account available"}</bdi></p>
+                <p>Eligible for permitted tools · <bdi>{review.linked[name].join(", ") || "No account available"}</bdi></p>
               {/if}
               <p><bdi>{account.origin}</bdi>{#if account.authorization} · {account.authorization}{/if}</p>
               {#if account.oauth}
@@ -289,7 +289,7 @@
               {#each manifest.migrations as migration}<pre>{migration}</pre>{/each}
             </details>
           {/if}
-          <details><summary>Full app manifest</summary><pre>{JSON.stringify(manifest, null, 2)}</pre></details>
+          <details><summary>{review.action === "access" && !review.edit ? "Tool definitions" : "Full app manifest"}</summary><pre>{JSON.stringify(manifest, null, 2)}</pre></details>
         </section>
       {/if}
       {#if review.activation}

@@ -126,6 +126,7 @@ try {
     const ambiguous = await call("runtap_search", {query:"led.list"});
     assert.match(ambiguous.next,/No exact app ID/);
     const search = await call("runtap_search", {query:"github.get_repository"});
+    assert.match(search.next,/Before calling it, use runtap_request/);
     const hinted = search.integrations.find(app => app.id === "github");
     assert.deepEqual(hinted.without_account, ["get_public_repository"]);
     const lookup = await call("runtap_read", {topic:"app",app:"github",tool:"get_repository"});
