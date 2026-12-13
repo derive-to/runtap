@@ -134,7 +134,12 @@ try {
   await row.getByText("Restore build " + updated.version.slice(0, 8), { exact: false }).waitFor();
   assert.equal((await api(control, "PATCH", { paused: false })).status, 409);
   await json("/api/apps/board/active", "POST", { digest: updated.version }, 200);
-  const resumed = await json(control, "PATCH", { paused: false }, 200);
+  await page.reload();
+  const resumption = page.waitForResponse(response => response.url().endsWith(control) && response.request().method() === "PATCH");
+  await row.getByRole("button", { name: "Enable schedule" }).click();
+  const response = await resumption;
+  assert.equal(response.status(), 200);
+  const resumed = await response.json();
   assert.equal(resumed.version, updated.version);
   assert.equal(resumed.paused, false);
   console.log("PASS a page update warns about paused schedules and Runs identifies the build that restores them.");

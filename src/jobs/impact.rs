@@ -33,6 +33,7 @@ pub struct DeploymentImpact {
     pub fingerprint: String,
     pub jobs: AffectedWork,
     pub schedules: AffectedWork,
+    pub paused_schedules: u64,
     pub webhooks: AffectedWork,
 }
 
@@ -50,14 +51,17 @@ pub struct AffectedTool {
 
 impl DeploymentImpact {
     pub(crate) fn has_work(&self) -> bool {
-        self.jobs.count > 0 || self.schedules.count > 0 || self.webhooks.count > 0
+        self.jobs.count > 0
+            || self.schedules.count > 0
+            || self.paused_schedules > 0
+            || self.webhooks.count > 0
     }
 }
 
 impl JobStore {
     pub fn deployment_impact(&self, app: &str, version: &str) -> Result<DeploymentImpact> {
         let db = self.connect(false)?;
-        read_impact(&db, app, version, false)
+        read_impact(&db, app, version, Some(DeploymentKind::Build))
     }
 
     pub(crate) fn check_page_schedules(db: &Connection, app: &str, old: &str) -> Result<()> {
@@ -78,8 +82,8 @@ impl JobStore {
     ) -> Result<std::result::Result<T, E>> {
         let mut db = self.connect(false)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let affected = read_impact(&tx, app, old, change == DeploymentKind::Migration)?;
-        let resumed = read_impact(&tx, app, next, false)?;
+        let affected = read_impact(&tx, app, old, Some(change))?;
+        let resumed = read_impact(&tx, app, next, None)?;
         let continues_schedules = change == DeploymentKind::PageUpdate;
         if continues_schedules {
             move_schedule_pins(&tx, app, old, next)?;
@@ -104,7 +108,7 @@ const PINNED: &str = "((series.app_id=?1 AND series.version=?2) OR EXISTS (
 
 pub(super) fn schedule_pins(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
     db.prepare(&format!(
-        "SELECT series.id FROM {JOIN} WHERE {RESUMABLE} AND {PINNED}"
+        "SELECT series.id FROM {JOIN} WHERE {RESUMABLE} AND series.manually_paused=0 AND {PINNED}"
     ))
 }
 
@@ -149,7 +153,7 @@ fn read_impact(
     db: &Connection,
     app: &str,
     version: &str,
-    migrates: bool,
+    change: Option<DeploymentKind>,
 ) -> Result<DeploymentImpact> {
     let mut query = db.prepare(&format!(
             "SELECT 'job' AS kind,id,tool FROM scheduled_jobs
@@ -158,8 +162,8 @@ fn read_impact(
                  SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id
                )))
              UNION ALL
-             SELECT 'schedule',series.id,series.tool FROM {JOIN}
-             WHERE {RESUMABLE} AND {PINNED}
+             SELECT CASE WHEN series.manually_paused THEN 'paused' ELSE 'schedule' END,series.id,series.tool
+             FROM {JOIN} WHERE {RESUMABLE} AND (series.manually_paused=0 OR ?4) AND {PINNED}
              UNION ALL
              SELECT 'webhook',id,tool FROM webhooks
              WHERE app_id=?1 AND version=?2 AND revoked_at IS NULL
@@ -168,7 +172,12 @@ fn read_impact(
              WHERE app=?1 AND version=?2 AND status NOT IN ('stopped','removal_required','removing','remove_failed')
              ORDER BY kind,id",
         ))?;
-    let mut rows = query.query(params![app, version, migrates])?;
+    let mut rows = query.query(params![
+        app,
+        version,
+        change == Some(DeploymentKind::Migration),
+        change.is_some(),
+    ])?;
     let mut impact = DeploymentImpact::default();
     let mut hash = Sha256::new();
     for field in ["runtap-deployment-impact-v1", app, version] {
@@ -178,16 +187,20 @@ fn read_impact(
     while let Some(row) = rows.next()? {
         let kind = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
         let id: String = row.get(1)?;
+        hash.update(kind.as_bytes());
+        hash.update([0]);
+        hash.update(id.as_bytes());
+        hash.update([0]);
         let work = match kind {
+            "paused" => {
+                impact.paused_schedules += 1;
+                continue;
+            }
             "job" => &mut impact.jobs,
             "schedule" => &mut impact.schedules,
             "webhook" => &mut impact.webhooks,
             _ => return Err(JobError::Invalid("deployment impact kind")),
         };
-        hash.update(kind.as_bytes());
-        hash.update([0]);
-        hash.update(id.as_bytes());
-        hash.update([0]);
         work.count += 1;
         if work.sample.len() < SAMPLE_SIZE {
             work.sample.push(AffectedTool {

@@ -57,6 +57,9 @@
       <ul id="affected-work" aria-label="Affected work">{@render work(review.affected, "affected", review.continues_schedules)}</ul>
     </div>
   {/if}
+  {#if review.affected.paused_schedules}
+    <p>Paused schedules ({review.affected.paused_schedules}) stay on the current build. After activation, restore that build to enable them or create new schedules.</p>
+  {/if}
   {#if kinds.some(([kind]) => review.resumes[kind].count)}
     <div id="activation-resume">
       <p>These items are pinned to the selected build and can resume after activation.</p>

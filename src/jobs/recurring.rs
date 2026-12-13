@@ -65,11 +65,10 @@ pub(super) const JOIN: &str = "recurring_schedules AS series
      ), anchor.id)";
 const VISIBLE: &str = "(?3 IS NULL OR coalesce(
     series.subject=?3, ?4))";
-pub(super) const RESUMABLE: &str =
-    "series.cancelled_at IS NULL AND series.manually_paused=0 AND series.next_due IS NOT NULL
+pub(super) const RESUMABLE: &str = "series.cancelled_at IS NULL AND series.next_due IS NOT NULL
      AND (last.id IS NULL OR (last.state<>'uncertain'
          AND coalesce(last.failure,'') NOT IN ('access_denied','invalid_input')))";
-const READY: &str = "(last.id IS NULL OR last.state IN ('completed','cancelled','failed'))";
+const READY: &str = "series.manually_paused=0 AND (last.id IS NULL OR last.state IN ('completed','cancelled','failed'))";
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,

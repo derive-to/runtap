@@ -1,7 +1,7 @@
 import type { Version } from "./model";
 
 export type Work = { count: number; sample: { id: string; tool: string }[] };
-export type Impact = { jobs: Work; schedules: Work; webhooks: Work };
+export type Impact = { jobs: Work; schedules: Work; paused_schedules: number; webhooks: Work };
 export type Review = {
   token: string;
   version: Version;

@@ -162,6 +162,10 @@
     if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     const blocked = s.steps?.find(step => step.retired);
     if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
+    if (s.version !== app.active?.digest) {
+      const restore = app.editable ? "Restore build" : "Ask an editor to restore build";
+      return `${restore} ${s.version.slice(0, 8)} in Deployments or create a new schedule.`;
+    }
     if (s.account_changed) {
       const replacement = s.steps?.some(step => step.accounts?.some(account => account.change === "replace"));
       const timing = !s.paused && s.next_due !== null && !busy(s) ? "Next " + new Date(s.next_due).toLocaleString() + ". " : "";
