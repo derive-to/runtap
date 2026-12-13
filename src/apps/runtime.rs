@@ -724,6 +724,22 @@ impl AppRuntime {
         Ok(effect(&manifest, tool, run_as != RunMode::App))
     }
 
+    pub(crate) fn validate_workflow_input(
+        &self,
+        app: &str,
+        version: &str,
+        tool: &str,
+        input: &Value,
+    ) -> Result<()> {
+        let manifest: Manifest = self.apps.manifest_at(app, version)?;
+        let target = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .ok_or(InvocationError::Forbidden)?;
+        validate_tool_input(&target.input, input)
+    }
+
     pub(crate) async fn admit_job(
         &self,
         prepared: PreparedInvocation,

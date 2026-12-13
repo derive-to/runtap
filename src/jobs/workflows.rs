@@ -4,10 +4,16 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::access::{Accounts, Principal};
+use crate::{
+    access::{Accounts, Principal},
+    apps::{
+        StoreError,
+        runtime::{AppRuntime, InvocationError},
+    },
+};
 
 use super::{
-    JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
+    Failure, JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
     SUMMARY_FIELDS, Schedule, State, insert_job, payload, random_id,
 };
 
@@ -269,53 +275,96 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 
+pub(super) struct NextInput {
+    id: String,
+    app: String,
+    input: std::result::Result<String, Failure>,
+}
+
 pub(super) fn resolve_next_input(
     db: &Connection,
     predecessor: &JobSummary,
     result: Option<&Value>,
-    sources: &super::ResultSources,
-    now: i64,
-) -> Result<()> {
-    let next: Option<(String, Value, String, String)> = db
+    runtime: Option<&AppRuntime>,
+) -> Result<Option<NextInput>> {
+    let next = db
         .query_row(
-            "SELECT successor.id,successor.input,successor.pending_inputs,successor.app_id
+            "SELECT successor.id,successor.input,successor.pending_inputs,successor.app_id,
+                    successor.version,successor.tool
              FROM scheduled_jobs AS step JOIN scheduled_jobs AS successor
                ON successor.workflow=step.workflow AND successor.ordinal=step.ordinal+1
-             WHERE step.id=?1 AND successor.pending_inputs IS NOT NULL AND successor.state IN ('pending','awaiting_approval')",
+             WHERE step.id=?1 AND successor.pending_inputs IS NOT NULL
+               AND successor.state IN ('pending','awaiting_approval')",
             [&predecessor.id],
             |row| {
-                Ok((row.get(0)?, crate::sqlite::json(row, 1)?, row.get(2)?,row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    crate::sqlite::json(row, 1)?,
+                    crate::sqlite::json(row, 2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
             },
         )
         .optional()?;
-    let Some((id, input, encoded_bindings, app)) = next else {
-        return Ok(());
+    let Some((id, input, bindings, app, version, tool)) = next else {
+        return Ok(None);
     };
-    let bindings: BTreeMap<String, String> = serde_json::from_str(&encoded_bindings)?;
     let resolved = result.and_then(|result| bind_previous(input, result, bindings));
-    if let Some(input) = resolved {
-        let mut inherited = sources.clone();
-        if app != predecessor.app_id {
-            inherited.entry(predecessor.app_id.clone()).or_default();
+    let input = match (resolved, runtime) {
+        (None, _) => Err(Failure::InvalidInput),
+        (Some((_, encoded)), None) => Ok(encoded),
+        (Some((value, encoded)), Some(runtime)) => {
+            match runtime.validate_workflow_input(&app, &version, &tool, &value) {
+                Ok(()) => Ok(encoded),
+                Err(InvocationError::Input) => Err(Failure::InvalidInput),
+                Err(InvocationError::Store(StoreError::Sql(error))) => return Err(error.into()),
+                Err(InvocationError::Store(StoreError::Io(error))) => return Err(error.into()),
+                Err(_) => Err(Failure::VersionUnavailable),
+            }
         }
-        db.execute(
-            "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL,source_accounts=?3 WHERE id=?1",
-            params![id, input, super::encode_sources(&inherited)?],
-        )?;
-    } else {
-        db.execute(
-            "UPDATE scheduled_jobs SET state='failed',finished_at=?2,failure='invalid_input' WHERE id=?1",
-            params![id, now],
-        )?;
+    };
+    Ok(Some(NextInput { id, app, input }))
+}
+
+impl NextInput {
+    pub(super) fn apply(
+        self,
+        db: &Connection,
+        predecessor: &JobSummary,
+        sources: &super::ResultSources,
+        now: i64,
+    ) -> Result<()> {
+        match self.input {
+            Ok(input) => {
+                let mut inherited = sources.clone();
+                if self.app != predecessor.app_id {
+                    inherited.entry(predecessor.app_id.clone()).or_default();
+                }
+                db.execute(
+                    "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL,source_accounts=?3
+                     WHERE id=?1 AND pending_inputs IS NOT NULL AND state IN ('pending','awaiting_approval')",
+                    params![self.id, input, super::encode_sources(&inherited)?],
+                )?;
+            }
+            Err(reason) => {
+                db.execute(
+                    "UPDATE scheduled_jobs SET state='failed',finished_at=?2,failure=?3
+                     WHERE id=?1 AND pending_inputs IS NOT NULL AND state IN ('pending','awaiting_approval')",
+                    params![self.id, now, reason.database()],
+                )?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn bind_previous(
     mut input: Value,
     result: &Value,
     bindings: BTreeMap<String, String>,
-) -> Option<String> {
+) -> Option<(Value, String)> {
     let properties = input.as_object_mut()?;
     let mut remaining = MAX_SCHEDULED_INPUT;
     for (key, pointer) in bindings {
@@ -323,7 +372,8 @@ fn bind_previous(
         remaining = remaining.checked_sub(payload(value).ok()?.len())?;
         properties.insert(key, value.clone());
     }
-    super::scheduled_payload(&input).ok()
+    let encoded = super::scheduled_payload(&input).ok()?;
+    Some((input, encoded))
 }
 
 fn read_workflow(db: &Connection, app: &str, id: &str) -> Result<Workflow> {

@@ -256,7 +256,13 @@ async fn execute(
         let now = now_millis();
         match &result {
             Ok(output) => {
-                store.complete_with_sources(claim, &output.value, &output.sources, now)?;
+                store.complete_with_sources(
+                    claim,
+                    &output.value,
+                    &output.sources,
+                    now,
+                    Some(&runtime),
+                )?;
                 if effect == Effect::Local {
                     let job = &claim.job().summary;
                     runtime.release_receipt(job, &job.id);

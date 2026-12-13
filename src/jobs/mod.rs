@@ -572,7 +572,7 @@ impl JobStore {
     }
 
     pub fn complete(&self, claim: &Claim, result: &Value, now: i64) -> Result<()> {
-        self.complete_with_sources(claim, result, &claim.job.sources, now)
+        self.complete_with_sources(claim, result, &claim.job.sources, now, None)
     }
 
     fn complete_with_sources(
@@ -581,6 +581,7 @@ impl JobStore {
         result: &Value,
         sources: &ResultSources,
         now: i64,
+        runtime: Option<&crate::apps::runtime::AppRuntime>,
     ) -> Result<()> {
         let encoded = match payload(result) {
             Ok(encoded) => Some(encoded),
@@ -594,22 +595,34 @@ impl JobStore {
         } else {
             None
         };
-        self.write(|tx| {
-            if tx.execute(
-                "UPDATE scheduled_jobs SET state='completed', finished_at=?3, result=?4, result_omitted=?5,source_accounts=coalesce(?6,source_accounts)
+        let mut db = self.connect(false)?;
+        let next = workflows::resolve_next_input(
+            &db,
+            &claim.job.summary,
+            (!omitted).then_some(result),
+            runtime,
+        )?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE scheduled_jobs SET state='completed',finished_at=?3,result=?4,
+             result_omitted=?5,source_accounts=coalesce(?6,source_accounts)
              WHERE id=?1 AND generation=?2 AND state='dispatched'",
-                params![claim.job.summary.id, claim.generation, now, encoded, omitted, stored_sources],
-            )? != 1 {
-                return Err(JobError::Conflict);
-            }
-            workflows::resolve_next_input(
-                tx,
-                &claim.job.summary,
-                (!omitted).then_some(result),
-                sources,
+            params![
+                claim.job.summary.id,
+                claim.generation,
                 now,
-            )
-        })
+                encoded,
+                omitted,
+                stored_sources
+            ],
+        )? != 1
+        {
+            return Err(JobError::Conflict);
+        }
+        if let Some(next) = next {
+            next.apply(&tx, &claim.job.summary, sources, now)?;
+        }
+        Ok(tx.commit()?)
     }
 
     pub fn fail_known(&self, claim: &Claim, reason: Failure, now: i64) -> Result<()> {
