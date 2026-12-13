@@ -58,6 +58,41 @@ async function whoami(page, expected) {
   await text(page, expected).waitFor();
 }
 
+async function mcpWhoami(page, expected) {
+  const reply = await page.evaluate(async () => {
+    const app = "team-inbox";
+    const tool = "whoami";
+    const issued = await fetch("/api/mcp/http-tokens", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tools: [{ app, tool }] }),
+    });
+    if (issued.status !== 201) throw Error("MCP grant failed: " + issued.status);
+    const { token } = await issued.json();
+    const name = app + "." + tool;
+    const version = "2026-07-28";
+    const response = await fetch("/mcp", {
+      method: "POST", credentials: "omit",
+      headers: {
+        authorization: "Bearer " + token, "content-type": "application/json",
+        accept: "application/json, text/event-stream", "MCP-Protocol-Version": version,
+        "Mcp-Method": "tools/call", "Mcp-Name": name,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+        name, arguments: {},
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      } }),
+    });
+    if (!response.ok) throw Error("MCP call failed: " + response.status);
+    return response.json();
+  });
+  assert.ifError(reply.error);
+  assert.equal(reply.result.isError ?? false, false);
+  assert.deepEqual(reply.result.structuredContent, { sub: expected, scope: "work:read" });
+}
+
 export async function automaticConsent(origin, page) {
   await page.goto(origin + "/apps?app=auto-inbox&view=access");
   const connect = button(page, "Connect Auto Inbox");
@@ -169,6 +204,10 @@ export async function teamConsent(origin, admin, alice, morgan) {
   const second = await consent(morgan);
   assert.notEqual(first, second);
   await whoami(morgan, "second-fixture-user");
+  await mcpWhoami(alice, "first-fixture-user");
+  await mcpWhoami(morgan, "second-fixture-user");
+  console.log("PASS each member's MCP client calls team-inbox.whoami with their own provider account");
+
   const report = inbox.replace("team-inbox", "team-report");
   await alice.goto(report);
   const picker = alice.getByLabel("Connected account", { exact: true });
