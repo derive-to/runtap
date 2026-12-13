@@ -14,11 +14,17 @@
   import { searchCatalog } from "../catalog/search";
   import Mark from "../catalog/Mark.svelte";
 
-  const integrations = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
+  let { integrationCount }: { integrationCount: number } = $props();
+  const catalog = $derived(!integrationCount && session.user?.catalog);
+  const integrations = $derived(catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined);
   let access = $state<Grant[] | "loading" | "unavailable">("loading");
   const active = activeGrants(() => Array.isArray(access) ? access : []);
   const authorized = $derived(Array.isArray(access)
     ? workspaceGrants(active(), session.user?.origin + "/mcp").length > 0 : access);
+  const title = $derived(integrationCount ? "Build your first app" : authorized === true ? "What’s next?" : "Start with your agent");
+  const task = $derived(integrationCount
+    ? "Build a private dashboard using my Runtap integrations. Ask what I want to track, then show me the data sources and permissions before deploying."
+    : undefined);
   let lookup: AbortController | undefined;
 
   async function checkAccess() {
@@ -44,12 +50,15 @@
 
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void checkAccess(); }} />
 
-<section class="welcome grid gap-6">
+<section class="grid gap-6" class:welcome={!integrationCount} aria-labelledby="starter-title">
   <div class="grid items-center gap-5 min-[1100px]:grid-cols-2 min-[1100px]:gap-10">
     <div class="space-y-3">
-      <h2 class="text-2xl font-semibold tracking-tight">{authorized === true ? "What’s next?" : "Start with your agent"}</h2>
+      <h2 id="starter-title" class="font-semibold tracking-tight {integrationCount ? 'text-xl' : 'text-2xl'}">{title}</h2>
       <p class="max-w-md leading-relaxed text-muted-foreground">
-        {#if authorized === true}
+        {#if integrationCount}
+          You have <a href="/accounts">{integrationCount} {integrationCount === 1 ? "integration" : "integrations"}</a> in Connections.
+          Ask your agent to build something you can open here.
+        {:else if authorized === true}
           Describe a task to your agent. Review access requests here, then open the app it builds.
         {:else}
           Ask your agent to use integrations, build apps and schedule work. You control access.
@@ -65,10 +74,10 @@
         <Button href="/connection">Connect an agent <ArrowRight/></Button>
       {/if}
     </div>
-    <div class="rounded-xl bg-muted/60 p-4"><AgentTask/></div>
+    <div class="rounded-xl bg-muted/60 p-4"><AgentTask {task}/></div>
   </div>
   <Sample/>
-  {#if session.user?.catalog}
+  {#if catalog}
     <div class="grid gap-2">
       <div class="flex flex-wrap items-center justify-between gap-x-2">
         <h3 class="text-base font-semibold">Explore integrations</h3>

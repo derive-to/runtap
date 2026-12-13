@@ -12,7 +12,6 @@
   import AutomationSummary from "../runs/AutomationSummary.svelte";
   import { localCatalog } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
-  import Sample from "./Sample.svelte";
   import Starter from "./Starter.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App } from "./model";
@@ -217,25 +216,9 @@
     </section>
   {:else if !app}
   <aside class="grid gap-4" aria-label="App directory">
-    {#if apps?.length === 0}
-      <Starter/>
-    {:else if apps}
-      <AutomationSummary/>
-      {#if !directory.length}
-        <section class="grid items-center gap-4 py-2 min-[1100px]:grid-cols-2" aria-labelledby="create-first">
-          <div class="space-y-2">
-            <h2 id="create-first" class="text-xl font-semibold tracking-tight">Build your first app</h2>
-            <p class="max-w-sm text-sm leading-relaxed text-muted-foreground">
-              You have <a href="/accounts">{apps.length} {apps.length === 1 ? "integration" : "integrations"}</a> in Connections.
-              Ask your agent to build something you can open here.
-            </p>
-          </div>
-          <div class="rounded-xl bg-muted/60 p-4">
-            <AgentTask task="Build a private dashboard using my Runtap integrations. Ask what I want to track, then show me the data sources and permissions before deploying."/>
-          </div>
-        </section>
-        <Sample/>
-      {/if}
+    {#if apps}
+      {#if apps.length}<AutomationSummary/>{/if}
+      {#if !directory.length}<Starter integrationCount={apps.length}/>{/if}
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">
         <p>Couldn’t load your apps. {initialFailure}</p>
@@ -281,10 +264,14 @@
           <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
         </div>
       {/if}
-      <form id="create-app" method="post" onsubmit={create}>
+      <form id="create-app" method="post" onsubmit={create} aria-labelledby="git-title">
+        <div class="space-y-1">
+          <h3 id="git-title" class="text-sm">Deploy from Git</h3>
+          <p id="git-help" class="text-sm leading-relaxed text-muted-foreground">Reserve an ID for a private app. The app stays empty until you deploy from your terminal.</p>
+        </div>
         <Label for="app-id">App ID</Label>
-        <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
-        <Button variant="outline" type="submit" disabled={creating}>Create app</Button>
+        <Input id="app-id" aria-describedby="git-help" required autocomplete="off" maxlength={64} bind:value={newId} />
+        <Button variant="outline" type="submit" disabled={creating}>Reserve app ID</Button>
       </form>
     </details>
   </aside>

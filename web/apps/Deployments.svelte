@@ -22,7 +22,8 @@
     onRefresh: () => Promise<boolean>; onError: Failure;
   } = $props();
 
-  const command = $derived("runtap deploy " + app.id);
+  const host = $derived(session.instance!.hosted ? "'" + session.user!.origin.replaceAll("'", "'\\''") + "'" : "local");
+  const command = $derived(`runtap --host ${host} deploy ${app.id}`);
   let copyId = $state("");
   let review = $state<{ proposal: Review; trigger: HTMLElement | null }>();
   let reviewHeading = $state<HTMLHeadingElement>();
