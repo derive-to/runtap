@@ -241,7 +241,7 @@ async fn run(cli: Cli) -> Result<()> {
             ..
         } => {
             if !profile.check_mode(Some(&origin))? {
-                return Err("Finish setting up the hosted profile before checking it.".into());
+                return Err("No initialized Runtap profile. Check the data directory or restore a complete backup.".into());
             }
             Ok(())
         }

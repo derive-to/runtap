@@ -199,7 +199,8 @@ impl Profile {
             return Err(INVALID_PROFILE.into());
         }
         let apps = self.dir().join("apps");
-        let mut statement = db.prepare("SELECT app FROM apps")?;
+        let mut statement = db
+            .prepare("SELECT app FROM apps WHERE app NOT IN (SELECT app FROM remote_connectors)")?;
         for id in statement.query_map([], |row| row.get::<_, String>(0))? {
             let id = id?;
             if !crate::apps::valid_app_id(&id)

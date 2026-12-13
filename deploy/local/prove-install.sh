@@ -35,6 +35,14 @@ if "$cli" app install github --index-digest "$index" --reviewed "${build}0" >/de
 echo 'PASS GitHub installed from the default catalog only after matching review'
 "$cli" app install ledger notes >/dev/null
 "$cli" app call notes record --input '{"message":"saved"}' >/dev/null
+status=$("$cli" status)
+chmod 500 "$HOME/.local/bin"
+if ./install >output 2>error; then exit 1; fi
+chmod 700 "$HOME/.local/bin"
+grep 'launcher directory permissions' error
+test "$status" = "$("$cli" status)"
+test "$original" = "$(readlink "$cli")"
+echo 'PASS read-only launcher folder refused without interrupting the daemon'
 "$cli" stop
 ./install >/dev/null
 test "$original" = "$(readlink "$cli")"

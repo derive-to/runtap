@@ -5,6 +5,7 @@ pub(crate) mod retained;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::File,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -43,6 +44,7 @@ impl ExportWorkers {
 pub(crate) struct Activity {
     db: Arc<Mutex<Connection>>,
     exporter: Option<otlp::Exporter>,
+    pub(crate) profile_lease: Option<Arc<File>>,
 }
 
 #[derive(Serialize)]
@@ -143,6 +145,7 @@ impl Activity {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             exporter: None,
+            profile_lease: None,
         })
     }
 

@@ -249,6 +249,43 @@ fn pairing_rejects_foreign_origin_and_replay_and_cookie_is_profile_scoped() {
 }
 
 #[test]
+fn stop_waits_for_the_last_activity_writer() {
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let (_daemon, address, _) = foreground(&profile);
+    let headers = format!("Host: {}\r\n", address.strip_prefix("http://").unwrap());
+    let db = rusqlite::Connection::open(profile.join("activity.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(http(&address, &headers, "GET", "/api/session", "").starts_with("HTTP/1.1 401"));
+
+    let stop = command(&profile)
+        .arg("stop")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while profile.join("service.json").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let lock = std::fs::File::open(profile.join("service.lock")).unwrap();
+    assert!(matches!(
+        lock.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    db.execute_batch("ROLLBACK").unwrap();
+    successful(stop.wait_with_output().unwrap());
+    let count: u32 = db
+        .query_row(
+            "SELECT count(*) FROM request_spans WHERE route='/api/session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
 fn stop_waits_for_profile_release_and_restart_uses_the_same_profile() {
     let temporary = TempDir::new().unwrap();
     let profile = temporary.path().join("profile");
@@ -663,6 +700,30 @@ fn local_profile_retains_origin_and_requires_its_original_vault() {
     std::fs::rename(backup, key).unwrap();
     assert_eq!(origin(&first), origin(&successful(run(&["start"]))));
     successful(run(&["stop"]));
+}
+
+#[test]
+fn remote_connectors_survive_restart_without_a_native_app_store() {
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    let connector = "remote-1234567890abcdef1234567890abcdef";
+    let db = rusqlite::Connection::open(profile.join("host.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO apps(app, owner) VALUES (?1, 'operator')",
+        [connector],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO remote_connectors VALUES (?1, 'https://remote.runtap.test/mcp', NULL, '[]', 0)",
+        [connector],
+    )
+    .unwrap();
+    drop(db);
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    assert!(!profile.join(format!("apps/{connector}.sqlite3")).exists());
 }
 
 #[test]

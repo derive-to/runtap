@@ -348,6 +348,20 @@ def prove(data):
         finally:
             marker.write_bytes(original)
         print("PASS incompatible upgrade refused before stopping the live instance", flush=True)
+        path = deployment / "profile"
+        original_dir = path.rename(deployment / "saved-profile")
+        try:
+            path.mkdir(mode=0o700)
+            os.chown(path, original_dir.stat().st_uid, original_dir.stat().st_gid)
+            refusal = operator("upgrade", bundle=release, capture=True, check=False)
+            assert refusal.returncode != 0 and "No initialized Runtap profile" in refusal.stderr, refusal
+            assert not (deployment / "upgrade").is_symlink() and not list(path.iterdir())
+            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+        finally:
+            path.rmdir()
+            original_dir.rename(path)
+        assert tool("ledger.list", {}) == RECORD
+        print("PASS empty profile refused without reinitializing or replacing the daemon", flush=True)
         operator("upgrade", bundle=release)
         initial_id = old_id
         old_id = compose("ps", "-q", "runtap", capture=True).strip()

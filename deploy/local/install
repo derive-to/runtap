@@ -30,7 +30,11 @@ if ! /usr/bin/shlock -p "$$" -f "$store/install.lock"; then
     echo 'Could not lock the installation. Wait for any other installer to finish and try again.' >&2
     exit 1
 fi
-stage=$(mktemp -d "$store/install.XXXXXXXX")
+stage=$(mktemp -d "$bin/.runtap-install.XXXXXXXX") || {
+    unlink "$store/install.lock"
+    echo "Cannot write to $bin. Check launcher directory permissions." >&2
+    exit 1
+}
 trap 'rm -rf "$stage"; unlink "$store/install.lock"' EXIT
 previous=
 if [ -e "$target" ] || [ -L "$target" ]; then

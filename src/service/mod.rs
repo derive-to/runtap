@@ -9,7 +9,6 @@ pub(crate) use control::LocalCli;
 pub use profile::Profile;
 
 use std::{
-    fs::File,
     io::{self, Write},
     net::SocketAddrV4,
     path::Path,
@@ -68,7 +67,6 @@ pub struct Host {
     pub(crate) remote: Remote,
     pub(crate) public_http: crate::net::PublicHttp,
     pub(crate) activity: Activity,
-    _lease: Option<Arc<File>>,
 }
 
 impl Host {
@@ -263,6 +261,7 @@ async fn serve_instance(
         eprintln!("App publication scratch cleanup failed: {error}");
     }
     let mut activity = Activity::open(profile.dir())?;
+    activity.profile_lease = Some(lease.clone());
     let trace_export = activity.enable_export();
     let runtime = std::env::var_os("RUNTAP_RUNNER_ASSETS")
         .map(|path| {
@@ -310,7 +309,6 @@ async fn serve_instance(
     let state = Arc::new(Host {
         page_assets: apps::page::PageAssets::default(),
         app_lifecycle: Default::default(),
-        _lease: Some(lease.clone()),
         pairing,
         users,
         accounts,
@@ -512,7 +510,6 @@ pub(crate) fn hosted_test_state(
     Arc::new(Host {
         page_assets: apps::page::PageAssets::default(),
         app_lifecycle: Default::default(),
-        _lease: None,
         pairing: None,
         users,
         apps,
@@ -552,11 +549,15 @@ mod tests {
             None,
             "https://fixture.invalid",
         );
-        Arc::get_mut(&mut host).unwrap()._lease = profile.claim().unwrap().map(Arc::new);
+        Arc::get_mut(&mut host).unwrap().activity.profile_lease =
+            profile.claim().unwrap().map(Arc::new);
         let running_request = host.clone();
         drop(host);
         assert!(profile.claim().unwrap().is_none());
+        let detached_writer = running_request.activity.clone();
         drop(running_request);
+        assert!(profile.claim().unwrap().is_none());
+        drop(detached_writer);
         assert!(profile.claim().unwrap().is_some());
     }
 }
