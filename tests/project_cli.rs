@@ -84,6 +84,10 @@ fn init_is_offline_and_existing_files_are_preserved() {
     assert!(help.contains("runtap check"));
     let project = root.path().join("my-app");
     assert!(project.join(".git").is_dir());
+    assert_eq!(
+        git(&project, &["config", "--local", "runtap.app"]).trim(),
+        "my-app"
+    );
     let source = fs::read(project.join("app.ts")).unwrap();
     assert!(String::from_utf8_lossy(&source).contains("greet"));
     assert!(project.join("node_modules/@runtap/sdk/index.ts").is_file());
@@ -228,6 +232,10 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
 
     assert!(success(run(&project, &offline, &["check"])).contains("greet"));
     assert!(!offline.exists());
+    failure(
+        run(&project, &offline, &["app", "snapshot-git", "."]),
+        "No commit to deploy",
+    );
     commit(&project, "Initial app");
 
     let mut daemon = Daemon(
@@ -293,7 +301,20 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     commit(&project, "Change greeting");
     let renamed = root.path().join("renamed-checkout");
     fs::rename(&project, &renamed).unwrap();
+    let output = run(&renamed, &profile, &["deploy"]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Deploying my-app to http://127.0.0.1:")
+    );
+    success(output);
+    assert_eq!(call(&renamed), json!({"greeting":"Welcome, Ada!"}));
     success(run(&renamed, &profile, &["deploy", "my-app"]));
+
+    git(root.path(), &["clone", "-q", "renamed-checkout", "my-app"]);
+    failure(run(&project, &profile, &["deploy"]), "Choose the target");
+    success(run(&project, &profile, &["deploy", "my-app"]));
+    let nested = renamed.join("nested");
+    fs::create_dir(&nested).unwrap();
+    failure(run(&nested, &profile, &["deploy"]), "Choose the target");
     assert_eq!(call(&renamed), json!({"greeting":"Welcome, Ada!"}));
     assert!(!offline.exists());
 }

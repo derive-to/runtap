@@ -28,9 +28,11 @@ manifest and tool schemas. Run it before the first commit. Run TypeScript's type
 checker separately when you need type diagnostics. After cloning an app
 checkout, run `runtap sdk` to install the bundled editor types.
 
-`runtap deploy` reads a clean checkout and uses the directory name as the app ID.
-Use `runtap deploy my-app` to target a different ID. Your checkout can use any
-Git remote or live entirely on your machine. The app's **Deployments** tab shows
+`runtap deploy` publishes a clean commit. `runtap init` saves the default
+app ID in local Git configuration so renaming the directory is safe.
+After cloning, for a different target, or from a subdirectory, use
+`runtap deploy my-app`. Set a default for a clone with
+`git config --local runtap.app my-app`. The app's **Deployments** tab shows
 the active build digest and its Git commit.
 
 ### Build a dashboard

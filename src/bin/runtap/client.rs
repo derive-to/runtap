@@ -283,6 +283,10 @@ impl AppClient {
                 let input =
                     tokio::task::spawn_blocking(move || super::git::package(&directory)).await??;
                 let commit = input["git_commit"].clone();
+                eprintln!(
+                    "Deploying {id} to {}",
+                    self.origin.origin().ascii_serialization()
+                );
                 let result = self
                     .send(Method::POST, &["apps", &id, "deploy"], Some(input))
                     .await?;

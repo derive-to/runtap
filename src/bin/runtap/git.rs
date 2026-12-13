@@ -17,7 +17,9 @@ pub(super) fn package(dir: &Path) -> Result<Value> {
 }
 
 fn snapshot(dir: &Path) -> Result<(String, Vec<Value>)> {
-    let head = git_text(dir, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let head = git_text(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).map_err(
+        |_| "No commit to deploy. Review git status, then add and commit your app files.",
+    )?;
     if !git(
         dir,
         &[
@@ -73,7 +75,7 @@ fn snapshot(dir: &Path) -> Result<(String, Vec<Value>)> {
     Ok((head, files))
 }
 
-fn git_text(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git_text(dir: &Path, args: &[&str]) -> Result<String> {
     let value = String::from_utf8(git(dir, args, 4096)?)?;
     Ok(value.strip_suffix('\n').unwrap_or(&value).to_owned())
 }

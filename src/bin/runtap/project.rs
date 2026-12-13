@@ -18,7 +18,10 @@ use rustix::{
     io::Errno,
 };
 
-use super::{client::AppCommand, git::git};
+use super::{
+    client::AppCommand,
+    git::{git, git_text},
+};
 
 const STARTER: &str = r#"import { defineApp, type Input } from "@runtap/sdk";
 
@@ -68,6 +71,7 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
         .tempdir_in(&parent)?;
     let dir = stage.path();
     git(dir, &["init", "--quiet", "--template="], 4096)?;
+    git(dir, &["config", "--local", "runtap.app", id], 4096)?;
     install_sdk(&File::open(dir)?)?;
     fs::write(dir.join(".gitignore"), "/node_modules/\n")?;
     let (source, example) = if page {
@@ -106,14 +110,27 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
 
 pub(super) fn deployment(id: Option<String>) -> Result<AppCommand> {
     let directory = env::current_dir()?;
-    let id = id
-        .or_else(|| {
-            directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-        })
-        .ok_or("Pass the target app ID to runtap deploy.")?;
+    let id = match id {
+        Some(id) => id,
+        None => {
+            let id = git_text(
+                &directory,
+                &[
+                    "config",
+                    "--local",
+                    "--no-includes",
+                    "--get",
+                    "--default",
+                    "",
+                    "runtap.app",
+                ],
+            )?;
+            if id.is_empty() || !git_text(&directory, &["rev-parse", "--show-prefix"])?.is_empty() {
+                return Err("Choose the target with runtap deploy APP_ID. Use git config --local runtap.app APP_ID to set a default for this Git root.".into());
+            }
+            id
+        }
+    };
     validate_id(&id)?;
     Ok(AppCommand::Checkout { id, directory })
 }
