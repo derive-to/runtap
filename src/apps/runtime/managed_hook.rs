@@ -166,7 +166,7 @@ impl AppRuntime {
         let context = Arc::new(ApplicationContext {
             approved_bindings: Some([(hook.slot.clone(), hook.account.clone())].into()),
             trace: span.as_ref().map(crate::activity::Span::recorder),
-            authority: ExecutionAuthority::ManagedWebhook(lease),
+            authority: ExecutionAuthority::ManagedWebhook(Box::new(lease)),
             transaction: handling.then(OnceCell::new),
             ..ApplicationContext::new(
                 self,

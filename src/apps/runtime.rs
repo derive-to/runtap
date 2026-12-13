@@ -1385,7 +1385,7 @@ enum InvocationPhase {
 enum ExecutionAuthority {
     Active,
     Workflow(authored::WorkflowLease),
-    ManagedWebhook(managed_hook::HookLease),
+    ManagedWebhook(Box<managed_hook::HookLease>),
 }
 
 impl ExecutionAuthority {
