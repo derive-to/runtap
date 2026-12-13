@@ -5,7 +5,26 @@ use std::{
     process::Command,
 };
 
+fn runner_pins() {
+    println!("cargo:rerun-if-changed=deploy/runner.json");
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        _ => return,
+    };
+    let pins: serde_json::Value = serde_json::from_str(include_str!("deploy/runner.json")).unwrap();
+    if let Some(assets) = pins[format!("{os}-{arch}")].as_object() {
+        for (name, asset) in assets {
+            let hash = asset["sha256"].as_str().expect("runner checksum");
+            assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            println!("cargo:rustc-env=RUNTAP_{}_SHA={hash}", name.to_uppercase());
+        }
+    }
+}
+
 fn main() {
+    runner_pins();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=web");

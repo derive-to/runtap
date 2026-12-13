@@ -32,9 +32,9 @@ use std::{
 mod assets;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const ESBUILD_SHA: &str = "10b6243df618d374bb2d5c9cfbe7052e1405f6aa4e53a6164f11a91b9f2e1384";
+const ESBUILD_SHA: &str = env!("RUNTAP_ESBUILD_SHA");
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const WORKERD_SHA: &str = "16b474b900aed8c5ee321c12e3a591e36879fce446cf3bf614dcfe3ff6c158b2";
+const WORKERD_SHA: &str = env!("RUNTAP_WORKERD_SHA");
 
 #[cfg(all(
     target_os = "linux",

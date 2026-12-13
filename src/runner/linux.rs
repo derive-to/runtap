@@ -14,9 +14,6 @@ use std::{
 };
 
 struct Platform {
-    esbuild: &'static str,
-    workerd: &'static str,
-    bubblewrap: &'static str,
     loader: &'static str,
     libraries: &'static str,
     audit_arch: u32,
@@ -24,9 +21,6 @@ struct Platform {
 
 #[cfg(target_arch = "aarch64")]
 const PLATFORM: Platform = Platform {
-    esbuild: "90bd269553d258e80b19e3ccab4f98f0831f87442a2f056510ce24fd1b425fc2",
-    workerd: "37007f28648931403563dbb75c6c784c3be0755d3a8793877c0d7ef33d116b7c",
-    bubblewrap: "ff5add553bea12a45c18ebe6c67d3ed637052b869a1ca2fc5d74a6a2e8c5cce6",
     loader: "/lib/ld-linux-aarch64.so.1",
     libraries: "/lib/aarch64-linux-gnu",
     audit_arch: 0xc000_00b7,
@@ -34,9 +28,6 @@ const PLATFORM: Platform = Platform {
 
 #[cfg(target_arch = "x86_64")]
 const PLATFORM: Platform = Platform {
-    esbuild: "e1698a3d5c6c0798fee4fd3b5cc816651f460c63d390a7a26ea4beb0b1884100",
-    workerd: "2c950df972c039779162ed3803db9fe3f407b70709db2c9ef5a523b36cac4583",
-    bubblewrap: "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e",
     loader: "/lib64/ld-linux-x86-64.so.2",
     libraries: "/lib/x86_64-linux-gnu",
     audit_arch: 0xc000_003e,
@@ -59,8 +50,18 @@ fn libraries() -> impl Iterator<Item = PathBuf> {
 const BWRAP: &str = "/usr/bin/bwrap";
 
 pub(super) fn programs(directory: &Path) -> Result<Programs> {
-    let esbuild = approve(directory, "esbuild", 16 * 1024 * 1024, PLATFORM.esbuild)?;
-    let workerd = approve(directory, "workerd", 192 * 1024 * 1024, PLATFORM.workerd)?;
+    let esbuild = approve(
+        directory,
+        "esbuild",
+        16 * 1024 * 1024,
+        env!("RUNTAP_ESBUILD_SHA"),
+    )?;
+    let workerd = approve(
+        directory,
+        "workerd",
+        192 * 1024 * 1024,
+        env!("RUNTAP_WORKERD_SHA"),
+    )?;
     if !Path::new(BWRAP).is_file()
         || !libraries().all(|path| {
             path.canonicalize()
@@ -73,7 +74,7 @@ pub(super) fn programs(directory: &Path) -> Result<Programs> {
         Path::new("/usr/bin"),
         "bwrap",
         1024 * 1024,
-        PLATFORM.bubblewrap,
+        env!("RUNTAP_BUBBLEWRAP_SHA"),
     )?;
     check_sandbox(&esbuild)?;
     Ok(Programs { esbuild, workerd })
