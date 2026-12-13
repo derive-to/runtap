@@ -227,6 +227,10 @@ impl AppStore {
         if !valid_app_id(id) {
             return Err(StoreError::Invalid("app ID"));
         }
+        let path = self.root.join(format!("{id}.sqlite3"));
+        if let Some(store) = crate::storage::for_path(&path) {
+            return Ok(store.remove(&path, None)?);
+        }
         for suffix in [
             ".sqlite3",
             ".sqlite3-wal",
@@ -257,7 +261,7 @@ impl AppStore {
 
     pub fn create(&self, id: &str) -> Result<AppSummary> {
         let mut db = self.connect(id, true, crate::sqlite::BUSY_TIMEOUT)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        crate::storage::journal(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
         let created = tx.execute(
@@ -291,6 +295,9 @@ impl AppStore {
     }
 
     fn database_ids(&self) -> Result<Vec<String>> {
+        if let Some(store) = crate::storage::for_apps(&self.root) {
+            return Ok(store.apps()?);
+        }
         let mut ids = Vec::new();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
@@ -629,16 +636,22 @@ impl AppStore {
             return Err(StoreError::Invalid("app ID"));
         }
         let path = self.root.join(format!("{id}.sqlite3"));
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.file_type().is_file() => {
-                return Err(StoreError::Invalid("app database"));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound && create => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        if let Some(store) = crate::storage::for_path(&path) {
+            if !create && !store.exists(&path)? {
                 return Err(StoreError::NotFound("app"));
             }
-            Err(error) => return Err(error.into()),
+        } else {
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if !meta.file_type().is_file() => {
+                    return Err(StoreError::Invalid("app database"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound && create => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(StoreError::NotFound("app"));
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         let db = crate::sqlite::connect_with_timeout(&path, create, timeout)?;
         app_connection(db)

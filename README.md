@@ -3,7 +3,8 @@
 Connect your AI agent once. Ask it to use your services together, build a
 dashboard or leave a job running. Review what the agent can use and what
 it wants to change. Credentials stay in Runtap. The Rust daemon serves the
-dashboard, runs isolated TypeScript apps and stores their data in SQLite.
+dashboard and runs isolated TypeScript apps. SQLite files are the default.
+[Postgres storage](SELF-HOST.md#postgres-storage) keeps the same app SQL dialect.
 
 Run `runtap guide` for the [agent guide](docs/agent.md), including discovery,
 account handoffs and a weekly cross-app workflow. Use `runtap init updates --page`

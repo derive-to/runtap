@@ -113,3 +113,51 @@ first interactively, then as a scheduled job.
 | `src/catalog`, `catalog`, and `web` | Catalog loading, bundled Ledger source, and the browser dashboard |
 
 [Run Runtap locally](README.md) · [Self-host one instance](SELF-HOST.md)
+
+## Storage
+
+The [storage adapter](src/storage/mod.rs) selects a backend before opening a profile.
+Without a database URL the existing files, WAL and SQLite locking stay in use.
+For Postgres, [the host adapter](src/storage/host.rs) stores configuration in
+[native tables](src/storage/config_v1.sql). The profile scopes each primary
+and foreign key. The adapter restores the access engine's in-memory SQLite
+image from those rows. A revision check refreshes it after another process
+commits. An in-memory change counter per table includes trigger cascades.
+For one change to a simple key, the adapter looks up that row directly.
+For a bulk change, key rename or composite key, it compares the touched
+table. The revision and all changed rows commit before the cache advances.
+Native host tables remain private to the host. App SQL cannot select them.
+
+Each active process needs enough memory for the host image and its working
+copies. Measure memory and write latency with representative account and
+session counts before large deployments. The adapter escapes legacy text
+containing NUL or starting with `~runtap:hex:` with that prefix and hexadecimal UTF-8.
+
+Append native schema changes to the migration list in `host.rs` when the
+host schema changes. The catalog version is shared by all profiles. Each
+profile separately records whether it still needs the one-time page import.
+
+For other databases, [the virtual filesystem](src/storage/pages.rs) maps a logical database
+to a row in `runtap.databases` and its 4 KiB blocks to `runtap.pages`.
+The profile ID scopes database names. App SQL never becomes server SQL.
+
+A read pins a repeatable-read snapshot. Before writing, the adapter must lock the
+database row in that snapshot. A stale snapshot cannot upgrade. Postgres readers
+can finish on their original snapshots while a writer commits.
+SQLite keeps rollback data in memory and disables early page spills.
+At sync, Postgres commits changed blocks and file length in one transaction.
+Unlock without sync rolls back. A disconnected write is never retried by the adapter.
+
+For [reporting tables](src/storage/tables.rs), the operator selects an app
+and a closed set of related tables. The adapter records the schema on the
+database row. At sync it reads the pending pages into a bounded, read-only
+SQLite connection. It checks column types, keys and references, then reconciles
+rows by primary key in the same Postgres transaction. Deferred foreign keys
+allow parent and child writes in either order. A failure aborts the commit.
+The profile and app share one database ID per logical file. The ID namespaces
+each reporting table. A new app copy starts with no reporting tables.
+
+App publication imports a checkpointed staging database as a new logical file.
+An interrupted publication can remove only its own stage. Temporary build databases
+and the local control socket stay on the host. Keep one daemon per profile.
+See [deployment and backup](SELF-HOST.md#postgres-storage).

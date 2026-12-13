@@ -56,6 +56,11 @@ schema and selected fields fixed until the app is updated. Mutations require
 approval. Fields that themselves require arguments must be exposed as
 separate native tools or selected at the root of an import.
 
+For a write tool in an app without accounts or public origins, the host
+commits the tool's SQL changes together on success. If the tool fails,
+the host rolls back those changes. Remote actions and independently started
+workflows are outside that transaction.
+
 Runtap validates tool input and enforces app access, SQL isolation, account
 scope, and request destination at the host boundary. The runtime adapter below
 binds capability calls inside an isolated guest.

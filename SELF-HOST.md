@@ -129,3 +129,119 @@ Back up first. Run `sudo ./runtap-host stop` to remove both containers.
 This leaves the data, release directory and Docker images in place.
 After confirming the backup, remove the release directory and any private
 data you no longer need. Retire the DNS record and close unused ports.
+
+## Postgres storage
+
+Use one Postgres database for Runtap and the workspace if desired.
+Set `RUNTAP_DATABASE_URL` in the private server environment or the self-hosted
+`runtap.env` file. Use a direct Postgres URL with `sslmode=require`.
+Use `sslmode=disable` only for an isolated local database.
+Keep the URL out of app settings, browser code and logs.
+The host uses up to 12 connections per process.
+
+Use a separate database role with permission to create and own the `runtap`
+schema. An operator can pre-create that schema for the role. Runtap uses
+schema-qualified tables. It does not need access to Derive's tables.
+Use one daemon per profile. Keep the profile and vault volumes.
+
+- For a new profile, start normally. The host initializes Postgres on first use.
+- For an existing SQLite profile, stop the host and back up the profile and vault.
+  Set the URL. Run `runtap migrate-postgres` with the same profile, then start the host.
+  With the deployment helper, run `sudo ./runtap-host migrate-postgres`
+  after stopping the host and selecting an image with Postgres support.
+- Allow enough local space for a temporary database copy. Migration checks each
+  copy and imports the databases in one transaction. Rerunning after success
+  verifies the binding. Keep the original SQLite files as a pre-migration backup.
+  They receive no further changes. Never switch back by deleting the marker.
+- Verify with `runtap diagnostics health`. Confirm the app inventory after restart.
+
+The `postgres-profile` file identifies the matching Postgres profile. A missing
+URL or unmatched database stops startup. When taking a backup, stop the service.
+Save the database, profile, settings and vault together. The local archive alone
+cannot restore a Postgres profile. Restore matching copies before starting.
+To roll back to SQLite, restore the complete pre-migration backup.
+Changes made after that backup will not be present.
+
+### Integration configuration
+
+With Postgres selected, Runtap stores the host configuration in native tables.
+The host upgrades an existing Postgres profile during startup. Before the first
+upgrade, stop the old host and back up the database, profile and vault together.
+Allow the Runtap role to create and alter tables in its schema. The upgrade
+compares every imported host row with a fresh read before removing the old
+host pages. A failed transaction leaves the previous host data in place.
+
+Check the profile version and count the remaining host pages with this query.
+
+```sql
+SELECT p.version, d.host_revision, count(b.block) AS host_pages
+FROM runtap.profiles p
+JOIN runtap.databases d ON d.profile = p.id AND d.name = 'host.sqlite'
+LEFT JOIN runtap.pages b ON b.database_id = d.id
+GROUP BY p.id, p.version, d.host_revision;
+```
+
+For every upgraded profile, expect version 2, a positive revision and zero
+host pages. Other profiles upgrade when their hosts start. A prior binary
+cannot open version 2. To roll back, restore the matching pre-upgrade backup.
+
+Use Runtap for all configuration writes. Its access engine maintains an
+in-memory working copy and checks the revision on each transaction. Direct SQL
+writes can leave this copy stale. Keep host tables private. They include
+account details, grant hashes and encrypted secrets. Keep the vault key
+outside Postgres. Losing that key prevents decryption.
+
+The app databases and the job, event and activity stores still use SQLite pages.
+Access app records through Runtap.
+Use the optional reporting tables below for direct SQL joins.
+Use a nearby database. Large writes use memory for dirty pages and rollback data.
+
+### Reporting tables
+
+A profile operator can expose selected app tables to trusted SQL readers.
+This publishes every row and column in those tables. Direct database access
+does not apply Runtap grants or workspace permissions. Use a separate reader
+role. Give it schema usage and SELECT on only the approved tables or restricted
+views. Keep the writer role and raw page tables private. Review default grants
+before publishing. Do not give agents database credentials.
+
+Stop the host. Keep the same profile and Postgres settings. For an app called
+`pipeline` with two related tables, run these commands.
+
+```sh
+runtap tables pipeline accounts opportunities
+runtap tables pipeline
+```
+
+The first command creates and fills the tables. The second lists their names.
+Start the host again. Use the returned names in queries. Replace 53 below with
+the actual database ID. Different profiles and app copies have different IDs.
+
+```sql
+SELECT a.name, sum(o.amount_cents) AS open_cents
+FROM runtap.r_53_accounts a
+JOIN runtap.r_53_opportunities o ON o.account_id = a.id
+WHERE o.stage = 'open'
+GROUP BY a.id, a.name;
+```
+
+Write through the app. Treat the Postgres tables as read-only. Each commit reads
+the app database and compares the selected rows. Postgres applies inserts,
+updates and deletes in the same transaction as the app data. Use this feature
+for small datasets. A type mismatch, schema change or limit violation blocks
+the app commit. The host reports a storage error to the caller.
+
+- Use up to 16 ordinary tables with up to 64 columns each. Use lowercase ASCII
+  names starting with a letter, followed by letters, digits or underscores.
+  Keep names within 40 characters. Internal tables and views are excluded.
+- Use INTEGER or INT, finite REAL and UTF-8 TEXT without NUL. Each table needs
+  one non-null primary key column. Reference an explicit parent primary key.
+  Include each parent table. The adapter copies nullability and keys.
+  Other indexes, defaults and checks stay in the app.
+- Keep the whole app file within 16 MiB, including app metadata. Keep the selected
+  tables within 25,000 rows combined and 16 MiB of JSON per table.
+
+Before a schema change or a downgrade, stop the host and remove dependent
+views. Run `runtap tables pipeline --clear`. This drops only the reporting
+tables for this app. The app keeps its records. After migration, publish
+again and restore reader grants. Older hosts cannot refresh these tables.

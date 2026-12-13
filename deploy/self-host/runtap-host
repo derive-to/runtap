@@ -13,6 +13,7 @@ Usage: runtap-host COMMAND
 
   install HTTPS_ORIGIN      Install this release and start the instance
   upgrade                   Replace a running instance with this release
+  migrate-postgres          Import the stopped profile into RUNTAP_DATABASE_URL
   status                    Show container state and published ports
   start                    Start the configured image and HTTPS edge
   invite                   Print a one-use operator enrollment URL
@@ -28,7 +29,7 @@ HELP
 case "${1:-help}" in
   help|-h|--help) usage; exit ;;
   install|backup|restore) expected=2 ;;
-  upgrade|status|start|invite|reset|stop) expected=1 ;;
+  upgrade|status|start|invite|reset|stop|migrate-postgres) expected=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [[ $# == "$expected" ]] || { usage >&2; exit 2; }
@@ -205,6 +206,10 @@ case "$1" in
         require_local_image "$(compose config --images runtap)"
         compose up -d --no-build
         ;;
+      migrate-postgres)
+        require_local_image "$(compose config --images runtap)"
+        compose run --rm --no-deps runtap migrate-postgres
+        ;;
       invite) compose exec -T runtap runtap operator-invite ;;
       reset) compose exec -T runtap runtap operator-reset ;;
       stop) compose down ;;
@@ -226,6 +231,9 @@ case "$1" in
         compose stop
         tar -C "$data" -czf "$archive_tmp" -- runtap.env vault.key profile tls
         ln -T -- "$archive_tmp" "$destination"
+        if [[ -f "$data/profile/postgres-profile" ]]; then
+          printf 'Also back up the Postgres database. The archive contains only the local state.\n' >&2
+        fi
         printf 'Saved backup to %s\n' "$destination"
         ;;
       upgrade)

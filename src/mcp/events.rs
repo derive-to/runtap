@@ -82,10 +82,11 @@ impl Subscriptions {
         accounts: Arc<Accounts>,
         http: PublicHttp,
     ) -> rusqlite::Result<Self> {
-        let db = Connection::open(profile.join("events.sqlite"))?;
+        let db = crate::storage::open_profile(&profile.join("events.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
+        crate::storage::journal(&db)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "
              PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS event_subscriptions (
