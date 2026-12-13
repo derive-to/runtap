@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ClientCredentials from "./ClientCredentials.svelte";
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
@@ -172,16 +173,8 @@
           <Input id="provider-client-scopes" bind:value={scopes} />
         </fieldset>
       {/if}
-      <Label for="provider-client-id">Client ID</Label>
-      <Input id="provider-client-id" autocomplete="off" required bind:value={clientId} />
-      <Label for="provider-client-auth">Token endpoint authentication</Label>
-      <NativeSelect id="provider-client-auth" bind:value={authentication}>
-        <option value="none">Public client</option>
-        <option value="client_secret_basic">Client secret (Basic)</option>
-        <option value="client_secret_post">Client secret (form)</option>
-      </NativeSelect>
-      <Label for="provider-client-secret">Client secret</Label>
-      <Input id="provider-client-secret" type="password" autocomplete="off" disabled={authentication === "none"} required={authentication !== "none" && !editing} bind:value={secret} />
+      <ClientCredentials id="provider-client" bind:clientId bind:secret bind:authentication
+        savedSecret={!!editing && editing.authentication !== "none"}/>
       {#if session.operator}
         <div id="provider-client-sharing">
           <Label for="provider-client-audience">Who can connect using this client</Label>

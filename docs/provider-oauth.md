@@ -5,9 +5,18 @@ account purpose if prompted. Each member can connect their own personal
 account. An editor can also choose an account they own for shared tools
 and scheduled runs.
 
-1. Copy the **Provider callback URL** to the provider's client configuration.
-2. Select a saved **OAuth client** or choose **Enter a client**. Check the requested scopes and provider endpoints, then choose **Continue to provider**. Complete consent in the same browser session.
-3. Use **Return to app access** to check the linked account. If permission expires, choose **Reconnect** for the same provider identity.
+1. Select the saved account you want to use or connect a new one. To change
+   a linked identity, open **Connect or reconnect an account**.
+2. Select a saved **OAuth client** or **Register automatically** when available.
+   If neither appears, ask your operator to share a client or add the
+   **Provider callback URL** to your own client at the provider. Choose
+   **Client authentication** to match that client. Use a public client only
+   if the provider issued no secret.
+3. Check the permissions and **Provider details**. Choose **Continue to
+   provider** and finish consent in the same browser session.
+4. Choose **Return to app access** to check the linked identity. **Tools**
+   reopens the selected tool. Enter the inputs again after leaving Runtap.
+   To renew an expired grant, choose **Reconnect** for the same identity.
 
 Disconnect the account under **Connections → Integrations** to remove its Runtap links. Use the
 provider's consent settings to invalidate its token.

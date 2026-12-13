@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ClientCredentials from "../access/ClientCredentials.svelte";
   import Label from "../ui/label.svelte";
   import Input from "../ui/input.svelte";
   import CopyButton from "../ui/copy-button.svelte";
@@ -25,8 +26,10 @@
   let label = $state("");
   let clientId = $state("");
   let secret = $state("");
-  const endpoint = $derived(machine ? options.token_endpoint : options.server?.authorizationEndpoint);
+  const exchange = $derived(machine ? options.token_endpoint : options.server?.tokenEndpoint);
+  const endpoint = $derived(machine ? exchange : options.server?.authorizationEndpoint);
   const provider = $derived(endpoint ? new URL(endpoint).host : options.origin);
+  const recipient = $derived(exchange && new URL(exchange).host);
   const life = new AbortController();
   const { signal } = life;
   onDestroy(() => life.abort());
@@ -63,11 +66,14 @@
   <div class="space-y-1">
     <h3>Connect with OAuth</h3>
     <p id="custom-oauth-details" class="text-sm wrap-anywhere">{name} requests {scope} from <bdi>{provider}</bdi>.</p>
+    {#if recipient && recipient !== provider}
+      <p class="text-sm">Runtap exchanges credentials with <bdi>{recipient}</bdi>.</p>
+    {/if}
     <details class="text-sm text-muted-foreground">
       <summary>Provider details</summary>
       <dl class="grid gap-x-4 gap-y-1 wrap-anywhere sm:grid-cols-[auto_1fr] [&_dt]:text-foreground">
         {#if !machine}<dt>Authorization</dt><dd>{options.server?.authorizationEndpoint}</dd>{/if}
-        <dt>Token exchange</dt><dd>{machine ? options.token_endpoint : options.server?.tokenEndpoint}</dd>
+        <dt>Token exchange</dt><dd>{exchange}</dd>
         {#if client === "automatic" && options.registration_endpoint}<dt>Registration</dt><dd>{options.registration_endpoint}</dd>{/if}
         {#if options.profile_endpoint}<dt>Identity check</dt><dd>{options.profile_endpoint}</dd>{/if}
       </dl>
@@ -75,7 +81,7 @@
   </div>
   {#if !machine && (options.clients?.length || options.automatic)}
     <Label for="custom-oauth-client">OAuth client</Label>
-    <NativeSelect id="custom-oauth-client" bind:value={client}>
+    <NativeSelect id="custom-oauth-client" bind:value={client} onchange={() => secret = ""}>
       {#each options.clients ?? [] as entry (entry.id)}<option value={entry.id}>{entry.label}</option>{/each}
       {#if options.automatic}<option value="automatic">Register automatically</option>{/if}
       <option value="">Enter a client</option>
@@ -103,20 +109,7 @@
         <CopyButton variant="icon" label="Copy callback URL" value={options.redirect_uri ?? ""}/>
       </div>
     {/if}
-    <fieldset id="custom-oauth-credentials" class="grid gap-1.5 [&_label:not(:first-child)]:mt-2">
-      <Label for="custom-oauth-id">Client ID</Label>
-      <Input id="custom-oauth-id" autocomplete="off" required bind:value={clientId} />
-      <Label for="custom-oauth-auth">Token endpoint authentication</Label>
-      <NativeSelect id="custom-oauth-auth" bind:value={authentication}>
-        <option value="none" disabled={machine}>Public client</option>
-        <option value="client_secret_basic">Client secret (Basic)</option>
-        <option value="client_secret_post">Client secret (request body)</option>
-      </NativeSelect>
-      {#if authentication !== "none"}
-        <Label for="custom-oauth-secret">Client secret</Label>
-        <Input id="custom-oauth-secret" type="password" autocomplete="off" bind:value={secret} required />
-      {/if}
-    </fieldset>
+    <ClientCredentials id="custom-oauth" bind:clientId bind:secret bind:authentication {machine}/>
   {/if}
   {#if options.accounts.length}
   <Label for="custom-oauth-target">Account</Label>
