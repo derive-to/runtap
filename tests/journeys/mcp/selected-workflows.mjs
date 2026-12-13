@@ -291,6 +291,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     .first()
     .waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await page.getByText(/Selected accounts · Work, Archive/).waitFor();
   if (evidence) await page.screenshot({ path: evidence + "/selected-automation.png", fullPage: true });
   await page.getByLabel("Find a schedule").fill("Work");
   await page.getByText("Archive digest", { exact: true }).waitFor();
@@ -339,6 +340,15 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     await staleJob.getByRole("button", { name: "Cancel run" }).waitFor();
     assert.equal(await staleJob.getByRole("button", { name: /^Review/ }).count(), 0);
     if (evidence) await staleJob.screenshot({ path: evidence + "/selected-" + reason + ".png" });
+    const restore = staleJob.getByRole("link", { name: "Relink Work" });
+    if (reason === "relink") {
+      assert.equal(await restore.count(), 1);
+      const account = new URL(await restore.getAttribute("href"), origin);
+      assert.equal(account.pathname, "/apps");
+      assert.deepEqual(Object.fromEntries(account.searchParams), { app, view: "access", purpose: "inbox" });
+    } else {
+      assert.equal(await staleJob.getByRole("link", { name: /Relink/ }).count(), 0);
+    }
     await page.goto(origin + "/automations");
     await page.getByLabel("Find a schedule").fill("Work");
     await page.getByText("Archive digest", { exact: true }).waitFor();
@@ -358,6 +368,24 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.equal((await api(delayedPath + "/approval")).token, before.token);
   assert.equal((await api("automations?id=" + digest.id))[0].issue, "Review required");
   console.log("PASS unlink and relink restored the exact prior review, stale actions hidden in every entry point.");
+  await api(path + "/accounts/inbox", "PUT", { unlink: work });
+  await page.goto(dashboard);
+  const restore = digestRow.getByRole("link", { name: "Relink Work" });
+  await restore.waitFor();
+  if (evidence) await digestRow.screenshot({ path: evidence + "/selected-repair.png" });
+  await restore.click();
+  const picker = page.getByLabel("Add a connected account");
+  await picker.getByRole("option", {name: "Work", exact: true}).waitFor({state: "attached"});
+  assert.equal(await page.getByLabel("Account purpose").inputValue(), "inbox");
+  assert.equal(await picker.inputValue(), "");
+  await picker.selectOption({ label: "Work" });
+  await page.getByRole("button", { name: "Link account", exact: true }).click();
+  await page.getByRole("button", {name:"Unlink Work"}).waitFor();
+  await page.goBack();
+  await digestRow.getByRole("button", { name: "Review run input" }).waitFor();
+  assert.equal((await api(delayedPath + "/approval")).token, before.token);
+  assert.deepEqual(await runs(), Array(3).fill(accounts));
+  console.log("PASS the repair link opened the affected purpose, restored the pending review and ran no additional steps.");
   await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
   await changedAccount("replace");
   const unavailable = (await api("automations?id=" + digest.id))[0];

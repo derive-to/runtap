@@ -26,6 +26,14 @@ pub(super) struct StepAccount {
     pub(super) change: Option<AccountChange>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct AccountIssue {
+    pub(crate) account_change: AccountChange,
+    account_purpose: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_label: Option<String>,
+}
+
 #[derive(Serialize)]
 pub(super) struct BlockedStep {
     app: String,
@@ -135,11 +143,21 @@ impl<'a> Selections<'a> {
         app: &str,
         pins: &ApprovalBindings,
     ) -> Result<Option<AccountChange>> {
+        Ok(self.issue(app, pins)?.map(|issue| issue.account_change))
+    }
+
+    fn issue(&mut self, app: &str, pins: &ApprovalBindings) -> Result<Option<AccountIssue>> {
         Ok(self
             .resolve(app, pins)?
             .into_iter()
-            .filter_map(|a| a.change)
-            .max())
+            .filter_map(|account| {
+                Some(AccountIssue {
+                    account_change: account.change?,
+                    account_purpose: account.slot,
+                    current_label: account.current_label,
+                })
+            })
+            .max_by_key(|issue| issue.account_change))
     }
 }
 
@@ -147,7 +165,7 @@ pub(crate) fn blocked_reviews<'a>(
     state: &HostState,
     actor: &Principal,
     ids: impl Iterator<Item = &'a str>,
-) -> Result<BTreeMap<String, AccountChange>> {
+) -> Result<BTreeMap<String, AccountIssue>> {
     let ids = ids.collect::<Vec<_>>();
     let mut changes = BTreeMap::new();
     if ids.is_empty() {
@@ -169,7 +187,7 @@ pub(crate) fn blocked_reviews<'a>(
     let mut selections = Selections::new(state, actor);
     while let Some(row) = rows.next()? {
         let app: String = row.get(1)?;
-        if let Some(change) = selections.change(&app, &crate::sqlite::json(row, 2)?)? {
+        if let Some(change) = selections.issue(&app, &crate::sqlite::json(row, 2)?)? {
             changes.insert(row.get(0)?, change);
         }
     }

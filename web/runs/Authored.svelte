@@ -9,14 +9,14 @@
   import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import type { App, Manifest } from "../apps/model";
-  import type { AccountChange } from "./workflows";
+  import { accountUrl, type AccountIssue } from "./workflows";
   import { panel } from "./panel.svelte";
   let { app, target, definitions = {}, onPermissionError }: {
     app: App; target?: string; definitions?: NonNullable<Manifest["workflows"]>; onPermissionError: () => void;
   } = $props();
   type Run = {
     id: string; workflow: string; version: string; status: string; created_at: number;
-    output?: unknown; error?: string; step?: string; review?: {id: string; tool: string; account_change?: AccountChange};
+    output?: unknown; error?: string; step?: string; review?: AccountIssue & {id: string; tool: string};
   };
   const path = $derived(appPath(app.id) + "/workflow-runs");
   type Page = {items:Run[]; next?:string};
@@ -99,6 +99,9 @@
         {/if}
       {:else if active(run)}
         {#if run.review?.account_change}
+          {#if run.review.account_change === "relink" && run.review.account_purpose && run.version === app.active?.digest}
+            <Button href={accountUrl(app.id, run.review.account_purpose)}>Relink <bdi>{run.review.current_label}</bdi></Button>
+          {/if}
           <p>{run.review.account_change === "relink" ? "Restore the original account link to review this step." : "This run can no longer use the reviewed account. Check completed steps before requesting a new run."}</p>
         {:else if run.review}
           <p>Restore the earlier app version to review this step, or stop the workflow.</p>

@@ -3,7 +3,8 @@
   import Button from "../ui/button.svelte";
   import { api, appPath, errorMessage, runsUrl } from "../api";
   import Approval from "./Approval.svelte";
-  import { recovery, type PlanStep, type Workflow, type workflowRuns } from "./workflows";
+  import { displayName } from "../apps/model";
+  import { accountUrl, recovery, type PlanStep, type Workflow, type workflowRuns } from "./workflows";
 
   let { base, steps, last, occurrence, standalone, runs, refresh }: {
     base: string; steps?: PlanStep[]; last?: string; occurrence?: Workflow; standalone: Set<string>;
@@ -76,7 +77,7 @@
       {@const changed = job?.account_change || step?.accounts?.some(account => account.change)}
       <li id={job?.state === "awaiting_approval" && !standalone.has(job.id) ? "run-" + job.id : undefined}>
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <span><strong>{step?.app_name || item.app_id}</strong> · {item.tool}</span>
+          <span title={item.app_id + "." + item.tool}><strong>{step?.app_name || displayName(item.app_id)}</strong> · {displayName(item.tool)}</span>
           {#if step?.retired}
             <RunState state="Retired version"/>
           {/if}
@@ -94,10 +95,20 @@
         {#each step?.accounts ?? [] as account}
           {@const label = account.label ?? account.current_label ?? "Account changed"}
           <small class="block">
-            {#if account.current_label}Now labeled {/if}<bdi>{label}</bdi>{#if label !== account.slot} · <bdi>{account.slot}</bdi>{/if} · {account.hint}
-            {#if account.change}<span class="text-destructive"> · {account.change === "relink" ? "Check link" : "Needs new approval"}</span>{/if}
+            {#if account.change === "relink" && !step?.retired}
+              <a class="inline-flex min-h-9 items-center underline underline-offset-4" href={accountUrl(item.app_id, account.slot)}><span>Relink <bdi>{label}</bdi></span></a>
+            {:else}
+              {#if account.current_label}Now labeled {/if}<bdi>{label}</bdi>
+            {/if}
+            {#if (step?.accounts?.length ?? 0) > 1 || account.change}
+              {#if label !== displayName(account.slot)} · <bdi>{displayName(account.slot)}</bdi>{/if} · {account.hint}
+            {/if}
+            {#if account.change === "replace"}<span class="text-destructive"> · Needs new approval</span>{/if}
           </small>
         {/each}
+        {#if job?.account_change === "relink" && job.account_purpose && !steps && !standalone.has(job.id)}
+          <a href={accountUrl(job.app_id, job.account_purpose)}>Relink <bdi>{job.current_label}</bdi></a>
+        {/if}
         {#if job?.account_change && !steps && waiting}
           <p class="muted">{recovery(job.account_change)}</p>
         {/if}

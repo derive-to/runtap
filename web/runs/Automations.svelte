@@ -41,12 +41,14 @@
         (step.app_name || displayName(step.app_id)) + " · " + displayName(step.tool)).join(" → ");
       const schedule = cadence(rule);
       const tools = steps.map(step => step.app_id + "." + step.tool).join(" → ");
-      const owner = rule.selected_accounts ? "Selected accounts"
+      const accounts = [...new Set(rule.steps?.flatMap(step =>
+        step.accounts?.flatMap(account => account.label ?? account.current_label ?? []) ?? []))];
+      const identitiesUsed = accounts.slice(0, 2).join(", ") + (accounts.length > 2 ? " +" + (accounts.length - 2) : "");
+      const owner = rule.selected_accounts ? "Selected accounts" + (identitiesUsed ? " · " + identitiesUsed : "")
         : rule.run_as === "personal" ? "Personal" : rule.can_control ? "Shared" : "Shared · View only";
       const other = identities.get(action);
       identities.set(action, {tools: other && other.tools !== tools ? "" : tools, repeated: !!other});
       const key = [rule.name, tools, schedule, owner].join(" ");
-      const accounts = rule.steps?.flatMap(step => step.accounts?.map(account => account.label ?? account.current_label) ?? []);
       const search = [rule.app_name, rule.app_id, key, action, accounts, weekdayTerms(rule), issue, rule.last_state, rule.id,
         rule.manually_paused ? "paused" : ""].join(" ").toLowerCase();
       counts.set(key, (counts.get(key) ?? 0) + 1);

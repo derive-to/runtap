@@ -1503,7 +1503,7 @@ impl JobScope<'_> {
             .filter_map(|run| run.review.as_ref().map(|review| review.id.as_str()));
         let mut changes = blocked_reviews(self.state, self.actor, ids).map_err(job_error)?;
         for review in runs.iter_mut().filter_map(|run| run.review.as_mut()) {
-            review.account_change = changes.remove(&review.id);
+            review.account_issue = changes.remove(&review.id);
         }
         Ok(())
     }
@@ -1525,7 +1525,7 @@ impl JobScope<'_> {
         )
         .map_err(job_error)?;
         for job in waiting {
-            job.account_change = changes.remove(&job.id);
+            job.account_issue = changes.remove(&job.id);
         }
         Ok(())
     }

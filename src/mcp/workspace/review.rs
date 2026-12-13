@@ -676,7 +676,7 @@ async fn pending(
         .map_err(|_| ApiError::internal())?;
         for job in &mut jobs {
             if let Some(change) = job["id"].as_str().and_then(|id| changes.get(id)) {
-                job["account_change"] = json!(change);
+                job["account_change"] = json!(change.account_change);
             }
         }
         let tools =

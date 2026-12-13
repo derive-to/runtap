@@ -8,21 +8,21 @@
   import { cadence, type Cadence, type Schedule } from "./cadence";
   import { ChevronDown, Plus } from "@lucide/svelte";
   import { api, appPath, RequestError } from "../api";
-  import type { App, Manifest } from "../apps/model";
+  import { displayName, type App, type Manifest } from "../apps/model";
   import Approval from "./Approval.svelte";
   import ActionPreview from "../ActionPreview.svelte";
   import Authored from "./Authored.svelte";
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
   import WorkflowPlan from "./WorkflowPlan.svelte";
-  import { type AccountChange, recovery, workflowRuns } from "./workflows";
+  import { accountUrl, type AccountIssue, recovery, workflowRuns } from "./workflows";
   import { panel } from "./panel.svelte";
 
   let { app, manifest, onSchedule, onPermissionError }: {
     app: App; manifest: Manifest; onSchedule: () => void; onPermissionError: () => void;
   } = $props();
 
-  type Job = { waiting_for_input?: true; account_change?: AccountChange; id: string; version: string; tool: string; state: string; due_at: number };
+  type Job = AccountIssue & { waiting_for_input?: true; id: string; version: string; tool: string; state: string; due_at: number };
   type Declared = { name: string; version: string; tool: string; input: unknown; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
@@ -203,7 +203,7 @@
 
 {#snippet runLabel(job: Job, date: Date)}
   <span class="grid gap-0.5 text-left">
-    <strong>{job.tool}</strong>
+    <strong title={job.tool}>{displayName(job.tool)}</strong>
     <time class="text-[13px] font-normal text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
   </span>
   <RunState state={job.waiting_for_input ? "Waiting for input" : job.account_change ? "Blocked" : job.state}/>
@@ -238,21 +238,27 @@
             </Button>
             {#if inspected === job.id}<Outcome {path}/>{/if}
           {:else}
-            <div class="run-row">
-              {@render runLabel(job, date)}
-              {#if job.state === "pending"}
-                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
-              {/if}
-            </div>
-          {/if}
-          {#if job.state === "awaiting_approval"}
-            {#if job.version !== app.active?.digest || job.account_change || job.waiting_for_input}
-              <p>{job.waiting_for_input ? "Review is available when the previous step finishes." : job.account_change ? recovery(job.account_change) : "This run targets an earlier app version. Cancel it or restore that version before reviewing."}</p>
-              <Button variant="outline" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
-            {:else}
+            {@const waiting = job.state === "awaiting_approval"}
+            {@const current = job.version === app.active?.digest}
+            <div class="run-row">{@render runLabel(job, date)}</div>
+            {#if waiting && current && !job.account_change && !job.waiting_for_input}
               <Approval {path} reload={refreshRuns} kind="run">
                 <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
               </Approval>
+            {:else if waiting || job.state === "pending"}
+              {#if !current}
+                <p class="mt-1 text-sm">This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
+              {:else if job.account_change === "replace"}
+                <p class="mt-1 text-sm">{recovery(job.account_change)}</p>
+              {:else if job.waiting_for_input}
+                <p class="mt-1 text-sm">Review is available when the previous step finishes.</p>
+              {/if}
+              <div class="actions mt-2">
+                {#if current && job.account_change === "relink" && job.account_purpose}
+                  <Button href={accountUrl(app.id, job.account_purpose)}><span>Relink <bdi>{job.current_label}</bdi></span></Button>
+                {/if}
+                <Button variant={job.account_change === "relink" ? "ghost" : "outline"} type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
+              </div>
             {/if}
           {/if}
         </li>
