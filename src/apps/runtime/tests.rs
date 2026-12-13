@@ -1251,14 +1251,16 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
                         } else if (mode === "ack") {
                             await Promise.all([post("ack"), post("ack")]);
                         } else {
+                            const keyed = path => http.fetch("PROVIDER/workflow-" + path, {
+                                method: "POST",
+                                headers: { "Idempotency-Key": idempotencyKey },
+                                body: "payload-" + path,
+                            });
                             try {
-                                await http.fetch("PROVIDER/workflow-" + mode, {
-                                    method: "POST",
-                                    headers: { "Idempotency-Key": idempotencyKey },
-                                    body: "payload-" + mode,
-                                });
+                                await keyed(mode === "split" ? "first" : mode);
                             } catch {
                                 if (mode === "refuse") throw new NonRetryableError("stop");
+                                if (mode === "split") await keyed("second").catch(() => "fallback");
                                 return "fallback";
                             }
                         }
@@ -1274,7 +1276,7 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
     let scheduler = Scheduler::spawn(store.clone(), runtime.clone()).unwrap();
     let mut outcomes = Vec::new();
-    for mode in ["ack", "lost", "slow", "retry", "exhaust", "refuse"] {
+    for mode in ["ack", "lost", "slow", "retry", "exhaust", "refuse", "split"] {
         let run = runtime
             .begin_authored_run(
                 &store,
@@ -1312,9 +1314,15 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     assert_eq!(counts["/workflow-ack"], 3);
     assert_eq!(counts["/workflow-lost"], 1);
     assert_eq!(counts["/workflow-slow"], 1);
-    for (mode, expected) in [("retry", 2), ("exhaust", 3), ("refuse", 1)] {
+    for (mode, expected) in [
+        ("retry", 2),
+        ("exhaust", 3),
+        ("refuse", 1),
+        ("first", 1),
+        ("second", 1),
+    ] {
         let writes = counts[format!("/workflow-{mode}")].as_array().unwrap();
-        assert_eq!(writes.len(), expected, "{mode}");
+        assert_eq!(writes.len(), expected, "{mode} {outcomes:?}");
         assert!(writes[0][0].as_str().unwrap().starts_with("workflow-"));
         assert_eq!(writes[0][1], format!("payload-{mode}"));
         assert!(writes.iter().all(|write| *write == writes[0]));
@@ -1334,6 +1342,7 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
                 Some("after".into()),
                 Some(json!({"mode":"retry"}))
             ),
+            (State::Uncertain, Some("send".into()), None),
             (State::Uncertain, Some("send".into()), None),
             (State::Uncertain, Some("send".into()), None)
         ]

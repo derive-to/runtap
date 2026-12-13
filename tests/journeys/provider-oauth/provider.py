@@ -227,11 +227,12 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({}, 200)
             return
         with LOCK:
-            if self.path in {"/workflow-retry", "/workflow-exhaust", "/workflow-refuse"}:
+            if self.path in {"/workflow-retry", "/workflow-exhaust", "/workflow-refuse",
+                             "/workflow-first", "/workflow-second"}:
                 writes = REQUESTS.setdefault(self.path, [])
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
                 writes.append([self.headers.get("Idempotency-Key"), body])
-                if self.path == "/workflow-retry" and len(writes) > 1:
+                if self.path in {"/workflow-retry", "/workflow-first"} and len(writes) > 1:
                     self.reply({}, 201)
                 else:
                     self.close_connection = True
