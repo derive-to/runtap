@@ -237,7 +237,7 @@
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} apps={apps ?? []} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} entry={entryFor(app)} apps={apps ?? []} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

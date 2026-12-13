@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clientLogos } from "./clientLogos";
   import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
   import { onMount } from "svelte";
@@ -65,9 +66,11 @@
   <div class="scope flex flex-wrap items-baseline gap-x-4 gap-y-1"><p class="text-sm">{scope}</p><small>Expires {expires.toLocaleString()}</small></div>
   {#if config}
     {#if !desktop}
-      <div role="group" aria-label="Settings format" class="formats flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-secondary p-1">
-        {#each ["Codex", "Claude Code", ...(!url ? ["Claude Desktop"] : []), "MCP JSON"] as option}
-          <Button variant="ghost" size="sm" class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => selectFormat(option)}>{option}</Button>
+      <div role="group" aria-label="Settings format" class="formats grid grid-cols-2 sm:flex sm:w-fit sm:max-w-full sm:flex-wrap gap-1 rounded-lg bg-secondary p-1">
+        {#each Object.entries(clientLogos).filter(([name]) => !url || name !== "Claude Desktop") as [option, logo]}
+          <Button variant="ghost" size="sm" class="max-sm:w-full max-sm:justify-start max-sm:last:odd:col-span-2 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => selectFormat(option)}>
+            <img class="size-4 shrink-0" src={logo} alt=""/>{option}
+          </Button>
         {/each}
       </div>
     {/if}

@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { clientLogos } from "./clientLogos";
   import CopyButton from "../ui/copy-button.svelte";
   import AgentTask from "./AgentTask.svelte";
   import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
-  import { Check, Terminal, Monitor, SquareCode, ChevronRight } from "@lucide/svelte";
+  import { Check, ChevronRight } from "@lucide/svelte";
   import { api } from "../api";
   import { accountActions } from "../session.svelte";
 
@@ -58,12 +59,11 @@
   </div>
   <div class="choices grid gap-2 min-[840px]:grid-cols-3">
     {#each agents as agent}
-      {@const Icon = agent === "Codex" ? Terminal : agent === "Claude Code" ? SquareCode : Monitor}
       {@const methodId = "method-" + agent.replaceAll(" ", "-")}
       <Button class="w-full justify-start gap-3 rounded-lg py-3 text-left aria-pressed:border-primary aria-pressed:bg-muted"
         variant="outline" aria-pressed={selected === agent} aria-label={"Connect " + agent} aria-describedby={methodId}
         id={agent === "Claude Desktop" ? "connect-desktop" : undefined} disabled={pending.connect || issuing} onclick={() => connect(agent)}>
-        <Icon class="size-5" aria-hidden="true"/>
+        <img class="size-6 shrink-0" src={clientLogos[agent]} alt=""/>
         <span class="min-w-0">
           {agent}
           <small class="block font-normal" id={methodId}>{agent === "Claude Code" ? "CLI and Code tab" : agent === "Claude Desktop" ? "Chat tab" : "Terminal command"}</small>

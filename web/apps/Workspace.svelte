@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Mark from "../catalog/Mark.svelte";
+  import type { CatalogEntry } from "../Catalog.svelte";
   import LoadingRows from "../ui/LoadingRows.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Badge from "../ui/badge.svelte";
@@ -10,9 +12,9 @@
   import type { App, Manifest } from "./model";
 
   let {
-    app, apps, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, entry, apps, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; apps: App[]; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
+    app: App; entry?: CatalogEntry; apps: App[]; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
     onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
@@ -78,6 +80,7 @@
 <div id="app-workspace" class="app-workspace">
   <div class="app-heading">
     <div class="switcher relative flex min-h-(--control) min-w-0 items-center gap-2 rounded-md focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 [&_[data-slot=native-select-wrapper]]:absolute [&_[data-slot=native-select-wrapper]]:inset-0 [&_[data-slot=native-select-wrapper]]:opacity-0 [&_select]:h-full">
+      {#if entry?.icon}<Mark {entry} compact/>{/if}
       <h2 id="app-detail-title" class="text-xl font-semibold tracking-tight" tabindex="-1">{title}</h2>
       {#if title.toLowerCase() !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}
