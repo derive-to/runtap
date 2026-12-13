@@ -68,7 +68,7 @@ try {
     }).map(([path, value]) => ({ path, base64: Buffer.from(value).toString("base64") }));
     const saved = await json("/api/apps/board/source", "PUT", { revision, files }, 200);
     const deployed = await json("/api/apps/board/deploy", "POST", { revision: saved.revision }, 200);
-    return { revision: saved.revision, version: deployed.digest };
+    return { revision: saved.revision, version: deployed.digest, files };
   }
   const first = await deploy("Board ready");
   const { chromium } = await import(process.env.RUNTAP_BROWSER_MODULE);
@@ -109,11 +109,35 @@ try {
   assert.equal(await leasedRange.text(), "h1");
   const wrongKey = leasedAsset.replace(/\/[a-f0-9]{64}\/assets\//, `/${"0".repeat(64)}/assets/`);
   assert.equal((await fetch(origin + wrongKey)).status, 404);
-  await deploy("Board updated", first.revision);
+  const updated = await deploy("Board updated", first.revision);
   await inside.getByRole("heading", { name: "Board updated" }).waitFor();
   assert.equal((await api(asset)).status, 404);
   assert.equal((await fetch(origin + leasedAsset)).status, 404);
   console.log("PASS authenticated app page loads versioned JavaScript and CSS, calls its app tool and reloads after activation.");
+
+  const rule = await json("/api/apps/board/schedules", "POST", {
+    tool: "status", input: {}, run_as: "personal", due_at: Date.now() + 3600000, every_seconds: 3600,
+  }, 201);
+  const control = "/api/apps/board/schedules/" + rule.id;
+  await json(control, "PATCH", { paused: true }, 200);
+  updated.files.find(file => file.path === "page-assets/main.css").base64 = Buffer.from("h1{color:navy}").toString("base64");
+  await json("/api/apps/board/source", "PUT", { revision: updated.revision, files: updated.files }, 200);
+  await page.goto(origin + "/apps?app=board&view=deployments");
+  const deployment = page.waitForResponse(response => response.url().endsWith("/api/apps/board/deploy"));
+  await page.getByRole("button", { name: "Deploy revision" }).click();
+  assert.equal((await deployment).status(), 202);
+  await page.locator("#activation-review").getByText(/Paused schedules \(1\).*restore/i).waitFor();
+  await page.getByRole("button", { name: "Confirm activation" }).click();
+  await page.getByText("Build activated.", { exact: true }).waitFor();
+  await page.goto(origin + "/apps?app=board&view=runs&schedule=" + rule.id);
+  const row = page.locator("#schedule-" + rule.id);
+  await row.getByText("Restore build " + updated.version.slice(0, 8), { exact: false }).waitFor();
+  assert.equal((await api(control, "PATCH", { paused: false })).status, 409);
+  await json("/api/apps/board/active", "POST", { digest: updated.version }, 200);
+  const resumed = await json(control, "PATCH", { paused: false }, 200);
+  assert.equal(resumed.version, updated.version);
+  assert.equal(resumed.paused, false);
+  console.log("PASS a page update warns about paused schedules and Runs identifies the build that restores them.");
 
   await json("/api/apps", "POST", { id: "retry-board" }, 201);
   const blockedFile = join(profile, "apps", "retry-board.sqlite3-journal");
