@@ -680,8 +680,9 @@ fn incompatible_profiles_are_refused_before_any_store_changes() {
     for invalid in [
         None,
         Some("local"),
-        Some("2\nlocal"),
-        Some("1\nhttps://host/path"),
+        Some("1\nlocal"),
+        Some("runtap/2\nlocal"),
+        Some("runtap/1\nhttps://host/path"),
     ] {
         match invalid {
             None => fs::remove_file(&marker).unwrap(),
@@ -705,7 +706,7 @@ fn incompatible_profiles_are_refused_before_any_store_changes() {
         assert_eq!(fs::read_to_string(&marker).ok().as_deref(), invalid);
         assert!(original == stores());
     }
-    fs::write(&marker, "1\nhttps://team.example").unwrap();
+    fs::write(&marker, "runtap/1\nhttps://team.example").unwrap();
     successful(cli(&profile, &check));
     assert!(
         !cli(
@@ -738,7 +739,7 @@ fn interrupted_setup_is_retryable_but_an_incomplete_restore_cannot_start() {
     let ready = fs::read(&marker).unwrap();
     assert_ne!(ready, pending);
     let status = successful(cli(&profile, &["status"]));
-    fs::write(&marker, "1\nhttps://team.example").unwrap();
+    fs::write(&marker, "runtap/1\nhttps://team.example").unwrap();
     let refused = cli(&profile, &["restart"]);
     fs::write(&marker, ready).unwrap();
     let after = successful(cli(&profile, &["status"]));
