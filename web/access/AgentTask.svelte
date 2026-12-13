@@ -1,6 +1,6 @@
 <script lang="ts">
   import CopyButton from "../ui/copy-button.svelte";
-  const task = "Use Runtap to build a private reading list. Let me save a link, mark it as read and open the list in my browser. Show me the plan before deploying.";
+  const task = "Check my Runtap workspace. Suggest three useful tasks you can do for me and tell me what each needs from me. Keep it short.";
   let prompt: HTMLParagraphElement;
 </script>
 
