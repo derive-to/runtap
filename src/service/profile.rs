@@ -306,7 +306,13 @@ impl Profile {
             .filter(|(mode, ready)| *ready && mode.starts_with("https://"))
             .map(|(mode, _)| mode)
             .ok_or("Start the self-hosted service before issuing an operator invitation")?;
-        self.check_contents(false, false)?;
+        if env::var_os("RUNTAP_VAULT_KEY_FILE").is_none() && self.is_active()? {
+            let db = Self::read_database(&self.dir().join("host.sqlite"))?;
+            crate::access::VaultKey::configured(&db).map_err(super::vault_error)?;
+            self.check_apps(&db, false)?;
+        } else {
+            self.check_contents(false, false)?;
+        }
         Ok(origin)
     }
 

@@ -303,11 +303,7 @@ impl Accounts {
     }
 
     pub(crate) fn has_vault(&self) -> Result<bool> {
-        Ok(self.db()?.query_row(
-            "SELECT nonce IS NOT NULL FROM vault_check WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )?)
+        VaultKey::configured(&*self.db()?)
     }
 
     pub fn unlock(&self, key: VaultKey) -> Result<()> {

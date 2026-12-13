@@ -797,6 +797,28 @@ fn hosted_vault_can_be_enabled_once_and_cannot_lose_its_binding() {
             .read_line(&mut ready)
             .unwrap();
         assert_eq!(ready.trim(), "Ready https://team.example");
+        if keyed {
+            assert!(
+                hosted(false)
+                    .arg("operator-invite")
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let wrong = home.path().join("other-key");
+            fs::write(&wrong, "b0".repeat(32)).unwrap();
+            fs::set_permissions(&wrong, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                !hosted(false)
+                    .env("RUNTAP_VAULT_KEY_FILE", wrong)
+                    .arg("operator-invite")
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
         successful(
             Command::new("kill")
                 .arg("-TERM")
@@ -806,6 +828,16 @@ fn hosted_vault_can_be_enabled_once_and_cannot_lose_its_binding() {
         );
         assert!(child.0.wait().unwrap().success());
         successful(hosted(keyed).args(args).arg("--check").output().unwrap());
+        if keyed {
+            assert!(
+                !hosted(false)
+                    .arg("operator-invite")
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
     }
     assert!(
         !hosted(false)
