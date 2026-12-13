@@ -160,7 +160,10 @@ async function checkLineage({ api, authorize }, owner, subject) {
     const wake = Date.now() + 20000;
     const first = (await use("start", { key: "first", wake })).result.id;
     const second = (await use("start", { key: "second", wake })).result.id;
-    await waitFor(api, runs + "/" + first, (row) => row.status === "waiting");
+    for (const id of [first, second]) {
+      const row = await waitFor(api, runs + "/" + id, row => row.status === "waiting");
+      assert.equal(row.step, "wait");
+    }
     assert.deepEqual((await use("children")).result.ids.sort(), [first, second].sort());
     await select(home);
     assert.deepEqual((await use("children")).result.ids, []);
