@@ -58,7 +58,6 @@
     job?: string | null;
     job_app?: string;
     step_count?: number;
-    next_due?: number | null;
     schedule?: string;
     command?: string;
     grant?: { client: string | null; id: string; transport: string; expires_at: number };
@@ -68,13 +67,6 @@
     | ({ status: "pending" } & DecisionTime)
     | { status: "approved" | "denied" | "applying" | "uncertain" | "failed" }
   );
-
-  function approvedSchedule(request: Request) {
-    if (request.review.action === "workflow") {
-      return request.schedule ?? (request.next_due != null ? request.id : undefined);
-    }
-    if (request.command && request.command !== "cancel") return request.schedule;
-  }
 
   function stepInputs({ input, from_previous }: Plan["steps"][number]) {
     const mappings = Object.entries(from_previous ?? {});
@@ -186,7 +178,7 @@
       {#if request.status === "approved"}<p>Return to your agent to continue.</p>{/if}
       {#if request.review.action === "workflow" || request.review.action === "control"}
         {@const app = request.review.app}
-        {@const schedule = approvedSchedule(request)}
+        {@const schedule = request.command === "cancel" ? undefined : request.schedule}
         {#if request.name}<p><bdi>{request.name}</bdi></p>{/if}
         {#if request.job && request.job_app}
           <Identifier label={request.id ? "Workflow ID" : "Run ID"} value={request.id ?? request.job} />
@@ -204,7 +196,6 @@
           <Button variant="outline" href={runsUrl(app, undefined, schedule)}>View schedule</Button>
         {:else}
           {#if request.command === "cancel"}<p>Schedule cancelled.</p>{/if}
-          {#if request.id}<Identifier label="Run or schedule ID" value={request.id} />{/if}
           <Button variant="outline" href={runsUrl(app)}>View runs</Button>
         {/if}
       {:else}
