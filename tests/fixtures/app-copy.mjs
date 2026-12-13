@@ -123,6 +123,7 @@ try {
   await page.locator("#tool-name").selectOption("list");
   await page.getByRole("button", { name:"Run tool", ...exact }).click();
   await page.getByText("Copied app entry", exact).first().waitFor();
+  assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()).notes.map(note => note.message), ["Copied app entry"]);
   await page.getByLabel("Switch app", exact).selectOption("notes");
   await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
   await page.getByRole("button", { name: "Deployments", ...exact }).click();
@@ -130,6 +131,11 @@ try {
   await page.getByLabel("Switch app", exact).selectOption("draft");
   await page.getByRole("heading", { name: "draft", ...exact }).waitFor();
   await writeFile(draftFile, "Unsaved work");
+  await page.route(origin + "/api/apps", async route => {
+    const response = await route.fetch();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await route.fulfill({ response });
+  }, { times: 1 });
   await page.getByLabel("New app ID", exact).fill("draft-clone");
   await page.getByRole("button", { name: "Make a copy", ...exact }).click();
   await page.getByText("App copied.", exact).waitFor();

@@ -22,7 +22,7 @@
   let creating = $state(false);
   let filter = $state("");
   let newId = $state("");
-  let latest = 0;
+  let currentRead: symbol | undefined;
   const app = $derived(apps?.find(item => item.id === selected));
 
   function entryFor(item: App) {
@@ -34,10 +34,10 @@
 
   async function refresh() {
     if (signal.aborted) return false;
-    const request = ++latest;
+    const request = currentRead = Symbol();
     try {
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
-      if (signal.aborted || request !== latest) return false;
+      if (signal.aborted || request !== currentRead) return false;
       if (!requestedCatalog && current.some(item => item.catalog?.feed === "local")) {
         requestedCatalog = true;
         void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
@@ -53,7 +53,7 @@
       }
       return true;
     } catch (error) {
-      if (signal.aborted || request !== latest) return false;
+      if (signal.aborted || request !== currentRead) return false;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Your session ended. Sign in again to continue.";
@@ -61,11 +61,13 @@
         report(error);
       }
       return false;
+    } finally {
+      if (currentRead === request) currentRead = undefined;
     }
   }
 
   function visible() {
-    if (!document.hidden) void refresh();
+    if (!document.hidden && !currentRead) void refresh();
   }
 
   function navigate() {

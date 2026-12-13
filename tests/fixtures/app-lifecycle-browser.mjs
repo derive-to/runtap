@@ -163,12 +163,14 @@ try {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByText("Delete app", { exact: true }).click();
   const pending = Promise.withResolvers();
+  const timeout = setTimeout(() => pending.reject(new Error("Missing pre-deletion directory read")), 5000);
   await page.route(origin + "/api/apps", async route => {
-    const response = await route.fetch();
+    const response = await route.fetch().catch(pending.reject);
+    if (!response) return route.abort();
     pending.resolve({ stale: route.request(), release: () => route.fulfill({ response }) });
   }, { times: 1 });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  const { stale, release } = await pending.promise;
+  const { stale, release } = await pending.promise.finally(() => clearTimeout(timeout));
   await page.getByRole("button", { name: "Confirm delete app" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
