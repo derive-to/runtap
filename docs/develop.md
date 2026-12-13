@@ -40,6 +40,9 @@ operation when possible. A later exception can leave earlier writes in place.
   if you add workflows or integrations later. Without a per-tool restriction,
   a writable tool can start or stop workflows declared by the app. Those
   actions can outlive a failure and SQL operations may already have committed.
+- A workflow can use the app’s accounts. Changing a linked account while
+  the workflow sleeps can stop it on resume, even when its next step uses
+  a different account. Check completed steps before starting a replacement.
 - An external send can succeed even if its response gets lost. Use a provider
   idempotency key when available. Check the destination before retrying an
   uncertain run. A rate limit on a GET can leave the next occurrence active.

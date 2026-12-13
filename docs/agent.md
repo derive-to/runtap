@@ -130,10 +130,15 @@ fine. The daemon must be running to execute work.
 Use at most 16 steps. Omit `app_id` for the current app. Each step uses the
 active build when you submit the plan. To require a build you inspected,
 set the step’s `version` to its full digest. A mismatch rejects the entire plan.
-Keys in `from_previous`
-are input fields, values are JSON pointers into the immediately preceding
-result. Inspect each tool's schema before composing it. Choose personal for
-your own identity or app for explicitly shared access. Never put credentials
-in a plan. Use an optional name of up to 96 characters to identify recurring
-work in **Automations**. For a single run replace name and cron with due_at
-in Unix milliseconds.
+Each key in `from_previous` names an input field. Its value is a JSON pointer
+into the preceding result. Check the schemas first. If a later step fails,
+earlier steps may already have saved data or sent a message.
+
+Use `personal` for your own identity or `app` for shared access. Never put
+credentials in a plan. Give recurring work a name of up to 96 characters so
+you can find it in **Automations**. For a single run, replace `name` and
+`cron` with `due_at` in Unix milliseconds.
+
+If access changes, check every app in the plan with its owner. You need
+access to each one to see the schedule. An agent’s disconnection leaves
+approved work running. Pause or cancel the schedule separately.

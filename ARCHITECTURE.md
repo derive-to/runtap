@@ -117,6 +117,16 @@ first interactively, then as a scheduled job.
 - To add an entry point, adapt its identity, inputs and results at the edge.
   Exercise the same call with approval, denial and replay through another
   entry point. Check the stored record as well as the response.
+- To change a workflow plan, follow `submit_workflow` in
+  [plan admission](src/jobs/web/plan.rs). A CLI submission, an agent’s
+  preview and a human’s approval resolve the same steps. Approval recomputes
+  the preview under the build and account locks. Only a match can be saved.
+  [Workflow storage](src/jobs/workflows.rs) applies each result mapping and
+  validates the next input before dispatch.
+- To change restart behavior, start with
+  [job recovery](src/jobs/recovery.rs). Both restart and restore reconcile
+  local receipts before retrying interrupted writes. A cancelled occurrence
+  keeps its committed result, and an uncommitted write stays cancelled.
 - To change runner limits, start in process supervision (`src/runner/process.rs`).
   Verify both launchers on their native platforms. A successful tool call
   alone does not demonstrate confinement.
