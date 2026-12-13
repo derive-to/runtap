@@ -228,7 +228,7 @@
         <h2 class="text-base">Catalog sources</h2>
         <div class="flex flex-wrap gap-1 empty:hidden">
           {#each sources.filter(source => feed || source !== "local") as source}
-            <Button size="sm" variant={feed===source ? "secondary" : "ghost"} aria-pressed={feed===source} aria-disabled={pending || (feed===source && !failure)} onclick={() => { if (!pending && (feed!==source || failure)) void load(source); }}>{titleOf(source)}</Button>
+            <Button size="sm" variant={feed===source ? "secondary" : "ghost"} aria-pressed={feed===source} disabled={feed===source && !failure} class="disabled:opacity-100" aria-disabled={pending || undefined} onclick={() => { if (!pending) void load(source); }}>{titleOf(source)}</Button>
           {/each}
         </div>
         <form id="catalog-feed" onsubmit={event => {event.preventDefault(); if (!pending) void load(url.trim());}}>
@@ -270,6 +270,12 @@
               {/if}
               {#if tool}<Badge variant="secondary" class="max-w-full">{tool}</Badge>{/if}
               {#if matches.length}
+                <details class="group/options">
+                  <summary class="absolute right-2 top-3 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted" aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
+                  {#if !search.trim()}<p class="wrap-anywhere text-sm text-muted-foreground">{entry.description}</p>{/if}
+                  {#each matches as app (app.id)}<small class="block">{app.id} · v{app.catalog?.release}</small>{/each}
+                  <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry)} aria-label={"Install another " + entry.title}>Install another</Button>
+                </details>
                 <div class="mt-auto [&>.installation+.installation]:border-t">
                   {#each matches as app (app.id)}
                     {@const connection = app.connection}
@@ -284,12 +290,6 @@
                       {/if}
                     </div>
                   {/each}
-                  <details class="group/options">
-                    <summary class="absolute right-2 top-3 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted" aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
-                    {#if !search.trim()}<p class="wrap-anywhere text-sm text-muted-foreground">{entry.description}</p>{/if}
-                    {#each matches as app (app.id)}<small class="block">{app.id} · v{app.catalog?.release}</small>{/each}
-                    <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry)} aria-label={"Install another " + entry.title}>Install another</Button>
-                  </details>
                 </div>
               {/if}
             </Card>

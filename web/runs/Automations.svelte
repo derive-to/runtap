@@ -95,7 +95,7 @@
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void schedules.load() }}/>
 {#if compact}
   {#if items.length || schedules.status}
-    <a class="summary flex min-h-11 items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm transition-colors hover:bg-accent hover:no-underline" href="/automations">
+    <a class="summary flex min-h-11 min-w-0 items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm transition-colors hover:bg-accent hover:no-underline" href="/automations">
       {#if attention || schedules.status}<CircleAlert size={18}/>{:else}<CalendarClock size={18}/>{/if}
       {#if schedules.status}Check automation status
       {:else}{items.length} {items.length === 1 ? "automation" : "automations"}
@@ -103,7 +103,7 @@
         {:else if items[0].rule.next_due !== null} · Next {next.format(items[0].rule.next_due)}
         {:else} · Paused{/if}
       {/if}
-      <ChevronRight class="ml-auto" size={16}/>
+      <ChevronRight class="ml-auto max-sm:hidden" size={16}/>
     </a>
   {/if}
 {:else}

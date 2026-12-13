@@ -181,7 +181,10 @@
       <Starter/>
     {:else if apps}
       <h2 class="sr-only">{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
-      <Automations compact {apps}/>
+      <div class="flex items-center justify-between gap-2">
+        <Automations compact {apps}/>
+        <Button class="ml-auto max-sm:px-2" variant="outline" href="/catalog" title="Add integration"><Plus/><span>Add<span class="max-sm:sr-only"> integration</span></span></Button>
+      </div>
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">
         <p>Couldn’t load your apps. {initialFailure}</p>
@@ -220,22 +223,17 @@
       {/each}
     </ul>
     {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
-    <div class="flex flex-wrap items-start gap-2">
-      {#if apps?.length}
-        <Button variant="outline" href="/catalog"><Plus/>Add integration</Button>
-      {/if}
-      <details id="create-app-options" class="group open:w-full open:max-w-sm">
-        <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
-        <div class="my-3 rounded-lg bg-muted/60 p-4">
-          <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
-        </div>
-        <form id="create-app" method="post" onsubmit={create}>
-          <Label for="app-id">App ID</Label>
-          <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
-          <Button variant="outline" type="submit" disabled={creating}>Create app</Button>
-        </form>
-      </details>
-    </div>
+    <details id="create-app-options" class="group w-full max-w-sm">
+      <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
+      <div class="my-3 rounded-lg bg-muted/60 p-4">
+        <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
+      </div>
+      <form id="create-app" method="post" onsubmit={create}>
+        <Label for="app-id">App ID</Label>
+        <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
+        <Button variant="outline" type="submit" disabled={creating}>Create app</Button>
+      </form>
+    </details>
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
