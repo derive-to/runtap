@@ -1200,6 +1200,33 @@ fn incompatible_profiles_are_refused_before_any_store_changes() {
 }
 
 #[test]
+fn an_install_retry_accepts_only_fresh_or_matching_incomplete_setup() {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let probe = || {
+        let mut check = command(&profile);
+        check.args(["host", "--origin", "https://team.example", "--check"]);
+        check
+    };
+    let retry = || probe().arg("--retry-install").output().unwrap();
+    assert!(!probe().output().unwrap().status.success());
+    successful(retry());
+    assert_eq!(fs::read_dir(&profile).unwrap().count(), 0);
+
+    let marker = profile.join("instance-mode");
+    fs::write(&marker, "runtap/4\ninitializing\nhttps://team.example").unwrap();
+    assert!(!probe().output().unwrap().status.success());
+    successful(retry());
+    fs::write(&marker, "runtap/4\ninitializing\nhttps://other.example").unwrap();
+    assert!(!retry().status.success());
+    fs::write(&marker, "runtap/4\nhttps://team.example").unwrap();
+    assert!(!retry().status.success());
+}
+
+#[test]
 fn interrupted_setup_is_retryable_but_an_incomplete_restore_cannot_start() {
     use std::{fs, net::TcpListener};
 
