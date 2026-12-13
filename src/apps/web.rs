@@ -6,7 +6,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,10 @@ pub(crate) fn routes() -> Router<HostState> {
         .merge(deploy_ci::routes())
         .merge(lifecycle::routes())
         .route("/api/apps", get(list).post(create))
+        .route(
+            "/api/apps/{id}",
+            put(create_checkout).layer(DefaultBodyLimit::max(super::GIT_UPLOAD_LIMIT)),
+        )
         .route("/api/apps/{id}/copy", post(copy))
         .route(
             "/api/apps/{id}/deploy",
@@ -372,11 +376,12 @@ async fn copy(
 pub(crate) enum NewApp {
     Empty,
     Copy(String),
-    Catalog(
+    Source(
         Vec<SourceFile>,
         super::Build,
         Option<crate::catalog::Release>,
     ),
+    Checkout(Vec<SourceFile>, super::Build, String),
 }
 
 pub(crate) async fn publish_app(
@@ -405,12 +410,20 @@ pub(crate) async fn publish_app(
                     return Err(ApiError::not_found());
                 }
                 let prepared = state.apps.prepare_app(&id, |staged| {
-                    if let NewApp::Catalog(files, build, release) = other {
-                        staged.replace_source(&id, None, &files)?;
-                        let version =
-                            staged.persist_build(&id, &build, None, release.as_ref(), None)?;
-                        staged.activate_initial(&id, &version.digest)?;
-                    }
+                    let (build, release) = match other {
+                        NewApp::Source(files, build, release) => {
+                            staged.replace_source(&id, None, &files)?;
+                            (build, release)
+                        }
+                        NewApp::Checkout(files, build, commit) => {
+                            staged.replace_git_source(&id, None, &files, &commit)?;
+                            (build, None)
+                        }
+                        NewApp::Empty | NewApp::Copy(_) => return Ok(()),
+                    };
+                    let version =
+                        staged.persist_build(&id, &build, None, release.as_ref(), None)?;
+                    staged.activate_initial(&id, &version.digest)?;
                     Ok(())
                 })?;
                 (None, prepared)
@@ -532,22 +545,43 @@ fn decode_files(files: Vec<File>) -> Reply<Vec<SourceFile>> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkout {
+    git_commit: String,
+    files: Vec<File>,
+}
+
+async fn create_checkout(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+    Json(checkout): Json<Checkout>,
+) -> Reply<(StatusCode, Json<Version>)> {
+    if !valid_app_id(&id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Use a valid app ID."));
+    }
+    let files = decode_files(checkout.files)?;
+    let revision = super::source_digest(&files, Some(&checkout.git_commit))?;
+    let runner = state.runtime()?.isolated_runner();
+    let build = super::Build::compile(&runner, &files, revision).await?;
+    let source = NewApp::Checkout(files, build, checkout.git_commit);
+    let app = publish_app(&state, &actor, &id, source).await?;
+    let version = app.active.ok_or_else(ApiError::internal)?;
+    Ok((StatusCode::CREATED, Json(version)))
+}
+
+#[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Deploy {
-    Staged {
-        revision: String,
-    },
-    Checkout {
-        git_commit: String,
-        files: Vec<File>,
-    },
+    Staged { revision: String },
+    Checkout(Checkout),
 }
 
 impl Deploy {
     fn input(self) -> Reply<DeploymentInput> {
         Ok(match self {
             Self::Staged { revision } => DeploymentInput::Staged(revision),
-            Self::Checkout { git_commit, files } => DeploymentInput::Checkout {
+            Self::Checkout(Checkout { git_commit, files }) => DeploymentInput::Checkout {
                 commit: git_commit,
                 files: decode_files(files)?,
             },

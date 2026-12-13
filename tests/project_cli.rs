@@ -259,6 +259,10 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     let mut ready = String::new();
     stdout.read_line(&mut ready).unwrap();
     assert!(ready.starts_with("Ready http://127.0.0.1:"));
+    failure(
+        run(&project, &profile, &["deploy"]),
+        "runtap deploy --new my-app",
+    );
     success(run(&project, &profile, &["app", "create", "my-app"]));
     let first: Value =
         serde_json::from_str(&success(run(&project, &profile, &["deploy"]))).unwrap();
@@ -280,6 +284,20 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     };
     assert_eq!(call(&project), json!({"greeting":"Hello, Ada!"}));
 
+    let new_app: Value = serde_json::from_str(&success(run(
+        &project,
+        &profile,
+        &["deploy", "--new", "preview"],
+    )))
+    .unwrap();
+    assert_eq!(new_app["git_commit"], first["git_commit"]);
+    let exported: Value = serde_json::from_str(&success(run(
+        &project,
+        &profile,
+        &["app", "export", "preview"],
+    )))
+    .unwrap();
+    assert_eq!(exported["git_commit"], first["git_commit"]);
     let source = fs::read_to_string(project.join("app.ts")).unwrap();
     fs::write(project.join("app.ts"), "export default ;").unwrap();
     failure(run(&project, &offline, &["check"]), "app.ts:1:");
@@ -304,6 +322,11 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     assert_eq!(call(&project), json!({"greeting":"Hello, Ada!"}));
 
     commit(&project, "Change greeting");
+    failure(
+        run(&project, &profile, &["deploy", "--new"]),
+        "already exists",
+    );
+    assert_eq!(call(&project), json!({"greeting":"Hello, Ada!"}));
     let renamed = root.path().join("renamed-checkout");
     fs::rename(&project, &renamed).unwrap();
     let output = run(&renamed, &profile, &["deploy"]);
@@ -321,6 +344,30 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     fs::create_dir(&nested).unwrap();
     failure(run(&nested, &profile, &["deploy"]), "Choose the target");
     assert_eq!(call(&renamed), json!({"greeting":"Welcome, Ada!"}));
+
+    fs::write(
+        renamed.join("app.ts"),
+        source.replace(
+            "tools: {",
+            r#"migrations: ["CREATE TABLE broken("], tools: {"#,
+        ),
+    )
+    .unwrap();
+    commit(&renamed, "Invalid migration");
+    failure(
+        run(&renamed, &profile, &["deploy", "--new", "broken"]),
+        "Run runtap check",
+    );
+    let list: Value =
+        serde_json::from_str(&success(run(&renamed, &profile, &["app", "list"]))).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(
+        !list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|app| app["id"] == "broken")
+    );
     assert!(!offline.exists());
 }
 

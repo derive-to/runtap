@@ -108,7 +108,7 @@ impl AuthorizedCli {
             | ("GET", ["api", "apps", _, "schedules"]) => all && self.scope.workflows,
             ("POST", ["api", "apps"]) => all,
             ("POST", ["api", "catalog", "inspect"]) => true,
-            ("POST", ["api", "catalog", "install" | "update"]) => {
+            ("PUT", ["api", "apps", _]) | ("POST", ["api", "catalog", "install" | "update"]) => {
                 all && self.approval_mode() == ApprovalMode::Terminal
             }
             ("GET", ["api", "mcp", "approvals", id]) => hex_secret(id),

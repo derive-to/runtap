@@ -1,10 +1,26 @@
 # Runtap SDK
 
-Default-export a plain app declaration from your TypeScript module. Import
-`defineApp` from `@runtap/sdk`. The Ledger fixture (`fixtures/ledger/app.ts`)
-shows migrations, tool schemas, skills, and provider access. In an app
-checkout, run `runtap sdk` to install the bundled editor types and `runtap check`
-to build and validate the app. [Create and deploy an app](../README.md)
+## Try your first tool
+
+```sh
+runtap init my-app
+cd my-app
+runtap check greet --input '{"name":"Ada"}'
+```
+
+Open `app.ts` and change the greeting. Run the same command to test your
+edit in a temporary database. The test can use SQL. It has no network
+access or connected accounts. Use `runtap init updates --page` for a
+working dashboard with storage.
+
+The default export calls `defineApp` from `@runtap/sdk`. Each tool has
+an input schema and a `run` function. Declare the schema `as const` and
+use `Input<typeof schema>` for the argument type. The host checks the same
+schema at runtime. Run `runtap sdk` to restore editor types after cloning.
+[Deploy your app](../docs/develop.md#deploy-a-git-commit) or read
+`runtap guide develop` offline.
+
+## Data and accounts
 
 Each tool's `run(ctx, input)` receives the authenticated caller and the app's
 SQL namespace. Use `ctx.account(slot).fetch()` for an explicitly linked
@@ -188,9 +204,11 @@ and return an acknowledgement.
 ## App-authored schedules
 
 Declare a schedule with an app tool, its input, a cadence, and
-`run_as: "app"` or `run_as: "personal"`. Open **Runs → App schedules** to
-enable new schedules. Editors can enable app-wide runs. Members can enable
-personal runs and choose whether to review requests in the browser.
+`run_as: "app"` or `run_as: "personal"`. Open **Runs → App schedules → Review
+schedule** to inspect the tool, timing and proposed input before enabling.
+Editors can enable app-wide runs. Personal schedules default to browser
+approvals when a tool asks for review. Skipping those approvals requires
+an explicit choice.
 
 ```ts
 schedules: {

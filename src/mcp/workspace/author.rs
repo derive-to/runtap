@@ -238,7 +238,7 @@ impl Prepared {
         } = self;
         let Some(update) = update else {
             let published =
-                publish_app(state, actor, app, NewApp::Catalog(files, build, None)).await?;
+                publish_app(state, actor, app, NewApp::Source(files, build, None)).await?;
             return published
                 .active
                 .map(|v| v.digest)

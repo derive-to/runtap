@@ -33,13 +33,17 @@ set `git config user.name` and `git config user.email` in this checkout.
 ```sh
 git add .
 git commit -m 'Initial app'
-runtap app create my-app
-runtap deploy
+runtap deploy --new
 runtap app call my-app greet --input '{"name":"Ada"}'
 ```
 
-`runtap deploy` publishes a clean commit. `runtap init` saves the default
-app ID in local Git configuration so renaming the directory is safe.
+`--new` creates a private app only if the commit builds and activates.
+It refuses to overwrite an existing app. For hosted creation, sign in
+with **All apps I can access** and terminal approvals.
+
+For updates, commit your changes and use `runtap deploy`. It requires
+a clean checkout. `runtap init` saves the default app ID in local Git
+configuration so renaming the directory is safe.
 After cloning, for a different target, or from a subdirectory, use
 `runtap deploy my-app`. Set a default for a clone with
 `git config --local runtap.app my-app`. The app's **Deployments** tab shows
@@ -48,8 +52,9 @@ the active build digest and its Git commit.
 ### Build a dashboard
 
 Run `runtap init updates --page` to start with a working dashboard. In
-`updates`, run `runtap check`, commit the files, run `runtap app create updates`
-and `runtap deploy`. Run `runtap app call updates record --input '{"message":"First update"}'`.
+`updates`, try `runtap check record --input '{"message":"Test"}'`. Commit the
+files and run `runtap deploy --new`. Save a persistent note with
+`runtap app call updates record --input '{"message":"First update"}'`.
 Open **Apps → updates → Open app page** on the same instance.
 
 Edit `page.html` to change the view and `app.ts` to add tools. The page is
@@ -64,9 +69,10 @@ the handler argument. Render returned text with
 
 ### Stage a single file
 
-For a new single-file app, use `runtap app stage my-app app.ts` and pass the
-returned revision to `runtap app publish my-app REVISION`. Staging replaces the
-entire working source. When updating, get the current revision with
+To stage a single file without a Git checkout, first reserve the ID with
+`runtap app create my-app`. Use `runtap app stage my-app app.ts` and pass
+the returned revision to `runtap app publish my-app REVISION`. Staging
+replaces the entire working source. When updating, get the current revision with
 `runtap app export my-app` and pass it as `--base REVISION` to `app stage`.
 Export returns the staged source, or the active source when the app has no
 staged revision. Staging keeps the current source, up to two unused revisions by first upload date and the sources of retained builds. Keep your full history in Git.

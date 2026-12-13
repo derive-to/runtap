@@ -69,7 +69,13 @@ enum Command {
     /// Restore bundled SDK types in an app checkout
     Sdk,
     /// Deploy the clean Git checkout to the selected instance
-    Deploy { id: Option<String> },
+    Deploy {
+        /// Override the default app ID set by runtap init
+        id: Option<String>,
+        /// Create a private app. Refuse to update an existing app with this ID
+        #[arg(long = "new")]
+        create: bool,
+    },
     /// Author, install and call native apps on the selected instance
     App {
         #[command(subcommand)]
@@ -191,8 +197,13 @@ async fn run(cli: Cli) -> Result<()> {
             unreachable!("offline project command")
         }
         Command::App { command } => dispatch_app(&profile, cli.host.as_deref(), command).await,
-        Command::Deploy { id } => {
-            dispatch_app(&profile, cli.host.as_deref(), project::deployment(id)?).await
+        Command::Deploy { id, create } => {
+            dispatch_app(
+                &profile,
+                cli.host.as_deref(),
+                project::deployment(id, create)?,
+            )
+            .await
         }
         Command::Login => {
             let origin = hosted::target(&profile, cli.host.as_deref())?

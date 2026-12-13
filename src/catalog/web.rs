@@ -279,7 +279,7 @@ async fn install_source(
         state,
         actor,
         id,
-        crate::apps::web::NewApp::Catalog(files, build, release),
+        crate::apps::web::NewApp::Source(files, build, release),
     )
     .await?
     .active

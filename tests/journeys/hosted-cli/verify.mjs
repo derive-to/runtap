@@ -30,8 +30,8 @@ async function listen(server) {
   return server.address().port;
 }
 
-function command(profile, args, settings = {}) {
-  const child = spawn(bin, ["--profile", profile, ...args], {env: {
+function command(profile, args, settings = {}, cwd) {
+  const child = spawn(bin, ["--profile", profile, ...args], {cwd, env: {
     ...process.env, RUNTAP_CA_FILE: path.join(root, "ca.pem"),
     RUNTAP_HOST: "", RUNTAP_RUNNER_ASSETS: assets, ...settings,
   }});
@@ -49,8 +49,8 @@ function command(profile, args, settings = {}) {
   return { finished, output: () => out };
 }
 
-async function run(profile, args, exit = 0) {
-  const result = await command(profile, args).finished;
+async function run(profile, args, exit = 0, cwd) {
+  const result = await command(profile, args, {}, cwd).finished;
   assert.equal(result.exit, exit, result.error);
   return result;
 }
@@ -340,6 +340,27 @@ try {
   const notes = JSON.parse((await run(one, ["app", "call", "notes", "list"])).out).notes;
   assert.deepEqual(notes.map(note => note.message), ["Terminal reviewed", "Browser reviewed"]);
   console.log("The same CLI grant ran native tools with browser review or explicit terminal confirmation, and kept another device’s proposal private.");
+
+  const checkout = path.join(root, "welcome");
+  await run(one, ["init", "welcome"], 0, root);
+  const git = (...args) => execFileSync("git", args, {cwd:checkout, encoding:"utf8"}).trim();
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgsign=false", "commit", "-m", "Welcome");
+  const create = ["deploy", "--new"];
+  for (const profile of [two, allBrowser]) {
+    assert.match((await run(profile, create, 1, checkout)).error, /403/);
+  }
+  assert.equal((await api("/api/apps/welcome")).status, 404);
+  const publisher = path.join(root, "publisher");
+  await browserSignIn(publisher, "terminal", false, "all");
+  const first = JSON.parse((await run(publisher, create, 0, checkout)).out);
+  assert.equal(first.git_commit, git("rev-parse", "HEAD"));
+  const greeting = await run(publisher, ["app", "call", "welcome", "greet", "--input", '{"name":"Sam"}']);
+  assert.deepEqual(JSON.parse(greeting.out), {greeting:"Hello, Sam!"});
+  await run(publisher, ["logout"]);
+  assert.equal((await api("/api/apps/welcome")).json.active.digest, first.digest);
+  console.log("The first Git deployment required all-app access with terminal approvals and stayed active after logout.");
 
   const memberInvite = await api("/api/members", "POST", {label:"CLI fixture member"});
   assert.equal(memberInvite.status, 201);

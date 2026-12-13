@@ -91,10 +91,10 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
         dir.join("README.md"),
         format!(
             "# {id}\n\nEdit `app.ts` and test the working files with a fresh temporary database.\n\n```sh\nruntap check {example}\n```\n\n\
-         To run the app on your Local instance for the first time:\n\n```sh\n\
-         git add .\ngit commit -m 'Initial app'\nruntap start\nruntap app create {id}\nruntap deploy\n\
+         Start Runtap with `runtap start` or sign in to a hosted instance. Confirm the destination with `runtap whoami`.\n\n```sh\n\
+         git add .\ngit commit -m 'Initial app'\nruntap deploy --new {id}\n\
          runtap app call {id} {example}\n```\n\n\
-         For updates, check your changes, commit them and run `runtap deploy` again.\n\n\
+         For updates, check your changes, commit them and run `runtap deploy {id}`.\n\n\
          After cloning, run `runtap sdk` to restore editor types. Read `runtap guide sdk` for workflows and schedules, or `runtap guide develop` for pages and deployment.\n"
         ),
     )?;
@@ -109,7 +109,7 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn deployment(id: Option<String>) -> Result<AppCommand> {
+pub(super) fn deployment(id: Option<String>, create: bool) -> Result<AppCommand> {
     let directory = env::current_dir()?;
     let id = match id {
         Some(id) => id,
@@ -133,7 +133,11 @@ pub(super) fn deployment(id: Option<String>) -> Result<AppCommand> {
         }
     };
     validate_id(&id)?;
-    Ok(AppCommand::Checkout { id, directory })
+    Ok(AppCommand::Checkout {
+        id,
+        directory,
+        create,
+    })
 }
 
 pub(super) async fn check(tool: Option<&str>, input: Option<&str>) -> Result<()> {

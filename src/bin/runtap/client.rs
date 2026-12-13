@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::Subcommand;
-use reqwest::{Client, Method};
+use reqwest::{Client, Method, Response, StatusCode};
 use runtap::service::{Connection, Profile, Result};
 use serde_json::{Value, json};
 use url::Url;
@@ -25,7 +25,11 @@ pub enum AppCommand {
     /// Publish an exact staged revision
     Publish { id: String, revision: String },
     #[command(skip)]
-    Checkout { id: String, directory: PathBuf },
+    Checkout {
+        id: String,
+        directory: PathBuf,
+        create: bool,
+    },
     /// Package a clean Git checkout for CI staging
     SnapshotGit { directory: PathBuf },
     /// List staged and retained builds
@@ -172,6 +176,11 @@ impl AppClient {
     }
 
     async fn request(&mut self, method: Method, url: Url, data: Option<Value>) -> Result<Value> {
+        let response = self.fetch(method, url, data).await?;
+        self.decode(response).await
+    }
+
+    async fn fetch(&mut self, method: Method, url: Url, data: Option<Value>) -> Result<Response> {
         let client = &self.client;
         let build = || {
             let request = client.request(method.clone(), url.clone());
@@ -180,16 +189,19 @@ impl AppClient {
                 None => request,
             }
         };
-        let response = match &mut self.authentication {
+        match &mut self.authentication {
             Authentication::Hosted {
                 profile,
                 credentials,
-            } => super::hosted::request(profile, &self.origin, client, credentials, build).await?,
-            Authentication::Local => build().send().await?,
-        };
+            } => super::hosted::request(profile, &self.origin, client, credentials, build).await,
+            Authentication::Local => Ok(build().send().await?),
+        }
+    }
+
+    async fn decode(&self, response: Response) -> Result<Value> {
         let status = response.status();
-        if status == reqwest::StatusCode::NO_CONTENT
-            || (status == reqwest::StatusCode::ACCEPTED
+        if status == StatusCode::NO_CONTENT
+            || (status == StatusCode::ACCEPTED
                 && !response
                     .headers()
                     .contains_key(reqwest::header::CONTENT_TYPE))
@@ -279,17 +291,32 @@ impl AppClient {
                 )
                 .await
             }
-            AppCommand::Checkout { id, directory } => {
+            AppCommand::Checkout {
+                id,
+                directory,
+                create,
+            } => {
                 let input =
                     tokio::task::spawn_blocking(move || super::git::package(&directory)).await??;
                 let commit = input["git_commit"].clone();
-                eprintln!(
-                    "Deploying {id} to {}",
-                    self.origin.origin().ascii_serialization()
-                );
-                let result = self
-                    .send(Method::POST, &["apps", &id, "deploy"], Some(input))
-                    .await?;
+                let origin = self.origin.origin().ascii_serialization();
+                let (method, url) = if create {
+                    eprintln!("Creating private app {id} on {origin}");
+                    (Method::PUT, self.endpoint(&["apps", &id])?)
+                } else {
+                    eprintln!("Deploying {id} to {origin}");
+                    (Method::POST, self.endpoint(&["apps", &id, "deploy"])?)
+                };
+                let response = self.fetch(method, url, Some(input)).await?;
+                match response.status() {
+                    StatusCode::NOT_FOUND if !create => return Err(format!("No editable app named {id}. Check the target or create a private app with runtap deploy --new {id}.").into()),
+                    StatusCode::FORBIDDEN if create => return Err("Creating an app requires all-app access and terminal approvals on this device (403).".into()),
+                    StatusCode::UNPROCESSABLE_ENTITY | StatusCode::INTERNAL_SERVER_ERROR => {
+                        eprintln!("Run runtap check to test the build and migrations locally.");
+                    }
+                    _ => {}
+                }
+                let result = self.decode(response).await?;
                 if result.get("digest").is_some() && result["git_commit"] != commit {
                     eprintln!("No executable changes. Kept the active build and its schedules.");
                 }
