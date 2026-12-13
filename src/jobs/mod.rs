@@ -456,7 +456,8 @@ impl JobStore {
 
     fn scheduled_input(&self, id: &str) -> Result<Option<String>> {
         Ok(self.connect(false)?.query_row(
-            "SELECT input FROM scheduled_jobs WHERE id=?1 AND state='pending' AND pending_inputs IS NULL
+            "SELECT input FROM scheduled_jobs WHERE id=?1 AND state IN ('pending','failed','uncertain')
+             AND pending_inputs IS NULL AND failure IS NOT 'access_denied'
              AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=?1)
              AND NOT EXISTS (SELECT 1 FROM webhook_deliveries WHERE job=?1)",
             [id], |row| row.get(0),

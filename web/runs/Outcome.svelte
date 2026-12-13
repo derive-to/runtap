@@ -27,14 +27,12 @@
     <p class="text-[13px] text-muted-foreground">
       {identity[run.run_as]}{#if run.job.finished_at}{" · Finished " + new Date(run.job.finished_at).toLocaleString()}{/if}
     </p>
-    {#if run.input_json}
-      <ActionPreview input={JSON.parse(run.input_json)} exact={run.input_json}/>
-    {:else if run.job.state === "uncertain"}
+    {#if run.job.state === "uncertain"}
       <p>The action may have completed. Check the destination before trying again.</p>
     {:else if run.failure === "access_denied"}
       <p>Access changed. Check the app’s permissions and connected accounts.</p>
     {:else if run.failure === "invalid_input"}
-      <p>The tool rejected its input. Check the fields and any values from earlier steps.</p>
+      <p>Check the input fields and any values from earlier steps.</p>
     {:else if run.failure === "version_unavailable"}
       <p>This app version is unavailable. Check the active deployment before rescheduling.</p>
     {:else if run.job.state === "failed"}
@@ -43,6 +41,9 @@
       <p>The run completed without a stored result.</p>
     {:else if run.job.state === "completed"}
       <ToolResult result={run.result}/>
+    {/if}
+    {#if run.input_json}
+      <ActionPreview input={JSON.parse(run.input_json)} exact={run.input_json}/>
     {/if}
   {:else}
     <p role="status">Loading run details…</p>

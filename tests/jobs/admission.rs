@@ -287,6 +287,7 @@ async fn invalid_resolved_input_never_reaches_a_review() {
     );
     let job = value(host.admin(Method::GET, &step, None).await, StatusCode::OK).await;
     assert_eq!(job["failure"], "invalid_input");
+    assert!(job["input_json"].is_null());
     assert_eq!(
         host.admin(Method::GET, &format!("{step}/approval"), None)
             .await

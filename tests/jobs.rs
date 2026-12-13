@@ -893,6 +893,7 @@ async fn non_retryable_tool_errors_stop_workflow_retries() {
         let path = format!("{app}/jobs/{}", scheduled["id"].as_str().unwrap());
         let failed = wait_workflow(&host, &path, |r| r["job"]["state"] == state).await;
         assert_eq!(failed["failure"], failure);
+        assert_eq!(failed["input_json"], r#"{"text":"A"}"#);
         assert_eq!(failed_attempts(&host, tool).await, 2);
     }
     let count = host

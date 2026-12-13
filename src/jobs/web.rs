@@ -970,7 +970,11 @@ async fn read_job(request: JobItem) -> Reply<Json<Value>> {
             "job":job.summary,"run_as":job.identity.mode(),"result":job.result,
             "result_omitted":job.result_omitted,"failure":job.failure,
         });
-        if job.summary.state == super::State::Pending && !job.summary.waiting_for_input {
+        if matches!(
+            job.summary.state,
+            super::State::Pending | super::State::Failed | super::State::Uncertain
+        ) && !job.summary.waiting_for_input
+        {
             details["input_json"] = json!(scope.store.scheduled_input(id).map_err(job_error)?);
         }
         Ok(Json(details))
