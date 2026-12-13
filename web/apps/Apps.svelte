@@ -180,7 +180,7 @@
       <p>Loading apps…</p>
     {/if}
     {#if (apps?.length ?? 0) > 5 || filter}
-      <label class="find-app"><Search size={16}/><Input aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></label>
+      <label class="find-app"><Search size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></label>
     {/if}
     <ul id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}

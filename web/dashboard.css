@@ -140,7 +140,7 @@
     #navigation a:is(#members-link,[href$="approvals"] + [href$="profile"]) {margin-top:auto}
     #navigation a[href$="approvals"] {margin-top:6px}
     #workspace {margin-block:0}
-    #message.quiet {position:fixed;bottom:0;left:0;width:calc(var(--rail) - 1px);background:var(--color-paper);padding:12px 14px;white-space:normal}
+    #message.quiet {position:fixed;bottom:0;left:0;width:calc(var(--rail) - 1px);background:var(--color-paper);padding:12px 14px}
   }
   .apps-layout {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
   .directory #app-list li + li {border-top:1px solid var(--color-line);padding-top:2px}
@@ -154,7 +154,6 @@
   .app-icon {display:grid; place-items:center; width:25px; height:25px; background:white; color:var(--accent); border-radius:7px; box-shadow:var(--lift); font-size:12px; flex:none}
   .find-app {position:relative}
   .find-app svg {position:absolute; top:50%; transform:translateY(-50%); left:10px; color:var(--color-subtle)}
-  .find-app input[type=search] {padding-left:36px; margin:0}
   .app-heading {justify-content:flex-start}
   #open-app-page {margin-left:auto; background:none; box-shadow:none; color:var(--color-subtle); padding-inline:6px; min-height:var(--control); font-size:13px}
   .app-state {display:flex; gap:6px; align-items:center; color:var(--color-subtle); font-size:12px}
