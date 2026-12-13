@@ -1,0 +1,66 @@
+ID	Concern	Baseline evidence	Verdict	Decision	Reason	Implementation	Verification	Limits
+1	Presentation of apps and integrations			Pending				
+2	Catalog provisioning with consent			Pending				
+3	Opening an integration			Pending				
+4	Effective readiness and next actions			Pending				
+5	Account connection and binding			Pending				
+6	Purpose of account slots			Pending				
+7	Source of effective access			Pending				
+8	Revoking an agent with live work			Pending				
+9	Offboarding and recovery			Pending				
+10	Agent client connection			Pending				
+11	Installation through MCP			Pending				
+12	Agent interface boundaries			Pending				
+13	Shared discovery and ranking			Pending				
+14	Proposal orchestration			Pending				
+15	Real agent outcomes			Pending				
+16	Review lifetime and restart			Pending				
+17	Per-tool authority			Pending				
+18	External effects and recovery			Pending				
+19	Human review of consequences			Pending				
+20	Shared decision paths			Pending				
+21	Background execution models			Pending				
+22	Automation purpose and ownership			Pending				
+23	Authored workflow approvals			Pending				
+24	Missed schedules			Pending				
+25	History and recovery			Pending				
+26	Changes to automation dependencies			Pending				
+27	Fresh sandbox costs			Pending				
+28	Concurrency and fair capacity			Pending				
+29	Prompts and starvation			Pending				
+30	Write locks and execution			Pending				
+31	Resource policies			Pending				
+32	Resource limits and benchmarks			Pending				
+33	Storage boundaries and receipts			Pending				
+34	Long-term growth and cleanup			Pending				
+35	JSON in SQLite			Pending				
+36	Schema evolution			Pending				
+37	Retained builds and rollback			Pending				
+38	First deployment			Pending				
+39	Project identity			Pending				
+40	Source and activation lifecycle			Pending				
+41	Readiness checks			Pending				
+42	SDK programming model			Pending				
+43	Provider permissions			Pending				
+44	Public tool selection			Pending				
+45	Resource names and identifiers			Pending				
+46	Workflow depth			Pending				
+47	Independent catalog contract			Pending				
+48	Dashboard authority			Pending				
+49	Refresh and invalidation			Pending				
+50	Compact workspace summary			Pending				
+51	Routes and navigation			Pending				
+52	Simpler dashboard			Pending				
+53	Stable operator paths			Pending				
+54	Server installation			Pending				
+55	Health and readiness			Pending				
+56	Backup consistency			Pending				
+57	Shutdown deadlines			Pending				
+58	Upgrade diagnosis			Pending				
+59	Infrastructure footprint			Pending				
+60	Reproducible verification			Pending				
+61	Dashboard and Rust build			Pending				
+62	Runtime dependency pins			Pending				
+63	Build identity			Pending				
+64	Usability checks			Pending				
+65	Fresh development environment			Pending				
