@@ -563,7 +563,7 @@ impl ServerHandler for Mcp {
             }
             runs::STATUS_TOOL => {
                 let (runtime, store) = self.dispatch.background().ok_or_else(outside_grant)?;
-                runs::status(&self.accounts, actor, runtime, store, arguments).await?
+                runs::status(self, actor, runtime, store, arguments).await?
             }
             _ => {
                 return self

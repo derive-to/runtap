@@ -79,10 +79,10 @@ in the client's private environment. A separate local file is not a Runtap app.
 
 ## Leave work running
 
-For one future tool call, use `__runtap.schedule` if available. Save `run.id`
-and check with `__runtap.run` if granted on the same connection. For a scheduled
-approval, direct the user to `approval_page` on this instance. If run access
-is absent, ask the user to check Runs. For recurring work,
+For one future tool call, use `__runtap.schedule` if available. Save `run.id`.
+If the run needs approval, end your turn with the returned `approval_url`.
+Check the run with `__runtap.run` on the same connection if granted.
+Otherwise, ask the user to check Runs. For recurring work,
 declare a schedule in an app and have a person enable it in Runs. Use a
 durable workflow for steps that must resume after restart. A running agent
 program ends when the daemon exits. Report what is enabled, what still needs
