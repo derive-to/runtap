@@ -227,7 +227,7 @@ try {
   await operator.getByRole("button", { name: "Access", exact: true }).click();
   await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
   assert.equal(await operator.locator("#group-share").isVisible(), true);
-  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByLabel("Switch app", { exact: true }).selectOption("ledger");
   await operator.getByRole("button", { name: "Access", exact: true }).click();
   await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
   await operator.getByLabel("Group role").selectOption("user");
@@ -289,7 +289,7 @@ try {
     tool: "record", input: { message: "Later note" }, due_at: Date.now() + 3_600_000,
   }, 201);
   await member.reload();
-  await member.getByRole("button", { name: "ledger", exact: true }).click();
+  await member.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
   await member.getByRole("button", { name: "Deployments", exact: true }).click();
   await member.getByLabel("New app ID").fill("member-ledger");
   await member.getByRole("button", { name: "Make a copy", exact: true }).click();
@@ -345,6 +345,7 @@ try {
     if (route.request().method() === "GET") await loadLink.promise;
     await route.continue();
   });
+  await operator.getByRole("link", { name: "Apps", exact: true }).click();
   await operator.getByRole("button", { name: "team-handoff", exact: true }).click();
   await operator.getByRole("button", { name: "Access", exact: true }).click();
   const saveLink = operator.getByRole("button", { name: "Save account link" });
@@ -441,7 +442,7 @@ try {
   await workflow.getByRole("button", { name: "Cancel workflow" }).click();
   console.log("PASS workflow requires visible exact input, Messaging account and destination; relinking invalidates approval until reviewed again");
 
-  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByLabel("Switch app", { exact: true }).selectOption("ledger");
   await operator.getByRole("button", { name: "Runs", exact: true }).click();
   const localMessage = "Operator approved this exact Ledger entry";
   await submitWorkflow("ledger", {tool:"record",input:{message:localMessage},approval_required:true});
@@ -465,6 +466,7 @@ try {
   const other = await (await api(operator, origin, jobs, "POST", {
     tool: "list", input: {}, due_at: Date.now() + 5500,
   }, 201)).json();
+  await operator.getByRole("link", { name: "Apps", exact: true }).click();
   await operator.getByRole("button", { name: "ledger", exact: true }).click();
   await operator.getByRole("button", { name: "Runs", exact: true }).click();
   const heldRow = operator.locator(`#run-${held.id}`);

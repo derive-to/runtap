@@ -171,7 +171,7 @@ try {
   assert.match(failure("publish", "release", localStage.revision), /working source changed/);
   assert.equal(await readFile(draft, "utf8"), code(3));
   await page.reload();
-  await button("release").click();
+  await page.getByRole("heading", { name: "Git fixture", ...exact }).waitFor();
   await button("Deployments").click();
   await activeCommit(updateCommit).waitFor();
   const draftText = "// Unsaved edit that must survive activation";

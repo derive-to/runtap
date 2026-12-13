@@ -278,7 +278,7 @@
   .matches button {display:block; text-align:left; width:100%; box-shadow:none; padding:10px}
   .matches span {display:block; color:var(--color-subtle); font-weight:400}
   .tool-request {gap:14px; padding:24px}
-  .response {grid-template-columns:minmax(0,1fr); background:oklch(98% .004 264); border-left:1px solid var(--color-line); display:grid; border-radius:0 14px 14px 0}
+  .response {grid-template-columns:minmax(0,1fr); background:var(--color-paper); border-left:1px solid var(--color-line); display:grid; border-radius:0 14px 14px 0}
   .empty-result {align-self:center; padding:40px 24px; text-align:center; font-size:14px}
   .empty-result :global(svg) {margin:0 auto 12px; color:var(--accent)}
   .empty-result h3 {margin-bottom:5px}

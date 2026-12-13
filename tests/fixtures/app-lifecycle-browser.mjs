@@ -157,12 +157,15 @@ try {
   await page.getByRole("button", { name: "Save name" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor();
   await page.reload();
-  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Switch app", { exact:true }).inputValue(), "board");
   assert.equal((await json("/api/apps/board", "GET", undefined, 200)).name, "Runtime Board");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByText("Delete app", { exact: true }).click();
   await page.getByRole("button", { name: "Confirm delete app" }).click();
-  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Runtime Board", exact: true }).count(), 0);
   await page.getByText("Remove 1 remaining webhook registration in the provider settings.", { exact:false }).waitFor();
   assert.equal((await api("/api/apps/board")).status, 404);
   assert.equal((await api(new URL(hook.callback).pathname, "POST", {}, { Origin:origin })).status, 410);

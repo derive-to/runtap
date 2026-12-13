@@ -42,6 +42,7 @@
   let cliSessions = $state<CliSession[]>([]);
   let inventory = $state<Inventory>([]);
   let inventoryLoaded = $state(false);
+  let inventoryFailed = $state(false);
   let remoteTools = $state<Record<string, string[]>>({});
   const mcpUrl = $derived(user.origin + "/mcp");
   let name = $state("");
@@ -78,11 +79,19 @@
     }
   }
 
+  $effect(() => {
+    if (!setup || !(tokensOpen || customOpen || clients.some(client => !client.workspace))) return;
+    if (!inventoryLoaded && !inventoryFailed) void action("inventory", loadInventory);
+  });
+
   async function loadInventory() {
     const [native, remote] = await Promise.all([
       api<{ id: string; name?: string; active: unknown }[]>("/api/apps"),
       api<{ id: string; url: string; tools: { name: string }[] }[]>("/api/remote"),
-    ]);
+    ]).catch(error => {
+      inventoryFailed = true;
+      throw error;
+    });
     inventory = [
       ...native.filter(app => app.active).map((app): [string, string] => [
         app.id, app.name && app.name !== app.id ? `${app.name} (${app.id})` : app.id,
@@ -90,6 +99,7 @@
       ...remote.map((connector): [string, string] => [connector.id, connector.url]),
     ];
     remoteTools = Object.fromEntries(remote.map(connector => [connector.id, connector.tools.map(tool => tool.name)]));
+    inventoryFailed = false;
     inventoryLoaded = true;
   }
 
@@ -119,7 +129,7 @@
 
   onMount(() => {
     if (!setup) return;
-    void Promise.all([loadClients(), loadInventory(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
+    void Promise.all([loadClients(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
     const refresh = () => {
       if (!document.hidden) void Promise.all([loadGrants(), loadClients()]).catch(fail);
     };
@@ -264,11 +274,14 @@
       {:else if clientsLoaded && !grantResult}
         <AgentSetup {showTokens} {clients} {added} {hosted} url={mcpUrl} />
       {/if}
-      <nav class="actions" aria-label="Connection shortcuts">
+      <nav class="actions gap-x-4 gap-y-0" aria-label="Connection shortcuts">
         <button onclick={manageClients}>Manage clients</button>
         <button disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</button>
         <button aria-expanded={customOpen} aria-controls="agent-client" onclick={() => customOpen = !customOpen}>Custom OAuth</button>
       </nav>
+      {#if inventoryFailed}
+        <button type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and services</button>
+      {/if}
       <form hidden={!tokensOpen} id="token-setup" tabindex="-1" class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
         <h2>Connect with a scoped token</h2>
         {#if !grantResult}
@@ -402,6 +415,7 @@
   [hidden] { display:none }
   li:focus { outline:2px solid var(--accent); outline-offset:4px; border-radius:6px }
   li { scroll-margin-block:96px }
+  nav button { min-height:44px; padding:6px 2px; color:var(--color-subtle); box-shadow:none; background:none }
   nav button[aria-expanded=true] { color:var(--accent); background:var(--color-paper) }
   #agent-registration-result { white-space: pre-wrap; overflow-wrap: anywhere; }
   .grant-fields { display:grid; gap:14px; max-width:none }

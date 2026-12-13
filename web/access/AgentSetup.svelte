@@ -1,7 +1,7 @@
 <script lang="ts">
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
-  import { Copy, Check } from "@lucide/svelte";
+  import { Copy, Check, Terminal, Monitor } from "@lucide/svelte";
   import { api } from "../api";
   import { accountActions } from "../session.svelte";
 
@@ -60,11 +60,14 @@
 
 <section class="panel setup">
   <h2>Connect your agent</h2>
-  <p>Let your agent discover services, installed apps and your personal schedules. You review access to tools and accounts separately.</p>
-  <div class="actions">
+  <p>Agents can see services, installed apps and personal schedules. You decide which tools and accounts they can use.</p>
+  <div class="choices">
     {#each Object.keys(callbacks) as agent}
       <button type="button" class:primary={selected === agent} aria-pressed={selected === agent}
-        disabled={pending.connect} onclick={() => connect(agent as Agent)}>Connect {agent}</button>
+        disabled={pending.connect} onclick={() => connect(agent as Agent)}>
+        {#if agent === "Claude Desktop"}<Monitor size={17} aria-hidden="true"/>{:else}<Terminal size={17} aria-hidden="true"/>{/if}
+        Connect {agent}
+      </button>
     {/each}
   </div>
   {#if selected}
@@ -89,11 +92,8 @@
         {@render snippetValue("command", command)}
         <details><summary>Already added?</summary><p>Sign in again with <code>{selected === "Codex" ? "codex -c mcp_oauth_callback_port=36296" : "claude"} mcp login {alias}</code>. This creates a separate grant. Revoke the previous one if you no longer use it.</p></details>
       {/if}
-      <p>Start a new chat and ask “Which GitHub tools can I use?”</p>
-      {#if selected === "Codex"}
-        <p class="muted">For fewer prompts, allow <code>runtap_request</code> for this session. It only proposes changes. Review each proposal in Runtap.</p>
-      {/if}
-      <small>Access lasts up to 30 days. Revoke it under Registered HTTP clients.</small>
+      <p>Start a new chat and ask “Which services can I use?”</p>
+      <small>Access lasts up to 30 days. Revoke one connection under Active access. Removing a registered client ends all its connections.</small>
       {#if copied === "failed"}<p role="status">Clipboard unavailable. Select the text to copy it.</p>{/if}
     {/if}
   {/if}
@@ -110,6 +110,10 @@
 
 <style>
   .setup h2 { margin:0 }
+  .setup > p { max-width:64ch }
+  .choices {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:10px}
+  .choices button {width:100%}
+  .value button {min-width:154px}
   h3 { border-top:1px solid var(--color-line); padding-top:16px; scroll-margin-block:24px }
   .value { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--color-paper); border:1px solid var(--color-line); padding:12px; border-radius:12px }
   code { overflow-wrap:anywhere; font-size:13px }

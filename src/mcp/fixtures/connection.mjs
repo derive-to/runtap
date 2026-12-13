@@ -162,7 +162,12 @@ try {
   assert.deepEqual(write.granted, []);
   assert.ok(write.tool.input.required.includes("message"));
   assert.match(write.next, /runtap_request.*access.*journal.*record/);
-  assert.equal((await call("runtap_search", {query:"journal"})).tool, undefined);
+  const broad = await call("runtap_search", {query:"journal"});
+  assert.equal(broad.tool, undefined);
+  assert.deepEqual(broad.granted_tools, [lookup.tool]);
+  assert.match(broad.next, /runtap_query.*journal/);
+  assert.equal((await call("runtap_search", {query:"journal", after:"a"})).granted_tools, undefined);
+  assert.equal((await call("runtap_search", {})).granted_tools, undefined);
   assert.deepEqual(await catalog("ledger.cord"), []);
   assert.match((await call("runtap_search", {query:"journal.missing"})).next, /No matching tool.*runtap_read.*omitting tool/);
   const split = await call("runtap_search", {query:"find record list"});

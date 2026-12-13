@@ -160,16 +160,17 @@
 <svelte:document onvisibilitychange={visible} />
 <svelte:window onpageshow={restore} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
-  <aside class:app-directory={!!app} aria-label="App directory">
-    {#if !app && apps?.length === 0}
+  {#if !app}
+  <aside aria-label="App directory">
+    {#if apps?.length === 0}
       <Starter/>
-    {:else if !app && apps}
+    {:else if apps}
       <Automations compact {apps}/>
       <div class="row justify-between">
         <h2>{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
         <a class="row min-h-11" href="/catalog"><Plus size={16}/>Add integration</a>
       </div>
-    {:else if !apps}
+    {:else}
       <p>Loading apps…</p>
     {/if}
     {#if (apps?.length ?? 0) > 5 || filter}
@@ -179,18 +180,18 @@
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
-        <li class="flex items-center gap-2"><button type="button" class="min-w-0" aria-label={name} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
-          {#if entry}<Mark {entry} compact={!!app}/>{:else}
+        <li class="flex items-center gap-2"><button type="button" class="min-w-0" aria-label={name} onclick={() => open(item.id)}>
+          {#if entry}<Mark {entry}/>{:else}
           <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
           <span class="min-w-0 [overflow-wrap:anywhere]">{name}
-            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>{/if}
+            <small class="block">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
           </span>
-          {#if !app && !item.page}
+          {#if !item.page}
             <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
             <ChevronRight size={15}/>
           {/if}
         </button>
-          {#if !app && item.page}
+          {#if item.page}
             <a class="button-link shrink-0 whitespace-nowrap" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</a>
           {/if}
         </li>
@@ -206,9 +207,9 @@
       </form>
     </details>
   </aside>
-  {#if app}
+  {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} apps={apps ?? []} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

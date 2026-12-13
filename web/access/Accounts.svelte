@@ -5,10 +5,19 @@
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
   import { accountNames, connectionLabel, type Account, type Installation } from "../apps/account";
+  import type { CatalogEntry } from "../Catalog.svelte";
+  import Mark from "../catalog/Mark.svelte";
   import AccountEditor from "./AccountEditor.svelte";
   import { grantName, serviceAccess, type Grant } from "./client-scope";
 
   let services = $state<Installation[] | null>();
+  let catalog = $state<CatalogEntry[]>();
+  $effect(() => {
+    if (!catalog && services?.some(app => app.catalog?.feed === "local")) {
+      catalog = [];
+      void api<CatalogEntry[]>("/api/catalog?feed=local").then(entries => catalog = entries).catch(() => {});
+    }
+  });
   let grants = $state<Grant[] | null>();
   const access = $derived(serviceAccess(grants ?? []));
   const installed = $derived(new Map(services?.map(service => [service.id, service])));
@@ -106,15 +115,17 @@
   {#if listed.size}
     <section class="panel">
       <h2>Service access</h2>
-      {#if access.size}<p class="muted">Select an agent to review its tools and permissions. Personal account access is separate.</p>{/if}
+      {#if access.size}<p class="muted">Select an agent to review its permissions. Personal account access is separate.</p>{/if}
       <ul class="record-list" aria-label="Service access">
         {#each listed as id (id)}
           {@const app = installed.get(id)}
+          {@const entry = app?.catalog?.feed === "local" ? catalog?.find(item => item.id === app.catalog?.entry) : undefined}
+          {@const title = app?.name || entry?.title || id}
           {@const connection = app?.connection}
           {@const agents = access.get(id)}
           <li>
             <div class="section-heading">
-              <strong>{app?.name || id}{#if app?.name && app.name.toLowerCase() !== id}<small class="ml-1">· {id}</small>{/if}</strong>
+              <strong class="row">{#if entry}<Mark {entry} compact />{/if}<bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
               {#if connection?.total}
                 <a class="inline-flex min-h-11 items-center" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</a>
               {:else if app}
@@ -127,7 +138,7 @@
                 <span class="muted">{scopes.join(", ")}</span>
               </a>
             {:else}
-              {#if grants !== undefined}<small>{grants === null ? "Access unknown" : "No active agent grants"}</small>{/if}
+              {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
             {/each}
           </li>
         {/each}

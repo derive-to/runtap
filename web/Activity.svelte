@@ -29,12 +29,13 @@
   let unavailable = $state(false);
   let records = $state.raw<(Run | Diagnostic)[]>([]);
   let filter = $state("");
-  const term = $derived(filter.trim().toLowerCase());
+  const terms = $derived(filter.trim().toLowerCase().split(/\s+/));
+  const when = new Intl.DateTimeFormat(undefined, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
   const failures = $derived(records.filter(row => "tool" in row && row.outcome === "failed").length);
   const visible = $derived(instance || diagnostics ? records : records.filter(row => {
     if (!("tool" in row) || (outcome && row.outcome !== outcome)) return false;
-    return !term || [row.app + "." + row.tool, row.outcome, row.source, origins[row.source], row.id]
-      .some(value => value?.toLowerCase().includes(term));
+    const text = [row.app + "." + row.tool, row.outcome, row.source, origins[row.source], row.id].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
   }));
   let traces = $state<Record<string,Trace|null>>({});
   let search = $state(new URLSearchParams());
@@ -127,7 +128,7 @@
   {#if !instance && !diagnostics}
     <div class="actions">
       {#if records.length}
-        <input type="search" aria-label="Filter recent runs" placeholder="Search by app, tool, origin or run ID" bind:value={filter}/>
+        <input type="search" aria-label="Filter recent runs" placeholder="Search recent runs" bind:value={filter}/>
         <select aria-label="Run outcome" bind:value={outcome}>
           <option value="">Recent runs ({records.length})</option>
           <option value="failed">Failed ({failures})</option>
@@ -149,10 +150,10 @@
               <summary class="run-line">
                 <span class="operation"><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
                 <small>{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
-                <small>{row.duration_ms} ms</small>
-                <small>{new Date(row.started_at).toLocaleString()}</small>
+                <small>{when.format(row.started_at)}</small>
                 <span class="inspect">Inspect trace</span>
               </summary>
+              <p>{new Date(row.started_at).toLocaleString()} · {row.duration_ms} ms</p>
               <p>Run ID · <code>{row.id}</code></p>
               {#if trace}
                 {#if trace.job}<a class="button-link" href={appUrl(row.app) + "&view=runs"}>Open app runs</a>{/if}
@@ -203,16 +204,20 @@
   #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
   #run-list small {color:var(--color-subtle);font-size:13px}
   #activity-status:empty {display:none}
-  #run-list > li:has(.run-line) {padding:5px 0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr .65fr 1.8fr auto;text-align:left}
+  #run-list:has(.run-line) {padding:0;box-shadow:none}
+  #run-list > li:has(.run-line) {padding:0;margin:0}
+  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:14px 0;font-weight:450;font-variant-numeric:tabular-nums}
+  .operation strong {font-weight:600}
+  details[open] {padding-bottom:18px}
+  details[open] p {font-size:14px;margin-top:6px}
   .run-line::before {display:none}
   .inspect {color:var(--accent);font-size:13px}
   details[open] .inspect {text-decoration:underline}
   @media(max-width:800px) {
     .actions select {max-width:none}
-    .run-line {grid-template-columns:1fr auto}
-    .operation {grid-column:1/-1}
-    .run-line > :nth-child(odd):not(.operation) {text-align:right}
+    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:12px 0}
+    .run-line > small:last-of-type {grid-column:2;grid-row:1;text-align:right}
+    .inspect {text-align:right}
   }
   .outcome {font-weight:550}
   .success {color:#116446}

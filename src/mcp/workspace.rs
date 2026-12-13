@@ -112,7 +112,7 @@ fn search_tool() -> Tool {
     });
     Tool::new(
         SEARCH,
-        "Find services and saved data. One installed match includes its input schema when small. Follow next.",
+        "Find services and saved data. Includes small input schemas for a single tool or granted matches. Follow next.",
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))
@@ -339,23 +339,11 @@ impl Mcp {
                             || matches(&format!("{name} {} {description}", tool.name)),
                             |(_, key)| tool.name == key,
                         ) {
-                            if matched_tools.is_empty()
-                                && tools.is_empty()
-                                && after.is_empty()
-                                && serde_json::to_writer(
-                                    &mut [0u8; INLINE_TOOL_BYTES][..],
-                                    tool.definition,
-                                )
-                                .is_ok()
-                            {
-                                preview = Some((
-                                    digest.clone(),
-                                    tool.read_only(),
-                                    tool.definition.clone(),
-                                ));
-                            }
                             tools.push(tool.name.to_owned());
                         }
+                    }
+                    if !tools.is_empty() && matched_tools.is_empty() && after.is_empty() {
+                        preview = Some((digest, manifest));
                     }
                 }
                 if tools.is_empty()
@@ -394,7 +382,7 @@ impl Mcp {
                 continue;
             };
             if installed.len() == 1
-                && let Some((digest, _, _)) = &preview
+                && let Some((digest, _)) = &preview
                 && active.as_ref() != Some(digest)
             {
                 return Err(ErrorData::internal_error(
@@ -442,21 +430,10 @@ impl Mcp {
             response["matches"] = json!(matched_tools);
             if next_after.is_none()
                 && let [app] = installed.as_slice()
-                && let [name] = matched_tools[app].as_slice()
-                && let Some((_, read_only, definition)) = preview
+                && let Some((_, manifest)) = preview
                 && (dotted.is_none() || qualified.is_some())
             {
-                response["tool"] = definition;
-                response["next"] = if granted.is_empty() {
-                    json!(format!(
-                        "Use {REQUEST} with action access, app {app} and tools [\"{name}\"]."
-                    ))
-                } else {
-                    let method = if read_only { QUERY } else { CALL };
-                    json!(format!(
-                        "Use {method} with tool {app}.{name} and input matching tool.input."
-                    ))
-                };
+                inline_tools(&mut response, app, &manifest, &matched_tools[app], &granted);
             }
         }
         if !unverified.is_empty() {
@@ -468,5 +445,45 @@ impl Mcp {
                 json!("Some installed apps could not be inspected. Retry if a tool is missing.");
         }
         Ok(response)
+    }
+}
+
+fn inline_tools(
+    response: &mut Value,
+    app: &str,
+    manifest: &Value,
+    matches: &[String],
+    granted: &[crate::access::ToolAccess],
+) {
+    fn fits(value: &impl serde::Serialize) -> bool {
+        serde_json::to_writer(&mut [0u8; INLINE_TOOL_BYTES][..], value).is_ok()
+    }
+    if let [name] = matches {
+        if let Some(tool) = crate::apps::manifest::tool(manifest, name)
+            && fits(tool.definition)
+        {
+            response["tool"] = tool.definition.clone();
+            response["next"] = if granted.is_empty() {
+                json!(format!(
+                    "Use {REQUEST} with action access, app {app} and tools [\"{name}\"]."
+                ))
+            } else {
+                let method = if tool.read_only() { QUERY } else { CALL };
+                json!(format!(
+                    "Use {method} with tool {app}.{name} and input matching tool.input."
+                ))
+            };
+        }
+    } else if (1..=4).contains(&granted.len()) {
+        let definitions: Vec<_> = crate::apps::manifest::tools(manifest)
+            .filter(|tool| granted.iter().any(|grant| grant.tool == tool.name))
+            .map(|tool| tool.definition)
+            .collect();
+        if fits(&definitions) {
+            response["granted_tools"] = json!(definitions);
+            response["next"] = json!(format!(
+                "Use granted_tools directly. Call {QUERY} for readOnly tools or {CALL} for writes with tool {app}.<name> and input matching its schema."
+            ));
+        }
     }
 }

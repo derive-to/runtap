@@ -119,7 +119,7 @@ try {
   await page.getByRole("heading", { name: "Ledger", ...exact }).waitFor();
   await page.getByRole("button", { name: "Deployments", ...exact }).click();
   await page.getByRole("button", { name: "Make a copy", ...exact }).waitFor();
-  await page.getByRole("button", { name: "draft", ...exact }).click();
+  await page.getByLabel("Switch app", exact).selectOption("draft");
   await page.getByRole("heading", { name: "draft", ...exact }).waitFor();
   await writeFile(draftFile, "Unsaved work");
   await page.getByLabel("New app ID", exact).fill("draft-clone");

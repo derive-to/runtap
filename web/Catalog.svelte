@@ -106,9 +106,12 @@
       feed = source;
       url = source === "local" ? "" : source ?? "";
       custom?.removeAttribute("open");
-      const requested = initial && params.get("install");
-      const entry = !source && list.find(e => e.id === requested);
-      if (entry) await choose(entry, undefined, true);
+      if (initial) {
+        const conflict = !source && params.has("install");
+        const requested = conflict ? params.get("install") : source === "local" && params.get("review");
+        const entry = list.find(e => e.id === requested);
+        if (entry) await choose(entry, undefined, conflict);
+      }
     } catch (e) { failure = errorMessage(e); }
     finally { pending = false; }
   }
@@ -173,7 +176,13 @@
   async function back() {
     selected = undefined;
     await tick();
-    trigger?.focus();
+    if (params.has("review") || params.has("install")) {
+      params.delete("review");
+      params.delete("install");
+      history.replaceState(null, "", "/catalog");
+    }
+    if (trigger?.isConnected && trigger !== document.body) trigger.focus();
+    else finder?.focus();
   }
 
   void load(params.has("install") ? undefined : session.user?.catalog, true);
@@ -205,7 +214,7 @@
     </div>
     {#if failure}
       <div role="alert" class="panel mb-4"><p>{failure}</p>
-        <button onclick={() => load(retrySource)}>Try again</button>
+        <button onclick={() => load(retrySource, params.has("review") || params.has("install"))}>Try again</button>
         <button onclick={() => load()}>Show example apps</button>
       </div>
     {/if}
@@ -343,8 +352,8 @@
   .sources button[aria-pressed=true] {opacity:1;color:var(--accent)}
   .sources details[open] {width:100%;margin-bottom:12px}
   a {display:inline-flex;align-items:center;gap:4px;min-height:44px}
-  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:16px}
-  .catalog-item {border-radius:15px;box-shadow:var(--lift);background:white;padding:20px}
+  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:0 32px}
+  .catalog-item {border-top:1px solid var(--color-line);padding:18px 0}
   .catalog-item button {padding:8px 12px;flex:none;max-width:45%}
   .catalog-item .another {box-shadow:none;background:none;padding:6px 0;color:var(--color-subtle);font-size:13px}
   .installation .button-link {padding:8px 12px}
@@ -354,7 +363,6 @@
     .catalog-search small {width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
     .sources {gap:0 14px}
     .sources a {margin-left:0}
-    .catalog-item {padding:16px}
-    #catalog-list {gap:12px}
+    .catalog-item {padding:14px 0}
   }
 </style>

@@ -12,6 +12,7 @@
   type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
   let approvals = $state<Approval[]>([]);
   let loaded = $state(false);
+  const otherRequests = $derived(!!session.inbox?.requests.length || !!session.inbox?.jobs.length);
   let drafts = $state<Record<string, string>>({});
   let pending = $state<Record<string, boolean>>({});
   let active = $state<string>();
@@ -40,7 +41,7 @@
       session.message = "Your session changed. Refresh to continue.";
     });
     if (!listed || current !== generation || user !== session.user) return;
-    approvals = listed;
+    approvals = listed.sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting"));
     const next: Record<string, string> = {};
     for (const approval of listed) {
       if (approval.state === "waiting") next[approval.id] = drafts[approval.id] ?? JSON.stringify(approval.input, null, 2);
@@ -114,7 +115,7 @@
     <h2>Agent requests</h2>
     <ul class="record-list">
       {#each session.inbox.requests as item (item.id)}
-        <li><a class="row justify-between" href={"/connection?request=" + item.id}>
+        <li><a class="row min-h-11 justify-between" href={"/connection?request=" + item.id}>
           <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span>Review →</span>
         </a></li>
       {/each}
@@ -126,7 +127,7 @@
     <h2>Scheduled runs</h2>
     <ul class="record-list">
       {#each session.inbox.jobs as job (job.id)}
-        <li><a class="row justify-between" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
+        <li><a class="row min-h-11 justify-between" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
           <bdi>{job.app}.{job.tool}</bdi><span>Review →</span>
         </a></li>
       {/each}
@@ -134,15 +135,15 @@
     {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
   </section>
 {/if}
-<section id="agent-approvals" class="panel">
+<section id="agent-approvals" class:panel={!otherRequests || approvals.length > 0 || !!requested || !!active}>
   <div class="row justify-between">
-    <h2>Tool approvals</h2>
-    <button id="refresh-approvals" type="button" onclick={() => load().catch(report)}>Refresh approvals</button>
+    {#if !otherRequests || approvals.length || requested}<h2>Tool approvals</h2>{/if}
+    <button id="refresh-approvals" class="ml-auto min-h-11" type="button" onclick={() => load().catch(report)}>Refresh approvals</button>
   </div>
   {#if loaded && requested && !approvals.some(item => item.id === requested)}
     <p role="status">This request is no longer in your approval list.</p>
-  {:else if loaded && !approvals.length}
-    <p class="muted"><strong>No tool approvals.</strong> Calls that need your permission will appear here.</p>
+  {:else if loaded && !approvals.length && !otherRequests}
+    <p class="muted"><strong>No tool approvals.</strong> New requests appear here automatically.</p>
   {/if}
   <ul id="approval-list" class="record-list" aria-label="Tool approvals">
     {#each approvals as approval (approval.id)}

@@ -2,11 +2,11 @@
 @source "./**/*.svelte";
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --color-ink: oklch(23% .017 266);
-  --color-subtle: oklch(46% .021 260);
+  --color-ink: oklch(23% .012 185);
+  --color-subtle: oklch(45% .012 185);
   --color-line: oklch(28% .025 263 / .13);
-  --color-paper: oklch(98.6% .003 270);
-  --color-brand: oklch(49% .18 264);
+  --color-paper: oklch(98.2% .003 150);
+  --color-brand: oklch(42% .085 185);
 }
 @layer base {
   :root {
@@ -47,13 +47,13 @@
   form {display:grid; gap:14px; align-content:start}
   label {display:block; font-size:14px; font-weight:530}
   :is(input:not([type=checkbox],[type=radio]),select,textarea) {
-    display:block; font-weight:400; width:100%; max-width:100%; min-width:0; min-height:42px;
+    display:block; font-weight:400; width:100%; max-width:100%; min-width:0; min-height:44px;
     background:white; border:1px solid oklch(35% .025 260 / .23); border-radius:8px; padding:8px 11px;
     box-shadow:inset 0 1px 2px oklch(20% .03 260 / .03);
   }
   label > :is(input:not([type=checkbox],[type=radio]),select,textarea) {margin-top:6px}
   label + :is(input,textarea,select) {margin-top:-8px}
-  label:has(> input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:38px}
+  label:has(> input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:44px}
   input:is([type=checkbox],[type=radio]) {accent-color:var(--accent); width:17px; height:17px; flex:none}
   textarea {resize:vertical}
   input[readonly] {background:var(--color-paper)}
@@ -82,7 +82,7 @@
 @layer components {
   .primary {background:var(--accent); color:white; box-shadow:0 1px 2px #17204325,inset 0 1px 0 #ffffff30,inset 0 0 0 1px #0001}
   .muted, .quiet {color:var(--color-subtle)}
-  .panel {background:white; border-radius:15px; box-shadow:var(--lift); padding:clamp(18px,3vw,28px)}
+  .panel {background:white; border-radius:12px; box-shadow:var(--lift); padding:clamp(16px,2.4vw,24px)}
   .panel:where(form,.stack,.flex) > * {margin-top:0}
   .stack,.card-stack,.app-workspace,.connection-layout {display:grid; gap:20px; align-content:start}
   .row,.actions,.section-heading,.app-heading,.brand,.rail,#navigation,#navigation a,.view-picker {
@@ -92,17 +92,17 @@
   .skip-link {position:fixed;z-index:5; top:8px; left:8px; padding:10px; background:white}
   .skip-link:not(:focus) {clip-path:inset(50%);pointer-events:none}
   .bar {background:var(--color-paper);border-bottom:1px solid var(--color-line)}
-  .rail,#workspace {width:min(1080px,91%);margin:auto}
+  .rail,#workspace {width:min(980px,90%);margin:auto}
   .rail {min-height:64px;justify-content:space-between}
   .brand {color:var(--color-ink);font-size:19px;font-weight:670;letter-spacing:-.035em;min-height:44px;gap:8px}
   #instance-name {max-width:15ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #instance-icon {border-radius:7px}
   #navigation {gap:3px}
   #navigation a,.view-picker button,#app-list button {color:var(--color-subtle);padding:0 12px;min-height:44px;box-shadow:none;background:none;font-size:14px;border-radius:8px;gap:10px;font-weight:520}
-  #navigation a[aria-current] {color:var(--accent);background:#e8efff}
+  #navigation a[aria-current] {color:var(--accent);background:#e3efeb}
   #navigation a {transition:background-color 120ms,color 120ms}
   #menu {display:none}
-  #workspace {padding:40px 0 100px;outline:none}
+  #workspace {padding:clamp(30px,5vw,64px) 0 100px;outline:none}
   #workspace:has(.apps-layout) #heading {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
   #message {margin:10px 0 24px;font-size:14px}
   #message.quiet {margin:0;color:var(--color-subtle);font-size:12px;position:absolute;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -116,7 +116,7 @@
   .guest .rail {justify-content:center}
   .shell:not(.guest) {background:white;min-height:100dvh}
   @media(min-width:961px) {
-    .shell:not(.guest) {display:grid;grid-template-columns:212px minmax(0,1fr);align-items:start}
+    .shell:not(.guest) {display:grid;grid-template-columns:220px minmax(0,1fr);align-items:start}
     .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;overflow:auto;border:0;border-right:1px solid var(--color-line)}
     .shell:not(.guest) .rail {display:grid;grid-template-rows:auto 1fr auto;align-items:start;gap:20px;padding:24px 12px 64px;width:auto;min-height:100%}
     .brand {padding-left:9px}
@@ -124,30 +124,21 @@
     #navigation a:is(#members-link,[href$="approvals"] + [href$="profile"]) {margin-top:auto}
     #navigation a[href$="approvals"] {margin-top:12px}
     #workspace {margin-block:0}
-    #message.quiet {position:fixed;bottom:0;left:0;width:211px;background:var(--color-paper);padding:16px 22px}
-    .app-directory {display:flex;align-items:center;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--color-line)}
-    .app-directory .find-app {flex:0 0 165px}
-    .app-directory #app-list {display:flex;overflow:auto;white-space:nowrap}
-    .app-directory #app-list li+li {margin:0}
-    .app-directory details {margin-left:auto;flex:none;border:none;padding:0}
-    .app-directory:has(details[open]) {flex-wrap:wrap}
-    .app-directory details[open] {width:100%}
+    #message.quiet {position:fixed;bottom:0;left:0;width:219px;background:var(--color-paper);padding:16px 22px}
   }
   .apps-layout {display:grid;grid-template-columns:minmax(0,1fr);gap:26px}
-  .app-directory {min-width:0}
-  .directory {display:grid; gap:16px}
+  .directory #app-list li + li {border-top:1px solid var(--color-line);padding-top:2px}
+  #workspace:has(.welcome) .page-title {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
   .directory aside {display:grid; gap:16px}
   .directory #app-list {display:grid; gap:2px; white-space:normal}
   .directory #app-list button {min-height:68px; padding-block:10px; gap:14px; font-size:16px; color:var(--color-ink)}
   .directory .app-icon {width:34px; height:34px; font-size:15px}
   .directory #create-app {max-width:360px}
-  .app-directory #app-list li {flex:none}
   #app-list button {width:100%; justify-content:flex-start; text-align:left; padding-inline:9px}
-  #app-list [aria-pressed=true] {background:oklch(94% .014 265); color:var(--color-ink)}
   .app-icon {display:grid; place-items:center; width:25px; height:25px; background:white; color:var(--accent); border-radius:7px; box-shadow:var(--lift); font-size:12px; flex:none}
   .find-app {position:relative}
   .find-app svg {position:absolute; top:13px; left:10px; color:var(--color-subtle)}
-  .find-app input {padding-left:32px; margin:0}
+  .find-app input[type=search] {padding-left:36px; margin:0}
   .app-heading {justify-content:flex-start}
   #open-app-page {margin-left:auto; background:none; box-shadow:none; color:var(--color-subtle); padding-inline:6px; min-height:44px; font-size:13px}
   .app-state {display:flex; gap:6px; align-items:center; color:var(--color-subtle); font-size:12px}
@@ -181,7 +172,6 @@
   #tool-approval,.approval-proposal {background:oklch(97% .035 83); padding:18px; border-radius:10px}
   .tool-error {color:oklch(45% .18 24)}
   .app-heading h2 {font-size:25px; letter-spacing:-.03em}
-  #app-list li + li {margin-top:3px}
   #create-app-options {border-top:1px solid var(--color-line); padding-top:6px}
   form > div > label + select {margin-top:6px}
   .panel form, .panel fieldset {max-width:680px}
@@ -189,8 +179,8 @@
   .panel dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}
   #delete-app,.danger {color:oklch(48% .17 25)}
   @media (hover:hover) and (pointer:fine) {
-    #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 264); color:var(--color-ink); text-decoration:none}
-    .primary:enabled:hover,a.primary:hover {background:oklch(43% .17 264)}
+    #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 165); color:var(--color-ink); text-decoration:none}
+    .primary:enabled:hover,a.primary:hover {background:oklch(35% .075 185)}
   }
   @media (max-width:960px) {
     .rail {gap:0;padding-top:6px}
@@ -205,21 +195,12 @@
     #navigation:not(.expanded) a:nth-child(n+6) {display:none}
     #workspace {padding-top:20px; width:92%}
     #message.quiet {width:1px;height:1px;clip-path:inset(50%)}
-    #workspace:has(.apps-layout) {padding-top:10px}
     .app-heading h2 {font-size:22px}
     .app-heading .app-state {font-size:0}
     .view-picker {margin-top:0}
     .find-app {grid-column:1 / -1}
-    .apps-layout {grid-template-columns:minmax(0,1fr); gap:8px}
-    .app-directory {display:grid;min-height:0; padding-right:0; border-right:none; grid-template-columns:1fr auto; align-items:center; gap:6px}
-    .app-directory .section-heading {grid-column:1 / -1}
     .view-picker {gap:4px 10px}
     .view-picker button {font-size:13px; padding-inline:0}
-    #create-app-options[open] {grid-column:1 / -1}
-    #create-app-options {border:none; padding:0}
     .app-workspace {gap:12px}
-    #app-list:empty {display:none}
-    #app-list {display:flex; overflow:auto; min-width:0; white-space:nowrap}
-    #app-list li + li {margin:0}
   }
 }

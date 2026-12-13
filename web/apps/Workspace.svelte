@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { api, appPath, RequestError } from "../api";
-  import { ArrowUpRight, Cable } from "@lucide/svelte";
+  import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
   import { report } from "../session.svelte";
   import type { App, Manifest } from "./model";
 
   let {
-    app, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, apps, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
+    app: App; apps: App[]; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
     onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
@@ -72,7 +72,17 @@
 
 <div id="app-workspace" class="app-workspace">
   <div class="app-heading">
-    <h2 id="app-detail-title" tabindex="-1">{app.name ?? manifest?.name ?? app.id}</h2>
+    <div class="switcher">
+      <h2 id="app-detail-title" tabindex="-1">{app.name ?? manifest?.name ?? app.id}</h2>
+      {#if apps.length > 1}
+        <ChevronsUpDown size={17}/>
+        <select aria-label="Switch app" value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
+          {#each apps as item (item.id)}
+            <option value={item.id}>{item.name && item.name !== item.id ? item.name + " · " : ""}{item.id}</option>
+          {/each}
+        </select>
+      {/if}
+    </div>
     <span class="app-state" class:live={app.active}>{app.active ? "Active" : "Draft"}</span>
     {#if app.active}
       <a class="agent-link" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</a>
@@ -120,6 +130,9 @@
 </div>
 
 <style>
+  .switcher {display:flex;position:relative;align-items:center;gap:6px;min-height:44px}
+  .switcher select {position:absolute;inset:0;height:100%;opacity:0}
+  .switcher:focus-within {outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
   .agent-link {display:inline-flex;gap:7px;align-items:center;margin-left:auto;min-height:44px;font-size:14px}
   .agent-link + #open-app-page {margin-left:8px}
   @media(max-width:600px){.agent-link + #open-app-page {margin:0}}
