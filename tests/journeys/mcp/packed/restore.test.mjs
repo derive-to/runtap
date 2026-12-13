@@ -105,7 +105,10 @@ workspace("Local restore", async ({ home, cli, page, url, api, capture }) => {
   console.log("PASS stopped backup stays on hold across restarts. Reviewed cancellation prevents duplicate work. Tools and stdio resume.");
 });
 
-workspace("Recover an app during restore", async ({ cli, page, url, api, browser }) => {
+workspace("Recover an app during restore", context => recoverOwner(context, false));
+workspace("Revoke a restored owner", context => recoverOwner(context, true));
+
+async function recoverOwner({ cli, page, url, api, browser }, restoredMember) {
   const { origin } = url;
   await page.goto(url.href);
   await page.locator("#install-ledger").waitFor();
@@ -125,7 +128,7 @@ workspace("Recover an app during restore", async ({ cli, page, url, api, browser
     tool: "record", run_as: "app", due_at: Date.now() + 7000, input: { message: "Possible duplicate" },
   });
   assert.equal(job.state, "pending");
-  await api("members/" + invite.id, undefined, "DELETE");
+  if (!restoredMember) await api("members/" + invite.id, undefined, "DELETE");
   const path = "apps/handover/jobs/" + job.id;
   const transfer = "/api/members/" + invite.id + "/apps/handover";
   cli("stop");
@@ -137,6 +140,13 @@ workspace("Recover an app during restore", async ({ cli, page, url, api, browser
   const invalid = await page.request.put(origin + transfer, { headers, data: { owner: invite.id } });
   assert.equal(invalid.status(), 403);
   await page.goto(origin + "/connection?view=members");
+  if (restoredMember) {
+    const revoke = page.getByRole("button", { name: "Revoke Former owner" });
+    await revoke.waitFor();
+    assert.equal(await page.getByRole("button", { name: /^Assign .* to / }).count(), 0);
+    page.once("dialog", dialog => dialog.accept());
+    await revoke.click();
+  }
   const assign = page.getByRole("button", { name: /^Assign .* to / });
   await assign.waitFor();
   const response = page.waitForResponse(r => r.url() === origin + transfer && r.request().method() === "PUT");
@@ -157,4 +167,4 @@ workspace("Recover an app during restore", async ({ cli, page, url, api, browser
   cli("resume-restored");
   assert.deepEqual(JSON.parse(cli("app", "call", "handover", "list")), { notes: [] });
   console.log("PASS operator recovered an app with no editor during restore, reviewed and cancelled overdue work before resuming.");
-});
+}

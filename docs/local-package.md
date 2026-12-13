@@ -75,9 +75,11 @@ the backup in place.
    fix the problem and repeat that command. An ordinary start may run
    overdue work immediately. Once the hold is in place, it survives a
    stop, restart or interrupted startup.
-3. Open the pairing link. If an app owner left, assign a new owner in
-   **Members & groups**. Compare **Automations** and each app’s **Runs**
-   with provider records. Cancel pending actions that already happened.
+3. Open the pairing link. If an app owner left, check **Members & groups**.
+   Revoke any access the backup restored before assigning a new owner.
+   Revoking stops personal work and removes account links. Check app-owned
+   work separately. Compare **Automations** and each app’s **Runs** with
+   provider records. Cancel pending actions that already happened.
    Pause schedules you need to investigate. Keep work on hold if unsure.
 4. Run `runtap resume-restored` when you’re ready. Check `runtap status`
    and reconnect clients. Use the same profile for every command.

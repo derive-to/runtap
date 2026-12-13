@@ -183,9 +183,11 @@ history alone cannot tell you what happened.
 
 1. Sign in. Ask each owner to compare their work with provider records
    and any later history from the old server. Normal access rules apply.
-   If an owner left, open **Members & groups**. The operator can assign
-   their apps to an active editor, or take ownership if there are no
-   editors. Review the app’s pending work before resuming.
+   If an owner left, check **Members & groups**. If the backup restored
+   their access, revoke it first. This stops their personal work and
+   removes account links. App-owned work can still run after you resume.
+   Assign their apps to an active editor or take ownership if none remain.
+   Check the app’s pending work with the new owner.
 2. In **Automations**, pause recurring schedules that could repeat work.
    In each app's **Runs**, cancel pending runs or terminate workflows that
    might already have run. Pausing a schedule leaves existing runs in place.
