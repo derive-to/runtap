@@ -272,6 +272,9 @@ pub(super) async fn advance(
     }
     let execution = match runtime.authored_execution(store.clone(), claim.clone(), spec) {
         Ok(execution) => execution,
+        Err(InvocationError::Store(error)) if error.busy() => {
+            return Progress::Defer(Deferral::Busy);
+        }
         Err(error) => return Progress::Fail(reason(&error)),
     };
     if spec.review.is_some() != claim.job().approval_bindings.is_some() {
@@ -453,6 +456,9 @@ pub(super) async fn advance(
     match error {
         InvocationError::Runner(RunnerError::Busy)
         | InvocationError::WorkflowStorageUnavailable => Progress::Defer(Deferral::Busy),
+        InvocationError::Store(error) if retryable && error.busy() => {
+            Progress::Defer(Deferral::Busy)
+        }
         InvocationError::CheckpointLimit => Progress::Fail("checkpoint size"),
         InvocationError::WorkflowCredentialsChanged => failed("account access changed"),
         InvocationError::Store(StoreError::IncompatibleMigrations) => {
