@@ -254,9 +254,7 @@
     {/if}
   </div></header>
   <main id="workspace" tabindex="-1">
-    <div class="page-title">
-      <h1 id="heading">{title}</h1>
-    </div>
+    <h1 id="heading" class="page-title w-fit">{title}</h1>
     {#if session.user && title === "Connections"}
       <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
         {#each tabs as [href, label]}
