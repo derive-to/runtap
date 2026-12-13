@@ -1031,11 +1031,14 @@ mod tool_network_tests {
             serde_json::from_value(json!({
                 "tool":"cache", "input":{"text":"a".repeat(n)}, "run_as":"app",
                 "cadence":{"every_seconds":3600}
-            })).unwrap()
+            }))
+            .unwrap()
         };
-        app.schedules.insert("daily".into(), declaration(230 * 1024));
+        app.schedules
+            .insert("daily".into(), declaration(230 * 1024));
         validate_manifest(&app).unwrap();
-        app.schedules.insert("daily".into(), declaration(250 * 1024));
+        app.schedules
+            .insert("daily".into(), declaration(250 * 1024));
         assert!(validate_manifest(&app).is_err());
     }
 
