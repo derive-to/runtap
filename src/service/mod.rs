@@ -14,7 +14,7 @@ use std::{
     path::Path,
     str::FromStr,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -26,12 +26,7 @@ use axum::{
     routing::get,
 };
 use futures::FutureExt;
-use tokio::{
-    net::TcpListener,
-    signal,
-    sync::Notify,
-    time::{Instant, sleep, timeout},
-};
+use tokio::{net::TcpListener, signal, sync::Notify, time::timeout};
 
 use crate::{
     access::{Accounts, Pairing, hosted, local_routes, oauth::OAuth, users::Users},
@@ -176,13 +171,6 @@ async fn readiness(State(state): State<HostState>) -> StatusCode {
     }
 }
 
-pub async fn serve(profile: Profile, bind: SocketAddrV4, routes: Router<HostState>) -> Result<()> {
-    if !bind.ip().is_loopback() {
-        return Err("Local service must bind to loopback".into());
-    }
-    serve_instance(profile, bind, None, routes, crate::net::PublicHttp::new()?).await
-}
-
 fn hosted_authority(origin: &str) -> Result<String> {
     let uri = Uri::from_str(origin)?;
     let authority = uri.authority().ok_or("Enter the public HTTPS origin")?;
@@ -196,27 +184,29 @@ fn hosted_authority(origin: &str) -> Result<String> {
     Ok(authority.to_string())
 }
 
-pub async fn serve_hosted(profile: Profile, bind: SocketAddrV4, origin: String) -> Result<()> {
-    let authority = hosted_authority(&origin)?;
-    serve_instance(
-        profile,
-        bind,
-        Some((origin, authority)),
-        Router::new(),
-        crate::net::PublicHttp::new()?,
+pub fn serve(profile: Profile, bind: SocketAddrV4, origin: Option<String>) -> Result<()> {
+    let public = match origin {
+        Some(origin) => {
+            let authority = hosted_authority(&origin)?;
+            Some((origin, authority))
+        }
+        None if bind.ip().is_loopback() => None,
+        None => return Err("Local service must bind to loopback".into()),
+    };
+    run_daemon(
+        &profile,
+        serve_instance(
+            profile.clone(),
+            bind,
+            public,
+            crate::net::PublicHttp::new()?,
+        ),
     )
-    .await
 }
 
-async fn serve_instance(
-    profile: Profile,
-    bind: SocketAddrV4,
-    public: Option<(String, String)>,
-    routes: Router<HostState>,
-    public_http: crate::net::PublicHttp,
-) -> Result<()> {
+fn run_daemon(profile: &Profile, service: impl Future<Output = Result<()>>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_millis(150);
-    let lease = Arc::new(loop {
+    let _lease = loop {
         if let Some(lease) = profile.claim()? {
             break lease;
         }
@@ -225,8 +215,21 @@ async fn serve_instance(
                 "This profile is already running. Use runtap status or runtap start.".into(),
             );
         }
-        sleep(Duration::from_millis(5)).await;
-    });
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(service)
+}
+
+async fn serve_instance(
+    profile: Profile,
+    bind: SocketAddrV4,
+    public: Option<(String, String)>,
+    public_http: crate::net::PublicHttp,
+) -> Result<()> {
     let new_profile = profile.bind_mode(public.as_ref().map(|(origin, _)| origin.as_str()))?;
     profile.clear_registration()?;
     let terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
@@ -261,7 +264,6 @@ async fn serve_instance(
         eprintln!("App publication scratch cleanup failed: {error}");
     }
     let mut activity = Activity::open(profile.dir())?;
-    activity.profile_lease = Some(lease.clone());
     let trace_export = activity.enable_export();
     let runtime = std::env::var_os("RUNTAP_RUNNER_ASSETS")
         .map(|path| {
@@ -331,7 +333,7 @@ async fn serve_instance(
     }
     let events = dispatch.spawn_event_delivery();
     let dashboard_origin: Arc<str> = state.origin().into();
-    let mut routes = routes.merge(oauth.routes()).merge(mcp::routes(
+    let mut routes = oauth.routes().merge(mcp::routes(
         state.accounts.clone(),
         dispatch.clone(),
         dashboard_origin.clone(),
@@ -541,23 +543,14 @@ mod tests {
     fn blocking_request_keeps_the_profile_leased_after_the_server_drops_its_state() {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::open(Some(directory.path().join("profile"))).unwrap();
-        let mut host = hosted_test_state(
-            profile.clone(),
-            Arc::new(Accounts::open(profile.dir()).unwrap()),
-            Arc::new(Users::open(profile.dir()).unwrap()),
-            crate::net::PublicHttp::new().unwrap(),
-            None,
-            "https://fixture.invalid",
-        );
-        Arc::get_mut(&mut host).unwrap().activity.profile_lease =
-            profile.claim().unwrap().map(Arc::new);
-        let running_request = host.clone();
-        drop(host);
-        assert!(profile.claim().unwrap().is_none());
-        let detached_writer = running_request.activity.clone();
-        drop(running_request);
-        assert!(profile.claim().unwrap().is_none());
-        drop(detached_writer);
+        let worker = profile.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        run_daemon(&profile, async move {
+            tokio::task::spawn_blocking(move || sent.send(worker.is_active().unwrap()).unwrap());
+            Ok(())
+        })
+        .unwrap();
+        assert!(received.try_recv().unwrap());
         assert!(profile.claim().unwrap().is_some());
     }
 }

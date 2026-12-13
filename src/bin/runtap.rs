@@ -17,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::Router;
 use clap::{Parser, Subcommand};
 use runtap::service::{self, Connection, Profile, Result};
 
@@ -134,9 +133,8 @@ enum Command {
     },
 }
 
-#[tokio::main(worker_threads = 2)]
-async fn main() -> process::ExitCode {
-    if let Err(message) = run(Cli::parse()).await {
+fn main() -> process::ExitCode {
+    if let Err(message) = run(Cli::parse()) {
         if std::env::var_os("RUNTAP_BACKGROUND").is_some() {
             use std::io::Write;
             let _ = writeln!(std::io::stdout(), "Startup error: {message}");
@@ -148,7 +146,24 @@ async fn main() -> process::ExitCode {
     process::ExitCode::SUCCESS
 }
 
-async fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<()> {
+    let (bind, origin) = match cli.command {
+        Command::Serve { port } => (SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), None),
+        Command::Host {
+            origin,
+            bind,
+            check: false,
+        } => (bind, Some(origin)),
+        _ => return client(cli),
+    };
+    if cli.host.is_some() {
+        return Err("--host selects a remote instance. Omit it when starting the daemon.".into());
+    }
+    service::serve(Profile::open(cli.profile)?, bind, origin)
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn client(cli: Cli) -> Result<()> {
     if let Command::App {
         command: client::AppCommand::SnapshotGit { directory },
     } = &cli.command
@@ -245,18 +260,10 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Host { origin, bind, .. } => service::serve_hosted(profile, bind, origin).await,
+        Command::Host { .. } | Command::Serve { .. } => unreachable!("daemon command"),
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
         Command::Stdio => runtap::mcp::relay(&profile).await,
-        Command::Serve { port } => {
-            service::serve(
-                profile,
-                SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
-                Router::new(),
-            )
-            .await
-        }
         Command::Start { port } => {
             let _guard = profile.lifecycle_lock()?;
             profile.check_mode(None)?;

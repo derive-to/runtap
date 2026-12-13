@@ -248,6 +248,19 @@ fn pairing_rejects_foreign_origin_and_replay_and_cookie_is_profile_scoped() {
     assert!(http(&address, &authenticated, "GET", "/api/session", "").starts_with("HTTP/1.1 401"));
 }
 
+fn expect_service_draining(profile: &Path, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while profile.join("service.json").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let lock = std::fs::File::open(profile.join("service.lock")).unwrap();
+    assert!(matches!(
+        lock.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+}
+
 #[test]
 fn stop_waits_for_the_last_activity_writer() {
     let home = TempDir::new().unwrap();
@@ -263,16 +276,7 @@ fn stop_waits_for_the_last_activity_writer() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while profile.join("service.json").exists() {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let lock = std::fs::File::open(profile.join("service.lock")).unwrap();
-    assert!(matches!(
-        lock.try_lock_shared(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
+    expect_service_draining(&profile, Duration::from_secs(2));
     db.execute_batch("ROLLBACK").unwrap();
     successful(stop.wait_with_output().unwrap());
     let count: u32 = db
@@ -283,6 +287,61 @@ fn stop_waits_for_the_last_activity_writer() {
         )
         .unwrap();
     assert_eq!(count, 1);
+}
+
+#[test]
+fn service_lease_outlasts_a_writer_blocked_past_http_shutdown() {
+    use std::io::Write;
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let (_daemon, address, token) = foreground(&profile);
+    let host = address.strip_prefix("http://").unwrap();
+    let headers = format!("Host: {host}\r\nOrigin: {address}\r\n");
+    let paired = http(
+        &address,
+        &headers,
+        "POST",
+        "/api/pair",
+        &serde_json::json!({"token":token}).to_string(),
+    );
+    let cookie = paired
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let body = r#"{"label":"Updated while draining"}"#;
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    write!(stream, "PATCH /api/profile HTTP/1.1\r\n{headers}Cookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n", body.len()).unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    assert!(line.starts_with("HTTP/1.1 100"), "{line}");
+
+    let db = rusqlite::Connection::open(profile.join("host.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let stop = command(&profile)
+        .arg("stop")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    stream.write_all(body.as_bytes()).unwrap();
+    expect_service_draining(&profile, Duration::from_secs(5));
+    db.execute_batch("ROLLBACK").unwrap();
+    successful(stop.wait_with_output().unwrap());
+    let updated: u32 = db
+        .query_row(
+            "SELECT count(*) FROM hosted_users WHERE label='Updated while draining'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(updated, 1);
 }
 
 #[test]

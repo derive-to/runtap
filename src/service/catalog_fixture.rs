@@ -1,9 +1,9 @@
 use super::*;
 use std::env;
 
-#[tokio::test(flavor = "multi_thread")]
+#[test]
 #[ignore = "Requires a local HTTPS catalog and provider fixture"]
-async fn serve() -> Result<()> {
+fn serve() -> Result<()> {
     let dir = tempfile::Builder::new()
         .prefix("rt-cat-")
         .tempdir_in("/tmp")?;
@@ -21,8 +21,15 @@ async fn serve() -> Result<()> {
         &names.split(',').collect::<Vec<_>>(),
     );
     let bind = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
-    tokio::select! {
-        result = serve_instance(profile,bind,None,Router::new(),http) => result,
-        _ = tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())) => Ok(()),
-    }
+    run_daemon(&profile, async {
+        let (closed, stop) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            let _ = closed.send(());
+        });
+        tokio::select! {
+            result = serve_instance(profile.clone(), bind, None, http) => result,
+            _ = stop => Ok(()),
+        }
+    })
 }

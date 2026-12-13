@@ -128,15 +128,14 @@ pub(super) fn record(activity: &Activity, span: RequestSpan) {
     let activity = activity.clone();
     runtime.spawn_blocking(move || {
         let _permit = permit;
-        let _ = write(&activity, span);
+        let Ok(mut db) = activity.db.lock() else {
+            return;
+        };
+        let _ = write(&mut db, span);
     });
 }
 
-fn write(activity: &Activity, span: RequestSpan) -> rusqlite::Result<()> {
-    let mut db = activity
-        .db
-        .lock()
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+fn write(db: &mut Connection, span: RequestSpan) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute(
         "INSERT INTO request_spans VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
