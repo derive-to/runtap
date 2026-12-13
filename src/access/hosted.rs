@@ -94,10 +94,19 @@ async fn session(State(state): State<HostState>, actor: Principal) -> Reply<Json
     let user: User = blocking(move || users.active_user(actor.subject()))
         .await?
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    let local_profile = if !state.is_hosted() && user.id == super::users::LOCAL_OPERATOR {
+        state
+            .profile_dir()
+            .to_str()
+            .filter(|path| !path.contains(char::is_control))
+    } else {
+        None
+    };
     Ok(Json(json!({
         "catalog": crate::catalog::suggested(),
         "subject": user.id,
         "profile": state.profile_name(),
+        "local_profile": local_profile,
         "origin": state.origin(),
         "label": user.label,
         "role": user.role,

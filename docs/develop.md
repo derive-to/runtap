@@ -75,6 +75,11 @@ After cloning, for a different target, or from a subdirectory, use
 `git config --local runtap.app my-app`. The app's **Deployments** tab shows
 the active build digest and its Git commit.
 
+For an existing app, copy the command from **Deployments** to target the
+hosted instance or local profile open in your browser. The local CLI runs
+as the profile operator. To deploy as an invited local user, use
+[an app token](#stage-or-deploy-from-ci).
+
 ### Build a dashboard
 
 Run `runtap init updates --page` to start with a working dashboard. In
@@ -138,7 +143,9 @@ to submit a build for activation. Each token applies to one app and expires on
 its configured date. Save it in your CI secret store when it appears. To cancel
 access sooner, select **Revoke token**.
 
-Set `RUNTAP_ORIGIN` to the instance's HTTPS origin and `RUNTAP_APP` to its app ID.
+Set `RUNTAP_APP` to the app ID. For a hosted instance, set `RUNTAP_ORIGIN`
+to its HTTPS origin. For a local profile, run on the same computer and use
+the dashboard's loopback origin, including its port, such as `http://127.0.0.1:8123`.
 Use Bash, curl, jq, and the Runtap CLI in a clean Git checkout. Define this helper
 in your CI job to send the token as a request header.
 

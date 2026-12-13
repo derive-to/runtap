@@ -22,8 +22,12 @@
     onRefresh: () => Promise<boolean>; onError: Failure;
   } = $props();
 
-  const host = $derived(session.instance!.hosted ? "'" + session.user!.origin.replaceAll("'", "'\\''") + "'" : "local");
-  const command = $derived(`runtap --host ${host} deploy ${app.id}`);
+  const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const command = $derived.by(() => {
+    const { origin, local_profile } = session.user!;
+    if (session.instance!.hosted) return `runtap --host ${shellQuote(origin)} deploy ${app.id}`;
+    if (local_profile) return `runtap --host local --profile ${shellQuote(local_profile)} deploy ${app.id}`;
+  });
   let copyId = $state("");
   let review = $state<{ proposal: Review; trigger: HTMLElement | null }>();
   let reviewHeading = $state<HTMLHeadingElement>();
@@ -139,12 +143,18 @@
   <Card as="section" class="stack [&_#deploy-token-panel]:rounded-none [&_#deploy-token-panel]:border-0 [&_#deploy-token-panel]:border-t [&_#deploy-token-panel]:p-0 [&_#deploy-token-panel]:pt-2 [&_#deploy-token-panel]:shadow-none">
     <div class="space-y-1">
       <h3>Deploy from your repository</h3>
-      <p class="muted">Run this in a clean Git checkout containing <code>app.ts</code>.</p>
+      {#if command}
+        <p class="muted">Run this in a clean Git checkout containing <code>app.ts</code>.</p>
+      {:else}
+        <p class="muted">Use an app token for CI deployment. Run <code>runtap guide develop</code> for instructions.</p>
+      {/if}
     </div>
-    <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/50 py-1 pr-1 pl-3">
-      <code class="min-w-0 select-all wrap-anywhere">{command}</code>
-      <CopyButton variant="icon" label="Copy deploy command" value={command}/>
-    </div>
+    {#if command}
+      <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/50 py-1 pr-1 pl-3">
+        <code class="min-w-0 select-all wrap-anywhere whitespace-pre-wrap">{command}</code>
+        <CopyButton variant="icon" label="Copy deploy command" value={command}/>
+      </div>
+    {/if}
     <DeployTokens {path} {onError}/>
   </Card>
   <form data-slot="card" method="post" onsubmit={copy}>

@@ -1,7 +1,7 @@
 import type { PlanPosition } from "./runs/workflows";
 import { api, errorMessage, RequestError } from "./api";
 
-export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; origin: string; restoring: boolean};
+export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; local_profile: string | null; origin: string; restoring: boolean};
 export type Instance = {version: string; name: string; slug: string; hosted: boolean; icon_version: string | null};
 
 export type DecisionTime = { decision_due_at: number; server_time: number };
