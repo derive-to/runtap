@@ -1,6 +1,7 @@
 <script lang="ts">
   import AgentTask from "../access/AgentTask.svelte";
-  import { hasWorkspaceAccess, type Grant } from "../access/client-scope";
+  import { activeGrants, workspaceGrants } from "../access/grants.svelte";
+  import type { Grant } from "../access/client-scope";
   import { onMount } from "svelte";
   import Input from "../ui/input.svelte";
   import Button from "../ui/button.svelte";
@@ -14,7 +15,10 @@
 
   const services = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
-  let authorized = $state<boolean | "loading" | "unavailable">("loading");
+  let access = $state<Grant[] | "loading" | "unavailable">("loading");
+  const active = activeGrants(() => Array.isArray(access) ? access : []);
+  const authorized = $derived(Array.isArray(access)
+    ? workspaceGrants(active(), session.user?.origin + "/mcp").length > 0 : access);
   let lookup: AbortController | undefined;
 
   async function checkAccess() {
@@ -24,9 +28,9 @@
     const { signal } = lookup;
     try {
       const grants = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
-      if (!signal.aborted) authorized = hasWorkspaceAccess(grants, session.user.origin + "/mcp");
+      if (!signal.aborted) access = grants;
     } catch {
-      if (!signal.aborted) authorized = "unavailable";
+      if (!signal.aborted) access = "unavailable";
     }
   }
 

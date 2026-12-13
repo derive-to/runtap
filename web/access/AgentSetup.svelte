@@ -1,9 +1,10 @@
 <script lang="ts">
+  import CopyButton from "../ui/copy-button.svelte";
   import AgentTask from "./AgentTask.svelte";
   import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
-  import { Copy, Check, Terminal, Monitor, SquareCode, ChevronRight } from "@lucide/svelte";
+  import { Check, Terminal, Monitor, SquareCode, ChevronRight } from "@lucide/svelte";
   import { api } from "../api";
   import { accountActions } from "../session.svelte";
 
@@ -23,7 +24,6 @@
   const { action, pending } = accountActions();
   let selected = $state<Agent>();
   let heading = $state<HTMLHeadingElement>();
-  let copied = $state("");
   let selectedId = $state("");
   const matches = $derived(clients.filter(client => selected && client.workspace
     && client.name === selected && client.redirect_uri === callbacks[selected]));
@@ -39,7 +39,6 @@
       if (agent !== selected) selectedId = "";
       selected = agent;
       if (id) selectedId = id;
-      copied = "";
       if ((!matches.length || id === "") && (agent !== "Claude Desktop" || hosted)) {
         const client = { name: agent, redirect_uri: callbacks[agent], workspace: true };
         const { client_id } = await api<{ client_id: string }>("/api/oauth/clients", "POST", client);
@@ -50,21 +49,12 @@
       heading?.focus();
     });
   }
-
-  async function copy(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      copied = value;
-    } catch {
-      copied = "failed";
-    }
-  }
 </script>
 
 <section class="setup grid gap-3">
   <div class="space-y-1">
     <h2>{authorized ? "Connect another agent" : "Choose your agent"}</h2>
-    <p class="text-muted-foreground">Each agent can find services and request access. You choose which tools and accounts it can use.</p>
+    <p class="text-muted-foreground">Agents can discover apps and services and see your personal schedules. They start without tool access. You review requests for more access.</p>
   </div>
   <div class="choices grid gap-2 min-[840px]:grid-cols-3">
     {#each agents as agent}
@@ -109,7 +99,6 @@
         <AgentTask/>
       {/if}
       <small>Access lasts up to 30 days. Revoke one connection under Active access. Removing a registered client ends all its connections.</small>
-      {#if copied === "failed"}<p role="status">Clipboard unavailable. Select the text to copy it.</p>{/if}
     {/if}
   {/if}
 </section>
@@ -117,8 +106,6 @@
 {#snippet snippetValue(label: string, value: string)}
   <div class="value flex flex-wrap items-center gap-3 rounded-lg border bg-secondary/50 p-3">
     <code class="min-w-0 flex-[1_1_16rem] select-all text-[13px]">{value}</code>
-    <Button class="min-w-40 max-sm:w-full" type="button" aria-live="polite" onclick={() => copy(value)}>
-      {#if copied === value}<Check size={16}/>Copied{:else}<Copy size={16}/>Copy {label}{/if}
-    </Button>
+    {#key value}<CopyButton label={"Copy " + label} {value}/>{/key}
   </div>
 {/snippet}

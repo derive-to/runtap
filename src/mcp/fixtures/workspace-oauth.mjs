@@ -41,7 +41,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
     saveTokens(value) { tokens = value; },
   };
   const flow = new StreamableHTTPClientTransport(new URL(resource), { authProvider });
-  const challenge = new Client({ name, version: "1" });
+  const challenge = new Client({ name: "Chat client", version: "1" });
   await assert.rejects(challenge.connect(flow));
   assert.equal(authorization.origin, origin);
   assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
@@ -59,7 +59,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   await page.unroute(redirect + "?*");
 
   async function connect(token) {
-    const client = new Client({ name, version: "1" });
+    const client = new Client({ name: "Chat client", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(resource), {
       requestInit: { headers: { authorization: "Bearer " + token } },
     }));
@@ -70,7 +70,11 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
     name: "runtap_request", arguments: { action: "install", app: "ledger", tools: ["list"] },
   })).structuredContent;
   await first.close();
+  const grants = await (await page.request.get(origin + "/api/mcp/grants")).json();
+  const grant = grants.find(item => item.client === name);
+  assert.ok(grant);
   await page.goto(approval_url);
+  await page.getByText(grant.id.slice(0, 12), { exact: true }).waitFor();
   await page.getByText(name, { exact: true }).waitFor();
   if (evidence) await page.screenshot({path:join(evidence,"agent-review.png"),fullPage:true});
   await button("Deny request").click();

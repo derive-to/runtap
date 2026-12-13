@@ -1,11 +1,12 @@
 <script lang="ts">
+  import CopyButton from "../ui/copy-button.svelte";
   import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { tick, onMount } from "svelte";
-  import { GitCommitHorizontal, Box, Copy, Check } from "@lucide/svelte";
+  import { GitCommitHorizontal, Box } from "@lucide/svelte";
   import { appChange } from "./change.svelte";
   import { api, appPath } from "../api";
   import { session } from "../session.svelte";
@@ -21,17 +22,6 @@
   } = $props();
 
   const command = $derived("runtap deploy " + app.id);
-  let copyNotice = $state("");
-
-  async function copyCommand() {
-    try {
-      await navigator.clipboard.writeText(command);
-      copyNotice = "Command copied.";
-    } catch {
-      copyNotice = "Select the command and copy it manually.";
-    }
-  }
-
   let copyId = $state("");
   let review = $state<{ proposal: Review; trigger: HTMLElement | null }>();
   let reviewHeading = $state<HTMLHeadingElement>();
@@ -151,11 +141,8 @@
     </div>
     <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/50 py-1 pr-1 pl-3">
       <code class="min-w-0 select-all wrap-anywhere">{command}</code>
-      <Button variant="ghost" size="icon" aria-label="Copy deploy command" title="Copy deploy command" onclick={copyCommand}>
-        {#if copyNotice === "Command copied."}<Check/>{:else}<Copy/>{/if}
-      </Button>
+      <CopyButton variant="icon" label="Copy deploy command" value={command}/>
     </div>
-    <p role="status" class="text-sm text-muted-foreground">{copyNotice}</p>
     <DeployTokens {path} {onError}/>
   </Card>
   <form data-slot="card" method="post" onsubmit={copy}>

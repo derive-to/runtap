@@ -13,7 +13,7 @@
 				outline:
 					"bg-background text-foreground hover:bg-accent hover:text-accent-foreground border shadow-xs",
 				secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80 shadow-xs",
-				tab: "min-h-8 max-[761px]:min-h-11 pointer-coarse:min-h-11 flex-auto whitespace-nowrap border border-transparent bg-transparent px-2.5 py-1 text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-current:bg-background aria-current:text-foreground aria-current:shadow-xs motion-safe:active:scale-100",
+				tab: "min-h-8 max-[761px]:min-h-11 pointer-coarse:min-h-11 flex-auto whitespace-nowrap border border-transparent bg-transparent px-2.5 py-1 text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-xs motion-safe:active:scale-100",
 				ghost: "bg-transparent shadow-none hover:bg-accent hover:text-accent-foreground",
 				link: "text-primary underline-offset-4 hover:underline",
 			},

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { activeGrants, workspaceGrants } from "./grants.svelte";
   import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Card from "../ui/card.svelte";
@@ -18,7 +19,7 @@
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
   import {
-    appToolSelection, clientAlias, grantName, hasWorkspaceAccess, qualifiedNames, toolScopeLabel,
+    appToolSelection, clientAlias, grantName, qualifiedNames, toolScopeLabel,
     type AccessScope, type AppScope, type Grant, type Inventory, type Permissions,
   } from "./client-scope";
 
@@ -43,7 +44,9 @@
   let showClients = $state(false);
   let customOpen = $state(false);
   let grantsLoaded = $state(false);
-  let grants = $state<Grant[]>([]);
+  let records = $state<Grant[]>([]);
+  const active = activeGrants(() => records);
+  const grants = $derived(active());
   const clientIds = $derived(new Set(clients.map(client => client.id)));
   let cliSessions = $state<CliSession[]>([]);
   let inventory = $state<Inventory>([]);
@@ -111,14 +114,15 @@
 
   let grantsRead = 0;
   let grantsStale = $state(false);
-  const authorized = $derived(!grantsStale && hasWorkspaceAccess(grants, mcpUrl));
+  const workspace = $derived(workspaceGrants(grants, mcpUrl));
+  const authorized = $derived(!grantsStale && workspace.length > 0);
   async function loadGrants() {
     const current = ++grantsRead;
     try {
       const updated = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.timeout(5000));
       if (current !== grantsRead) return;
       grantsStale = false;
-      grants = updated;
+      records = updated;
       const firstLoad = !grantsLoaded;
       grantsLoaded = true;
       if (grantResult && !updated.some(grant => grant.id === grantResult?.id)) grantResult = undefined;
@@ -226,7 +230,7 @@
     <Members />
   {:else}
     <div id="connection-setup" class="stack gap-5 pt-1">
-      {#if authorized && !initialApp && !focusGrant && !grants.some(grant => grant.tools.length || grant.app_tools?.length || grant.maintenance?.length)}
+      {#if authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
         <AgentTask/>
       {/if}
       {#if grants.length || grantsStale || (focusGrant && grantsLoaded)}
