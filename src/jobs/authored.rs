@@ -180,6 +180,13 @@ pub(super) enum Progress {
     Uncertain,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum InvocationPhase {
+    BeforeDispatch,
+    Running,
+    SettlingWrite,
+}
+
 impl JobStore {
     pub(crate) fn start_authored(
         &self,
@@ -454,31 +461,26 @@ impl JobStore {
         }))
     }
 
-    pub(crate) fn authored_live(&self, claim: &Claim) -> Result<bool> {
-        self.authored_live_with_timeout(claim, crate::sqlite::BUSY_TIMEOUT)
-    }
-
-    pub(crate) fn try_dispatch_query(&self, claim: &Claim) -> Result<()> {
-        if !self.authored_live_with_timeout(claim, std::time::Duration::ZERO)? {
-            return Err(JobError::Conflict);
-        }
-        Ok(())
-    }
-
-    fn authored_live_with_timeout(
-        &self,
-        claim: &Claim,
-        timeout: std::time::Duration,
-    ) -> Result<bool> {
+    pub(crate) fn check_authored_claim(&self, claim: &Claim, phase: InvocationPhase) -> Result<()> {
+        let timeout = match phase {
+            InvocationPhase::BeforeDispatch => std::time::Duration::ZERO,
+            _ => crate::sqlite::BUSY_TIMEOUT,
+        };
         let db = crate::sqlite::connect_with_timeout(&self.database, false, timeout)?;
-        Ok(db.query_row(
+        let current: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM authored_workflow_runs AS w
              JOIN scheduled_jobs AS j ON j.id=w.job
-             WHERE j.id=?1 AND j.generation=?2 AND j.state='dispatched' AND w.stopped=0
+             WHERE j.id=?1 AND j.generation=?2 AND j.state='dispatched'
+               AND (w.stopped=0 OR (?3 AND (w.dispatch='external' OR w.dispatch GLOB 'keyed:*')))
                AND NOT EXISTS (SELECT 1 FROM retired_job_apps WHERE app=w.app))",
-            params![claim.job.summary.id, claim.generation],
+            params![
+                claim.job.summary.id,
+                claim.generation,
+                matches!(phase, InvocationPhase::SettlingWrite)
+            ],
             |row| row.get(0),
-        )?)
+        )?;
+        current.then_some(()).ok_or(JobError::Conflict)
     }
 
     pub(super) fn begin_authored_step(&self, claim: &Claim, step: &str) -> Result<()> {
@@ -584,9 +586,15 @@ impl JobStore {
                     ("completed", now_millis(), Some(payload(output)?), None)
                 }
                 Progress::Stopped => {
-                    let notice = (dispatch.as_deref() == Some("child") && !checkpoint).then_some(
-                        "A child workflow started before this run stopped. Check that run before trying again.",
-                    );
+                    let notice = match dispatch.as_deref() {
+                        Some("child") if !checkpoint => Some(
+                            "A child workflow started before this run stopped. Check that run before trying again.",
+                        ),
+                        marker if checkpoint && (keyed || marker == Some("external")) => Some(
+                            "A request was sent before this run stopped. Check the destination before trying again.",
+                        ),
+                        _ => None,
+                    };
                     ("cancelled", now_millis(), None, notice)
                 }
                 Progress::Fail(reason) => ("failed", now_millis(), None, Some(*reason)),

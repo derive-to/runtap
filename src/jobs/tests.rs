@@ -2001,7 +2001,7 @@ fn retiring_an_app_or_revoking_a_member_preserves_an_unanswered_send() {
             let (run, claim) = ready_to_send(&store);
             cancel(&store).unwrap();
             assert!(matches!(
-                store.try_dispatch_query(&claim),
+                store.check_authored_claim(&claim, authored::InvocationPhase::BeforeDispatch),
                 Err(JobError::Conflict)
             ));
             assert!(matches!(
@@ -2167,7 +2167,15 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     ));
     let resumed = store.claim_due(16).unwrap().unwrap();
     store.mark_dispatched(&resumed, 17).unwrap();
-    assert!(!store.authored_live(&resumed).unwrap());
+    for phase in [
+        authored::InvocationPhase::Running,
+        authored::InvocationPhase::SettlingWrite,
+    ] {
+        assert!(matches!(
+            store.check_authored_claim(&resumed, phase),
+            Err(JobError::Conflict)
+        ));
+    }
     assert!(matches!(
         store.begin_authored_step(&resumed, "copy"),
         Err(JobError::Conflict)
@@ -2231,7 +2239,13 @@ fn stopping_an_authored_workflow_waits_for_the_provider_outcome() {
             .terminate_authored("ledger", &run.id, |_| true)
             .unwrap();
         assert_eq!(stopped.status, "terminating");
-        assert!(!store.authored_live(&claim).unwrap());
+        assert!(matches!(
+            store.check_authored_claim(&claim, authored::InvocationPhase::Running),
+            Err(JobError::Conflict)
+        ));
+        store
+            .check_authored_claim(&claim, authored::InvocationPhase::SettlingWrite)
+            .unwrap();
         if let Some(progress) = progress {
             store
                 .record_authored_progress(&claim, 0, &progress)
@@ -2246,6 +2260,14 @@ fn stopping_an_authored_workflow_waits_for_the_provider_outcome() {
             .unwrap()
             .unwrap();
         assert_eq!(saved.history, history);
+        if expected == "terminated" {
+            assert!(
+                status
+                    .error
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Check the destination"))
+            );
+        }
         assert!(store.claim_due(12).unwrap().is_none());
     }
 }

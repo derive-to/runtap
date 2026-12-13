@@ -111,7 +111,9 @@ impl WorkflowLease {
                         InvocationPhase::BeforeDispatch,
                     )?;
                     let dispatch = match self.access {
-                        StepAccess::Query => self.store.try_dispatch_query(&self.claim),
+                        StepAccess::Query => self
+                            .store
+                            .check_authored_claim(&self.claim, InvocationPhase::BeforeDispatch),
                         StepAccess::Mutation(_) => self.store.mark_mutation_in_flight(&self.claim),
                         StepAccess::External => return Err(InvocationError::Forbidden),
                     };
@@ -131,7 +133,12 @@ impl WorkflowLease {
         app: &str,
         phase: InvocationPhase,
     ) -> Result<()> {
-        self.confirm_claim(runtime, caller, app)?;
+        self.store
+            .check_authored_claim(&self.claim, phase)
+            .map_err(workflow_error)?;
+        if let Some(tool) = &self.scope.origin_tool {
+            caller.confirm(&runtime.accounts, app, tool, Some(false))?;
+        }
         let Some((manifest, _)) = &self.tool else {
             return Ok(());
         };
@@ -146,20 +153,6 @@ impl WorkflowLease {
             self.scope.origin_tool.as_deref(),
         )?;
         self.check_links(&links.identities, &links.credentials, phase)
-    }
-
-    fn confirm_claim(&self, runtime: &AppRuntime, caller: &InvokeAs, app: &str) -> Result<()> {
-        if !self
-            .store
-            .authored_live(&self.claim)
-            .map_err(workflow_error)?
-        {
-            return Err(InvocationError::Forbidden);
-        }
-        if let Some(tool) = &self.scope.origin_tool {
-            caller.confirm(&runtime.accounts, app, tool, Some(false))?;
-        }
-        Ok(())
     }
 
     fn check_links(
@@ -191,7 +184,9 @@ impl WorkflowLease {
         {
             return Err(match phase {
                 InvocationPhase::BeforeDispatch => InvocationError::ApprovalRequired,
-                InvocationPhase::Running => InvocationError::WorkflowCredentialsChanged,
+                InvocationPhase::Running | InvocationPhase::SettlingWrite => {
+                    InvocationError::WorkflowCredentialsChanged
+                }
             });
         }
         Ok(())
@@ -886,7 +881,9 @@ fn merge_sources(target: &mut ResultSources, other: ResultSources) {
 fn workflow_error(error: crate::jobs::JobError) -> InvocationError {
     match error {
         crate::jobs::JobError::Invalid(_) => InvocationError::Input,
-        crate::jobs::JobError::NotFound => InvocationError::Forbidden,
+        crate::jobs::JobError::NotFound | crate::jobs::JobError::Conflict => {
+            InvocationError::Forbidden
+        }
         crate::jobs::JobError::ScheduleConflict(_) => StoreError::AlreadyExists.into(),
         _ => StoreError::Invalid("workflow store").into(),
     }

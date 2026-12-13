@@ -23,7 +23,10 @@ use crate::{
     },
     activity::{Activity, TraceRecorder},
     elicitation::{AWAITING_FORM, FormClock, FormDelivery, FormError, INPUT_TIMEOUT, Prompt},
-    jobs::{ApprovalBindings, Effect, Job, JobSummary, RunIdentity, RunMode, now_millis},
+    jobs::{
+        ApprovalBindings, Effect, Job, JobSummary, RunIdentity, RunMode, authored::InvocationPhase,
+        now_millis,
+    },
     net::{NetworkError, PublicHttp, check_destination},
     runner::{
         AccountScope, Admission, ApprovalDecision, Caller, Capabilities, CapabilityRequest,
@@ -1404,11 +1407,6 @@ struct ApplicationContext {
     input: Option<FormInput>,
 }
 
-enum InvocationPhase {
-    BeforeDispatch,
-    Running,
-}
-
 enum ExecutionAuthority {
     Active,
     Workflow(authored::WorkflowLease),
@@ -1551,6 +1549,10 @@ impl ApplicationContext {
     }
 
     fn confirm(&self) -> Result<()> {
+        self.confirm_phase(InvocationPhase::Running)
+    }
+
+    fn confirm_phase(&self, phase: InvocationPhase) -> Result<()> {
         self.caller.confirm(
             &self.runtime.accounts,
             &self.app,
@@ -1561,12 +1563,9 @@ impl ApplicationContext {
             ExecutionAuthority::Active => {
                 Ok(self.runtime.apps.require_active(&self.app, &self.version)?)
             }
-            ExecutionAuthority::Workflow(lease) => lease.confirm(
-                &self.runtime,
-                &self.caller,
-                &self.app,
-                InvocationPhase::Running,
-            ),
+            ExecutionAuthority::Workflow(lease) => {
+                lease.confirm(&self.runtime, &self.caller, &self.app, phase)
+            }
             ExecutionAuthority::ManagedWebhook(lease) => {
                 lease.confirm(&self.runtime, &self.caller, &self.manifest)
             }
@@ -1983,7 +1982,11 @@ impl ApplicationContext {
             .http
             .request(&approved, url, method, headers, body, 1024 * 1024)
             .await?;
-        self.confirm()?;
+        self.confirm_phase(if write.is_some() {
+            InvocationPhase::SettlingWrite
+        } else {
+            InvocationPhase::Running
+        })?;
         if let Some((account, slot, approved)) = &account {
             let current = self.runtime.accounts.workflow_approval_key(
                 &self.app,
