@@ -201,6 +201,10 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
         import { defineApp } from "@runtap/sdk";
         export default defineApp({
           tools: {
+            nonnull: {
+              input: {type:"object", additionalProperties: {if:{type:"null"}, then:false}},
+              run: async (_,input) => input,
+            },
             copy: {
               input: {
                 type: "object",
@@ -220,7 +224,8 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
     let path = "/api/apps/policy/workflows";
     let mut plan = json!({"due_at":0,"steps":[
         {"tool":"copy","input":{"title":"mapped"}},
-        {"tool":"copy","input":{},"from_previous":{"item-a":"/title"}}
+        {"tool":"copy","input":{},"from_previous":{"item-a":"/title"}},
+        {"tool":"nonnull","input":{},"from_previous":{"extra":"/item-a"}}
     ]});
     for input in [json!({"title":""}), json!({})] {
         plan["steps"][1]["input"] = input;
@@ -239,4 +244,10 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
     );
     let done = wait_workflow(&host, &job, |v| v["job"]["state"] == "completed").await;
     assert_eq!(done["result"], json!({"title":"kept","item-a":"mapped"}));
+    let job = format!(
+        "/api/apps/policy/jobs/{}",
+        created["steps"][2]["id"].as_str().unwrap()
+    );
+    let done = wait_workflow(&host, &job, |v| v["job"]["state"] == "completed").await;
+    assert_eq!(done["result"], json!({"extra":"mapped"}));
 }
