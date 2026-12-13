@@ -136,7 +136,6 @@ check_profile() {
 stop_and_check() {
   local active lease="$data/profile/service.lock"
   active=$(compose ps --status running --status restarting --services)
-  if [[ ${1:-} == start && -e $data/installing && $active != *runtap* ]]; then return; fi
   if [[ -n $active ]]; then
     check_profile "$data"
     mapfile -t running <<< "$active"
@@ -281,7 +280,7 @@ case "$1" in
           --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
         ;;
       start)
-        stop_and_check start
+        if [[ ! -e $data/installing ]]; then check_profile "$data"; fi
         start
         ;;
       invite) compose exec -T runtap runtap operator-invite ;;

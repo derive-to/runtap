@@ -246,7 +246,7 @@ impl Profile {
                 &[
                     ("scheduled_jobs", "id,generation"),
                     ("recurring_schedules", "id,app_id,version,next_due"),
-                    ("authored_workflow_runs", "job,scope,in_flight"),
+                    ("authored_workflow_runs", "job,scope,dispatch"),
                     ("authored_workflow_checkpoints", "job,ordinal,receipt"),
                 ],
             )?;
@@ -366,7 +366,7 @@ impl Profile {
         if env::var_os("RUNTAP_VAULT_KEY_FILE").is_none() && self.is_active()? {
             let db = Self::read_database(&self.dir().join("host.sqlite"))?;
             crate::access::VaultKey::configured(&db).map_err(super::vault_error)?;
-            self.check_apps(&db, false)?;
+            self.check_apps(&db, None)?;
         } else {
             self.check_contents(false, false)?;
         }

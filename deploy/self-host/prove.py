@@ -378,6 +378,15 @@ def prove(data):
                 edge.check_catalog()
         assert edge.tools(token)("ledger.list", {}) == RECORD
         print(f"PASS scoped MCP grant and Ledger row after {initial_version} to {version}", flush=True)
+        def start_time():
+            return docker("inspect", "--format", "{{.State.StartedAt}}", old_id, capture=True)
+
+        started_at = start_time()
+        assert not (deployment / "installing").exists()
+        operator("start")
+        assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+        assert start_time() == started_at
+        print("PASS start verified a healthy deployment without restarting it", flush=True)
         settings = deployment / "runtap.env"
 
         def refuse_wrong_origin(action):
