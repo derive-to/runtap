@@ -497,7 +497,7 @@ impl JobStore {
             )?;
             let checkpoint = matches!(progress, Progress::Checkpoint { .. });
             let recovering = matches!(progress, Progress::Defer(Deferral::Receipt))
-                && claim.job.summary.dispatched_at.is_some();
+                && matches!(dispatch.as_deref(), Some("mutation" | "child"));
             let next = match progress {
                 _ if dispatch.as_deref() == Some("external") && !checkpoint => &Progress::Uncertain,
                 _ if stopped && !recovering => &Progress::Stopped,
