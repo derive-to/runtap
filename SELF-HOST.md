@@ -17,15 +17,29 @@ pinned Caddy image from Docker Hub and Caddy obtains a certificate.
   Remove any AAAA record unless IPv6 reaches this service too. Allow outbound
   HTTPS for Docker Hub, certificate issuance and the services you connect.
 
-## Install
+## Verify and extract a release
 
-Verify the archive with the checksum from your trusted release channel.
-Use a new empty directory. Replace the filename and the hostname below.
-Use lowercase and omit both the trailing slash and `:443`.
+Use a fresh folder containing just the Linux archive for this server.
 
 ```bash
-sha256sum runtap-linux-amd64.tar.gz
-tar -xzf runtap-linux-amd64.tar.gz
+sha256sum runtap-linux-*.tar.gz
+```
+
+Compare the entire checksum with the one from your trusted release channel.
+If it matches, extract the archive and check that the version ends with the
+12-character commit from the filename.
+
+```bash
+tar -xzf runtap-linux-*.tar.gz
+cat Runtap/VERSION
+```
+
+## Install
+
+For a new instance, replace the example hostname with yours. Use lowercase
+and omit the trailing slash and `:443`. For an existing instance, [upgrade](#upgrade).
+
+```bash
 sudo ./Runtap/runtap-host install https://runtap.example.com
 ```
 
@@ -94,8 +108,9 @@ sudo /srv/runtap/runtap-host backup "$backup"
 
 ## Upgrade
 
-Back up first. Verify and extract the new archive in a fresh directory.
-Run the upgrade from the new release.
+[Back up](#back-up) the running instance. [Verify and extract](#verify-and-extract-a-release)
+the new release in a fresh folder. Run its upgrade command, then compare
+both installed and running versions with the new `Runtap/VERSION`.
 
 ```bash
 sudo ./Runtap/runtap-host upgrade
@@ -113,8 +128,8 @@ before repeating any external action. To roll back, restore the pre-upgrade back
 
 ## Restore on a fresh server
 
-Prepare the server and extract the matching release as above. Skip
-`install`. Copy a trusted backup to a private path on the server.
+Prepare the server and [extract the release that created the backup](#verify-and-extract-a-release).
+Skip `install`. Copy a trusted backup to a private path on the server.
 Restore leaves the services stopped.
 
 ```bash

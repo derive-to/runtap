@@ -110,24 +110,15 @@ configured executable files on the next start.
 
 ## Assemble and verify
 
-To build the Mac distribution, use a clean Git checkout on Apple silicon,
-Rust 1.96.0, Node.js 24 with npm and Python 3.12 or newer. From the repository
-root, set `CATALOG` to the absolute path of a verified Runtap catalog
-archive. The builder embeds the dashboard and checks downloaded runner
-binaries against pinned digests. The installed product uses the system
-`sandbox-exec` and needs no Node installation.
+From a clean source checkout on Apple silicon, [obtain the catalog](../DEVELOPMENT.md#obtain-the-catalog)
+and [run the release checks](../DEVELOPMENT.md#verify-a-release). For a focused
+installation and runtime test, use the same build command with two checks.
 
 ```sh
-mkdir dist
-python3 deploy/local/package.py dist/runtime
-python3 deploy/local/distribute.py dist/runtime/*.tar.gz "$CATALOG" dist/Runtap
-COPYFILE_DISABLE=1 tar -C dist -czf dist/runtap-macos-arm64.tar.gz Runtap
-shasum -a 256 dist/runtap-macos-arm64.tar.gz
-deploy/local/prove-install.sh dist/runtap-macos-arm64.tar.gz
+python3 tests/verify.py --catalog "$CATALOG" --only release installed
 ```
 
-For the runtime proof, use the SHA-256 printed by `package.py` for the
-inner archive. Run `python3 deploy/local/prove.py dist/runtime/*.tar.gz
---sha256 DIGEST --trials 1` on one line. It exercises Ledger and an authored
-app before and after a daemon restart. Share the outer checksum through
-a trusted channel.
+This verifies the runner digests, installs the package, checks a restart,
+and exercises Ledger and an authored app. Run the full suite before sharing
+the archive. The installed product uses the system `sandbox-exec` and
+requires no Node installation.

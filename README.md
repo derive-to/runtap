@@ -22,20 +22,25 @@ before extracting or running anything.
 
 ## Try it on your Mac
 
-In Terminal, change to the download folder and check the archive.
+In Terminal, open a fresh folder containing just the downloaded archive.
+The last 12 characters before `.tar.gz` identify the source commit.
 
 ```sh
-shasum -a 256 runtap-macos-arm64.tar.gz
+shasum -a 256 runtap-macos-arm64-*.tar.gz
 ```
 
-If it matches, install and start Runtap.
+If the checksum matches, install and start Runtap.
 
 ```sh
-tar -xzf runtap-macos-arm64.tar.gz
-cd Runtap
-./install
+tar -xzf runtap-macos-arm64-*.tar.gz
+./Runtap/install
 export PATH="$HOME/.local/bin:$PATH"
+runtap --version
 ```
+
+To upgrade, [back up your profile and keys](docs/local-package.md#back-up-and-restore)
+and repeat these steps with the new archive. Check that the version ends
+with the commit from the filename.
 
 Open the private **Pair** link printed by the installer. If it expires, run
 `runtap pair`. For client setup from Terminal, run `runtap guide connect`.

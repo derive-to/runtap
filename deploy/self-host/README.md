@@ -1,8 +1,8 @@
 # Build the Linux distribution
 
-Use a clean Git checkout, native Linux Docker Engine, Compose and Python 3.12+.
-Set `CATALOG` to the verified archive named in [the catalog lock](../catalog.lock).
-The builder checks its SHA-256, uses the committed source as the Docker context
+Use Git, a native Linux Docker Engine with BuildKit and Compose, and
+Python 3.12+. From a clean checkout, [obtain the catalog](../../DEVELOPMENT.md#obtain-the-catalog)
+and set `CATALOG` to its path. The builder checks its SHA-256, uses the committed source as the Docker context
 and compares the image's CLI version with the Git revision.
 
 ```bash

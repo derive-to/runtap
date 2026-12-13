@@ -201,7 +201,7 @@ def main():
     print(f"Building {revision} into {out}", flush=True)
     with (root.parent / "lock").open("a") as lock, tempfile.TemporaryDirectory(dir=out) as checkout:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        subprocess.run(["git", "clone", "--local", "--quiet", "--no-checkout", ROOT, checkout], check=True)
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", ROOT, checkout], check=True)
         subprocess.run(["git", "switch", "--quiet", "--detach", revision], cwd=checkout, check=True)
         os.chdir(checkout)
         try:

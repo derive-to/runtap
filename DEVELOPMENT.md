@@ -1,9 +1,18 @@
 # Build and test Runtap
 
-Run the commands from the repository root. Use Git, a C compiler, CMake,
-Rust 1.96.0 with Clippy, and Node.js 24 with npm. On macOS, install the
-Xcode command line tools. The release checks also use Python 3.12 or
-newer and OpenSSL 3. Check that `openssl version` reports OpenSSL 3.
+Run commands from the repository root. For a local build, use Git, a C
+compiler, Rust 1.96.0 with Clippy, and Node.js 24 with npm. On macOS,
+install the Xcode command line tools. Select the compiler in your shell
+so that builds in temporary directories use the same toolchain.
+
+```sh
+rustup toolchain install 1.96.0 --profile minimal --component clippy
+export RUSTUP_TOOLCHAIN=1.96.0
+```
+
+The macOS release checks also use Python 3.12+ and OpenSSL 3. Check
+`python3 --version` and `openssl version`. On macOS the system `openssl`
+can point to LibreSSL. Put OpenSSL 3 first on your PATH.
 
 ## Change the daemon or dashboard
 
@@ -33,13 +42,42 @@ populate Cargo and npm caches first, set `CARGO_NET_OFFLINE=true` and
 with the two archives named in `deploy/runner.json`.
 Local copies go through the same archive and executable digest checks.
 
+## Obtain the catalog
+
+You can develop Runtap and use Ledger without a separate catalog. Both
+distributions include a snapshot of the independent integrations. Set
+`CATALOG` to the path of the archive named in [deploy/catalog.lock](deploy/catalog.lock).
+You can also use `Runtap/catalog.tar.gz` from the matching Mac distribution.
+The release checks verify its SHA-256 before use.
+
+To reproduce the first release from source, use the matching commit of
+[runtap-catalog](https://github.com/derive-to/runtap-catalog). You need
+access to that repository or a local Git clone containing the commit.
+Substitute the clone path for the URL if you already have the source.
+
+```sh
+read -r digest archive < deploy/catalog.lock
+revision=${archive#catalog-}
+revision=${revision%.tar.gz}
+work=$(mktemp -d)
+git clone --no-checkout https://github.com/derive-to/runtap-catalog.git "$work/source"
+(
+  set -e
+  cd "$work/source"
+  git switch --detach "$revision"
+  npm ci
+  npm run release -- --id "$revision" --initial --output "$work/release"
+)
+export CATALOG="$work/release/$archive"
+```
+
+The catalog publisher uses Node.js 24, npm and Python 3. Keep the archive
+until both builds finish. For later catalog releases follow the
+[catalog release guide](https://github.com/derive-to/runtap-catalog/blob/main/docs/releasing.md).
+
 ## Verify a release
 
-Use a clean checkout. Set `CATALOG` to the independently built archive
-named in `deploy/catalog.lock`. Only the checksum
-matters if you rename the file. The runtime can build and run without
-this archive. A full distribution needs it.
-
+Use a clean checkout and the [verified catalog](#obtain-the-catalog).
 On macOS ARM64, run the complete release checks or select a focused set.
 
 ```sh
@@ -50,8 +88,9 @@ python3 tests/verify.py --catalog "$CATALOG" --only approvals approval-entrypoin
 Each invocation clones the commit locally, builds a package, installs locked
 test dependencies and Playwright's Chromium shell, and uses temporary
 homes. The command prints a unique directory under `target/verify/`.
-Find the archive, checksum, check results, logs and screenshots there.
-Treat the evidence as private. OAuth, SSO, webhooks and remote MCP use
+Distribute only `runtap-macos-arm64-<commit>.tar.gz` from that directory
+and share the checksum in `SHA256SUMS` through a trusted channel.
+Keep check results, logs and screenshots private. OAuth, SSO, webhooks and remote MCP use
 local fixtures. See `tests/journeys/README.md` for coverage.
 
 On Linux, follow `deploy/self-host/README.md`.
