@@ -1,5 +1,5 @@
 pub(crate) mod web;
-use crate::apps::events::EventAccounts;
+use crate::apps::events::ResultSources;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -228,7 +228,7 @@ pub struct Job {
     pub(crate) automatic_approval: bool,
     pub(crate) approval_bindings: Option<ApprovalBindings>,
     pub(crate) selected_accounts: Option<ApprovalBindings>,
-    pub(crate) sources: EventAccounts,
+    pub(crate) sources: ResultSources,
 }
 
 impl Job {
@@ -581,7 +581,7 @@ impl JobStore {
         &self,
         claim: &Claim,
         result: &Value,
-        sources: &EventAccounts,
+        sources: &ResultSources,
         now: i64,
     ) -> Result<()> {
         let encoded = match payload(result) {
@@ -606,7 +606,7 @@ impl JobStore {
             }
             workflows::resolve_next_input(
                 tx,
-                &claim.job.summary.id,
+                &claim.job.summary,
                 (!omitted).then_some(result),
                 sources,
                 now,
@@ -828,7 +828,7 @@ impl JobStore {
 
 enum Origin<'a> {
     Direct(&'a RunIdentity),
-    Authored(&'a RunIdentity, &'a EventAccounts),
+    Authored(&'a RunIdentity, &'a ResultSources),
     Step {
         workflow: &'a str,
         ordinal: usize,
@@ -836,7 +836,7 @@ enum Origin<'a> {
     },
 }
 
-fn encode_sources(sources: &EventAccounts) -> Result<Option<String>> {
+fn encode_sources(sources: &ResultSources) -> Result<Option<String>> {
     Ok((!sources.is_empty())
         .then(|| serde_json::to_string(sources))
         .transpose()?)

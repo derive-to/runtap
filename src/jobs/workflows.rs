@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::access::{Accounts, Principal};
+use crate::access::{Accounts, Principal, ResultSource};
 
 use super::{
     JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
@@ -261,32 +261,40 @@ fn valid_pointer(pointer: &str) -> bool {
 
 pub(super) fn resolve_next_input(
     db: &Connection,
-    predecessor: &str,
+    predecessor: &JobSummary,
     result: Option<&Value>,
-    sources: &super::EventAccounts,
+    sources: &super::ResultSources,
     now: i64,
 ) -> Result<()> {
-    let next: Option<(String, Value, String)> = db
+    let next: Option<(String, Value, String, String)> = db
         .query_row(
-            "SELECT successor.id,successor.input,successor.pending_inputs
+            "SELECT successor.id,successor.input,successor.pending_inputs,successor.app_id
              FROM scheduled_jobs AS step JOIN scheduled_jobs AS successor
                ON successor.workflow=step.workflow AND successor.ordinal=step.ordinal+1
              WHERE step.id=?1 AND successor.pending_inputs IS NOT NULL AND successor.state IN ('pending','awaiting_approval')",
-            [predecessor],
+            [&predecessor.id],
             |row| {
-                Ok((row.get(0)?, crate::sqlite::json(row, 1)?, row.get(2)?))
+                Ok((row.get(0)?, crate::sqlite::json(row, 1)?, row.get(2)?,row.get(3)?))
             },
         )
         .optional()?;
-    let Some((id, input, encoded_bindings)) = next else {
+    let Some((id, input, encoded_bindings, app)) = next else {
         return Ok(());
     };
     let bindings: BTreeMap<String, String> = serde_json::from_str(&encoded_bindings)?;
     let resolved = result.and_then(|result| bind_previous(input, result, bindings));
     if let Some(input) = resolved {
+        let mut inherited = sources.clone();
+        if app != predecessor.app_id
+            && !sources
+                .iter()
+                .any(|source| source.app() == predecessor.app_id)
+        {
+            inherited.insert(ResultSource::App(predecessor.app_id.clone()));
+        }
         db.execute(
             "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL,source_accounts=?3 WHERE id=?1",
-            params![id, input, super::encode_sources(sources)?],
+            params![id, input, super::encode_sources(&inherited)?],
         )?;
     } else {
         db.execute(

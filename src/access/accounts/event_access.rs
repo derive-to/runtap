@@ -12,11 +12,23 @@ use crate::access::{
 };
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub(crate) struct EventAccountBinding {
-    pub app: String,
-    pub account: String,
-    pub slot: String,
-    pub personal: bool,
+#[serde(untagged)]
+pub(crate) enum ResultSource {
+    App(String),
+    Account {
+        app: String,
+        account: String,
+        slot: String,
+        personal: bool,
+    },
+}
+
+impl ResultSource {
+    pub(crate) fn app(&self) -> &str {
+        match self {
+            Self::App(app) | Self::Account { app, .. } => app,
+        }
+    }
 }
 
 impl Accounts {
@@ -24,14 +36,14 @@ impl Accounts {
         &self,
         actor: &AuthorizedAgent,
         app: &str,
-        sources: &BTreeSet<EventAccountBinding>,
+        sources: &BTreeSet<ResultSource>,
     ) -> Result<bool> {
         if sources.is_empty() {
             return Ok(true);
         }
         let db = self.db()?;
         let read = db.unchecked_transaction()?;
-        check_source_accounts(&read, app, actor, sources)
+        can_read_sources(&read, app, actor, sources)
     }
 
     pub(crate) fn event_grant_epoch(&self, actor: &AuthorizedAgent) -> Result<i64> {
@@ -71,14 +83,14 @@ impl Accounts {
         event: &str,
         epoch: i64,
         read_only: bool,
-        bindings: &BTreeSet<EventAccountBinding>,
+        bindings: &BTreeSet<ResultSource>,
     ) -> Result<bool> {
         let mut db = self.db()?;
         let read = db.transaction()?;
         if event_epoch(&read, recipient, access, event, read_only)? != epoch {
             return Err(AccountError::Forbidden);
         }
-        check_source_accounts(&read, &access.app, recipient, bindings)
+        can_read_sources(&read, &access.app, recipient, bindings)
     }
 
     pub(crate) fn require_agent_app_event(
@@ -98,14 +110,14 @@ impl Accounts {
         app: &str,
         event: &str,
         epoch: i64,
-        bindings: &BTreeSet<EventAccountBinding>,
+        bindings: &BTreeSet<ResultSource>,
     ) -> Result<bool> {
         let mut db = self.db()?;
         let read = db.transaction()?;
         if app_event_epoch(&read, actor, app, event)? != epoch {
             return Err(AccountError::Forbidden);
         }
-        check_source_accounts(&read, app, actor, bindings)
+        can_read_sources(&read, app, actor, bindings)
     }
 
     pub(crate) fn seal_webhook_secret(&self, id: &str, secret: &[u8]) -> Result<Vec<u8>> {
@@ -183,36 +195,43 @@ fn event_scope_epoch(
     ).optional()?.ok_or(AccountError::Forbidden)
 }
 
-fn check_source_accounts(
+fn can_read_sources(
     db: &Connection,
     app: &str,
     recipient: &AuthorizedAgent,
-    bindings: &BTreeSet<EventAccountBinding>,
+    bindings: &BTreeSet<ResultSource>,
 ) -> Result<bool> {
     let member = recipient.principal().subject();
     for binding in bindings {
-        let source = &binding.app;
+        let source = binding.app();
         if source != app && !can_receive_from(db, recipient, source)? {
             return Ok(false);
         }
-        if binding.personal
-            && !account_policy::agent_can_use(db, recipient, source, &binding.account)?
-        {
+        let ResultSource::Account {
+            account,
+            slot,
+            personal,
+            ..
+        } = binding
+        else {
+            continue;
+        };
+        if *personal && !account_policy::agent_can_use(db, recipient, source, account)? {
             return Ok(false);
         }
-        let subject = if binding.personal { member } else { "" };
+        let subject = if *personal { member } else { "" };
         let owner = db
             .query_row(
                 "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
              WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
-                params![source, binding.slot, binding.account, subject],
+                params![source, slot, account, subject],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        let Some(owner) = owner.filter(|owner| !binding.personal || owner == member) else {
+        let Some(owner) = owner.filter(|owner| !*personal || owner == member) else {
             return Ok(false);
         };
-        if !can_use(db, source, &owner, !binding.personal)? {
+        if !can_use(db, source, &owner, !*personal)? {
             return Ok(false);
         }
     }

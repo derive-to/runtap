@@ -19,7 +19,7 @@ use url::Url;
 use crate::{
     access::{
         AccountError, Accounts, AgentPermission, AuthorizedAgent, Caller as AccountCaller,
-        DeployToken, EventAccountBinding, Principal, ReviewLink, Slot, SlotScope,
+        DeployToken, Principal, ResultSource, ReviewLink, Slot, SlotScope,
     },
     activity::{Activity, TraceRecorder},
     elicitation::{AWAITING_FORM, FormClock, FormDelivery, FormError, INPUT_TIMEOUT, Prompt},
@@ -35,8 +35,8 @@ use crate::{
 use super::{
     AppData, AppStore, Build, StoreError, Version,
     events::{
-        EventAccounts, EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent,
-        PendingEvents, ToolOutput,
+        EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents,
+        ResultSources, ToolOutput,
     },
     manifest, query,
     transaction::{InvocationTransaction, Mode},
@@ -212,7 +212,7 @@ pub struct AppRuntime {
 }
 
 pub(crate) struct PreparedInvocation {
-    sources: EventAccounts,
+    sources: ResultSources,
     app: String,
     version: String,
     tool_index: usize,
@@ -899,7 +899,7 @@ impl AppRuntime {
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
         validate_tool_input(&tool_definition.input, &input)?;
         Ok(PreparedInvocation {
-            sources: EventAccounts::new(),
+            sources: ResultSources::new(),
             app,
             version,
             tool_index,
@@ -1324,7 +1324,7 @@ fn review_slots<'a>(
 }
 
 fn bind_sources(
-    sources: &mut EventAccounts,
+    sources: &mut ResultSources,
     app: &str,
     manifest: &Manifest,
     bindings: &ApprovalBindings,
@@ -1335,7 +1335,7 @@ fn bind_sources(
             .accounts
             .get(slot)
             .ok_or(InvocationError::Forbidden)?;
-        sources.insert(EventAccountBinding {
+        sources.insert(ResultSource::Account {
             app: app.into(),
             slot: slot.into(),
             account: account.clone(),
@@ -1707,7 +1707,7 @@ impl ApplicationContext {
             .map_err(|_| StoreError::Invalid("event buffer"))?;
         events
             .accounts
-            .extend(ids.iter().map(|account| EventAccountBinding {
+            .extend(ids.iter().map(|account| ResultSource::Account {
                 app: self.app.clone(),
                 slot: slot.name.to_owned(),
                 account: account.clone(),

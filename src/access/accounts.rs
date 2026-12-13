@@ -10,7 +10,7 @@ pub(crate) use health::{AccountHealth, HealthBinding, HealthCheck, HealthState};
 pub use vault::VaultKey;
 use vault::{Sealed, Vault};
 pub(super) mod provider_clients;
-pub(crate) use event_access::EventAccountBinding;
+pub(crate) use event_access::ResultSource;
 pub(super) use event_access::advance_event_epoch;
 
 use std::{collections::BTreeMap, io, path::Path, sync::Mutex, time::Duration};

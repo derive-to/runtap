@@ -173,7 +173,7 @@ impl AppRuntime {
             Some(actor),
             None,
             input,
-            EventAccounts::new(),
+            ResultSources::new(),
             None,
             None,
         )
@@ -190,7 +190,7 @@ impl AppRuntime {
         actor: Option<&Principal>,
         origin_tool: Option<&str>,
         request: AuthoredStartInput,
-        mut sources: EventAccounts,
+        mut sources: ResultSources,
         approval: Option<&WorkflowApproval>,
         transaction: Option<&InvocationTransaction>,
     ) -> Result<AuthoredRun> {
@@ -504,7 +504,7 @@ impl ApplicationContext {
                 .accounts
                 .clone()
         } else {
-            EventAccounts::new()
+            ResultSources::new()
         };
         let response = tokio::task::spawn_blocking(move || {
             let can_read = match &caller {
@@ -525,7 +525,7 @@ impl ApplicationContext {
                 }
                 _ => true,
             };
-            let sources_allowed = |sources: &EventAccounts| match &caller {
+            let sources_allowed = |sources: &ResultSources| match &caller {
                 InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => runtime
                     .accounts
                     .agent_can_read_sources(agent, &app, sources)

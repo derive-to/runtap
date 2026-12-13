@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::{
-    access::{EventAccountBinding, random_secret},
+    access::{ResultSource, random_secret},
     jobs::now_millis,
 };
 
@@ -15,20 +15,20 @@ const MAX_RECORDS: i64 = 2_000;
 pub(super) const MAX_EVENTS: usize = 16;
 pub(super) const MAX_EVENT_BYTES: usize = 16 * 1024;
 
-pub(crate) type EventAccounts = BTreeSet<EventAccountBinding>;
+pub(crate) type ResultSources = BTreeSet<ResultSource>;
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ToolOutput {
     pub value: Value,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub sources: EventAccounts,
+    pub sources: ResultSources,
 }
 
 impl From<Value> for ToolOutput {
     fn from(value: Value) -> Self {
         Self {
             value,
-            sources: EventAccounts::new(),
+            sources: ResultSources::new(),
         }
     }
 }
@@ -54,7 +54,7 @@ pub(crate) struct EventRecord {
     pub name: String,
     pub source: EventSource<String>,
     pub time: i64,
-    pub accounts: BTreeSet<EventAccountBinding>,
+    pub accounts: ResultSources,
     pub payload: Value,
     pub filters: Value,
 }
@@ -62,14 +62,14 @@ pub(crate) struct EventRecord {
 #[derive(Default)]
 pub(super) struct PendingEvents {
     pub records: Vec<PendingEvent>,
-    pub accounts: BTreeSet<EventAccountBinding>,
+    pub accounts: ResultSources,
 }
 
 pub(super) struct Occurrences<'a> {
     pub source: EventSource<&'a str>,
     pub version: &'a str,
     pub subject: Option<&'a str>,
-    pub accounts: &'a BTreeSet<EventAccountBinding>,
+    pub accounts: &'a ResultSources,
     pub events: &'a [PendingEvent],
 }
 
@@ -80,7 +80,10 @@ impl Occurrences<'_> {
         }
         let time = now_millis();
         let accounts = serde_json::to_string(self.accounts)?;
-        let personal = self.accounts.iter().any(|source| source.personal);
+        let personal = self
+            .accounts
+            .iter()
+            .any(|source| matches!(source, ResultSource::Account { personal: true, .. }));
         let origin = match self.source {
             EventSource::Tool(name) => std::borrow::Cow::Borrowed(name),
             EventSource::ManagedWebhook(name) => {

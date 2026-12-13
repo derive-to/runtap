@@ -889,7 +889,7 @@ async fn event_tools_take_account_scope_through_enumeration_and_workflow_history
             event
                 .accounts
                 .iter()
-                .all(|link| link.slot == "mail" && link.personal && ids.contains(&link.account))
+                .all(|link| matches!(link, ResultSource::Account {app, slot, account, personal: true} if app == "inbox" && slot == "mail" && ids.contains(account)))
         );
     }
 }

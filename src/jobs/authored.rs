@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ApprovalBindings, Claim, EventAccounts, Job, JobError, JobStore, Result, RunIdentity, Schedule,
+    ApprovalBindings, Claim, Job, JobError, JobStore, Result, ResultSources, RunIdentity, Schedule,
     State, insert_job, now_millis, payload,
 };
 
@@ -51,7 +51,7 @@ pub(crate) const MAX_STEPS: usize = 128;
 pub(crate) const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct AuthoredStart {
-    pub sources: EventAccounts,
+    pub sources: ResultSources,
     pub target: Schedule,
     pub identity: RunIdentity,
     pub key: Option<String>,
@@ -63,7 +63,7 @@ pub(crate) struct AuthoredStart {
 #[derive(Debug, Serialize)]
 pub(crate) struct AuthoredRun {
     #[serde(skip)]
-    pub sources: EventAccounts,
+    pub sources: ResultSources,
     pub id: String,
     pub app: String,
     pub workflow: String,
@@ -130,7 +130,7 @@ pub(super) enum Progress {
     Checkpoint {
         due: i64,
         receipt: Value,
-        sources: EventAccounts,
+        sources: ResultSources,
         mutation_key: Option<String>,
     },
     Retry(i64),

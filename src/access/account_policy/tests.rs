@@ -4,8 +4,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::access::{
-    AgentPermissions, Caller, EventAccountBinding, GrantScope, Slot, SlotScope, ToolAccess,
-    Transport, VaultKey,
+    AgentPermissions, Caller, GrantScope, ResultSource, Slot, SlotScope, ToolAccess, Transport,
+    VaultKey,
     grants::RefreshOutcome,
     oauth::{ClientRegistration, OAuth},
 };
@@ -159,7 +159,7 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
             accounts: vec![allowed]
         }
     );
-    let event = std::collections::BTreeSet::from([EventAccountBinding {
+    let event = std::collections::BTreeSet::from([ResultSource::Account {
         app: tools[0].app.clone(),
         account: selected.id.clone(),
         slot: PERSONAL.name.into(),
