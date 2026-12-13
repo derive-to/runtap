@@ -306,6 +306,8 @@ impl AuthoredExecution {
         });
         self.runtime
             .runner
+            .admit()
+            .await?
             .execute(
                 &self.build,
                 Invocation::Workflow(&summary.tool, attempt),

@@ -15,7 +15,8 @@ use crate::{
     apps::{
         AppStore, StoreError, manifest,
         runtime::{
-            AppRuntime, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, provider_retry_guidance,
+            AppRuntime, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, RUNNER_BUSY_GUIDANCE,
+            RUNNER_DEADLINE_GUIDANCE, provider_retry_guidance,
         },
     },
     jobs::JobStore,
@@ -412,16 +413,10 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
             "This app is running work. Try again when it finishes.",
             false,
         ),
-        InvocationError::Runner(RunnerError::Busy) => (
-            "busy",
-            "The app runner is busy. Retry after the current work finishes.",
-            false,
-        ),
-        InvocationError::Runner(RunnerError::Deadline) => (
-            "deadline",
-            "The app ran out of time. Check Activity before retrying.",
-            false,
-        ),
+        InvocationError::Runner(RunnerError::Busy) => ("busy", RUNNER_BUSY_GUIDANCE, false),
+        InvocationError::Runner(RunnerError::Deadline) => {
+            ("deadline", RUNNER_DEADLINE_GUIDANCE, false)
+        }
         InvocationError::Account(AccountError::ProviderUnavailable)
         | InvocationError::Runner(RunnerError::CapabilityRefused)
         | InvocationError::Network(_) => (

@@ -27,7 +27,12 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, net::UnixStream, sync::Semaphore, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    net::UnixStream,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
 
 use self::process::{Programs, Scratch};
 
@@ -437,6 +442,12 @@ pub struct Runner {
     callers: Arc<Semaphore>,
 }
 
+pub(crate) struct Admission {
+    runner: Runner,
+    _caller: OwnedSemaphorePermit,
+    _sandbox: OwnedSemaphorePermit,
+}
+
 impl Runner {
     pub fn open(asset_directory: &Path, profile_directory: &Path) -> Result<Self> {
         Ok(Self {
@@ -453,8 +464,7 @@ impl Runner {
     }
 
     async fn compile(&self, files: &[SourceFile]) -> Result<Vec<u8>> {
-        let _caller = self.callers.try_acquire().map_err(|_| RunnerError::Busy)?;
-        let _slot = self.reserve(COMPILE_LIMIT).await?;
+        let _admission = self.reserve(COMPILE_LIMIT).await?;
         let stage = Scratch::new()?;
         let source = stage.dir("source")?;
         write_files(files, &source)?;
@@ -515,15 +525,31 @@ impl Runner {
         result.map_err(|_| RunnerError::Deadline)?
     }
 
-    async fn reserve(&self, deadline: Duration) -> Result<tokio::sync::SemaphorePermit<'_>> {
-        timeout(deadline, self.slots.acquire())
+    pub(crate) async fn admit(&self) -> Result<Admission> {
+        self.reserve(INVOCATION_LIMIT).await
+    }
+
+    async fn reserve(&self, deadline: Duration) -> Result<Admission> {
+        let caller = self
+            .callers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| RunnerError::Busy)?;
+        let sandbox = timeout(deadline, self.slots.clone().acquire_owned())
             .await
             .map_err(|_| RunnerError::Busy)?
-            .map_err(|_| RunnerError::Protocol)
+            .map_err(|_| RunnerError::Protocol)?;
+        Ok(Admission {
+            runner: self.clone(),
+            _caller: caller,
+            _sandbox: sandbox,
+        })
     }
 
     pub async fn inspect(&self, artifact: &[u8]) -> Result<Manifest> {
         let value = self
+            .admit()
+            .await?
             .run(artifact, json!({"operation":"inspect"}), None, None)
             .await?;
         let manifest =
@@ -560,6 +586,8 @@ impl Runner {
         input: &Value,
     ) -> Result<ApprovalDecision> {
         let value = self
+            .admit()
+            .await?
             .run(
                 &build.artifact,
                 json!({"operation":"approval", "tool":tool, "input":input}),
@@ -591,17 +619,21 @@ impl Runner {
             artifact: Cow::Borrowed(artifact),
             manifest: Arc::new(manifest.clone()),
         };
-        self.execute(
-            &build,
-            Invocation::Tool(index, input),
-            Some((caller, capabilities)),
-            None,
-        )
-        .await
+        self.admit()
+            .await?
+            .execute(
+                &build,
+                Invocation::Tool(index, input),
+                Some((caller, capabilities)),
+                None,
+            )
+            .await
     }
+}
 
+impl Admission {
     pub(crate) async fn execute(
-        &self,
+        self,
         build: &Executable<'_>,
         invocation: Invocation<'_>,
         authority: Option<(Caller, Arc<dyn Capabilities>)>,
@@ -663,7 +695,7 @@ impl Runner {
     }
 
     async fn run(
-        &self,
+        self,
         artifact: &[u8],
         command: Value,
         authority: Option<broker::Authority>,
@@ -674,8 +706,6 @@ impl Runner {
         } else {
             INVOCATION_LIMIT
         };
-        let _caller = self.callers.try_acquire().map_err(|_| RunnerError::Busy)?;
-        let _slot = self.reserve(INVOCATION_LIMIT).await?;
         let timer = tokio::time::sleep(duration);
         let deadline = async {
             match prompt {
@@ -683,10 +713,13 @@ impl Runner {
                 None => timer.await,
             }
         };
-        self.run_worker(artifact, None, command, authority, deadline)
+        self.runner
+            .run_worker(artifact, None, command, authority, deadline)
             .await
     }
+}
 
+impl Runner {
     pub(crate) async fn run_program(
         &self,
         script: &str,

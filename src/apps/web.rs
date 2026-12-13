@@ -14,6 +14,7 @@ use serde_json::json;
 
 use crate::{
     access::{AccountError, DeployToken, Principal, Publication},
+    runner::RunnerError,
     service::{
         HostState,
         api::{ApiError, Reply, blocking},
@@ -24,7 +25,8 @@ use super::{
     AppSummary, Editor, SourceFile, StoreError, Version,
     deployment::{Activation, DeploymentBase},
     runtime::{
-        DeploymentInput, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, provider_retry_guidance,
+        DeploymentInput, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, RUNNER_BUSY_GUIDANCE,
+        RUNNER_DEADLINE_GUIDANCE, provider_retry_guidance,
     },
     valid_app_id,
 };
@@ -146,6 +148,12 @@ impl From<InvocationError> for ApiError {
                 "This tool requires review. Run it from the Runtap dashboard.",
             ),
             InvocationError::Store(error) => Self::from(error),
+            InvocationError::Runner(RunnerError::Busy) => {
+                Self(StatusCode::SERVICE_UNAVAILABLE, RUNNER_BUSY_GUIDANCE)
+            }
+            InvocationError::Runner(RunnerError::Deadline) => {
+                Self(StatusCode::GATEWAY_TIMEOUT, RUNNER_DEADLINE_GUIDANCE)
+            }
             InvocationError::Runner(_) => Self(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "The isolated app could not complete the request.",

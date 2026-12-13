@@ -276,6 +276,62 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
 
 #[tokio::test]
 #[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn saturated_runner_does_not_dispatch_an_external_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let apps = AppStore::open(dir.path()).unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    apps.create("notes").unwrap();
+    accounts.register_app("notes", &owner).unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
+    let source = NOTES.replace(
+        "migrations:",
+        r#"publicOrigins: ["https://example.com"], migrations:"#,
+    );
+    let version = deploy(&runtime, &owner, "notes", &source).await;
+    let runner = runtime.isolated_runner();
+    let mut active = Vec::new();
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        let mut request = Box::pin(runner.admit());
+        match futures::poll!(&mut request) {
+            std::task::Poll::Ready(slot) => active.push(slot.unwrap()),
+            std::task::Poll::Pending => waiting.push(request),
+        }
+    }
+    assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    let job = queue(&store, &runtime, "notes", &version, "save", "once", 0);
+    let due = store.get(&job).unwrap().summary.due_at;
+    let scheduler = Scheduler::spawn(store.clone(), runtime).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let current = store.get(&job).unwrap().summary;
+            assert_eq!(current.effect, Effect::External);
+            assert_eq!(current.dispatched_at, None);
+            if current.due_at > due {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(waiting);
+    drop(active);
+    assert_eq!(terminal(&store, &job).await.summary.state, State::Completed);
+    scheduler.stop().await;
+    let saved = apps
+        .with_data("notes", &version.digest, |db| {
+            query::query(db, "SELECT note FROM records", &[])
+        })
+        .unwrap();
+    assert_eq!(saved, json!([{"note":"once"}]));
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
 async fn event_tools_take_the_writer_only_for_effects_and_commit_them_together() {
     let dir = tempfile::tempdir().unwrap();
     let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();

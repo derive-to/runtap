@@ -25,9 +25,9 @@ use crate::{
     jobs::{ApprovalBindings, Effect, Job, JobSummary, RunIdentity, RunMode, now_millis},
     net::{NetworkError, PublicHttp, check_destination},
     runner::{
-        AccountScope, ApprovalDecision, Caller, Capabilities, CapabilityRequest, CapabilityResult,
-        Destination, EventVisibility, FetchOptions, Invocation, Manifest, Runner, RunnerError,
-        ToolDefinition, WORKERD, WorkerdBuild,
+        AccountScope, Admission, ApprovalDecision, Caller, Capabilities, CapabilityRequest,
+        CapabilityResult, Destination, EventVisibility, FetchOptions, Invocation, Manifest, Runner,
+        RunnerError, ToolDefinition, WORKERD, WorkerdBuild,
     },
 };
 
@@ -227,11 +227,22 @@ impl PreparedInvocation {
     }
 }
 
-pub(crate) struct ReviewedInvocation(PreparedInvocation);
+pub(crate) struct ReviewedInvocation {
+    invocation: PreparedInvocation,
+    admission: Option<Admission>,
+}
 
 impl ReviewedInvocation {
-    pub(crate) fn with_forms(self, forms: Option<Arc<dyn FormDelivery>>) -> Self {
-        Self(self.0.with_forms(forms))
+    fn new(invocation: PreparedInvocation) -> Self {
+        Self {
+            invocation,
+            admission: None,
+        }
+    }
+
+    pub(crate) fn with_forms(mut self, forms: Option<Arc<dyn FormDelivery>>) -> Self {
+        self.invocation.forms = forms;
+        self
     }
 }
 
@@ -273,7 +284,7 @@ impl InvocationReview {
     pub(crate) fn approved(self) -> ReviewedInvocation {
         match self {
             Self::Ready(reviewed) => reviewed,
-            Self::Pending(prepared) => ReviewedInvocation(prepared),
+            Self::Pending(prepared) => ReviewedInvocation::new(prepared),
         }
     }
 }
@@ -617,7 +628,7 @@ impl AppRuntime {
         Ok(if self.review_policy(&prepared).await? {
             InvocationReview::Pending(prepared)
         } else {
-            InvocationReview::Ready(ReviewedInvocation(prepared))
+            InvocationReview::Ready(ReviewedInvocation::new(prepared))
         })
     }
 
@@ -667,6 +678,21 @@ impl AppRuntime {
             .find(|t| t.name == tool)
             .ok_or(InvocationError::Forbidden)?;
         Ok(effect(&manifest, tool, run_as != RunMode::App))
+    }
+
+    pub(crate) async fn admit_job(
+        &self,
+        prepared: PreparedInvocation,
+        approved: bool,
+    ) -> Result<ReviewedInvocation> {
+        let review = self.review_invocation(prepared).await?;
+        let mut reviewed = if approved {
+            review.approved()
+        } else {
+            review.without_approval()?
+        };
+        reviewed.admission = Some(self.runner.admit().await?);
+        Ok(reviewed)
     }
 
     pub(crate) fn prepare_job(&self, job: &Job) -> Result<ScheduledInvocation> {
@@ -820,7 +846,10 @@ impl AppRuntime {
 
     pub(crate) async fn invoke_prepared(
         &self,
-        ReviewedInvocation(invocation): ReviewedInvocation,
+        ReviewedInvocation {
+            invocation,
+            admission,
+        }: ReviewedInvocation,
     ) -> Result<Value> {
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
@@ -841,7 +870,7 @@ impl AppRuntime {
             )
         });
         let recorder = span.as_ref().map(crate::activity::Span::recorder);
-        let result = self.execute(invocation, recorder).await;
+        let result = self.execute(invocation, admission, recorder).await;
         if let Some(span) = span {
             span.finish(result.is_ok()).await;
         }
@@ -851,6 +880,7 @@ impl AppRuntime {
     async fn execute(
         &self,
         invocation: PreparedInvocation,
+        admission: Option<Admission>,
         trace: Option<TraceRecorder>,
     ) -> Result<Value> {
         let PreparedInvocation {
@@ -887,9 +917,12 @@ impl AppRuntime {
                 caller.clone(),
             )
         });
+        let sandbox = match admission {
+            Some(sandbox) => sandbox,
+            None => self.runner.admit().await?,
+        };
         context.confirm()?;
-        let result = self
-            .runner
+        let result = sandbox
             .execute(
                 &build,
                 Invocation::Tool(tool_index, input),
@@ -995,6 +1028,8 @@ impl OfflineApp {
         let caller = Caller::User { id: "test".into() };
         Ok(runtime
             .runner
+            .admit()
+            .await?
             .execute(
                 &self.build,
                 Invocation::Tool(index, input),
@@ -1747,6 +1782,10 @@ fn provider_retry_after(headers: &HeaderMap) -> Option<u32> {
         .filter(|seconds| *seconds <= 86_400)
 }
 
+pub(crate) const RUNNER_BUSY_GUIDANCE: &str =
+    "Runtap is busy. This run didn’t start. Try again shortly.";
+pub(crate) const RUNNER_DEADLINE_GUIDANCE: &str =
+    "The app timed out. Check Activity before trying again.";
 pub(crate) const PROVIDER_GONE_GUIDANCE: &str = "The provider resource or cursor is gone. For incremental sync, start a full sync without the previous cursor.";
 
 pub(crate) fn provider_retry_guidance(status: u16, seconds: u32) -> String {

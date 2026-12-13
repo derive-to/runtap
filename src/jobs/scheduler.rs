@@ -188,15 +188,8 @@ async fn execute(store: JobStore, runtime: AppRuntime, claim: Claim) -> Result<(
         blocking(move || Ok((prepare.prepare_job(claim.job()), claim))).await?;
     let invocation = match invocation {
         Ok(ScheduledInvocation::Ready(prepared)) => runtime
-            .review_invocation(*prepared)
+            .admit_job(*prepared, claim.job().approved())
             .await
-            .and_then(|review| {
-                if claim.job().approved() {
-                    Ok(review.approved())
-                } else {
-                    review.without_approval()
-                }
-            })
             .map(|reviewed| ScheduledInvocation::Ready(Box::new(reviewed))),
         Ok(ScheduledInvocation::Replayed(value)) => Ok(ScheduledInvocation::Replayed(value)),
         Err(error) => Err(error),

@@ -192,6 +192,8 @@ impl AppRuntime {
         let result = async {
             let result = self
                 .runner
+                .admit()
+                .await?
                 .execute(
                     &build,
                     Invocation::Webhook(&hook.name, invocation),
