@@ -43,6 +43,53 @@ async function session(page, role) {
   return identity;
 }
 
+async function privateCatalogInstall(operator, member) {
+  const grant = await (await api(member, "/api/mcp/stdio-grants", "POST", { workspace: true, tools: [] }, 201)).json();
+  const agent = new Client({ name: "Catalog member", version: "1" });
+  await agent.connect(new StdioClientTransport({
+    command: binary, args: ["--profile", profile, "stdio"], stderr: "pipe",
+    env: { ...env, RUNTAP_MCP_STDIO_TOKEN: grant.token },
+  }));
+  const call = async (name, args) => (await agent.callTool({ name, arguments: args })).structuredContent;
+  const search = () => call("runtap_search", { query: "ledger.list" });
+  const access = () => call("runtap_request", { action: "access", app: "ledger", tools: ["list"] });
+  const request = id => "/api/mcp/requests/" + id;
+  const decide = async id => (await api(member, request(id), "POST", { approve: true })).json();
+  try {
+    const before = await search();
+    assert.deepEqual(before.integrations[0].tools, ["list"]);
+    assert.match(before.next, /access/);
+    await api(operator, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
+    assert.deepEqual(await search(), before);
+    assert.equal((await call("runtap_read", { topic: "app", app: "ledger" })).installed, false);
+    const proposal = await access();
+    assert.equal(proposal.status, "pending");
+    assert.deepEqual(await access(), proposal);
+    const { review } = await (await api(member, request(proposal.request_id))).json();
+    assert.equal(review.action, "install");
+    assert.equal(review.entry, "ledger");
+    assert.notEqual(review.app, "ledger");
+    const approved = await decide(proposal.request_id);
+    assert.equal(approved.status, "approved", approved.error);
+    assert.equal(approved.app, review.app);
+    assert.deepEqual((await search()).granted, [{ app: review.app, tool: "list" }]);
+    assert.equal((await access()).already_granted, true);
+    assert.deepEqual(await call("runtap_query", { tool: review.app + ".list" }), { notes: [] });
+    assert.deepEqual((await (await api(operator, "/api/apps")).json()).map(app => app.id), ["ledger"]);
+
+    await api(member, "/api/apps/" + review.app, "DELETE");
+    const replacement = await access();
+    const next = await decide(replacement.request_id);
+    assert.equal(next.status, "approved", next.error);
+    assert.notEqual(next.app, review.app);
+    await api(member, "/api/apps/" + next.app, "DELETE");
+    console.log("PASS private catalog installs stay separate and repeat access finds the approved app after a collision");
+  } finally {
+    await agent.close();
+    await api(member, "/api/mcp/grants/" + grant.id, "DELETE", undefined, 204);
+  }
+}
+
 async function connectedAccount(page, label) {
   const response = await api(page, "/api/accounts", "POST", {
     label, origin: "https://provider.runtap.test", token: randomBytes(24).toString("hex"),
@@ -128,7 +175,7 @@ try {
   await addMember.selectOption({ label: memberIdentity.label });
   await button(operator, "Add member to Reviewers").click();
   await removeMember.waitFor();
-  await api(operator, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
+  await privateCatalogInstall(operator, member);
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await link(operator, "Apps").click();
   await button(operator, "ledger").click();
