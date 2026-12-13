@@ -423,37 +423,46 @@ async fn advance(
     if super::scheduled_payload(&input).is_err() {
         return Progress::Fail("step input too large or deeply nested");
     }
-    match execution
+    let (error, retryable) = match execution
         .tool(caller, tool, input, access, key(&name), options.timeout())
         .await
     {
-        Ok(output) => checkpoint(&name, tag, output, now_millis()),
-        Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
-        Err(InvocationError::CheckpointLimit) => Progress::Fail("checkpoint size"),
-        Err(InvocationError::WorkflowCredentialsChanged) => {
-            retry(&options, "account access changed")
+        Ok(output) => return checkpoint(&name, tag, output, now_millis()),
+        Err(InvocationError::Refused(cause)) => (*cause, false),
+        Err(error) => (error, true),
+    };
+    let failed = |reason| {
+        if retryable {
+            retry(&options, reason)
+        } else {
+            Progress::Fail(reason)
         }
-        Err(InvocationError::Store(StoreError::IncompatibleMigrations)) => {
+    };
+    match error {
+        InvocationError::Runner(RunnerError::Busy) => Progress::Defer(Deferral::Busy),
+        InvocationError::CheckpointLimit => Progress::Fail("checkpoint size"),
+        InvocationError::WorkflowCredentialsChanged => failed("account access changed"),
+        InvocationError::Store(StoreError::IncompatibleMigrations) => {
             Progress::Fail("app schema changed")
         }
-        Err(InvocationError::ApprovalRequired) if claim.job().identity.subject().is_some() => {
+        InvocationError::ApprovalRequired if claim.job().identity.subject().is_some() => {
             if payload(&next).is_ok() {
                 Progress::Review(next)
             } else {
                 Progress::Fail("review size")
             }
         }
-        Err(
-            error @ (InvocationError::Account(AccountError::StaleApproval)
-            | InvocationError::Store(StoreError::StaleVersion)),
-        ) if spec.review.is_some() => Progress::Fail(reason(&error)),
-        Err(
-            error @ (InvocationError::ApprovalRequired
-            | InvocationError::ApprovalDenied
-            | InvocationError::Forbidden
-            | InvocationError::Input),
-        ) => Progress::Fail(reason(&error)),
-        _ => retry(&options, "app operation"),
+        InvocationError::Account(AccountError::StaleApproval)
+        | InvocationError::Store(StoreError::StaleVersion)
+            if spec.review.is_some() =>
+        {
+            Progress::Fail(reason(&error))
+        }
+        InvocationError::ApprovalRequired
+        | InvocationError::ApprovalDenied
+        | InvocationError::Forbidden
+        | InvocationError::Input => Progress::Fail(reason(&error)),
+        _ => failed("app operation"),
     }
 }
 

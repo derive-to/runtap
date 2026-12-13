@@ -82,6 +82,8 @@ pub enum RunnerError {
     WorkerStopped(String),
     #[error("The app rejected the invocation")]
     InvocationFailed,
+    #[error("The app rejected the step without retry")]
+    NonRetryable,
     #[error("The app reported a provider failure ({0})")]
     Provider(u16),
     #[error("The app capability was refused")]
@@ -401,6 +403,7 @@ pub struct BuiltApp {
 
 pub(crate) enum Invocation<'a> {
     Tool(usize, Value),
+    WorkflowTool(usize, Value),
     AccountHealth(&'a str, Option<&'a str>),
     Workflow(&'a str, Value),
     Webhook(&'a str, Value),
@@ -641,8 +644,9 @@ impl Admission {
     ) -> Result<Value> {
         let manifest = &build.manifest;
         let mut entry = broker::Entry::Restricted;
+        let workflow_tool = matches!(invocation, Invocation::WorkflowTool(..));
         let mut command = match invocation {
-            Invocation::Tool(index, input) => {
+            Invocation::Tool(index, input) | Invocation::WorkflowTool(index, input) => {
                 let tool = manifest
                     .tools
                     .get(index)
@@ -692,7 +696,10 @@ impl Admission {
         } else {
             None
         };
-        self.run(&build.artifact, command, authority, prompt).await
+        match self.run(&build.artifact, command, authority, prompt).await {
+            Err(RunnerError::NonRetryable) if !workflow_tool => Err(RunnerError::InvocationFailed),
+            result => result,
+        }
     }
 
     async fn run(
@@ -752,6 +759,7 @@ impl Runner {
             return Err(RunnerError::Invalid("bundled app size"));
         }
         let body = serde_json::to_vec(&command).map_err(|_| RunnerError::Protocol)?;
+        let tool_call = command["operation"] == "call";
         let webhook = command["operation"] == "webhook";
         let limit = if command["operation"] == "workflow" || webhook {
             REPLY_LIMIT
@@ -816,9 +824,13 @@ impl Runner {
                 .send_request(invocation)
                 .await
                 .map_err(|_| RunnerError::Protocol)?;
+            let retry = response.headers().get("runtap-retry");
             match response.status().as_u16() {
                 200 => {}
                 status @ (400 | 403 | 404 | 429) => return Err(RunnerError::Provider(status)),
+                502 if tool_call && retry.is_some_and(|value| value == "never") => {
+                    return Err(RunnerError::NonRetryable);
+                }
                 _ => return Err(RunnerError::InvocationFailed),
             }
             let bytes = Limited::new(response.into_body(), REPLY_LIMIT)

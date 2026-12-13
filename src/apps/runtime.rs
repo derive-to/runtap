@@ -84,6 +84,8 @@ pub enum InvocationError {
     Account(#[from] AccountError),
     #[error("{0}")]
     Runner(#[from] RunnerError),
+    #[error("The app refused a workflow step")]
+    Refused(Box<InvocationError>),
     #[error("This run may have made changes. Check the destination before retrying.")]
     Uncertain,
     #[error("The provider request is unavailable")]
@@ -1052,7 +1054,11 @@ impl AppRuntime {
             let reply = sandbox
                 .execute(
                     &build,
-                    Invocation::Tool(tool_index, input),
+                    if matches!(context.authority, ExecutionAuthority::Workflow(_)) {
+                        Invocation::WorkflowTool(tool_index, input)
+                    } else {
+                        Invocation::Tool(tool_index, input)
+                    },
                     Some((caller.runner_caller(&app), context.clone())),
                     input_clock,
                 )
@@ -2041,6 +2047,9 @@ fn invocation_failure(error: RunnerError, previous: Option<InvocationError>) -> 
                 status,
                 retry_after_seconds,
             }
+        }
+        RunnerError::NonRetryable => {
+            InvocationError::Refused(Box::new(previous.unwrap_or_else(|| error.into())))
         }
         RunnerError::InvocationFailed => previous.unwrap_or_else(|| error.into()),
         _ => error.into(),
