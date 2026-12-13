@@ -27,6 +27,7 @@
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
+    desktop: boolean;
     workspace?: boolean;
     id: string; token: string; permissions: Permissions; expires: Date; url?: string; launch?: IssuedGrant["launch"];
   };
@@ -167,15 +168,15 @@
     });
   }
 
-  async function issue(transport: "http" | "stdio", workspace = false) {
+  async function issue(transport: "http" | "stdio", target: "tools" | "workspace" | "desktop" = "tools") {
     if (grantResult) return;
     await action("issue", async () => {
-      const scope = workspace
-        ? { workspace, tools: [], permissions: { schedule: false, read: false, subscribe: false } }
+      const scope = target !== "tools"
+        ? { workspace: true, tools: [], permissions: { schedule: false, read: false, subscribe: false } }
         : { tools: toolSelection(tokenTools), permissions: $state.snapshot(tokenPermissions) };
       const issued = await api<IssuedGrant>(`/api/mcp/${transport === "http" ? "http-tokens" : "stdio-grants"}`, "POST", scope);
       grantResult = {
-        ...scope, id: issued.id, token: issued.token, expires: new Date(Date.now() + issued.expires_in * 1000),
+        ...scope, desktop: target === "desktop", id: issued.id, token: issued.token, expires: new Date(Date.now() + issued.expires_in * 1000),
         ...(transport === "http" ? { url: mcpUrl } : { launch: issued.launch }),
       };
       void loadGrants().catch(fail);
@@ -183,7 +184,9 @@
   }
 
   async function dismiss() {
-    const trigger = grantResult?.workspace ? (grantResult.url ? "workspace-http" : "workspace-stdio") : grantResult?.url ? "http-token" : "stdio-grant";
+    const trigger = grantResult?.desktop ? "connect-desktop"
+      : grantResult?.workspace ? (grantResult.url ? "workspace-http" : "workspace-stdio")
+      : grantResult?.url ? "http-token" : "stdio-grant";
     grantResult = undefined;
     await tick();
     document.getElementById(trigger)?.focus();
@@ -203,13 +206,13 @@
     await tick();
     document.getElementById("mcp-clients")?.focus();
   }
-
-  async function showTokens() {
-    tokensOpen = true;
-    await tick();
-    document.getElementById("workspace-stdio")?.focus();
-  }
 </script>
+
+{#snippet credentials(result: GrantResult)}
+  <ConnectionCredentials desktop={result.desktop} token={result.token} expires={result.expires}
+    url={result.url} launch={result.launch} scope={scopeLabels(result).join(" · ")} />
+  <Button variant="outline" type="button" onclick={dismiss}>Dismiss credentials</Button>
+{/snippet}
 
 {#snippet permissionFields(prefix: string, permissions: Permissions)}
   <fieldset class="flex max-w-none flex-wrap gap-x-5">
@@ -230,7 +233,9 @@
     <Members />
   {:else}
     <div id="connection-setup" class="stack gap-5 pt-1">
-      {#if authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
+      {#if grantResult?.desktop}
+        <Card as="section" class="stack">{@render credentials(grantResult)}</Card>
+      {:else if !grantResult && authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
         <AgentTask/>
       {/if}
       {#if grants.length || grantsStale || (focusGrant && grantsLoaded)}
@@ -286,29 +291,29 @@
       {#if clientsFailed}
         <Button variant="outline" onclick={() => loadClients().catch(fail)}>Retry agent setup</Button>
       {:else if clientsLoaded && !grantResult}
-        <AgentSetup {authorized} {showTokens} {clients} {added} {hosted} url={mcpUrl} />
+        <AgentSetup {authorized} connectDesktop={() => issue("stdio", "desktop")} issuing={!!pending.issue} {clients} {added} {hosted} url={mcpUrl} />
       {/if}
       <nav class="flex flex-wrap gap-1 border-t pt-3 text-muted-foreground max-sm:[&>button]:px-2 max-sm:[&>button]:text-[13px]" aria-label="Connection shortcuts">
         <Button variant="ghost" onclick={manageClients}>Manage clients</Button>
-        <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</Button>
+        <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen && !grantResult?.desktop} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</Button>
         <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" aria-expanded={customOpen} aria-controls="agent-client" onclick={() => customOpen = !customOpen}>Custom OAuth</Button>
       </nav>
       {#if inventoryFailed}
         <Button variant="outline" type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and services</Button>
       {/if}
-      <form hidden={!tokensOpen} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
+      <form hidden={!tokensOpen || grantResult?.desktop} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
         <h2>Connect with a scoped token</h2>
         {#if !grantResult}
           <p>For other clients, create a temporary connection with discovery and reviewed access.</p>
           <div class="transports flex flex-wrap gap-3 [&>div]:grid [&>div]:gap-1 max-sm:text-center max-sm:[&>div]:w-full max-sm:[&_button]:w-full">
             {#if !hosted}
               <div>
-                <Button variant="outline" id="workspace-stdio" type="button" disabled={pending.issue} onclick={() => issue("stdio", true)}>Connect agent over stdio</Button>
+                <Button variant="outline" id="workspace-stdio" type="button" disabled={pending.issue} onclick={() => issue("stdio", "workspace")}>Connect agent over stdio</Button>
                 <small>On this machine · 12 hours</small>
               </div>
             {/if}
             <div>
-              <Button variant="outline" id="workspace-http" type="button" disabled={pending.issue} onclick={() => issue("http", true)}>Connect agent over HTTP</Button>
+              <Button variant="outline" id="workspace-http" type="button" disabled={pending.issue} onclick={() => issue("http", "workspace")}>Connect agent over HTTP</Button>
               <small>Streamable HTTP · 7 days</small>
             </div>
           </div>
@@ -336,11 +341,7 @@
         {:else if tokensOpen && inventoryLoaded && !grantResult}
           <p>Install an app from the <a href="/catalog">catalog</a> or add a remote connector in <a href="/accounts">Services</a> to give a client access to its tools.</p>
         {/if}
-        {#if grantResult}
-          <ConnectionCredentials token={grantResult.token} expires={grantResult.expires}
-            url={grantResult.url} launch={grantResult.launch} scope={scopeLabels(grantResult).join(" · ")} />
-          <Button variant="outline" type="button" onclick={dismiss}>Dismiss credentials</Button>
-        {/if}
+        {#if grantResult && !grantResult.desktop}{@render credentials(grantResult)}{/if}
       </form>
       <form hidden={!customOpen} id="agent-client" tabindex="-1" data-slot="card" method="post" onsubmit={register}>
         <h2>Register an OAuth client</h2>

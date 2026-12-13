@@ -18,10 +18,12 @@
     {#key JSON.stringify([slot[0], app.active?.digest])}
       <AccountSlot path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
         name={slot[0]} definition={slot[1]} bind:locked {onError}>
-        <Label for="slot-name">Slot</Label>
-        <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => selected = event.currentTarget.value}>
-          {#each slots as [name, definition] (name)}<option value={name}>{name} ({definition.scope})</option>{/each}
-        </NativeSelect>
+        {#if slots.length > 1}
+          <Label for="slot-name">Slot</Label>
+          <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => selected = event.currentTarget.value}>
+            {#each slots as [name, definition] (name)}<option value={name}>{name} ({definition.scope})</option>{/each}
+          </NativeSelect>
+        {/if}
       </AccountSlot>
     {/key}
   {/if}

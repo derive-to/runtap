@@ -40,7 +40,7 @@ export PATH="$HOME/.local/bin:$PATH"
 Open the private **Pair** link printed by the installer. If it expires, run
 `runtap pair`. For client setup from Terminal, run `runtap guide connect`.
 
-1. Choose **Connect an agent**, then **Connect Codex** or **Connect Claude Code**.
+1. Choose **Connect an agent**, then **Codex** or **Claude Code**.
    Run the displayed command and approve the connection in your browser.
    For [Claude Desktop and other clients](docs/mcp-connections.md), follow the appropriate setup in **Connections → Agents**.
 2. Ask “Compare rust-lang/rust and rust-lang/cargo on GitHub. Which has

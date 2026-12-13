@@ -1,10 +1,12 @@
 <script lang="ts">
+  import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
   import { onMount } from "svelte";
   import { Copy } from "@lucide/svelte";
 
   type Launch = { command: string; args: string[]; token_env: string };
-  let { token, expires, url, launch, scope }: {
+  let { token, expires, url, launch, scope, desktop }: {
+    desktop: boolean;
     token: string;
     expires: Date;
     url?: string;
@@ -13,7 +15,8 @@
   } = $props();
   let heading: HTMLHeadingElement;
   let copied = $state("");
-  let client = $state("MCP JSON");
+  let format = $state("MCP JSON");
+  const client = $derived(desktop ? "Claude Desktop" : format);
   const variable = $derived(url ? "RUNTAP_MCP_HTTP_TOKEN" : launch?.token_env ?? "RUNTAP_MCP_STDIO_TOKEN");
   const config = $derived.by(() => {
     if (client === "Codex") {
@@ -35,51 +38,56 @@
   });
   onMount(() => heading.focus());
 
-  async function copy(value: string, label: string) {
+  async function copy(value: string, label: "Client settings" | "Token") {
     try {
       await navigator.clipboard.writeText(value);
       copied = label + " copied.";
     } catch {
-      copied = "Clipboard unavailable. Select the text to copy it.";
+      copied = label === "Token" ? "Clipboard unavailable. Use Show token to copy it manually." : "Clipboard unavailable. Use Show settings to copy them manually.";
     }
   }
 </script>
 
-<section class="mt-2 grid gap-3 border-t pt-4" id="agent-client-result" aria-label="MCP client settings">
-  <h3 class="scroll-m-6" tabindex="-1" bind:this={heading}>{url ? "Streamable HTTP settings" : "Local stdio settings"}</h3>
-  <div class="scope flex flex-wrap items-baseline gap-x-4 gap-y-1"><p class="font-mono">{scope}</p><small>Expires {expires.toLocaleString()}</small></div>
+<section class={["grid gap-3", !desktop && "mt-2 border-t pt-4"]} id="agent-client-result" aria-label="MCP client settings">
+  <h3 class="w-fit scroll-m-6 rounded-sm" tabindex="-1" bind:this={heading}>{desktop ? "Claude Desktop settings" : url ? "Streamable HTTP settings" : "Local stdio settings"}</h3>
+  <div class="scope flex flex-wrap items-baseline gap-x-4 gap-y-1"><p class="text-sm">{scope}</p><small>Expires {expires.toLocaleString()}</small></div>
   {#if config}
-    <div role="group" aria-label="Settings format" class="formats flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-secondary p-1">
-      {#each ["Codex", "Claude Code", ...(!url ? ["Claude Desktop"] : []), "MCP JSON"] as format}
-        <Button variant="ghost" size="sm" class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === format} onclick={() => { client = format; copied = ""; }}>{format}</Button>
-      {/each}
-    </div>
+    {#if !desktop}
+      <div role="group" aria-label="Settings format" class="formats flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-secondary p-1">
+        {#each ["Codex", "Claude Code", ...(!url ? ["Claude Desktop"] : []), "MCP JSON"] as option}
+          <Button variant="ghost" size="sm" class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => { format = option; copied = ""; }}>{option}</Button>
+        {/each}
+      </div>
+    {/if}
     {#if client === "Codex"}
       <p>Add this section to <code>~/.codex/config.toml</code>. Replace an existing Runtap entry if needed.</p>
     {:else if client === "Claude Desktop"}
-      <p>Open Settings → Developer → Edit Config. Merge the Runtap entry into <code>mcpServers</code> in your private Claude Desktop configuration.</p>
+      <p>In Claude Desktop, open Settings → Developer → Edit Config. Add Runtap to <code>mcpServers</code> and keep any existing entries.</p>
     {:else if client === "Claude Code"}
       <p>Merge the Runtap entry into <code>mcpServers</code> in your project’s <code>.mcp.json</code> file.</p>
     {:else}
       <p>Add these settings to your MCP client. The token is copied separately.</p>
     {/if}
-    <pre class="max-h-none text-[13px]">{config}</pre>
-    <Button variant="outline" type="button" onclick={() => copy(config, "Client settings")}><Copy size={15}/>Copy client settings</Button>
+    {@render copyField(config, "Client settings", "settings")}
   {:else}
     <p>Run <code>runtap --profile PATH stdio</code> using this daemon's profile path.</p>
   {/if}
   {#if config && (client === "MCP JSON" || client === "Claude Desktop")}
-    <p>Replace <code>&lt;scoped token&gt;</code> in your private client settings. Keep the token out of chat and source control.</p>
+    <p>Replace <code>&lt;scoped token&gt;</code> with the token below in your private client settings. Keep the token out of chat and source control.</p>
   {:else}
     <p>Set <code>{variable}</code> to the token in the environment that starts {config ? client : "your client"}. Keep the token out of chat and source control.</p>
   {/if}
+  {@render copyField(token, "Token", "token")}
+  <p class="block min-h-5" role="status">{copied}</p>
+  <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude Desktop"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that Runtap appears in your client.</p>
+</section>
+
+{#snippet copyField(value: string, label: "Client settings" | "Token", field: string)}
   <div class="actions">
-    <Button variant="outline" type="button" onclick={() => copy(token, "Token")}><Copy size={15}/>Copy token</Button>
-    <details>
-      <summary>Show token</summary>
-      <code class="token block select-all">{token}</code>
+    <Button variant="outline" type="button" onclick={() => copy(value, label)}><Copy size={15}/>Copy {label.toLowerCase()}</Button>
+    <details class="min-w-0 open:w-full">
+      <summary>Show {field}</summary>
+      <Textarea readonly {value} aria-label={label} spellcheck={false} autocomplete="off" onfocus={event => event.currentTarget.select()}/>
     </details>
   </div>
-  <p class="block min-h-5" role="status">{copied}</p>
-  <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude Desktop"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that Runtap lists the tools you chose.</p>
-</section>
+{/snippet}

@@ -16,8 +16,8 @@
   type Agent = keyof typeof callbacks;
   const agents = Object.keys(callbacks) as Agent[];
   type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
-  let { clients, hosted, url, added, showTokens, authorized }: {
-    showTokens: () => void; authorized: boolean;
+  let { clients, hosted, url, added, connectDesktop, issuing, authorized }: {
+    connectDesktop: () => void; issuing: boolean; authorized: boolean;
     clients: Registration[]; added: (client: Registration) => void; hosted: boolean; url: string;
   } = $props();
 
@@ -54,7 +54,7 @@
 <section class="setup grid gap-3">
   <div class="space-y-1">
     <h2>{authorized ? "Connect another agent" : "Choose your agent"}</h2>
-    <p class="text-muted-foreground">Agents can discover apps and services and see your personal schedules. They start without tool access. You review requests for more access.</p>
+    <p class="text-muted-foreground">Agents can see apps, services and your personal schedules. You decide which tools they can use.</p>
   </div>
   <div class="choices grid gap-2 min-[840px]:grid-cols-3">
     {#each agents as agent}
@@ -62,10 +62,10 @@
       {@const methodId = "method-" + agent.replaceAll(" ", "-")}
       <Button class="w-full justify-start gap-3 rounded-lg py-3 text-left aria-pressed:border-primary aria-pressed:bg-muted"
         variant="outline" aria-pressed={selected === agent} aria-label={"Connect " + agent} aria-describedby={methodId}
-        disabled={pending.connect} onclick={() => connect(agent)}>
+        id={agent === "Claude Desktop" ? "connect-desktop" : undefined} disabled={pending.connect || issuing} onclick={() => connect(agent)}>
         <Icon class="size-5" aria-hidden="true"/>
         <span class="min-w-0">
-          Connect {agent}
+          {agent}
           <small class="block font-normal" id={methodId}>{agent === "Claude Code" ? "CLI and Code tab" : agent === "Claude Desktop" ? "Chat tab" : "Terminal command"}</small>
         </span>
         {#if selected === agent}<Check class="ml-auto" aria-hidden="true"/>{:else}<ChevronRight class="ml-auto text-muted-foreground" aria-hidden="true"/>{/if}
@@ -75,7 +75,8 @@
   {#if selected}
     <h3 class="mt-1 scroll-m-6 border-t pt-4" tabindex="-1" bind:this={heading}>{selected} setup</h3>
     {#if selected === "Claude Desktop" && !hosted}
-      <p>Choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); showTokens()}}>Connect agent over stdio</a> and select Claude Desktop. Local access lasts 12 hours. For renewable access, use a publicly reachable HTTPS instance of Runtap.</p>
+      <p>Allow Chat to discover your workspace on this computer for 12 hours. You can revoke access at any time.</p>
+      <Button class="justify-self-start" disabled={issuing} onclick={connectDesktop}>{issuing ? "Creating connection…" : "Create 12-hour connection"}</Button>
     {:else if matches.length && !registration}
       <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
       <div class="actions">

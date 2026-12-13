@@ -2,21 +2,21 @@
 
 ## Connect your agent
 
-1. Open **Connections → Agents** and choose **Connect Codex** or **Connect Claude Code**.
+1. Open **Connections → Agents** and choose **Codex** or **Claude Code**.
 2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
 3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
 
-Use a current [Codex CLI](https://developers.openai.com/codex/config-reference/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active MCP grants**. Revoking the registration disconnects every linked grant.
+Use a current [Codex CLI](https://developers.openai.com/codex/config-reference/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
 
 In Codex, you can allow just `runtap_request` for the session. It submits proposals for browser review. Keep separate confirmation for tool calls that change data.
 
 ### Claude Desktop
 
-For the **Code** tab on the same computer, use **Connect Claude Code** above. [Local sessions share MCP settings with the CLI](https://code.claude.com/docs/en/desktop#shared-configuration), so you only need to set it up once.
+For the **Code** tab on the same computer, use **Claude Code** above. [Local sessions share MCP settings with the CLI](https://code.claude.com/docs/en/desktop#shared-configuration), so you only need to set it up once.
 
-For the **Chat** tab, choose **Connect Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
+For the **Chat** tab, choose **Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
 
-On a Mac running Runtap locally, choose **Connect agent over stdio** and select **Claude Desktop**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
+On a Mac running Runtap locally, choose **Create 12-hour connection**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
 
 ### Other clients
 
@@ -64,7 +64,7 @@ the command does not approve a pending Runtap tool call.
 
 The stdio settings include the executable and the profile path. Keep the profile running and pass the token to the launched process in `RUNTAP_MCP_STDIO_TOKEN`. Use the HTTP URL shown in the settings and send the token as `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted instances use their HTTPS address.
 
-The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active MCP grants**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
+The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active access**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
 
 ### Codex example
 

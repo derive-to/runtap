@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Identifier from "../ui/identifier.svelte";
   import CopyButton from "../ui/copy-button.svelte";
   import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
@@ -108,7 +109,7 @@
   <Card as="section" class="stack">
     <h3 class="flex items-center gap-2"><Box size={16} aria-hidden="true"/>{app.active ? "Active deployment" : "Undeployed"}</h3>
     {#if app.active}
-      <code id="app-version" class="select-all break-all text-xs text-muted-foreground">{app.active.digest}</code>
+      <Identifier id="app-version" label="Build ID" value={app.active.digest}/>
       {#if app.active.git_commit}<p id="app-commit" class="flex items-start gap-2 text-[13px] text-muted-foreground"><GitCommitHorizontal size={16} aria-hidden="true"/><span>Git commit {app.active.git_commit} (reported by uploader)</span></p>{/if}
     {/if}
     {#if app.copied_from}

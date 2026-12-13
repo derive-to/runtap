@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Identifier from "../ui/identifier.svelte";
   import RunState from "./RunState.svelte";
   import Card from "../ui/card.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -216,12 +217,12 @@
               <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
                 <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
                 <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
-                <span class="muted">Schedule ID <code class="wrap-anywhere select-all">{s.id}</code></span>
                 {#if cancelling === schedulePath(s)}
                   <span role="status">Cancelling stops pending steps and future runs.</span>
                 {:else if scheduleDetail(s)}
                   <span class="muted">{scheduleDetail(s)}</span>
                 {/if}
+                <Identifier label="Schedule ID" value={s.id}/>
               </div>
               <RunState state={scheduleState(s)}/>
               {@render controls(s)}
