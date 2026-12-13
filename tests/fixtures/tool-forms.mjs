@@ -158,6 +158,13 @@ try {
   await page.locator("#jobs").getByText(/record.*pending/).waitFor();
   await button("Tools").click();
 
+  await button("Add item to Channels").click();
+  await toolForm.getByLabel("Tool", exact).selectOption("verify_ids");
+  await toolForm.getByLabel("Tool", exact).selectOption("record");
+  assert.equal(await field("Channel").count(), 2);
+  assert.equal(await field("Channel").first().inputValue(), "test");
+  await button("Remove item 2 from Channels").click();
+
   await field("Use JSON input").check();
   const raw = toolForm.getByLabel("Input JSON", exact);
   assert.deepEqual(JSON.parse(await raw.inputValue()), typed);
