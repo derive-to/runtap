@@ -78,20 +78,22 @@ until both builds finish. For later catalog releases follow the
 ## Verify a release
 
 Use a clean checkout and the [verified catalog](#obtain-the-catalog).
-On macOS ARM64, run the complete release checks or select a focused set.
+On macOS ARM64, run the complete release checks.
 
 ```sh
 python3 tests/verify.py --catalog "$CATALOG"
-python3 tests/verify.py --catalog "$CATALOG" --only approvals approval-entrypoints
 ```
 
 Each invocation clones the commit locally, builds a package, installs locked
 test dependencies and Playwright's Chromium shell, and uses temporary
 homes. The command prints a unique directory under `target/verify/`.
-Distribute only `runtap-macos-arm64-<commit>.tar.gz` from that directory
-and share the checksum in `SHA256SUMS` through a trusted channel.
+Distribute only `runtap-macos-arm64-<commit>.tar.gz` from the directory
+printed by a successful full run. Share its `SHA256SUMS` through a trusted channel.
 Keep check results, logs and screenshots private. OAuth, SSO, webhooks and remote MCP use
 local fixtures. See `tests/journeys/README.md` for coverage.
+
+For development, append `--only approvals approval-entrypoints` or another
+selection from `python3 tests/verify.py --help`. These builds are for testing only.
 
 On Linux, follow `deploy/self-host/README.md`.
 Test on the target architecture. A loopback check does not exercise public DNS or TLS.
@@ -104,3 +106,8 @@ compare [semantic versions](https://semver.org/) independently of this
 build metadata. Increase the package version in `Cargo.toml` and update
 `Cargo.lock` before announcing a new release. To pair a different catalog,
 verify its release and update `deploy/catalog.lock` before packaging.
+
+The host profile format is independent of the app version. Change
+`PROFILE_FORMAT` in `src/service/profile.rs` when a stored representation
+becomes incompatible. Rehearse upgrades with a matching profile and prove
+the new build refuses an incompatible one before touching its data.

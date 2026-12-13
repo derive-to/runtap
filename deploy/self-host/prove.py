@@ -336,6 +336,18 @@ def prove(data):
         if PREVIOUS:
             operator("backup", str(previous_backup))
             edge.ready()
+        marker = deployment / "profile/instance-mode"
+        original = marker.read_bytes()
+        try:
+            marker.write_bytes(b"unknown")
+            refusal = operator("upgrade", bundle=release, capture=True, check=False)
+            assert refusal.returncode != 0 and "profile format" in refusal.stderr, refusal
+            assert not (deployment / "upgrade").is_symlink()
+            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+            assert tool("ledger.list", {}) == RECORD
+        finally:
+            marker.write_bytes(original)
+        print("PASS incompatible upgrade refused before stopping the live instance", flush=True)
         operator("upgrade", bundle=release)
         initial_id = old_id
         old_id = compose("ps", "-q", "runtap", capture=True).strip()
@@ -373,6 +385,16 @@ def prove(data):
         assert not backup.exists()
         with (deployment / "runtap.env").open("a") as settings:
             settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        settings = deployment / "runtap.env"
+        original_settings = settings.read_text()
+        try:
+            settings.write_text(original_settings.replace(ORIGIN, "https://other.example"))
+            refusal = operator("upgrade", capture=True, check=False)
+            assert refusal.returncode != 0 and "different HTTPS origin" in refusal.stderr, refusal
+            assert pending.readlink() == target
+            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+        finally:
+            settings.write_text(original_settings.replace(ORIGIN, f'"{ORIGIN}"'))
         due = int(time.time() * 1000) + 75000
         _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
             "tool": "record", "input": {"message": "job survived Compose recreation"},
@@ -435,6 +457,16 @@ def prove(data):
         refusal = operator("restore", str(backup), bundle=wrong, capture=True, check=False)
         assert refusal.returncode != 0 and "release matching" in refusal.stderr
         assert not deployment.exists()
+        damaged = data / "damaged"
+        damaged.mkdir(mode=0o700)
+        subprocess.run(["tar", "-xzf", backup, "-C", damaged], check=True)
+        (damaged / "profile/jobs.sqlite").unlink()
+        broken = data / "damaged.tgz"
+        subprocess.run(["tar", "-czf", broken, "-C", damaged, "."], check=True)
+        refusal = operator("restore", str(broken), bundle=release, capture=True, check=False)
+        assert refusal.returncode != 0 and "profile format" in refusal.stderr, refusal
+        assert not deployment.exists()
+        print("PASS incomplete profile refused before publishing a restored directory", flush=True)
         operator("restore", str(backup), bundle=release)
         status = operator("status", capture=True).stdout
         assert f"Run {deployment}/runtap-host start." in status

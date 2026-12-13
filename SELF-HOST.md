@@ -8,7 +8,7 @@ pinned Caddy image from Docker Hub and Caddy obtains a certificate.
 ## Prepare a server
 
 - Use a Linux server matching the release architecture with a local filesystem,
-  [Docker Engine 25+ and Compose 2.20.2+](https://docs.docker.com/engine/install/) in the
+  [Docker Engine 25+, Docker CLI and Compose 2.20.2+](https://docs.docker.com/engine/install/) in the
   default rootful context, and unprivileged user namespaces. Enable Docker at boot.
 - The host tools use Bash, GNU coreutils, GNU tar, gzip, sed, grep, flock
   and OpenSSL. If Docker uses AppArmor, install the `apparmor` package.
@@ -116,6 +116,10 @@ both installed and running versions with the new `Runtap/VERSION`.
 sudo ./Runtap/runtap-host upgrade
 sudo /srv/runtap/runtap-host status
 ```
+
+The new release checks the saved profile format and HTTPS origin before
+replacing the running instance. If either differs, keep using the installed
+release. Restore only complete backups with their matching release and origin.
 
 An interrupted upgrade leaves the installed command in place. If status
 shows a pending version, run `sudo /srv/runtap/runtap-host upgrade` to

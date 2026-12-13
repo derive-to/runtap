@@ -31,6 +31,11 @@ Use `runtap restart` to apply changes to environment variables. If startup
 fails and the service is stopped, the installer restores the previous
 launcher if it was still in place. Fix the reported problem and run `runtap start`.
 
+If the installer reports an unknown profile format, leave the profile intact.
+Use the release that created it or restore a complete backup with its matching
+release. To try the new release separately, set `RUNTAP_PROFILE` to a new
+directory before installing. The launcher is shared across profiles.
+
 Older releases remain available to other profiles. To reclaim space,
 stop all profiles and run `readlink ~/.local/bin/runtap`. Keep the release
 folder it points to. Move unused `release.*` folders under

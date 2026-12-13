@@ -9,6 +9,13 @@ use std::{
 use super::{Connection, Error, Result};
 
 const PROFILE_FORMAT: &str = "1\n";
+const INITIALIZING: &str = "initializing\n";
+const DATABASES: [&str; 4] = [
+    "host.sqlite",
+    "jobs.sqlite",
+    "activity.sqlite",
+    "events.sqlite",
+];
 const INVALID_PROFILE: &str = "Unknown or incomplete profile format. Use the matching Runtap release or restore a complete backup. To start fresh, choose a new profile.";
 
 #[derive(Clone)]
@@ -34,9 +41,7 @@ impl Profile {
         if mode & 0o077 != 0 {
             return Err(format!("Profile must be private (mode 0700): {}", path.display()).into());
         }
-        let profile = Self(path);
-        profile.read_mode()?;
-        Ok(profile)
+        Ok(Self(path))
     }
 
     pub fn dir(&self) -> &Path {
@@ -125,43 +130,64 @@ impl Profile {
         Ok(path)
     }
 
-    fn read_mode(&self) -> Result<Option<String>> {
-        let initialized = self.dir().join("host.sqlite").try_exists()?
-            || self.dir().join("jobs.sqlite").try_exists()?
-            || self.dir().join("vault-id").try_exists()?;
-        let bytes = match fs::read(self.dir().join("instance-mode")) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !initialized => {
-                return Ok(None);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(INVALID_PROFILE.into());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let mode = std::str::from_utf8(&bytes)
+    pub(crate) fn read_mode(&self) -> Result<Option<(String, bool)>> {
+        let marker = self.dir().join("instance-mode");
+        let mut stores = DATABASES.into_iter().chain(["vault-id", "apps"]);
+        if !marker.try_exists()?
+            && stores.all(|name| matches!(self.dir().join(name).try_exists(), Ok(false)))
+        {
+            return Ok(None);
+        }
+        let bytes = fs::read(&marker).map_err(|_| INVALID_PROFILE)?;
+        let value = std::str::from_utf8(&bytes)
             .ok()
             .and_then(|value| value.strip_prefix(PROFILE_FORMAT))
-            .filter(|mode| *mode == "local" || super::hosted_authority(mode).is_ok())
             .ok_or(INVALID_PROFILE)?;
-        Ok(Some(mode.to_owned()))
+        let pending = value.strip_prefix(INITIALIZING);
+        let mode = pending.unwrap_or(value);
+        if mode != "local" && super::hosted_authority(mode).is_err() {
+            return Err(INVALID_PROFILE.into());
+        }
+        if pending.is_none() {
+            let metadata = |name: &str| {
+                self.dir()
+                    .join(name)
+                    .symlink_metadata()
+                    .map_err(|_| INVALID_PROFILE)
+            };
+            if !metadata("apps")?.is_dir() {
+                return Err(INVALID_PROFILE.into());
+            }
+            for name in DATABASES {
+                let info = metadata(name)?;
+                if !info.is_file() || info.len() == 0 {
+                    return Err(INVALID_PROFILE.into());
+                }
+            }
+        }
+        Ok(Some((mode.to_owned(), pending.is_none())))
     }
 
-    pub(super) fn bind_mode(&self, origin: Option<&str>) -> Result<()> {
-        let expected = origin.unwrap_or("local");
-        if let Some(recorded) = self.read_mode()? {
-            if recorded != expected {
-                return Err(
-                    "This profile belongs to a different instance mode or HTTPS origin".into(),
-                );
-            }
-        } else {
-            self.write_durable(
-                "instance-mode",
-                format!("{PROFILE_FORMAT}{expected}").as_bytes(),
-            )?;
+    pub fn check_mode(&self, origin: Option<&str>) -> Result<bool> {
+        let Some((recorded, ready)) = self.read_mode()? else {
+            return Ok(false);
+        };
+        if recorded != origin.unwrap_or("local") {
+            return Err("This profile belongs to a different instance mode or HTTPS origin".into());
         }
-        Ok(())
+        Ok(ready)
+    }
+
+    pub(super) fn bind_mode(&self, origin: Option<&str>) -> Result<Option<String>> {
+        if self.check_mode(origin)? {
+            return Ok(None);
+        }
+        let mode = origin.unwrap_or("local");
+        self.write_durable(
+            "instance-mode",
+            format!("{PROFILE_FORMAT}{INITIALIZING}{mode}").as_bytes(),
+        )?;
+        Ok(Some(format!("{PROFILE_FORMAT}{mode}")))
     }
 
     pub(super) fn write_durable(&self, name: &str, data: &[u8]) -> io::Result<()> {
@@ -191,7 +217,8 @@ impl Profile {
 
     pub fn hosted_origin(&self) -> Result<String> {
         self.read_mode()?
-            .filter(|mode| mode.starts_with("https://"))
+            .filter(|(mode, ready)| *ready && mode.starts_with("https://"))
+            .map(|(mode, _)| mode)
             .ok_or_else(|| {
                 "Start the self-hosted service before issuing an operator invitation".into()
             })

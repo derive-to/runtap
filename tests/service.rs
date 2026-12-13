@@ -721,3 +721,59 @@ fn incompatible_profiles_are_refused_before_any_store_changes() {
     successful(cli(&profile, &["start"]));
     successful(cli(&profile, &["stop"]));
 }
+
+#[test]
+fn interrupted_setup_is_retryable_but_an_incomplete_restore_cannot_start() {
+    use std::{fs, net::TcpListener};
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let marker = profile.join("instance-mode");
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let first = cli(&profile, &["start", "--port", &port]);
+    assert!(String::from_utf8_lossy(&first.stderr).contains("busy"));
+    let pending = fs::read(&marker).unwrap();
+    successful(cli(&profile, &["start"]));
+    let ready = fs::read(&marker).unwrap();
+    assert_ne!(ready, pending);
+    let status = successful(cli(&profile, &["status"]));
+    fs::write(&marker, "1\nhttps://team.example").unwrap();
+    let refused = cli(&profile, &["restart"]);
+    fs::write(&marker, ready).unwrap();
+    let after = successful(cli(&profile, &["status"]));
+    successful(cli(&profile, &["stop"]));
+    assert!(!refused.status.success());
+    assert_eq!(after, status);
+
+    for name in [
+        "host.sqlite",
+        "jobs.sqlite",
+        "events.sqlite",
+        "activity.sqlite",
+        "apps",
+    ] {
+        let saved = home.path().join(name);
+        let path = profile.join(name);
+        fs::rename(&path, &saved).unwrap();
+        let start = cli(&profile, &["start"]);
+        assert!(
+            String::from_utf8_lossy(&start.stderr).contains("profile format"),
+            "{name}"
+        );
+        assert!(!path.exists());
+        fs::rename(saved, path).unwrap();
+    }
+    let partial = home.path().join("partial");
+    fs::create_dir(&partial).unwrap();
+    fs::set_permissions(&partial, fs::metadata(&profile).unwrap().permissions()).unwrap();
+    fs::copy(
+        profile.join("activity.sqlite"),
+        partial.join("activity.sqlite"),
+    )
+    .unwrap();
+    assert!(!cli(&partial, &["start"]).status.success());
+    assert!(!partial.join("instance-mode").exists());
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+}

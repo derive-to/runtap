@@ -124,6 +124,13 @@ validate_data() {
   [[ $(<"$directory/vault.key") =~ ^[[:xdigit:]]{64}$ ]] || fail 'Invalid vault key file.'
 }
 
+check_profile() {
+  local origin settings="$1/runtap.env"
+  origin=$(compose config | sed -n 's/^ *RUNTAP_ORIGIN: //p')
+  engine run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+    --volume "$1/profile:/profile:ro" "$image" --profile /profile host --origin "$origin" --check
+}
+
 require_local_image() {
   if ! engine image inspect "$1" >/dev/null 2>&1; then
     fail "Image $1 is unavailable. Run upgrade from the matching release directory."
@@ -225,6 +232,7 @@ case "$1" in
     [[ $(release_image "$staging") == "$(release_image "$here")" ]] || fail 'Use the release matching the backup.'
     rm -- "$staging/SHA256SUMS"
     load_release
+    check_profile "$staging"
     publish_data
     printf 'Restored %s. Run %s start to bring it online.\n' "$data" "$current"
     ;;
@@ -284,9 +292,11 @@ case "$1" in
             load_release
             load_control "$pending"
           fi
+          require_local_image "$image"
+          check_profile "$data"
         else
           load_release
-          compose config -q
+          check_profile "$data"
           save_release "$data" upgrade
           load_control "$pending"
         fi

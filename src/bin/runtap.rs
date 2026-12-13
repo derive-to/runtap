@@ -259,6 +259,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Start { port } => {
             let _guard = profile.lifecycle_lock()?;
+            profile.check_mode(None)?;
             start(&profile, port).await
         }
         Command::Status => status(&profile).await,
@@ -269,6 +270,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Restart { port } => {
             let _guard = profile.lifecycle_lock()?;
+            profile.check_mode(None)?;
             stop(&profile).await?;
             start(&profile, port).await
         }
@@ -373,6 +375,7 @@ async fn await_ready(profile: &Profile, mut child: Option<process::Child>) -> Re
 }
 
 async fn status(profile: &Profile) -> Result<()> {
+    profile.check_mode(None)?;
     if let Some(connection) = profile.connection()?
         && connection.is_ready().await?
     {
