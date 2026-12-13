@@ -163,7 +163,7 @@ def run_checks(names, env, out):
                                 RUNTAP_MCP_BROWSER_EVIDENCE=screenshots)
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
-            minimum = {"unit": 186, "source": 215, "project-cli": 2, "runner-extra": 19, "jobs": 34, "runner": 1,
+            minimum = {"unit": 186, "source": 215, "project-cli": 2, "runner-extra": 19, "jobs": 35, "runner": 1,
                        "updates": 2, "providers": 16, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))

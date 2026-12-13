@@ -689,7 +689,10 @@ impl AppRuntime {
     ) -> super::Result<impl Sized + use<>> {
         let db = self.apps.connect(app, false, std::time::Duration::ZERO)?;
         db.execute_batch("BEGIN IMMEDIATE")?;
-        super::require_active(&db, version)?;
+        let current = AppStore::read_active_manifest::<Manifest>(&db, None)?;
+        if current.is_none_or(|(active, _, _)| active != version) {
+            return Err(StoreError::StaleVersion);
+        }
         Ok(db)
     }
 

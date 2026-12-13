@@ -546,7 +546,14 @@ impl AppStore {
         id: &str,
         page: Option<&str>,
     ) -> Result<Option<(String, T, bool)>> {
-        let row: (Option<String>, Option<String>, bool) = self.app(id)?.query_row(
+        Self::read_active_manifest(&self.app(id)?, page)
+    }
+
+    fn read_active_manifest<T: serde::de::DeserializeOwned>(
+        db: &Connection,
+        page: Option<&str>,
+    ) -> Result<Option<(String, T, bool)>> {
+        let row: (Option<String>, Option<String>, bool) = db.query_row(
             "SELECT b.digest,b.manifest,CASE WHEN ?1 IS NOT NULL THEN EXISTS(
                 SELECT 1 FROM __runtap_files WHERE revision=b.revision AND path=?1
              ) ELSE 0 END

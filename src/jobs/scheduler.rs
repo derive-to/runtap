@@ -405,7 +405,8 @@ mod tests {
                     source_revision: revision,
                     runtime: "test".into(),
                     artifact: artifact.to_vec(),
-                    manifest: json!({"migrations":[]}),
+                    manifest: json!({"migrations":[],"skills":{},"accounts":{},"publicOrigins":[],
+                        "tools":[{"name":"write","input":{}}]}),
                 },
             )
             .unwrap()

@@ -428,9 +428,10 @@ fn mark_retired(
     let mut changed = |app: &str, version: &str| {
         versions
             .entry(app.to_owned())
-            .or_insert_with(|| match state.apps.active_digest(app) {
+            .or_insert_with(|| match state.apps.active_manifest::<Manifest>(app) {
+                Ok(data) => Ok(data.map(|(version, _)| version)),
                 Err(crate::apps::StoreError::NotFound(_)) => Ok(None),
-                result => result.map_err(|_| super::Failure::VersionUnavailable),
+                Err(_) => Err(super::Failure::VersionUnavailable),
             })
             .as_ref()
             .map(|active| active.as_deref() != Some(version))
