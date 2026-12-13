@@ -6,6 +6,17 @@ import { hosted } from "./hosted.mjs";
 const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
 if (screens) await mkdir(screens, { recursive: true });
 await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
+  const created = await member.request.post(origin + "/api/apps", { headers: { Origin: origin }, data: { id: "brief" } });
+  assert.equal(created.status(), 201);
+  await member.goto(origin + "/apps?app=brief&view=deployments");
+  await member.context().grantPermissions(["clipboard-write", "clipboard-read"], { origin });
+  await member.getByRole("button", { name: "Copy deploy command", exact: true }).press("Enter");
+  await member.getByText("Copied", { exact: true }).waitFor();
+  const deploy = await member.evaluate(() => navigator.clipboard.readText());
+  assert.equal(deploy, `runtap --host '${origin}' deploy brief`);
+  await member.getByText(deploy, { exact: true }).waitFor();
+  console.log("PASS copied deployment targets the hosted workspace");
+
   for (const [role, page, width] of [
     ["operator", operator, 1366],
     ["member", member, 390],

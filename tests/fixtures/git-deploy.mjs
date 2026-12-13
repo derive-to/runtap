@@ -98,6 +98,14 @@ try {
   await button("release").click();
   await button("Deployments").click();
   await activeCommit(initialCommit).waitFor();
+  const origin = new URL(pairing.slice(5)).origin;
+  await context.grantPermissions(["clipboard-write", "clipboard-read"], { origin });
+  await button("Copy deploy command").click();
+  await page.getByText("Copied", exact).waitFor();
+  const command = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(command, "runtap --host local deploy release");
+  await page.getByText(command, exact).waitFor();
+  console.log("PASS copied deployment targets the local workspace");
   const firstJob = await schedule();
   await writeFile(join(checkout,"README.md"), "Documentation only");
   git("add", "README.md");
@@ -199,7 +207,6 @@ try {
   const token = await page.locator("#deploy-token-value").inputValue();
   assert.match(token, /^rtd_[a-f0-9]{64}$/);
   const headers = { authorization: `Bearer ${token}` };
-  const origin = new URL(pairing.slice(5)).origin;
   const sourceUrl = origin + "/api/deploy/release/source";
   cli("create", "other");
   assert.equal((await page.request.get(origin + "/api/deploy/other/source", {headers})).status(), 401);

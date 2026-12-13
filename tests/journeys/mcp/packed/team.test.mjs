@@ -62,6 +62,16 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   await go("/connection?view=members");
   const { member, subject } = await invite(page, browser, origin);
   await api("apps/github-eng/members/" + subject, { role: "user" }, "PUT");
+  await member.goto(origin + "/apps");
+  const start = member.getByRole("region", { name: "Build your first app" });
+  await start.getByRole("link", { name: "1 integration" }).waitFor();
+  await member.getByText("New app", { exact: true }).click();
+  assert.equal(await member.getByRole("button", { name: /Copy prompt/ }).count(), 1);
+  assert.equal(await member.getByRole("searchbox", { name: "Find an integration" }).count(), 0);
+  await member.screenshot({ path: join(out, "member-first-app.png"), fullPage: true });
+  await start.getByRole("link", { name: "Connect an agent", exact: true }).press("Enter");
+  await member.getByRole("button", { name: "Connect Codex", exact: true }).waitFor();
+  console.log("PASS a member with only a shared integration can start agent setup from Apps");
   await member.goto(origin + "/accounts");
   const github = member.getByRole("list", { name: "Installed integrations" }).getByRole("link", { name: /github/i });
   const symbol = async loc => loc.locator("svg path").evaluateAll(nodes => nodes.map(node => node.getAttribute("d")));
