@@ -87,9 +87,11 @@ async function verifyRestoredAccess(operator, member, origin, subject) {
   const membership = `/api/groups/${group.id}/members/${subject}`;
   await api(operator, origin, app + "/groups/" + group.id, "PUT", {role:"user"}, 204);
   await api(operator, origin, membership, "PUT", undefined, 204);
-  const account = await (await api(member, origin, "/api/accounts", "POST", {
-    origin:"https://messages.example.com",label:"Newsroom reader",token:"fixture-only",
+  const savedAccount = async label => (await api(member, origin, "/api/accounts", "POST", {
+    origin:"https://messages.example.com",label,token:"fixture-only",
   }, 201)).json();
+  const account = await savedAccount("Newsroom reader");
+  const alternate = await savedAccount("Newsroom editor");
   await api(member, origin, slot, "PUT", {account:account.id}, 204);
   const page = await member.context().newPage();
   await page.goto(origin + "/apps?app=newsroom&view=tools&tool=draft");
@@ -98,6 +100,8 @@ async function verifyRestoredAccess(operator, member, origin, subject) {
   await page.getByRole("button", { name: "Access", exact: true }).press("Enter");
   const linked = page.getByText("Currently linked · Newsroom reader", { exact: true });
   await linked.waitFor();
+  const picker = page.getByLabel("Connected account", { exact: true });
+  await picker.selectOption({label:"Newsroom editor"});
   await page.getByText("Connect another account").click();
   const label = page.getByLabel("Account name", { exact: true });
   await label.fill("Second account");
@@ -107,6 +111,7 @@ async function verifyRestoredAccess(operator, member, origin, subject) {
   await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
   await api(operator, origin, membership, "DELETE", undefined, 204);
   await api(member, origin, slot, "GET", undefined, 404);
+  await savedAccount("New while away");
   await api(operator, origin, membership, "PUT", undefined, 204);
   assert.equal(await (await api(member, origin, slot, "GET")).json(), null);
   await page.evaluate(() => {
@@ -115,8 +120,8 @@ async function verifyRestoredAccess(operator, member, origin, subject) {
   });
   await linked.waitFor({state:"detached", timeout:8000});
   assert.equal(await label.inputValue(), "Second account");
-  const picker = page.getByLabel("Connected account", { exact: true });
-  assert.equal(await picker.inputValue(), "");
+  assert.equal(await picker.inputValue(), alternate.id);
+  assert.equal(await picker.getByRole("option", {name:"New while away"}).count(), 1);
   assert.ok(await save.isVisible());
   await screenshot(page, "member-rejoined");
   await save.press("Enter");
