@@ -2617,6 +2617,9 @@ async fn busy_claim_read_defers_without_misreporting_an_unavailable_build() {
         .record_authored_progress(&claim, 0, &progress)
         .unwrap();
     assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    let deferred = store.authored_run("ledger", &run.id, |_| true).unwrap();
+    assert_eq!(deferred.status, "queued");
+    assert_eq!(deferred.step, None);
     execute_authored(&store, &runtime).await;
     execute_authored(&store, &runtime).await;
     let done = store.authored_run("ledger", &run.id, |_| true).unwrap();
@@ -2663,6 +2666,9 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
     for _ in 0..4 {
         execute(&store).await;
         assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+        let deferred = store.authored_run("ledger", &run.id, |_| true).unwrap();
+        assert_eq!(deferred.status, "queued");
+        assert_eq!(deferred.step.as_deref(), Some("save"));
     }
     drop(occupied);
     drop(store);
