@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -104,7 +105,7 @@
             {/if}
             <ToolInput schema={data.state_schema} bind:this={fields}/>
           {/if}
-          <label><input type="checkbox" name="confirmed" required>{removing ? "I removed this webhook in the provider." : "I added this webhook in the provider."}</label>
+          <label><Checkbox name="confirmed" required />{removing ? "I removed this webhook in the provider." : "I added this webhook in the provider."}</label>
           <Button variant="outline" type="submit" disabled={hooks.busy}>{removing ? "Confirm removal" : "Finish setup"}</Button>
           <Button variant="outline" type="button" onclick={() => detail=undefined}>Close setup</Button>
         </form>

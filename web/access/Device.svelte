@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
@@ -93,11 +94,11 @@
         </NativeSelect>
         <div id="device-apps" hidden={scope === "all"}>
           {#each review.apps as app (app)}
-            <label><input type="checkbox" value={app} bind:group={selected} />{app}</label>
+            <label><Checkbox value={app} bind:group={selected} />{app}</label>
           {/each}
         </div>
         {#if scope === "all"}
-          <label><input type="checkbox" bind:checked={workflows}/> Create workflows and read runs across apps</label>
+          <label><Checkbox bind:checked={workflows} /> Create workflows and read runs across apps</label>
           <p>Scheduled work continues after this device disconnects. Stop it in Runs.</p>
         {/if}
         <label for="device-approval-mode">Where to review tool approvals</label>

@@ -192,10 +192,10 @@
             <Input type="search" aria-label="Search tools" placeholder="Search names and descriptions" bind:value={filter} onkeydown={event => { if (event.key === "Enter") event.preventDefault(); }} />
             <div class="matches">
               {#each matches as match (match.name)}
-                <button type="button" onclick={() => choose(match.name)}>
+                <Button variant="ghost" onclick={() => choose(match.name)}>
                   {match.label}
                   <span>{match.description || match.name}</span>
-                </button>
+                </Button>
               {:else}<p class="muted">No matching tools. Try a shorter search.</p>{/each}
             </div>
           </details>
@@ -277,7 +277,7 @@
   .picker details > :not(summary) {grid-column:1 / -1}
   .picker summary {color:var(--accent); font-size:13px}
   .matches {max-height:16rem; overflow:auto; padding:4px; font-size:14px}
-  .matches button {display:block; text-align:left; width:100%; box-shadow:none; padding:10px}
+  .matches :global(button) {display:block; text-align:left; width:100%; box-shadow:none; padding:10px}
   .matches span {display:block; color:var(--color-subtle); font-weight:400}
   .tool-request {gap:10px; padding:16px}
   .response {grid-template-columns:minmax(0,1fr); background:var(--color-paper); border-left:1px solid var(--color-line); display:grid; border-radius:0 9px 9px 0}

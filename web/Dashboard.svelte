@@ -1,4 +1,5 @@
 <script lang="ts">
+  import mark from "./runtap.svg";
   import Card from "./ui/card.svelte";
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
@@ -159,17 +160,14 @@
       {#if session.instance?.icon_version != null}
         <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="24" height="24">
       {:else}
-        <span id="brand-mark"><svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true" fill="currentColor">
-          <path d="M3 5a2 2 0 0 1 2-2h10a9 9 0 0 1 3.8 17.15L24 25h-8l-7-8h6a4 4 0 0 0 0-8H3z"/>
-          <path d="M3 12h10l-10 13z" fill="var(--accent)"/>
-        </svg></span>
+        <img id="brand-mark" src={mark} width="26" height="26" alt="">
       {/if}
       <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
     </a>
     {#if session.user}
-      <button id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
+      <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
         {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
-      </button>
+      </Button>
       <nav class:expanded={menu} id="navigation" aria-label="Workspace">
         {#each nav as [href, label, Icon]}
           <a {href} title={label} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>

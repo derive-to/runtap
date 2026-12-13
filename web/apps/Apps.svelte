@@ -187,7 +187,7 @@
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
-        <li class="flex items-center gap-2"><button type="button" class="min-w-0" aria-label={name} onclick={() => open(item.id)}>
+        <li class="flex items-center gap-2"><Button variant="ghost" class="min-w-0" aria-label={name} onclick={() => open(item.id)}>
           {#if entry}<Mark {entry}/>{:else}
           <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
           <span class="min-w-0 [overflow-wrap:anywhere]">{name}
@@ -197,7 +197,7 @@
             <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
             <ChevronRight size={15}/>
           {/if}
-        </button>
+        </Button>
           {#if item.page}
             <Button variant="outline" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</Button>
           {/if}

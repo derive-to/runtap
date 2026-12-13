@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -95,7 +96,7 @@
       {/if}
       {#if missing}
         <p>Access was revoked for {missing} on a connected client.</p>
-        <label><input type="checkbox" bind:checked={restore} />Restore access for the selected tools and apps</label>
+        <label><Checkbox bind:checked={restore} />Restore access for the selected tools and apps</label>
       {/if}
       <Button variant="outline" type="submit" disabled={pending}>Save tools and events</Button>
     </form>

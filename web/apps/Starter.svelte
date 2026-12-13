@@ -45,7 +45,7 @@
     <form action="/catalog" class="finder">
       <Search size={18}/>
       <Input type="search" aria-label="Find a service" name="q" bind:value={query} placeholder="Search services or tasks" maxlength={100} />
-      <button aria-label="Search catalog"><ArrowRight size={18}/></button>
+      <Button variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight size={18}/></Button>
     </form>
   {/if}
   {#await services}
@@ -95,7 +95,6 @@
   .finder {padding:0 3px 0 12px;box-shadow:var(--lift);border-radius:7px;background:white;color:var(--color-subtle)}
   .finder:focus-within {box-shadow:0 0 0 1px var(--color-ring),0 0 0 3px var(--color-line)}
   .finder :global(input) {border:none;outline:0;box-shadow:none;padding:0;color:var(--color-ink);font-size:14px;margin:0}
-  .finder button {width:var(--control);padding:0;flex:none;box-shadow:none}
   .services {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 22px}
   .services a {padding:8px 9px;color:var(--color-ink);border-radius:9px;font-weight:600}
   .services span {min-width:0}

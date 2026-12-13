@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -87,7 +88,7 @@
 {#if field.kind === "object" || showArray}
   <fieldset class="tool-group" class:tool-optional={!required} disabled={!required && !include}>
     <legend>
-      {#if required}{title}{:else}<label><input type="checkbox" bind:checked={include}> Include {title}</label>{/if}
+      {#if required}{title}{:else}<label><Checkbox bind:checked={include} /> Include {title}</label>{/if}
     </legend>
     <div class="field-stack" hidden={!required && !include}>
     {#if field.description}<p>{field.description}</p>{/if}

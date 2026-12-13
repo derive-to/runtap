@@ -100,7 +100,7 @@
 <form id="instance-icon-settings" class="panel" method="post" onsubmit={upload}>
   <h2>Instance icon</h2>
   <label for="instance-image">Upload icon</label>
-  <input id="instance-image" name="icon" type="file" accept="image/png,image/jpeg,image/webp" />
+  <Input id="instance-image" name="icon" type="file" accept="image/png,image/jpeg,image/webp" />
   <div class="actions">
     <Button variant="outline" type="submit" disabled={uploading}>Save icon</Button>
     {#if session.instance?.icon_version}

@@ -246,10 +246,10 @@
               {@const connection = app.connection}
               {@const needsAccount = !!connection && (connection.linked < connection.total || connection.reconnect > 0)}
               <div class="installation row">
-                <a class:button-link={!needsAccount} class:primary={!needsAccount} href={appUrl(app.id)}>Open {app.id} <ArrowUpRight size={14}/></a>
+                <Button variant={needsAccount ? "link" : "default"} href={appUrl(app.id)}>Open {app.id} <ArrowUpRight size={14}/></Button>
                 <small>v{app.catalog?.release}</small>
                 {#if connection?.total}
-                  <a class="ml-auto" class:button-link={needsAccount} class:primary={needsAccount} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</a>
+                  <Button class="ml-auto" variant={needsAccount ? "default" : "link"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
                 {:else}
                   <small class="ml-auto">Installed</small>
                 {/if}
@@ -359,7 +359,6 @@
   #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:0 24px}
   .catalog-item {border-top:1px solid var(--color-line);padding:12px 0}
   .catalog-item :global(button) {padding:8px 12px;flex:none;max-width:45%}
-  .installation .button-link {padding:8px 12px}
   .installation {margin-top:14px;border-top:1px solid var(--color-line);padding-top:6px;font-size:14px;gap:0 8px}
   @media(max-width:580px) {
     .catalog-search :global(input) {font-size:15px;padding-right:10px}

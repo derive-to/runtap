@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Textarea from "../ui/textarea.svelte";
   import Field from "./Field.svelte";
   import { describeField, readJson } from "./schema";
@@ -43,7 +44,7 @@
       initial={model.kind === "json" && model.initial === undefined ? {} : undefined} />
   </fieldset>
   {#if model.kind !== "json"}
-    <label class="tool-mode"><input type="checkbox" checked={raw} onchange={toggle} {disabled}> Use JSON input</label>
+    <label class="tool-mode"><Checkbox checked={raw} onchange={toggle} {disabled} /> Use JSON input</label>
     {#if raw && !lastGenerated && !text}
       <p class="muted">Couldn’t copy the incomplete form. Enter JSON here or switch back to finish the form.</p>
     {:else if text && text !== lastGenerated}

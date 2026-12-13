@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -78,7 +79,7 @@
 {#if everyone !== undefined}
   <form id="everyone-share" class="panel" method="post" onsubmit={event => save(event, "everyone")}>
     <h3>Instance access</h3>
-    <label><input id="everyone-access" type="checkbox" bind:checked={everyone}> Everyone on this instance can run tools</label>
+    <label><Checkbox id="everyone-access" bind:checked={everyone} /> Everyone on this instance can run tools</label>
     <Button variant="outline" type="submit" disabled={!!pending}>Save instance access</Button>
     <p id="everyone-status" role="status">{everyoneNote}</p>
   </form>

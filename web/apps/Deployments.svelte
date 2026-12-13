@@ -129,12 +129,12 @@
       </form>
     {/if}
   </Card>
-  <section class="stack panel">
+  <Card as="section" class="stack">
     <h3>Deploy from your repository</h3>
     <p class="muted">Run this in a clean Git checkout containing <code>app.ts</code>.</p>
     <pre>runtap deploy {app.id}</pre>
     <DeployTokens {path} {onError}/>
-  </section>
+  </Card>
   <form class="panel" method="post" onsubmit={copy}>
     <h3>Make a private copy</h3>
     <p class="muted">The copy starts with empty tables, no linked accounts and no scheduled runs.</p>

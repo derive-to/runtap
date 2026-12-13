@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import Button from "../ui/button.svelte";
@@ -207,9 +208,9 @@
   <fieldset>
     <legend>Additional permissions</legend>
     <p class="muted">Scheduling and run results apply only to native Runtap tools.</p>
-    <label><input id={prefix + "-schedule"} type="checkbox" bind:checked={permissions.schedule} /> Schedule allowed tools</label>
-    <label><input id={prefix + "-read-runs"} type="checkbox" bind:checked={permissions.read} /> Read this client's run results</label>
-    <label><input id={prefix + "-subscribe"} type="checkbox" bind:checked={permissions.subscribe} /> Subscribe to app events from allowed tools</label>
+    <label><Checkbox id={prefix + "-schedule"} bind:checked={permissions.schedule} /> Schedule allowed tools</label>
+    <label><Checkbox id={prefix + "-read-runs"} bind:checked={permissions.read} /> Read this client's run results</label>
+    <label><Checkbox id={prefix + "-subscribe"} bind:checked={permissions.subscribe} /> Subscribe to app events from allowed tools</label>
   </fieldset>
 {/snippet}
 
@@ -339,7 +340,7 @@
         <label for="client-callback">Client callback URL</label>
         <Input id="client-callback" type="url" required bind:value={callback} />
         <label class="workspace-choice">
-          <input type="checkbox" bind:checked={workspaceClient} />
+          <Checkbox bind:checked={workspaceClient} />
           Let this agent discover apps and request access
         </label>
         {#if workspaceClient}
@@ -425,7 +426,6 @@
   .extra { border-top:1px solid var(--color-line); padding-top:16px; margin-top:4px }
   .extra fieldset { display:flex; flex-wrap:wrap; gap:0 20px; max-width:none }
   .extra legend { font-size:15px; margin-bottom:4px }
-  fieldset label:has(input[type=checkbox]) { min-height:var(--control) }
   .transports { display:flex; flex-wrap:wrap; gap:14px }
   .transports div { display:grid; gap:5px }
   #agent-grants:empty { display:none }
