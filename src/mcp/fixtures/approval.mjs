@@ -112,6 +112,7 @@ try {
   const source = fixture
     .replace("  tools: {", `  accounts: { mail: { scope: "personal", origin: "https://mail.example.test" } },
   tools: {
+    adjustment: { readOnly: true, input: {type:"object"}, run: () => ({amount:-4}) },
     conditional: {
       input: {type:"object",properties:{amount:{type:"integer"}},required:["amount"],additionalProperties:false},
       approval: async ({ toolName, toolInput, signal }) => {
@@ -522,12 +523,14 @@ await tools.ledger.record({message:"must not run"});
   console.log("PASS official MCP input-dependent policy allowed low input, denied explicit and invalid input, and ran the exact reviewed input once.");
 
   const jobs = "/api/apps/ledger/jobs";
-  async function scheduleAmount(amount) {
+  async function scheduleAmount(amount, expected = 201) {
     const response = await api(jobs, "POST", {
       tool: "conditional", input: { amount }, due_at: Date.now() + 500, run_as: "app",
     });
-    assert.equal(response.status, 201);
-    return jobs + "/" + (await response.json()).id;
+    assert.equal(response.status, expected);
+    const saved = await response.json();
+    if (expected !== 201) return saved;
+    return jobs + "/" + saved.id;
   }
   async function waitForJob(path, state) {
     let view;
@@ -538,8 +541,26 @@ await tools.ledger.record({message:"must not run"});
     }
     assert.equal(view.job.state, state);
   }
-  const vetoed = await scheduleAmount(-4);
-  assert.equal((await waitForJob(vetoed, "failed")).failure, "access_denied");
+  const beforeDenial = await notes(reader);
+  const existing = await api(jobs).then(r => r.json());
+  const refused = await scheduleAmount(-4, 403);
+  assert.equal(refused.error, "The app's approval rule denied this input.");
+  assert.deepEqual(await api(jobs).then(r => r.json()), existing);
+
+  const plan = await api("/api/apps/ledger/workflows", "POST", {
+    due_at: Date.now(), run_as: "app", steps: [
+      { tool: "adjustment", input: {} },
+      { tool: "conditional", input: {}, from_previous: { amount: "/amount" } },
+    ],
+  });
+  assert.equal(plan.status, 201);
+  const [first, second] = (await plan.json()).steps;
+  assert.deepEqual((await waitForJob(jobs + "/" + first.id, "completed")).result, { amount: -4 });
+  const vetoed = await waitForJob(jobs + "/" + second.id, "failed");
+  assert.equal(vetoed.failure, "access_denied");
+  assert.equal(vetoed.job.dispatched_at, null);
+  assert.deepEqual(await notes(reader), beforeDenial);
+  console.log("PASS denied literal created no job. Denied step result created no dispatch or notes.");
   assert.deepEqual((await waitForJob(await scheduleAmount(6), "completed")).result, { amount: 6 });
   const queued = await scheduleAmount(45);
   assert.equal((await waitForJob(queued, "awaiting_approval")).job.dispatched_at, null);
