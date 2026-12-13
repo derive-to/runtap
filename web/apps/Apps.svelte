@@ -9,7 +9,7 @@
   import { api, appUrl, RequestError } from "../api";
   import { report, session } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
-  import Automations from "../runs/Automations.svelte";
+  import AutomationSummary from "../runs/AutomationSummary.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
   import Sample from "./Sample.svelte";
@@ -191,7 +191,7 @@
     {#if apps?.length === 0}
       <Starter/>
     {:else if apps}
-      <Automations compact {apps}/>
+      <AutomationSummary/>
       {#if !directory.length}
         <div class="space-y-2 py-2">
           <h2>Build your first app</h2>

@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Serialize;
+use std::ops::ControlFlow;
 
 use super::{
     Cadence, Effect, Failure, JobError, JobStore, JobSummary, Result, RunIdentity, RunMode,
@@ -72,6 +73,8 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
     #[serde(skip_deserializing)]
     pub retired: bool,
     pub app_id: String,
@@ -276,20 +279,20 @@ impl JobStore {
         self.recurring_matching(app, viewer, limit, |_| Ok(true))
     }
 
-    pub(super) fn active_schedules(
+    pub(super) fn visit_active_schedules(
         &self,
         subject: &str,
         after: &str,
         id: Option<&str>,
-        visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
-    ) -> Result<Vec<RecurringSchedule>> {
+        visit: impl FnMut(RecurringSchedule) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
         let db = self.connect(false)?;
         let mut query = db.prepare(&format!(
             "SELECT {FIELDS} FROM {JOIN}
              WHERE series.cancelled_at IS NULL AND (series.subject IS NULL OR series.subject=?1)
              AND series.id>?2 AND (?3 IS NULL OR series.id=?3) ORDER BY series.id"
         ))?;
-        Self::collect_schedules(query.query(params![subject, after, id])?, 200, visible)
+        Self::visit_schedules(query.query(params![subject, after, id])?, visit)
     }
 
     pub(super) fn recurring_matching(
@@ -297,7 +300,7 @@ impl JobStore {
         app: &str,
         viewer: Option<(&str, bool)>,
         limit: u32,
-        visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
+        mut visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
     ) -> Result<Vec<RecurringSchedule>> {
         let (subject, shared) =
             viewer.map_or((None, true), |(subject, shared)| (Some(subject), shared));
@@ -308,30 +311,37 @@ impl JobStore {
                 series.subject=?2, ?3
              )) ORDER BY series.cancelled_at IS NOT NULL,series.created_at DESC,series.id"
         ))?;
-        Self::collect_schedules(
-            statement.query(params![app, subject, shared])?,
-            limit.min(100) as usize,
-            visible,
-        )
+        let limit = limit.min(100) as usize;
+        let mut result = Vec::new();
+        if limit > 0 {
+            Self::visit_schedules(statement.query(params![app, subject, shared])?, |rule| {
+                if visible(&rule)? {
+                    result.push(rule);
+                }
+                Ok(if result.len() == limit {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            })?;
+        }
+        Ok(result)
     }
 
-    fn collect_schedules(
+    fn visit_schedules(
         mut rows: rusqlite::Rows<'_>,
-        limit: usize,
-        mut visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
-    ) -> Result<Vec<RecurringSchedule>> {
-        let mut result = Vec::new();
-        while result.len() < limit {
-            let Some(row) = rows.next()? else { break };
+        mut visit: impl FnMut(RecurringSchedule) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        while let Some(row) = rows.next()? {
             let rule = match RecurringSchedule::from_row(row) {
                 Err(rusqlite::Error::FromSqlConversionFailure(14, ..)) => continue,
                 other => other?,
             };
-            if visible(&rule)? {
-                result.push(rule);
+            if visit(rule)?.is_break() {
+                break;
             }
         }
-        Ok(result)
+        Ok(())
     }
 
     pub(super) fn active_declarations(

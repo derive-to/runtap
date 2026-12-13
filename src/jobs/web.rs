@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::ControlFlow};
 
 use axum::{
     Json, Router,
@@ -35,6 +35,7 @@ pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .merge(super::declared::routes())
         .route("/api/automations", get(automations))
+        .route("/api/automations/summary", get(automation_summary))
         .route("/api/apps/{id}/schedules", get(schedules).post(recur))
         .route(
             "/api/apps/{id}/schedules/{schedule}",
@@ -166,56 +167,139 @@ struct AutomationQuery {
     id: Option<String>,
 }
 
+#[derive(Serialize)]
+struct Automation {
+    #[serde(flatten)]
+    rule: RecurringSchedule,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_name: Option<String>,
+    can_control: bool,
+    retired: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<&'static str>,
+}
+
+#[derive(Default, Serialize)]
+struct AutomationSummary {
+    total: usize,
+    attention: usize,
+    next_due: Option<i64>,
+}
+
+async fn automation_summary(
+    State(state): State<HostState>,
+    actor: Principal,
+) -> Reply<Json<AutomationSummary>> {
+    blocking(move || {
+        let mut summary = AutomationSummary::default();
+        visit_automations(&state, &actor, AutomationQuery::default(), |row| {
+            summary.total += 1;
+            if row.issue.is_some() {
+                summary.attention += 1;
+            } else if let Some(due) = row.rule.next_due {
+                summary.next_due = Some(summary.next_due.map_or(due, |current| current.min(due)));
+            }
+            ControlFlow::Continue(())
+        })?;
+        Ok(Json(summary))
+    })
+    .await
+}
+
 async fn automations(
     Query(query): Query<AutomationQuery>,
     State(state): State<HostState>,
     actor: Principal,
-) -> Reply<Json<Vec<RecurringSchedule>>> {
+) -> Reply<Json<Vec<Automation>>> {
     blocking(move || {
-        let apps: BTreeMap<_, _> = state
-            .accounts
-            .app_access(&actor, None)?
-            .into_iter()
-            .map(|app| (app.id, app.editable))
-            .collect();
-        let mut declarations = BTreeMap::new();
-        let mut rows = state
-            .jobs()?
-            .active_schedules(actor.subject(), &query.after, query.id.as_deref(), |rule| {
-                let Some(&editor) = apps.get(&rule.app_id) else {
-                    return Ok(false);
-                };
-                let shared = rule.run_as == RunMode::App;
-                if shared && !editor {
-                    let Some(name) = &rule.declaration else {
-                        return Ok(false);
-                    };
-                    let active = match declarations.entry(rule.app_id.clone()) {
-                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                            state
-                                .apps
-                                .active_manifest::<Manifest>(&rule.app_id)
-                                .map_err(|_| {
-                                    JobError::Rejected(super::Failure::VersionUnavailable)
-                                })?,
-                        ),
-                    };
-                    return Ok(rule.steps.is_empty()
-                        && active.as_ref().is_some_and(|(version, manifest)| {
-                            *version == rule.version && manifest.schedules.contains_key(name)
-                        }));
-                }
-                Ok(rule.steps.iter().all(|step| {
-                    apps.get(&step.app_id)
-                        .is_some_and(|can_edit| !shared || *can_edit)
-                }))
-            })
-            .map_err(job_error)?;
-        mark_retired(&state, &mut rows)?;
+        let mut rows = Vec::new();
+        visit_automations(&state, &actor, query, |row| {
+            rows.push(row);
+            if rows.len() == 200 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
         Ok(Json(rows))
     })
     .await
+}
+
+fn visit_automations(
+    state: &HostState,
+    actor: &Principal,
+    query: AutomationQuery,
+    mut visit: impl FnMut(Automation) -> ControlFlow<()>,
+) -> Reply<()> {
+    use super::{Failure, State::*};
+    let apps: BTreeMap<_, _> = state
+        .accounts
+        .app_access(actor, None)?
+        .into_iter()
+        .map(|app| (app.id, (app.editable, app.name)))
+        .collect();
+    let mut declarations = BTreeMap::new();
+    let mut versions = BTreeMap::new();
+    let select = |mut rule: RecurringSchedule| {
+        let Some((editor, name)) = apps.get(&rule.app_id) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let shared = rule.run_as == RunMode::App;
+        let can_control = !shared || *editor;
+        if !can_control {
+            let Some(declaration) = &rule.declaration else {
+                return Ok(ControlFlow::Continue(()));
+            };
+            let active = match declarations.entry(rule.app_id.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                    state
+                        .apps
+                        .active_manifest::<Manifest>(&rule.app_id)
+                        .map_err(|_| JobError::Rejected(Failure::VersionUnavailable))?,
+                ),
+            };
+            if !rule.steps.is_empty()
+                || !active.as_ref().is_some_and(|(version, manifest)| {
+                    *version == rule.version && manifest.schedules.contains_key(declaration)
+                })
+            {
+                return Ok(ControlFlow::Continue(()));
+            }
+        }
+        for step in &mut rule.steps {
+            let Some((can_edit, name)) = apps.get(&step.app_id) else {
+                return Ok(ControlFlow::Continue(()));
+            };
+            if shared && !can_edit {
+                return Ok(ControlFlow::Continue(()));
+            }
+            step.app_name = name.clone();
+        }
+        let retired = mark_retired(state, &mut versions, &mut rule)?;
+        let issue = match rule.last_state {
+            Some(Uncertain) => Some("Check the destination before retrying"),
+            _ if retired => Some("Version changed"),
+            Some(AwaitingApproval) => Some("Review required"),
+            _ if rule.last_failure == Some(Failure::AccessDenied) => Some("Check access"),
+            _ if rule.last_failure == Some(Failure::InvalidInput) => Some("Check inputs"),
+            _ if rule.suspended => Some("Suspended"),
+            Some(Failed) => Some("Last run failed"),
+            _ => None,
+        };
+        Ok(visit(Automation {
+            rule,
+            app_name: name.clone(),
+            can_control,
+            retired,
+            issue,
+        }))
+    };
+    state
+        .jobs()?
+        .visit_active_schedules(actor.subject(), &query.after, query.id.as_deref(), select)
+        .map_err(job_error)
 }
 
 async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
@@ -245,23 +329,31 @@ fn visible_schedule(
         .can_run_workflow(&apps, scope.actor, rule.run_as == RunMode::App)?)
 }
 
-fn mark_retired(state: &HostState, schedules: &mut [RecurringSchedule]) -> Reply<()> {
-    let mut versions = BTreeMap::new();
-    for step in schedules.iter_mut().flat_map(|rule| &mut rule.steps) {
-        let active = match versions.entry(step.app_id.as_str()) {
+fn mark_retired(
+    state: &HostState,
+    versions: &mut BTreeMap<String, Option<String>>,
+    rule: &mut RecurringSchedule,
+) -> super::Result<bool> {
+    let mut changed = |app: &str, version: &str| {
+        let active = match versions.entry(app.to_owned()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let current = match state.apps.active_digest(&step.app_id) {
+                let current = match state.apps.active_digest(app) {
                     Ok(current) => current,
                     Err(crate::apps::StoreError::NotFound(_)) => None,
-                    Err(error) => return Err(error.into()),
+                    Err(_) => return Err(JobError::Rejected(super::Failure::VersionUnavailable)),
                 };
                 entry.insert(current)
             }
         };
-        step.retired = active.as_deref() != Some(&step.version);
+        Ok(active.as_deref() != Some(version))
+    };
+    let mut retired = changed(&rule.app_id, &rule.version)?;
+    for step in &mut rule.steps {
+        step.retired = changed(&step.app_id, &step.version)?;
+        retired |= step.retired;
     }
-    Ok(())
+    Ok(retired)
 }
 
 async fn listed_schedules(
@@ -275,7 +367,10 @@ async fn listed_schedules(
                 visible_schedule(&scope, rule, allow_shared)
             })
             .map_err(job_error)?;
-        mark_retired(scope.state, &mut schedules)?;
+        let mut versions = BTreeMap::new();
+        for rule in &mut schedules {
+            mark_retired(scope.state, &mut versions, rule).map_err(job_error)?;
+        }
         Ok(schedules)
     })
     .await
@@ -320,9 +415,7 @@ pub(crate) async fn workspace_schedule(
         {
             return Err(ApiError::not_found());
         }
-        mark_retired(scope.state, std::slice::from_mut(&mut rule))?;
-        let retired = rule.steps.iter().any(|step| step.retired)
-            || scope.state.apps.active_digest(scope.app)?.as_ref() != Some(&rule.version);
+        let retired = mark_retired(scope.state, &mut BTreeMap::new(), &mut rule).map_err(job_error)?;
         let mut review = json!({"action": command, "schedule":rule, "retired":retired});
         if matches!(command.as_str(), "run" | "resume") {
             if retired || rule.suspended {
@@ -1465,7 +1558,10 @@ mod tests {
                 editor.clone(),
             )
         };
+        let summary = |user: &Principal| automation_summary(State(host.clone()), user.clone());
         assert_eq!(overview().await.ok().unwrap().0.len(), 101);
+        assert_eq!(summary(&editor).await.ok().unwrap().0.total, 101);
+        assert_eq!(summary(&operator).await.ok().unwrap().0.total, 0);
         assert!(
             automations(
                 Query(AutomationQuery::default()),
@@ -1487,7 +1583,12 @@ mod tests {
         assert_eq!(rows[0].id, visible.id);
         let remaining = overview().await.ok().unwrap().0;
         assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].id, visible.id);
+        assert_eq!(remaining[0].rule.id, visible.id);
+        let counts = summary(&editor).await.ok().unwrap().0;
+        assert_eq!(
+            (counts.total, counts.attention, counts.next_due),
+            (1, 1, None)
+        );
         assert!(matches!(
             cancel().await,
             Err(ApiError(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, _))

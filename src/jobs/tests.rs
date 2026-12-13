@@ -1644,8 +1644,12 @@ fn malformed_recurring_plan_cannot_block_other_due_work() {
     let independent = store.schedule(schedule(15, Effect::Local), 2).unwrap();
     let (due, _) = recurring::due_target(&db, 20, |_, _| Some(())).unwrap();
     assert!(store.list_recurring("digest", 1).unwrap()[0].suspended);
-    let active = store
-        .active_schedules("member", "", None, |_| Ok(true))
+    let mut active = Vec::new();
+    store
+        .visit_active_schedules("member", "", None, |rule| {
+            active.push(rule);
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
         .unwrap();
     assert!(active.iter().any(|rule| rule.id == other.id));
     assert!(!active.iter().any(|rule| rule.id == series.id));

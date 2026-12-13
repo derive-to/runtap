@@ -1042,6 +1042,11 @@ async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
     assert_eq!(created["run_as"], "personal");
     assert!(created["next_due"].as_i64().unwrap() > runtap::jobs::now_millis());
 
+    let summary = "/api/automations/summary";
+    assert_eq!(
+        value(host.admin(Method::GET, summary, None).await, StatusCode::OK).await,
+        json!({"total":1,"attention":0,"next_due": created["next_due"]})
+    );
     let schedule = format!("{schedules}/{}", created["id"].as_str().unwrap());
     let run_path = format!("{schedule}/run");
     let paused = value(
@@ -1052,6 +1057,10 @@ async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
     .await;
     assert_eq!(paused["manually_paused"], true);
     assert!(paused["next_due"].is_null());
+    assert_eq!(
+        value(host.admin(Method::GET, summary, None).await, StatusCode::OK).await,
+        json!({"total":1,"attention":0,"next_due":null})
+    );
     assert_eq!(
         host.admin(Method::POST, &run_path, None).await.status(),
         StatusCode::CONFLICT
@@ -1085,6 +1094,10 @@ async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
     let job = value(accepted, StatusCode::ACCEPTED).await;
     assert_eq!(job["state"], "awaiting_approval");
+    assert_eq!(
+        value(host.admin(Method::GET, summary, None).await, StatusCode::OK).await,
+        json!({"total":1,"attention":1,"next_due":null})
+    );
     assert_eq!(job["version"], restored[0]["version"]);
     let job_path = format!("{jobs}/{}", job["id"].as_str().unwrap());
     let review = value(
@@ -1254,12 +1267,33 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
     assert_eq!(notes, json!([{"note":"automatic"},{"note":"reviewed"}]));
 
     let schedules = format!("{app}/schedules");
-    for i in 0..100 {
+    for i in 0..201 {
         value(host.admin(Method::POST,&schedules,Some(json!({
             "tool":"record","input":{"note":format!("later {i}")},
             "due_at":runtap::jobs::now_millis()+3_600_000,"every_seconds":3600,"run_as":"personal",
         }))).await,StatusCode::CREATED).await;
     }
+    let summary = value(
+        host.admin(Method::GET, "/api/automations/summary", None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(summary["total"], 203);
+    assert_eq!(summary["attention"], 0);
+    let automations = value(
+        host.admin(Method::GET, "/api/automations", None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(automations.as_array().unwrap().len(), 200);
+    assert!(
+        automations
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("input").is_none())
+    );
     let recent = value(
         host.admin(Method::GET, &schedules, None).await,
         StatusCode::OK,
