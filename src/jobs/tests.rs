@@ -1170,6 +1170,7 @@ fn authored_child_preserves_the_source_selection_and_key_scope_after_restart() {
                     selected_accounts: step.selected_accounts,
                 },
                 true,
+                None,
             )
             .unwrap();
         (step.identity, child.id)
@@ -1877,7 +1878,7 @@ fn local_authored_run(store: &JobStore) -> AuthoredRun {
         bindings: Default::default(),
         selected_accounts: None,
     };
-    store.start_authored(request, true).unwrap()
+    store.start_authored(request, true, None).unwrap()
 }
 
 #[test]
@@ -2038,7 +2039,7 @@ fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
             bindings: Default::default(),
             selected_accounts: None,
         };
-        let run = store.start_authored(request, true).unwrap();
+        let run = store.start_authored(request, true, None).unwrap();
         let claim = store.claim_due(now_millis()).unwrap().unwrap();
         store.mark_dispatched(&claim, now_millis()).unwrap();
         store.begin_authored_step(&claim, "send", false).unwrap();

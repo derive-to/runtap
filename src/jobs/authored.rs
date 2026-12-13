@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS authored_workflow_checkpoints (
 ) STRICT;
 ";
 
+pub(super) const CHILD_STARTED: &str =
+    "A child workflow started before this step failed. Check that run before trying again.";
 pub(crate) const MAX_STEPS: usize = 128;
 pub(crate) const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 
@@ -137,6 +139,7 @@ pub(crate) struct WorkflowAccess {
 pub(crate) struct AuthoredState {
     pub access: WorkflowAccess,
     pub(super) pending_mutation: Option<String>,
+    pub(super) child_started: bool,
     pub(super) stopped: bool,
     pub attempts: u32,
     pub history: Vec<Value>,
@@ -171,6 +174,7 @@ impl JobStore {
         &self,
         request: AuthoredStart,
         active: bool,
+        parent: Option<&Claim>,
     ) -> Result<AuthoredRun> {
         let AuthoredStart {
             sources,
@@ -208,6 +212,17 @@ impl JobStore {
             return self.read_authored(&tx, job);
         }
         if !active {
+            return Err(JobError::Conflict);
+        }
+        if let Some(parent) = parent
+            && tx.execute(
+                "UPDATE authored_workflow_runs SET dispatch='child'
+                 WHERE job=?1 AND dispatch IN ('mutation','child') AND stopped=0
+                   AND EXISTS (SELECT 1 FROM scheduled_jobs
+                       WHERE id=?1 AND generation=?2 AND state='dispatched' AND app_id=?3 AND version=?4)",
+                params![parent.job.summary.id, parent.generation, target.app_id, target.version],
+            )? != 1
+        {
             return Err(JobError::Conflict);
         }
         let summary = insert_job(
@@ -384,11 +399,11 @@ impl JobStore {
         claim: &Claim,
     ) -> Result<Option<AuthoredState>> {
         let id = &claim.job.summary.id;
-        let Some((access, attempts, review, step, stopped)) = db
+        let Some((access, attempts, review, step, stopped, child_started)) = db
             .query_row(
                 "SELECT origin_tool,bindings,attempts,review,
                         CASE WHEN dispatch IN ('mutation','child') OR review->>'$.action.kind'='mutation'
-                             THEN current_step END,stopped
+                             THEN current_step END,stopped,dispatch IS 'child'
                  FROM authored_workflow_runs WHERE job=?1",
                 [id],
                 |row| {
@@ -402,6 +417,7 @@ impl JobStore {
                         crate::sqlite::optional_json(row, 3)?,
                         row.get::<_, Option<String>>(4)?,
                         row.get(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
@@ -422,6 +438,7 @@ impl JobStore {
         Ok(Some(AuthoredState {
             access,
             pending_mutation: step,
+            child_started,
             attempts,
             stopped,
             history,
@@ -471,8 +488,8 @@ impl JobStore {
     ) -> Result<()> {
         let pending = self.write(|tx| {
             let id = &claim.job.summary.id;
-            let (stopped, in_flight, deadlines, retired): (bool, bool, i64, bool) = tx.query_row(
-                "SELECT stopped,dispatch IS 'external',deferrals,retired.app IS NOT NULL
+            let (stopped, dispatch, deadlines, retired): (bool, Option<String>, i64, bool) = tx.query_row(
+                "SELECT stopped,dispatch,deferrals,retired.app IS NOT NULL
                  FROM authored_workflow_runs JOIN scheduled_jobs ON id=job
                  LEFT JOIN retired_job_apps AS retired ON retired.app=app_id WHERE job=?1",
                 [id],
@@ -482,9 +499,12 @@ impl JobStore {
             let recovering = matches!(progress, Progress::Defer(Deferral::Receipt))
                 && claim.job.summary.dispatched_at.is_some();
             let next = match progress {
-                _ if in_flight && !checkpoint => &Progress::Uncertain,
+                _ if dispatch.as_deref() == Some("external") && !checkpoint => &Progress::Uncertain,
                 _ if stopped && !recovering => &Progress::Stopped,
                 Progress::Defer(_) if retired => &Progress::Stopped,
+                _ if dispatch.as_deref() == Some("child") && !checkpoint && !recovering => {
+                    &Progress::Fail(CHILD_STARTED)
+                }
                 Progress::Defer(Deferral::ReplayDeadline) if deadlines >= 3 => {
                     &Progress::Fail("workflow execution")
                 }

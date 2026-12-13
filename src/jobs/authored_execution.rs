@@ -17,8 +17,8 @@ use crate::{
 use super::{
     Claim, JobStore, Result,
     authored::{
-        AuthoredState, CheckpointBudget, Deferral, MAX_HISTORY_BYTES, MAX_STEPS, Progress,
-        step_receipt,
+        AuthoredState, CHILD_STARTED, CheckpointBudget, Deferral, MAX_HISTORY_BYTES, MAX_STEPS,
+        Progress, step_receipt,
     },
     now_millis, payload,
     scheduler::persist_transition,
@@ -266,6 +266,9 @@ async fn advance(
     }
     if spec.stopped {
         return Progress::Stopped;
+    }
+    if spec.child_started {
+        return Progress::Fail(CHILD_STARTED);
     }
     let execution = match runtime.authored_execution(store.clone(), claim.clone(), spec) {
         Ok(execution) => execution,

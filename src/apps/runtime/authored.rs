@@ -235,6 +235,7 @@ impl AppRuntime {
             ResultSources::new(),
             None,
             None,
+            None,
         )
     }
 
@@ -252,6 +253,7 @@ impl AppRuntime {
         mut sources: ResultSources,
         approval: Option<&WorkflowApproval>,
         transaction: Option<&InvocationTransaction>,
+        parent: Option<&Claim>,
     ) -> Result<AuthoredRun> {
         let definition = manifest
             .workflows
@@ -292,6 +294,7 @@ impl AppRuntime {
                                 selected_accounts: caller.selected_accounts().cloned(),
                             },
                             active == Some(version),
+                            parent,
                         )
                         .map_err(workflow_error)
                 },
@@ -547,9 +550,11 @@ impl ApplicationContext {
         let version = self.version.clone();
         let manifest = self.manifest.clone();
         let runtime = self.runtime.clone();
-        let origin = match &self.authority {
-            ExecutionAuthority::Workflow(lease) => lease.origin_tool.as_ref(),
-            _ => None,
+        let (origin, parent) = match &self.authority {
+            ExecutionAuthority::Workflow(lease) => {
+                (lease.origin_tool.as_ref(), Some(Arc::clone(&lease.claim)))
+            }
+            _ => (None, None),
         };
         let source = origin.unwrap_or(&self.tool).clone();
         let approval = self
@@ -658,6 +663,7 @@ impl ApplicationContext {
                         inherited,
                         approval.as_ref(),
                         transaction.as_deref(),
+                        parent.as_deref(),
                     )?;
                     if !sources_allowed(&run.sources) {
                         return Err(InvocationError::Forbidden);
