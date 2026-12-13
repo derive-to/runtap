@@ -525,12 +525,20 @@ impl ApplicationContext {
                 }
                 _ => true,
             };
+            let sources_allowed = |sources: &EventAccounts| match &caller {
+                InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => runtime
+                    .accounts
+                    .agent_can_read_sources(agent, &app, sources)
+                    .unwrap_or(false),
+                _ => true,
+            };
             let scope = caller.authored_identity();
             let visible = |job: &Job| match (&caller, &job.identity) {
                 (InvokeAs::Agent(_) | InvokeAs::ScheduledAgent(_), _)
                 | (_, RunIdentity::Workflow { .. }) => {
                     job.identity == scope
                         && job.selected_accounts.as_ref() == caller.selected_accounts()
+                        && sources_allowed(&job.sources)
                 }
                 (_, RunIdentity::App) => caller
                     .principal()
@@ -566,7 +574,7 @@ impl ApplicationContext {
                 } if !read_only => {
                     let origin = matches!(caller, InvokeAs::Agent(_) | InvokeAs::ScheduledAgent(_))
                         .then_some(source.as_str());
-                    encode(runtime.enqueue_authored(
+                    let run = runtime.enqueue_authored(
                         &jobs,
                         &app,
                         &version,
@@ -582,7 +590,11 @@ impl ApplicationContext {
                         inherited,
                         approval.as_ref(),
                         transaction.as_deref(),
-                    )?)
+                    )?;
+                    if !sources_allowed(&run.sources) {
+                        return Err(InvocationError::Forbidden);
+                    }
+                    encode(run)
                 }
                 WorkflowAction::Get { run } => encode(
                     jobs.authored_run(&app, &run, visible)

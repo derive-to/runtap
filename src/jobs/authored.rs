@@ -168,7 +168,10 @@ impl JobStore {
             ).optional()?
         {
             let job = self.get_from(&tx, &id)?;
-            if job.summary.tool != target.tool || job.input != target.input || job.selected_accounts != selected_accounts || !sources.is_subset(&job.sources) {
+            if !sources.is_subset(&job.sources) {
+                return Err(JobError::NotFound);
+            }
+            if job.summary.tool != target.tool || job.input != target.input || job.selected_accounts != selected_accounts {
                 return Err(JobError::ScheduleConflict("This key already names a different workflow request."));
             }
             return self.read_authored(&tx, job);

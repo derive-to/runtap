@@ -20,6 +20,20 @@ pub(crate) struct EventAccountBinding {
 }
 
 impl Accounts {
+    pub(crate) fn agent_can_read_sources(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        sources: &BTreeSet<EventAccountBinding>,
+    ) -> Result<bool> {
+        if sources.is_empty() {
+            return Ok(true);
+        }
+        let db = self.db()?;
+        let read = db.unchecked_transaction()?;
+        check_source_accounts(&read, app, actor, sources)
+    }
+
     pub(crate) fn event_grant_epoch(&self, actor: &AuthorizedAgent) -> Result<i64> {
         let db = self.db()?;
         if !user_active(&db, actor.principal().subject())? {
@@ -64,7 +78,7 @@ impl Accounts {
         if event_epoch(&read, recipient, access, event, read_only)? != epoch {
             return Err(AccountError::Forbidden);
         }
-        check_event_accounts(&read, &access.app, recipient, bindings)
+        check_source_accounts(&read, &access.app, recipient, bindings)
     }
 
     pub(crate) fn require_agent_app_event(
@@ -91,7 +105,7 @@ impl Accounts {
         if app_event_epoch(&read, actor, app, event)? != epoch {
             return Err(AccountError::Forbidden);
         }
-        check_event_accounts(&read, app, actor, bindings)
+        check_source_accounts(&read, app, actor, bindings)
     }
 
     pub(crate) fn seal_webhook_secret(&self, id: &str, secret: &[u8]) -> Result<Vec<u8>> {
@@ -169,7 +183,7 @@ fn event_scope_epoch(
     ).optional()?.ok_or(AccountError::Forbidden)
 }
 
-fn check_event_accounts(
+fn check_source_accounts(
     db: &Connection,
     app: &str,
     recipient: &AuthorizedAgent,

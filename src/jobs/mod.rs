@@ -585,11 +585,17 @@ impl JobStore {
             Err(error) => return Err(error),
         };
         let omitted = encoded.is_none();
+        let stored_sources = if !omitted && matches!(claim.job.identity, RunIdentity::Agent { .. })
+        {
+            encode_sources(sources)?
+        } else {
+            None
+        };
         self.write(|tx| {
             if tx.execute(
-                "UPDATE scheduled_jobs SET state='completed', finished_at=?3, result=?4, result_omitted=?5
+                "UPDATE scheduled_jobs SET state='completed', finished_at=?3, result=?4, result_omitted=?5,source_accounts=coalesce(?6,source_accounts)
              WHERE id=?1 AND generation=?2 AND state='dispatched'",
-                params![claim.job.summary.id, claim.generation, now, encoded, omitted],
+                params![claim.job.summary.id, claim.generation, now, encoded, omitted, stored_sources],
             )? != 1 {
                 return Err(JobError::Conflict);
             }

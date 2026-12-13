@@ -210,7 +210,9 @@ impl JobStore {
             Err(error) => return Err(error.into()),
         }
         let job = self.get(id)?;
-        if job.identity != RunIdentity::agent(actor) {
+        if job.identity != RunIdentity::agent(actor)
+            || !accounts.agent_can_read_sources(actor, &job.summary.app_id, &job.sources)?
+        {
             return Err(JobError::NotFound);
         }
         match authorize_tool(&job.summary) {

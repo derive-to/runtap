@@ -110,6 +110,13 @@ pub enum InvokeAs {
 }
 
 impl InvokeAs {
+    fn carries_result(&self) -> bool {
+        matches!(
+            self,
+            Self::ScheduledWorkflow { .. } | Self::ScheduledAgent(_)
+        )
+    }
+
     fn selected_accounts(&self) -> Option<&ApprovalBindings> {
         match self {
             Self::ScheduledUser(_, selected)
@@ -1028,7 +1035,7 @@ impl AppRuntime {
         let outcome = match result {
             Ok(value)
                 if context.transaction.is_some()
-                    || matches!(context.caller, InvokeAs::ScheduledWorkflow { .. })
+                    || context.caller.carries_result()
                     || matches!(context.authority, ExecutionAuthority::Workflow(_)) =>
             {
                 context.clone().commit(value).await
@@ -1682,8 +1689,7 @@ impl ApplicationContext {
 
     fn track_accounts(&self, slot: &Slot<'_>, ids: &[String]) -> Result<()> {
         if !matches!(self.authority, ExecutionAuthority::Active)
-            || (self.manifest.events.is_empty()
-                && !matches!(self.caller, InvokeAs::ScheduledWorkflow { .. }))
+            || (self.manifest.events.is_empty() && !self.caller.carries_result())
         {
             return Ok(());
         }
