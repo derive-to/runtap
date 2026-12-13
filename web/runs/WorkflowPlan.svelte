@@ -94,7 +94,7 @@
         {#each step?.accounts ?? [] as account}
           {@const label = account.label ?? account.current_label ?? "Account changed"}
           <small class="block">
-            <bdi>{label}</bdi>{#if label !== account.slot} · <bdi>{account.slot}</bdi>{/if} · {account.hint}
+            {#if account.current_label}Now labeled {/if}<bdi>{label}</bdi>{#if label !== account.slot} · <bdi>{account.slot}</bdi>{/if} · {account.hint}
             {#if account.change}<span class="text-destructive"> · {account.change === "relink" ? "Check link" : "Needs new approval"}</span>{/if}
           </small>
         {/each}

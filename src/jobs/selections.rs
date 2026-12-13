@@ -26,6 +26,13 @@ pub(super) struct StepAccount {
     pub(super) change: Option<AccountChange>,
 }
 
+#[derive(Serialize)]
+pub(super) struct BlockedStep {
+    app: String,
+    tool: String,
+    change: AccountChange,
+}
+
 type AppLinks = BTreeMap<(String, String), String>;
 
 pub(super) struct Selections<'a> {
@@ -94,6 +101,33 @@ impl<'a> Selections<'a> {
             });
         }
         Ok(accounts)
+    }
+
+    pub(super) fn blocked_successor(
+        &mut self,
+        store: &super::JobStore,
+        id: &str,
+    ) -> Result<Option<BlockedStep>> {
+        let db = store.connect(false)?;
+        let mut query = db.prepare(
+            "SELECT later.app_id, later.tool, later.selected_accounts
+             FROM scheduled_jobs current
+             JOIN scheduled_jobs later ON later.workflow=current.workflow AND later.ordinal>current.ordinal
+             WHERE current.id=?1 AND later.state IN ('pending','awaiting_approval')
+               AND later.selected_accounts IS NOT NULL ORDER BY later.ordinal",
+        )?;
+        let mut rows = query.query([id])?;
+        while let Some(row) = rows.next()? {
+            let app: String = row.get(0)?;
+            if let Some(change) = self.change(&app, &crate::sqlite::json(row, 2)?)? {
+                return Ok(Some(BlockedStep {
+                    app,
+                    tool: row.get(1)?,
+                    change,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn change(

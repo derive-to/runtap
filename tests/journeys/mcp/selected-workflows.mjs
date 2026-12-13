@@ -202,6 +202,30 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     await page.getByRole("button", { name: "Approve request", exact: true }).click();
     await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
     digest = await read(digestProposal);
+
+    const paused = await schedule({
+      ...plan, name: "Archive after check", due_at: Date.now(),
+      steps: [{ tool: "gate", input: {} }, { tool: "archive", input: {}, approval_required: true }],
+    });
+    const check = await api("mcp/requests/" + paused.request_id, "POST", { approve: true });
+    assert.equal(check.status, "approved");
+    const id = (await read(paused)).id;
+    const active = (await wait(path + "/schedules", rows =>
+      rows.some(row => row.id === id && row.last_state === "awaiting_approval")
+    )).find(row => row.id === id);
+    assert.deepEqual((await api(path + "/workflows/" + active.last_workflow)).steps.map(s => s.state),
+      ["completed", "awaiting_approval"]);
+    const control = path + "/schedules/" + id;
+    await api(control, "PATCH", {paused: true});
+    await api(path + "/accounts/archive", "PUT", {unlink: archive});
+    await page.goto(origin + "/apps?app=" + app + "&view=runs&schedule=" + id);
+    const pausedRow = page.locator("#schedule-" + id);
+    await pausedRow.getByRole("button", {name: "Skip this run"}).waitFor();
+    assert.match(await pausedRow.innerText(), /Restore the original account link/);
+    assert.doesNotMatch(await pausedRow.innerText(), /Earlier steps can still run|Next \d/);
+    await api(control, "DELETE");
+    await api(path + "/accounts/archive", "PUT", {account: archive});
+    console.log("PASS paused automation distinguishes completed work from a blocked current step.");
     await select(work);
     const { schedules } = (await client.callTool({ name: "runtap_read", arguments: { topic: "schedules", app } }))
       .structuredContent;
@@ -291,7 +315,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const changedAccount = async (reason) => {
     const status = (await api("automations?id=" + digest.id))[0];
     assert.equal(status.account_changed, true);
-    assert.equal(status.steps[0].accounts[0].previous_label, "Work");
+    assert.equal(status.steps[0].accounts[0].current_label, "Work");
     assert.equal(status.steps[0].accounts[0].change, reason);
     assert.equal((await api(reviewJob)).job.account_change, reason);
     assert.equal((await api(path + "/jobs")).find((job) => job.id === delayed).account_change, reason);
@@ -362,6 +386,14 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.match(blocked.error, /request a new run/);
   assert.doesNotMatch(blocked.error, /Restore the original link/);
   assert.deepEqual(await api(delayedPath + "/approve", "POST", { token: before.token }, 409), blocked);
+  assert.equal((await api(path + "/jobs/" + gate[1].id)).job.account_change, "replace");
+  await page.goto(origin + "/apps?app=" + app + "&view=runs&run=" + gate[0].id);
+  const gateRow = page.locator("#run-" + gate[0].id);
+  await gateRow.getByRole("button", { name: "Review run input" }).click();
+  await gateRow.getByText("Prepared input").waitFor();
+  assert.match(await gateRow.innerText(), /A later step.*report.*needs a new approval/);
+  assert.match(await gateRow.innerText(), /This step can still run/);
+  if (evidence) await gateRow.screenshot({path: evidence + "/later-step.png"});
   await api(gateJob + "/approve", "POST", { token: local.token });
   assert.deepEqual(await jobResult(gate[0].id), { ready: true });
   const stopped = await wait(path + "/jobs/" + gate[1].id, (view) => view.job.state === "failed");

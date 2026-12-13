@@ -29,7 +29,7 @@ use super::{
     cadence::CronTiming,
     now_millis,
     recurring::ScheduleAccess,
-    selections::{AccountChange, Selections, blocked_reviews},
+    selections::{AccountChange, BlockedStep, Selections, blocked_reviews},
     workflows::MAX_STEPS,
 };
 
@@ -820,7 +820,17 @@ async fn approve(request: JobItem, Json(decision): Json<ApprovalDecision>) -> Re
 async fn review_approval(request: JobItem) -> Reply<Json<ApprovalReview>> {
     item_scope(request, |scope, id| {
         let run = scope.job(id)?;
-        with_job_review(&scope, &run, false, |review, _| Ok(Json(review)))
+        let mut review = with_job_review(&scope, &run, false, |review, _| Ok(review))?;
+        if let RunIdentity::Workflow {
+            selected_by_app, ..
+        } = &run.identity
+            && !selected_by_app.is_empty()
+        {
+            review.blocked_step = Selections::new(scope.state, scope.actor)
+                .blocked_successor(scope.store, id)
+                .map_err(job_error)?;
+        }
+        Ok(Json(review))
     })
     .await
 }
@@ -838,6 +848,8 @@ struct ApprovalReview {
     input_json: String,
     accounts: Vec<ApprovalAccount>,
     public_origins: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_step: Option<BlockedStep>,
 }
 
 fn with_job_review<T>(
@@ -887,6 +899,7 @@ fn with_job_review<T>(
                     input_json,
                     accounts,
                     public_origins: origins.to_vec(),
+                    blocked_step: None,
                 },
                 bindings,
             )

@@ -8,7 +8,10 @@
   let { path, reload, kind = "plan", children }: {
     path: string; reload: () => Promise<void>; kind?: "plan" | "run" | "step"; children?: Snippet;
   } = $props();
-  type Proposal = Destinations & { input: unknown; input_json: string; token: string };
+  type Proposal = Destinations & {
+    input: unknown; input_json: string; token: string;
+    blocked_step?: { app: string; tool: string; change: "replace" | "relink" };
+  };
   let proposal = $state.raw<Proposal>();
   let heading = $state<HTMLHeadingElement>();
   let trigger = $state<HTMLButtonElement>();
@@ -64,6 +67,13 @@
   {#if proposal}
     <div class="approval-proposal grid min-w-0 gap-3 rounded-xl border bg-muted/50 p-3 sm:p-4">
       <h4 tabindex="-1" bind:this={heading}>Prepared input</h4>
+      {#if proposal.blocked_step}
+        {@const blocked = proposal.blocked_step}
+        <p role="status" class="text-sm font-medium">
+          A later step, <bdi>{blocked.app}.{blocked.tool}</bdi>, {blocked.change === "replace" ? "needs a new approval" : "needs its original account link"}.
+          This step can still run.
+        </p>
+      {/if}
       <ActionPreview input={proposal.input} exact={proposal.input_json} destinations={proposal} />
       {#if isRecord(proposal.input) && !needsExact(proposal.input)}
         <details bind:open={exact}>
