@@ -45,6 +45,7 @@ pub(super) struct Connect {
     version: String,
     configuration: String,
     expected_link: Option<String>,
+    return_tool: Option<String>,
     client: Choice,
     label: Option<String>,
     account_id: Option<String>,
@@ -174,8 +175,18 @@ pub(super) async fn options(
     })
 }
 
+#[derive(Serialize)]
+pub(super) struct Connected {
+    account: Account,
+    app: String,
+    purpose: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<String>,
+}
+
 pub(super) struct CustomPending {
     linked: Option<String>,
+    return_tool: Option<String>,
     app: String,
     slot: String,
     version: String,
@@ -382,6 +393,9 @@ impl ProviderOAuth {
             actor,
             CustomPending {
                 linked: account.reviewed_link(&target).map(str::to_owned),
+                return_tool: input
+                    .return_tool
+                    .filter(|tool| crate::runner::valid_name(tool)),
                 app,
                 slot,
                 server,
@@ -528,7 +542,7 @@ impl ProviderOAuth {
         key: &str,
         code: Option<Zeroizing<String>>,
         issuer: Option<&str>,
-    ) -> Result<(Account, String, String)> {
+    ) -> Result<Connected> {
         let flow = self.consume(actor, authority, key)?;
         let pending = flow.provider;
         let code = code
@@ -606,7 +620,12 @@ impl ProviderOAuth {
             .await?;
         let account =
             self.save_custom_account(state, actor, &context, flow.target, bundle, client_revision)?;
-        Ok((account, pending.app, pending.slot))
+        Ok(Connected {
+            account,
+            app: pending.app,
+            purpose: pending.slot,
+            tool: pending.return_tool,
+        })
     }
 
     fn save_custom_account(

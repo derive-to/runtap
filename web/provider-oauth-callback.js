@@ -36,7 +36,9 @@ async function finish() {
   const result = await response.json();
   if (result.app) {
     const link = document.querySelector("main a");
-    link.href = `/apps?${new URLSearchParams({ app: result.app, view: "access", purpose: result.purpose })}`;
+    const route = new URLSearchParams({ app: result.app, view: "access", purpose: result.purpose });
+    if (result.tool) route.set("tool", result.tool);
+    link.href = `/apps?${route}`;
     link.textContent = "Return to app access";
   }
 }

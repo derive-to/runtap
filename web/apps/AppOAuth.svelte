@@ -42,6 +42,7 @@
       const result = await api<{ authorization_url: string } | { account: Account }>(path, "POST", {
         version: options.version,
         configuration: options.configuration,
+        return_tool: new URLSearchParams(location.search).get("tool"),
         expected_link: reviewed?.id ?? "",
         ...(target ? { account_id: target } : { label }),
         client: client === "automatic" ? { automatic: true } : client ? { id: client } : {

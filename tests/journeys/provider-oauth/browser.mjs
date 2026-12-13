@@ -121,10 +121,14 @@ try {
     await registration.getByRole("button", { name: "Save OAuth client" }).click();
     await page.getByText("OAuth client saved.", { exact: true }).waitFor();
 
-    await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access`);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access&purpose=work&tool=whoami`);
     const connect = page.locator("#connect-custom-provider");
     await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
     await connect.getByLabel("OAuth client", { exact: true }).selectOption({ label: "Browser fixture client" });
+    assert.equal(await connect.locator("#custom-oauth-credentials").count(), 0);
+    assert.equal(await connect.locator("#custom-oauth-redirect").count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
     await connect.getByLabel("New account name", { exact: true }).fill("Browser fixture account");
     await connect.getByRole("button", { name: "Continue to provider" }).click();
     await page.getByRole("link", { name: "Authorize fixture account" }).click();
@@ -134,6 +138,7 @@ try {
     await page.waitForFunction(() => document.getElementById("account-id")?.selectedOptions[0]?.textContent === "Browser fixture account");
     assert.notEqual(await account.inputValue(), "");
     assert.equal(new URL(page.url()).searchParams.get("purpose"), "work");
+    assert.equal(new URL(page.url()).searchParams.get("tool"), "whoami");
     await page.getByRole("button", { name: "Tools", exact: true }).click();
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("first-fixture-user", { exact: true }).waitFor();
