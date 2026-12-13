@@ -22,8 +22,37 @@ pub(super) struct WorkflowLease {
     claim: Arc<Claim>,
     access: StepAccess,
     origin_tool: Option<String>,
-    external_key: Option<String>,
+    external: Option<Arc<ExternalStep>>,
     reviewed: Option<(Arc<Manifest>, usize)>,
+}
+
+pub(super) struct ExternalStep {
+    key: String,
+    pending: Mutex<Option<usize>>,
+}
+
+impl ExternalStep {
+    pub(super) fn acknowledge(&self) -> Result<()> {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| InvocationError::Uncertain)?;
+        if let Some(count) = pending.as_mut() {
+            *count -= 1;
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<()> {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| InvocationError::Uncertain)?;
+        if pending.take() != Some(0) {
+            return Err(InvocationError::Uncertain);
+        }
+        Ok(())
+    }
 }
 
 impl WorkflowLease {
@@ -98,16 +127,28 @@ impl WorkflowLease {
     }
 
     pub(super) fn allows_header(&self, name: &str, value: &str) -> bool {
-        name == "idempotency-key" && self.external_key.as_deref() == Some(value)
+        name == "idempotency-key" && self.external.as_ref().is_some_and(|step| step.key == value)
     }
 
-    pub(super) fn before_fetch(&self, method: &Method, idempotent: bool) -> Result<()> {
-        if !idempotent && !matches!(*method, Method::GET | Method::HEAD) {
-            self.store
-                .mark_authored_in_flight(&self.claim)
-                .map_err(workflow_error)?;
+    pub(super) fn before_fetch(
+        &self,
+        method: &Method,
+        idempotent: bool,
+    ) -> Result<Option<&ExternalStep>> {
+        if idempotent || matches!(*method, Method::GET | Method::HEAD) {
+            return Ok(None);
         }
-        Ok(())
+        let step = self.external.as_deref().ok_or(InvocationError::Forbidden)?;
+        let mut pending = step
+            .pending
+            .lock()
+            .map_err(|_| InvocationError::Uncertain)?;
+        let count = pending.as_mut().ok_or(InvocationError::Forbidden)?;
+        self.store
+            .mark_authored_in_flight(&self.claim)
+            .map_err(workflow_error)?;
+        *count += 1;
+        Ok(Some(step))
     }
 }
 
@@ -343,7 +384,7 @@ impl AppRuntime {
             claim: Arc::new(claim),
             access: StepAccess::External,
             origin_tool: spec.access.origin_tool.clone(),
-            external_key: None,
+            external: None,
             reviewed: None,
         };
         Ok(AuthoredExecution {
@@ -375,10 +416,16 @@ impl AuthoredExecution {
         let summary = &job.summary;
         let mut attempt = json!({"run":summary.id,"input":job.input,"history":history});
         let timeout = external.as_ref().map(|(.., timeout)| *timeout);
+        let step = external.as_ref().map(|(_, key, ..)| {
+            Arc::new(ExternalStep {
+                key: (*key).into(),
+                pending: Mutex::new(Some(0)),
+            })
+        });
         let authority = external.map(|(name, key, caller, _)| {
             attempt["external"] = json!({"name":name,"key":key});
             let mut workflow = self.lease.clone();
-            workflow.external_key = Some(key.into());
+            workflow.external = step.clone();
             let context: Arc<dyn Capabilities> = Arc::new(ApplicationContext {
                 approved_bindings: Some(self.bindings.clone()),
                 authority: ExecutionAuthority::Workflow(workflow),
@@ -404,13 +451,16 @@ impl AuthoredExecution {
             authority,
             None,
         );
-        match timeout {
+        let result = match timeout {
             Some(limit) => tokio::time::timeout(limit, run)
                 .await
-                .map_err(|_| RunnerError::Deadline)?,
+                .unwrap_or(Err(RunnerError::Deadline)),
             None => run.await,
+        };
+        if let Some(step) = step {
+            step.finish()?;
         }
-        .map_err(Into::into)
+        result.map_err(Into::into)
     }
 
     pub(crate) fn validate_output(&self, output: &Value) -> Result<()> {

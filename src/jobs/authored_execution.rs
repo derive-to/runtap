@@ -387,6 +387,7 @@ async fn advance(
                     _ => Progress::Fail("external step response"),
                 },
                 Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
+                Err(InvocationError::Uncertain) => Progress::Uncertain,
                 _ => retry(&options, "external step"),
             };
         }

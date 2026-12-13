@@ -1920,9 +1920,12 @@ impl ApplicationContext {
             redaction = Some(secret);
         }
         self.confirm()?;
-        if let ExecutionAuthority::Workflow(workflow) = &self.authority {
-            workflow.before_fetch(&method, headers.contains_key("idempotency-key"))?;
-        }
+        let write = match &self.authority {
+            ExecutionAuthority::Workflow(workflow) => {
+                workflow.before_fetch(&method, headers.contains_key("idempotency-key"))?
+            }
+            _ => None,
+        };
         let body = init.body.unwrap_or_default().into_bytes();
         if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
             self.effect_started.store(true, Ordering::Release);
@@ -1950,6 +1953,9 @@ impl ApplicationContext {
             _ => None,
         };
         let reply = provider_reply(reply, redaction)?;
+        if let Some(write) = write {
+            write.acknowledge()?;
+        }
         match status {
             401 if account.as_ref().is_some_and(|(account, ..)| account.oauth) => {
                 self.remember_failure(AccountError::Reconnect.into());
