@@ -7,7 +7,8 @@
   import ListToolbar from "../ui/ListToolbar.svelte";
   import LoadingRows from "../ui/LoadingRows.svelte";
   import { ChevronRight, CircleAlert, Pause, Play } from "@lucide/svelte";
-  import { api, appPath, appUrl } from "../api";
+  import { api, appPath, runsUrl } from "../api";
+  import { listFilters } from "./filters.svelte";
   import { displayName } from "../apps/Field.svelte";
   import { cadence, weekdayTerms, type Schedule } from "./cadence";
   import { panel } from "./panel.svelte";
@@ -15,26 +16,19 @@
   type Rule = Schedule & { app_id: string; app_name?: string; last_job?: string; can_control: boolean; issue?: string; retired: boolean };
 
   function destination(rule: Rule) {
-    const query = new URLSearchParams({ view: "runs", schedule: rule.id });
-    const inspect = rule.last_state === "failed" || rule.last_state === "uncertain";
-    if (!rule.steps && rule.last_job && (inspect || (!rule.retired && rule.last_state === "awaiting_approval"))) {
-      query.set("run", rule.last_job);
-    }
-    return appUrl(rule.app_id) + "&" + query;
+    const inspect = rule.last_state === "failed" || rule.last_state === "uncertain"
+      || (!rule.retired && rule.last_state === "awaiting_approval");
+    return runsUrl(rule.app_id, !rule.steps && inspect ? rule.last_job : undefined, rule.id);
   }
-  async function loadRules() {
+  const schedules = panel(async get => {
     const rules: Rule[] = [];
     let after = "";
     while (true) {
-      const page = await api<Rule[]>("/api/automations?after=" + encodeURIComponent(after));
+      const page = await get<Rule[]>("/api/automations?after=" + encodeURIComponent(after));
       rules.push(...page);
-      if (page.length < 200) return rules;
+      if (page.length < 200) break;
       after = page[page.length - 1].id;
     }
-  }
-
-  const schedules = panel(async () => {
-    const rules = await loadRules();
     const identities = new Map<string,{tools: string; repeated: boolean}>();
     const counts = new Map<string, number>();
     const rows = rules.map(rule => {
@@ -64,17 +58,16 @@
       const label = [title, detail, leadWithTime ? "" : row.schedule].join(" ").trim() + (duplicate ? " " + row.rule.id.slice(0,8) : "");
       return {...row, title, detail, label, duplicate, leadWithTime};
     });
-  }, rows => document.hidden ? undefined : rows.length >= 200 ? 60000 : 15000);
+  }, rows => rows.length >= 200 ? 60000 : 15000);
   let toolbar = $state<ListToolbar>();
-  let filter = $state("");
+  const filters = listFilters();
   let limit = $state(40);
   const items = $derived(schedules.loadError ? [] : schedules.data ?? []);
   const attention = $derived(items.filter(item => item.issue).length);
   const paused = $derived(items.filter(item => item.rule.manually_paused).length);
-  let statusFilter = $state("");
-  const terms = $derived(filter.trim().toLowerCase().split(/\s+/));
+  const terms = $derived(filters.text.trim().toLowerCase().split(/\s+/));
   const visible = $derived(items.filter(item => terms.every(term => item.search.includes(term)) &&
-    (!statusFilter || (statusFilter === "attention" ? item.issue : item.rule.manually_paused))));
+    (!filters.status || (filters.status === "attention" ? item.issue : item.rule.manually_paused))));
 
   function toggle(rule: Rule) {
     const path = appPath(rule.app_id) + "/schedules/" + encodeURIComponent(rule.id);
@@ -84,12 +77,11 @@
   const next = new Intl.DateTimeFormat(undefined, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
 </script>
 
-<svelte:document onvisibilitychange={() => { if (!document.hidden) void schedules.load() }}/>
 <section class="grid gap-3" aria-label="Recurring schedules">
-  <ListToolbar bind:this={toolbar} bind:value={filter} label="Find a schedule" placeholder="Search by name, app, tool or day"
-    emptyTitle={!items.length && !schedules.loadError && !filter && !statusFilter ? (schedules.data ? "No recurring work yet" : "Recurring work") : undefined}
+  <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Find a schedule" placeholder="Search by name, app, tool or day"
+    emptyTitle={!items.length && !schedules.loadError && !filters.text && !filters.status ? (schedules.data ? "No recurring work yet" : "Recurring work") : undefined}
     refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
-    <NativeSelect aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
+    <NativeSelect aria-label="Automation status" bind:value={filters.status} onchange={() => limit = 40}>
       <option value="">All automations{items.length ? " (" + items.length + ")" : ""}</option>
       <option value="attention">Needs attention ({attention})</option>
       <option value="paused">Paused ({paused})</option>
@@ -130,7 +122,7 @@
           {/if}
         </li>
       {:else}
-        <li class="empty-state"><h2>No matching automations.</h2><Button variant="outline" onclick={() => {filter = ""; statusFilter = ""; toolbar?.focus()}}>Clear filters</Button></li>
+        <li class="empty-state"><h2>No matching automations.</h2><Button variant="outline" onclick={() => {filters.text = ""; filters.status = ""; toolbar?.focus()}}>Clear filters</Button></li>
       {/each}
     </ul>
     {#if limit < visible.length}<Button variant="outline" onclick={() => limit += 40}>Show more schedules</Button>{/if}

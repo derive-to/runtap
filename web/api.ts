@@ -25,5 +25,11 @@ export async function api<T = void>(
 }
 
 export const appUrl = (app: string) => "/apps?" + new URLSearchParams({ app });
+export function runsUrl(app: string, run?: string, schedule?: string) {
+  const query = new URLSearchParams({ app, view: "runs" });
+  if (run) query.set("run", run);
+  if (schedule) query.set("schedule", schedule);
+  return "/apps?" + query;
+}
 export const appPath = (id: string) => "/api/apps/" + encodeURIComponent(id);
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);

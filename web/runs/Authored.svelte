@@ -19,11 +19,11 @@
   let opened = $state("");
   let cursors = $state<string[]>([]);
   const definition = $derived(definitions[workflow]);
-  const runs = panel(() => {
+  const runs = panel(get => {
     const params = new URLSearchParams({limit:"20"});
     if (workflow) params.set("workflow", workflow);
     if (cursors.length) params.set("cursor", cursors.at(-1)!);
-    return api<Page>(path + "?" + params);
+    return get<Page>(path + "?" + params);
   }, page => page.items.some(active) ? 1000 : undefined);
 
   function start(event: SubmitEvent) {

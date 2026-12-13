@@ -1,15 +1,13 @@
 <script lang="ts">
   import { CalendarClock, ChevronRight, CircleAlert } from "@lucide/svelte";
-  import { api } from "../api";
   import { panel } from "./panel.svelte";
 
   type Summary = { total: number; attention: number; next_due: number | null };
-  const schedules = panel(() => api<Summary>("/api/automations/summary"), () => document.hidden ? undefined : 60000);
+  const schedules = panel(get => get<Summary>("/api/automations/summary"), () => 60000);
   const summary = $derived(schedules.data);
   const next = new Intl.DateTimeFormat(undefined, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
 </script>
 
-<svelte:document onvisibilitychange={() => { if (!document.hidden) void schedules.load() }}/>
 {#if summary?.total || schedules.status}
   <a class="flex min-h-11 min-w-0 items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm transition-colors hover:bg-accent hover:no-underline" href="/automations">
     {#if summary?.attention || schedules.status}<CircleAlert size={18}/>{:else}<CalendarClock size={18}/>{/if}

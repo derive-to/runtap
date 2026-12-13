@@ -1,45 +1,52 @@
-import { onDestroy, onMount } from "svelte";
+import { onMount } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
-import { errorMessage, RequestError } from "../api";
+import { api, errorMessage, RequestError } from "../api";
+
+type Get = <T>(path: string) => Promise<T>;
 
 export function panel<T>(
-  read: () => Promise<T>, delay?: (value: T) => number | undefined, denied?: () => void, onPoll?: () => void,
+  read: (get: Get) => Promise<T>, delay?: (value: T) => number | undefined, denied?: () => void, onPoll?: () => void,
 ) {
   let data = $state.raw<T>();
   let status = $state("");
   let loadError = $state("");
   let loading = $state(false);
   const pending = new SvelteSet<string>();
-  let generation = 0;
+  let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout>;
   let closed = false;
 
   function checkPermission(e: unknown) {
-    if (e instanceof RequestError && [401,403,404].includes(e.status)) denied?.();
+    if (e instanceof RequestError && [401,403,404].includes(e.status)) {
+      data = undefined;
+      denied?.();
+    }
   }
 
   async function load() {
     if (closed) return;
     clearTimeout(timer);
-    const current = ++generation;
+    request?.abort();
+    request = new AbortController();
+    const {signal} = request;
     loading = true;
     try {
-      const result = await read();
-      if (current !== generation) return;
+      const result = await read(path => api(path, "GET", undefined, signal));
+      if (signal.aborted) return;
       data = result;
       loadError = "";
       const ms = delay?.(result);
-      if (ms !== undefined) timer = setTimeout(() => {
+      if (ms !== undefined && !document.hidden) timer = setTimeout(() => {
         onPoll?.();
         void load();
       }, ms);
     } catch (e) {
-      if (current !== generation) return;
+      if (signal.aborted) return;
       loadError = errorMessage(e);
       checkPermission(e);
-      if (delay) timer = setTimeout(load, 5000);
+      if (delay && !document.hidden) timer = setTimeout(load, 5000);
     } finally {
-      if (current === generation) loading = false;
+      if (!signal.aborted) loading = false;
     }
   }
 
@@ -56,8 +63,22 @@ export function panel<T>(
       pending.delete(key);
     }
   }
-  onMount(() => { void load(); });
-  onDestroy(() => { closed = true; generation++; clearTimeout(timer); });
+
+  onMount(() => {
+    function visibility() {
+      if (document.hidden) clearTimeout(timer);
+      else void load();
+    }
+    document.addEventListener("visibilitychange", visibility);
+    void load();
+    return () => {
+      closed = true;
+      request?.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  });
+
   return {
     get data() { return data; }, get status() { return status || loadError; },
     get loadError() { return loadError; }, get loading() { return loading; },

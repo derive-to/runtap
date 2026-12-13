@@ -18,7 +18,7 @@
   type Key = {path:string; key:string};
   const workflow = $derived(base+"/workflows");
   const hooks = $derived(base+"/webhooks");
-  const sources = panel(() => api<Hook[]>(hooks));
+  const sources = panel(get => get<Hook[]>(hooks));
   let trigger = $state("");
   let credentials = $state<Key>();
   function register(event:SubmitEvent) {

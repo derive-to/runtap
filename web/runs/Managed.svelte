@@ -19,7 +19,7 @@
     remove_failed:"Removal failed", removal_required:"Confirm provider removal",
   };
   const definitions = $derived(Object.entries(manifest.webhooks ?? {}).filter(([,h]) => shared || manifest.accounts[h.account]?.scope==="personal"));
-  const hooks = panel(() => api<Hook[]>(path), list => list.some(h => ["registering","removing"].includes(h.status)) ? 1000 : undefined);
+  const hooks = panel(get => get<Hook[]>(path), list => list.some(h => ["registering","removing"].includes(h.status)) ? 1000 : undefined);
   const endpoint = (id:string) => path+"/"+encodeURIComponent(id);
   let name = $state("");
   const choice = $derived(definitions.find(([id]) => id === name) ?? definitions[0]);

@@ -195,6 +195,7 @@ try {
   const plan = join(profile, "weekly.json");
   for (const reference of ["RT-42", "RT-43"]) {
     await writeFile(plan, JSON.stringify({
+      name: "Release check " + reference,
       run_as: "personal",
       cron: { expression: "0 9 * * MON", timezone: "UTC" },
       steps: [{ tool: "record", input: { ...typed, reference } }],
@@ -211,6 +212,34 @@ try {
   const history = cli("schedules", "form-tools");
   assert.deepEqual(history.filter(row => row.cancelled_at === null).map(row => row.id), [first.id]);
   assert.deepEqual(history.filter(row => row.cancelled_at > 0).map(row => row.id), [second.id]);
+
+  assert.deepEqual([first.name, second.name].sort(), ["Release check RT-42", "Release check RT-43"]);
+  await page.getByRole("link", { name: "Automations", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "Find a schedule" });
+  await search.fill(first.name);
+  await page.getByRole("link", { name: new RegExp(first.name) }).click();
+  await schedule(first.id).getByText(first.name, exact).waitFor();
+  await page.goBack();
+  assert.equal(await search.inputValue(), first.name);
+  await page.getByRole("link", { name: new RegExp(first.name) }).click();
+  const current = page.waitForResponse(r => r.url().endsWith("/schedules/" + first.id + "/run"));
+  await schedule(first.id).getByRole("button", { name: "Run now" }).click();
+  const job = await (await current).json();
+  const saved = page.locator("#run-" + job.id);
+  await saved.getByText("completed", exact).waitFor();
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  const activityFilter = page.getByRole("searchbox", { name: "Filter recent runs" });
+  await activityFilter.fill("background");
+  const latest = page.locator("#run-list > li").first();
+  await latest.getByText("Inspect trace").click();
+  await latest.getByRole("button", { name: "View result" }).click();
+  await latest.getByText("View details", exact).filter({visible:true}).click();
+  await latest.getByText(first.name.slice(-5), exact).waitFor();
+  await latest.getByRole("link", { name: "Open scheduled run" }).click();
+  await saved.getByRole("button", { expanded: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("run"), job.id);
+  await page.goBack();
+  assert.equal(await activityFilter.inputValue(), "background");
 
   const remote = {
     id: "remote_fixture",

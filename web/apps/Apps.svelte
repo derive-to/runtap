@@ -147,8 +147,11 @@
     pane = view;
     const url = new URL(location.href);
     url.searchParams.set("view", view);
+    if (view !== "runs" || reviewId) {
+      url.searchParams.delete("schedule");
+      url.searchParams.delete("run");
+    }
     if (reviewId) url.searchParams.set("run", reviewId);
-    else if (view !== "runs") url.searchParams.delete("run");
     history.replaceState(null, "", url);
     if (view !== "tools") expandSchedule = false;
   }

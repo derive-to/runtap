@@ -7,7 +7,9 @@
   import ListToolbar from "./ui/ListToolbar.svelte";
   import LoadingRows from "./ui/LoadingRows.svelte";
   import { Activity, Check, Copy, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
-  import { api, appUrl, errorMessage, RequestError } from "./api";
+  import { api, appPath, runsUrl, errorMessage, RequestError } from "./api";
+  import { listFilters } from "./runs/filters.svelte";
+  import Outcome from "./runs/Outcome.svelte";
   import { session } from "./session.svelte";
 
   type Run = {app:string; tool:string; id:string; outcome:string; source:string; duration_ms:number; started_at:number; caller?:string};
@@ -34,12 +36,13 @@
   let pending = $state(true);
   let unavailable = $state(false);
   let records = $state.raw<(Run | Diagnostic)[]>([]);
-  let filter = $state("");
-  const terms = $derived(filter.trim().toLowerCase().split(/\s+/));
+  const filters = listFilters();
+  let inspected = $state("");
+  const terms = $derived(filters.text.trim().toLowerCase().split(/\s+/));
   const when = new Intl.DateTimeFormat(undefined, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
   const failures = $derived(records.filter(row => "tool" in row && row.outcome === "failed").length);
   const visible = $derived(instance || diagnostics ? records : records.filter(row => {
-    if (!("tool" in row) || (outcome && row.outcome !== outcome)) return false;
+    if (!("tool" in row) || (filters.status && row.outcome !== filters.status)) return false;
     const text = [row.app + "." + row.tool, row.outcome, row.source, origins[row.source], row.id].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   }));
@@ -86,6 +89,7 @@
       const rows = await api<(Run|Diagnostic)[]>(endpoint + (params.size ? "?"+params : ""));
       if (current !== generation) return;
       copy = undefined;
+      inspected = "";
       records = rows;
       traces = {};
       search = params;
@@ -156,10 +160,10 @@
     </form>
   {/if}
   {#if !instance && !diagnostics}
-    <ListToolbar bind:this={toolbar} bind:value={filter} label="Filter recent runs" placeholder="Search runs by app, tool or source"
-      emptyTitle={!records.length && !filter && !outcome && !unavailable ? (pending ? "Recent runs" : "No tool runs yet") : undefined}
+    <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Filter recent runs" placeholder="Search runs by app, tool or source"
+      emptyTitle={!records.length && !filters.text && !filters.status && !unavailable ? (pending ? "Recent runs" : "No tool runs yet") : undefined}
       id="refresh-activity" refreshLabel="Refresh activity" refresh={load} busy={pending}>
-      <NativeSelect aria-label="Run outcome" bind:value={outcome}>
+      <NativeSelect aria-label="Run outcome" bind:value={filters.status}>
         <option value="">Recent runs{records.length ? " (" + records.length + ")" : ""}</option>
         <option value="failed">Failed ({failures})</option>
         <option value="completed">Completed</option>
@@ -176,6 +180,7 @@
             {@const trace = traces[row.id]}
             <details class="group" ontoggle={e => {
               if (e.currentTarget.open && trace === undefined) void inspect(row.id);
+              if (!e.currentTarget.open && inspected === row.id) inspected = "";
             }}>
               <summary class="run-line grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-3 text-left font-normal transition-colors before:hidden hover:bg-accent/60 focus-visible:-outline-offset-3 group-open:bg-accent/60 md:grid-cols-[2.3fr_1.4fr_1.5fr_auto] md:px-4">
                 <span class="flex min-w-0 items-center gap-2">
@@ -218,7 +223,19 @@
                       {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
                     </ol>
                   {/if}
-                  {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
+                  {#if trace.job}
+                    <div class="flex flex-wrap items-center gap-2">
+                      {#if !instance}
+                        <Button variant="outline" size="sm" aria-expanded={inspected === row.id} onclick={() => inspected = inspected === row.id ? "" : row.id}>
+                          {inspected === row.id ? "Hide details" : row.outcome === "completed" ? "View result" : "View details"}
+                        </Button>
+                      {/if}
+                      <Button variant="ghost" size="sm" href={runsUrl(row.app, trace.job)}>Open scheduled run</Button>
+                    </div>
+                    {#if inspected === row.id}
+                      <Outcome path={appPath(row.app) + "/jobs/" + encodeURIComponent(trace.job)}/>
+                    {/if}
+                  {/if}
                 {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
                 <div class="references mt-1 grid w-full gap-1 border-t pt-3 text-[13px] text-muted-foreground">
                   <p><span>Run ID · </span><code>{row.id}</code></p>
@@ -254,7 +271,7 @@
           {:else if records.length}
             <SearchX size={22}/>
             <h2>No matching runs</h2>
-            <Button variant="outline" onclick={() => {filter = ""; outcome = ""; toolbar?.focus()}}>Clear filter</Button>
+            <Button variant="outline" onclick={() => {filters.text = ""; filters.status = ""; toolbar?.focus()}}>Clear filter</Button>
           {:else if instance || diagnostics}
             <SearchX size={22}/>
             <h2>{search.has("reference") ? "No match for this reference" : diagnostics ? "No diagnostic records in this range" : "No runs in this range"}</h2>

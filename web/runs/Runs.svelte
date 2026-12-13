@@ -1,11 +1,12 @@
 <script lang="ts">
   import Identifier from "../ui/identifier.svelte";
   import RunState from "./RunState.svelte";
+  import Outcome from "./Outcome.svelte";
   import Card from "../ui/card.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { cadence, type Cadence, type Schedule } from "./cadence";
-  import { Plus } from "@lucide/svelte";
+  import { ChevronDown, Plus } from "@lucide/svelte";
   import { api, appPath, RequestError } from "../api";
   import type { App, Manifest } from "../apps/model";
   import Approval from "./Approval.svelte";
@@ -27,8 +28,10 @@
   const dueJob = (state: string | null) => state === "pending" || state === "claimed" || state === "dispatched";
   const busy = (s: Schedule) => dueJob(s.last_state) || s.last_state === "awaiting_approval";
   const current = (s: Schedule) => s.version === app.active?.digest && !s.steps?.some(step => step.retired);
-  const selected = new URLSearchParams(location.search).get("schedule");
-  const target = new URLSearchParams(location.search).get("run");
+  const query = new URLSearchParams(location.search);
+  const selected = query.get("schedule");
+  const target = query.get("run");
+  let inspected = $state(target);
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
   let cancelling = $state("");
   let modes = $state<Record<string, string>>({});
@@ -40,11 +43,11 @@
     return Number.isFinite(due) ? Math.min(60_000, Math.max(1000, due - Date.now())) : undefined;
   }
 
-  const jobs = panel(async () => {
-    const rows = await api<Job[]>(base + "/jobs");
+  const jobs = panel(async get => {
+    const rows = await get<Job[]>(base + "/jobs");
     if (target && /^[a-f0-9]{32}$/.test(target) && rows.length === 100 && !rows.some(job => job.id === target)) {
       try {
-        const { job } = await api<{job: Job}>(base + "/jobs/" + target);
+        const { job } = await get<{job: Job}>(base + "/jobs/" + target);
         rows.unshift(job);
       } catch (error) {
         if (!(error instanceof RequestError && [403, 404].includes(error.status))) throw error;
@@ -56,29 +59,30 @@
   const workflows = workflowRuns(() => base, recheckPermissions);
 
   function scheduleRefresh(rows: Schedule[]) {
-    if (rows.some(s => s.steps && (busy(s) || !current(s)))) return 4000;
+    if (rows.some(s => s.steps && busy(s))) return 4000;
     return nextRefresh(rows.flatMap(s => current(s) && !s.paused && s.last_state !== "awaiting_approval" && s.next_due !== null ? [s.next_due] : []));
   }
 
-  const recurring = panel(async () => {
-    const rows = (await api<Schedule[]>(base + "/schedules")).filter(s => !s.cancelled_at);
+  const recurring = panel(async get => {
+    const rows = (await get<Schedule[]>(base + "/schedules")).filter(s => !s.cancelled_at);
     if (selected && rows.length === 100 && !rows.some(s => s.id === selected)) {
-      const match = (await api<(Schedule & {app_id:string})[]>("/api/automations?id=" + encodeURIComponent(selected)))
+      const match = (await get<(Schedule & {app_id:string})[]>("/api/automations?id=" + encodeURIComponent(selected)))
         .find(s => s.id === selected && s.app_id === app.id);
       if (match) rows.unshift(match);
     }
     return rows;
   },
     scheduleRefresh, recheckPermissions, () => {
-      void jobs.load();
+      if (!jobs.loading) void jobs.load();
       if (recurringRows.some(s => s.steps) && !workflows.loading) void workflows.load();
     });
-  const declared = panel(() => declaresSchedules ? api<Declared[]>(base + "/declared-schedules") : Promise.resolve([]),
+  const declared = panel(get => declaresSchedules ? get<Declared[]>(base + "/declared-schedules") : Promise.resolve([]),
     rows => scheduleRefresh(rows.flatMap(d => d.schedule ? [d.schedule] : [])), recheckPermissions, () => {
       if (recurring.loadError) void jobs.load();
     });
 
   const jobRows = $derived([...(jobs.data ?? [])].sort((left, right) =>
+    Number(right.id === target) - Number(left.id === target) ||
     Number(right.state === "awaiting_approval") - Number(left.state === "awaiting_approval")));
   const declaredIds = $derived(new Set(declared.data?.map(item => item.schedule?.id)));
   const recurringRows = $derived((recurring.data ?? []).filter(schedule => !declaredIds.has(schedule.id)));
@@ -91,7 +95,7 @@
       || (selected && document.getElementById("schedule-" + selected));
     if (element) {
       focused = true;
-      element.focus();
+      (element.querySelector<HTMLButtonElement>("button[aria-expanded]") ?? element).focus();
     }
   });
 
@@ -165,6 +169,14 @@
   </div>
 {/snippet}
 
+{#snippet runLabel(job: Job, date: Date)}
+  <span class="grid gap-0.5 text-left">
+    <strong>{job.tool}</strong>
+    <time class="text-[13px] font-normal text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
+  </span>
+  <RunState state={job.state}/>
+{/snippet}
+
 {#snippet scheduledRuns()}
   <Card as="section" class="stack" aria-labelledby="scheduled-runs-title">
     <div class="section-heading">
@@ -177,14 +189,24 @@
       {#each jobRows as job (job.id)}
         {@const path = base + "/jobs/" + encodeURIComponent(job.id)}
         {@const date = new Date(job.due_at)}
+        {@const terminal = ["completed", "failed", "uncertain", "cancelled"].includes(job.state)}
         <li id={"run-" + job.id} tabindex="-1">
-          <div class="run-row">
-            <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]"><strong>{job.tool}</strong><time class="muted" datetime={date.toISOString()}>{date.toLocaleString()}</time></div>
-            <RunState state={job.state}/>
-            {#if job.state === "pending"}
-              <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
-            {/if}
-          </div>
+          {#if terminal}
+            <Button class="group grid h-auto w-full grid-cols-[minmax(0,1fr)_auto_auto] gap-3 px-1 py-1" variant="ghost"
+              aria-expanded={inspected === job.id} onclick={() => inspected = inspected === job.id ? null : job.id}>
+              {@render runLabel(job, date)}
+              <span class="sr-only">{job.state === "completed" ? "Result" : "Details"}</span>
+              <ChevronDown size={16} class="text-muted-foreground transition-transform group-aria-expanded:rotate-180"/>
+            </Button>
+            {#if inspected === job.id}<Outcome {path}/>{/if}
+          {:else}
+            <div class="run-row">
+              {@render runLabel(job, date)}
+              {#if job.state === "pending"}
+                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
+              {/if}
+            </div>
+          {/if}
           {#if job.state === "awaiting_approval"}
             {#if job.version !== app.active?.digest}
               <p>This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
@@ -204,6 +226,9 @@
 <div class="stack" data-app-pane="runs">
   {#if target && jobs.data && !jobs.data.some(job => job.id === target)}
     <p role="status">This run is unavailable. Check your access or open a more recent run.</p>
+  {/if}
+  {#if selected && !target && recurring.data && declared.data && !recurringRows.some(s => s.id === selected) && !declaredIds.has(selected)}
+    <p role="status">This automation is unavailable. It may have been cancelled or your access may have changed.</p>
   {/if}
   {#if target}{@render scheduledRuns()}{/if}
   {#if recurringRows.length || recurring.status}

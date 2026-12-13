@@ -1,7 +1,7 @@
 <script lang="ts">
   import RunState from "./RunState.svelte";
   import Button from "../ui/button.svelte";
-  import { api, appPath, errorMessage } from "../api";
+  import { api, appPath, errorMessage, runsUrl } from "../api";
   import Approval from "./Approval.svelte";
   import type { PlanStep, Workflow, workflowRuns } from "./workflows";
 
@@ -70,6 +70,9 @@
             <RunState state="Retired version"/>
           {/if}
           {#if job && !waiting}
+            {#if ["completed","failed","uncertain"].includes(job.state)}
+              <a class="text-sm" href={runsUrl(job.app_id, job.id)}>{job.state === "completed" ? "View result" : "View details"}</a>
+            {/if}
             <RunState state={job.state}/>
           {:else if step.approval_required}
             <RunState state="Approval required"/>
