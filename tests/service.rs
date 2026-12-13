@@ -830,6 +830,69 @@ fn hosted_vault_can_be_enabled_once_and_cannot_lose_its_binding() {
 }
 
 #[test]
+fn interrupted_app_preserves_its_id_but_cannot_pass_a_backup_check() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["app", "create", "notes"]));
+    successful(cli(&profile, &["stop"]));
+    let health = ["diagnostics", "health"];
+    successful(cli(&profile, &health));
+    let app = profile.join("apps/notes.sqlite3");
+    let backup = home.path().join("saved");
+    fs::rename(&app, &backup).unwrap();
+    let check = ["host", "--origin", "https://team.example", "--check"];
+    let marker = profile.join("instance-mode");
+    let local = fs::read_to_string(&marker).unwrap();
+    let hosted = format!(
+        "{}https://team.example",
+        local.strip_suffix("local").unwrap()
+    );
+    let key_id = fs::read_to_string(profile.join("vault-id")).unwrap();
+    let key = home.path().join(".runtap-keys").join(key_id);
+    let preflight = || {
+        fs::write(&marker, &hosted).unwrap();
+        let output = command(&profile)
+            .args(check)
+            .env("RUNTAP_VAULT_KEY_FILE", &key)
+            .output()
+            .unwrap();
+        fs::write(&marker, &local).unwrap();
+        output
+    };
+    for linked in [false, true] {
+        if linked {
+            symlink(&backup, &app).unwrap();
+        }
+        assert!(!cli(&profile, &["start"]).status.success());
+        assert!(!cli(&profile, &health).status.success());
+        assert!(!preflight().status.success());
+        assert_eq!(app.is_symlink(), linked);
+    }
+    fs::remove_file(&app).unwrap();
+    for len in [0, 512] {
+        let truncated = &fs::read(&backup).unwrap()[..len];
+        fs::write(&app, truncated).unwrap();
+        for check in [cli(&profile, &health), preflight()] {
+            assert!(!check.status.success());
+            assert!(String::from_utf8_lossy(&check.stderr).contains("database for notes"));
+        }
+        if len == 0 {
+            successful(cli(&profile, &["start"]));
+            let reserved = cli(&profile, &["app", "create", "notes"]);
+            successful(cli(&profile, &["stop"]));
+            assert!(!reserved.status.success());
+        }
+        assert!(fs::read(&app).unwrap() == truncated);
+    }
+    fs::rename(backup, app).unwrap();
+    successful(preflight());
+    successful(cli(&profile, &health));
+}
+
+#[test]
 fn remote_connectors_survive_restart_without_a_native_app_store() {
     let home = TempDir::new().unwrap();
     let profile = home.path().join("profile");

@@ -167,6 +167,17 @@ impl Profile {
     }
 
     pub fn check_mode(&self, origin: Option<&str>) -> Result<bool> {
+        self.inspect(origin, false)
+    }
+
+    pub fn check_deployment(&self, origin: &str) -> Result<()> {
+        if !self.inspect(Some(origin), true)? {
+            return Err("No initialized Runtap profile. Check the data directory or restore a complete backup.".into());
+        }
+        Ok(())
+    }
+
+    fn inspect(&self, origin: Option<&str>, require_complete: bool) -> Result<bool> {
         let Some((recorded, ready)) = self.read_mode()? else {
             return Ok(false);
         };
@@ -174,45 +185,68 @@ impl Profile {
             return Err("This profile belongs to a different instance mode or HTTPS origin".into());
         }
         if ready {
-            self.check_contents(origin.is_none())?;
+            self.check_contents(origin.is_none(), require_complete)?;
         }
         Ok(ready)
     }
 
-    fn check_contents(&self, local: bool) -> Result<()> {
+    fn read_database(path: &Path) -> Result<rusqlite::Connection> {
         use rusqlite::{Connection, OpenFlags};
-        let mut uri = url::Url::from_file_path(self.dir().join("host.sqlite"))
-            .map_err(|_| INVALID_PROFILE)?;
-        if !self.dir().join("host.sqlite-wal").try_exists()? {
+        let mut uri = url::Url::from_file_path(path).map_err(|_| INVALID_PROFILE)?;
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        if !Path::new(&wal).try_exists()? {
             uri.set_query(Some("immutable=1"));
         }
-        let db = Connection::open_with_flags(
+        Ok(Connection::open_with_flags(
             uri.as_str(),
             OpenFlags::SQLITE_OPEN_READ_ONLY
                 | OpenFlags::SQLITE_OPEN_URI
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
+        )?)
+    }
+
+    fn check_contents(&self, local: bool, require_complete: bool) -> Result<()> {
+        let db = Self::read_database(&self.dir().join("host.sqlite"))?;
         let key = super::configured_key(local.then_some(self), true)?;
         let sealed =
             crate::access::VaultKey::verify(&db, key.as_ref()).map_err(super::vault_error)?;
         if local && !sealed {
             return Err(INVALID_PROFILE.into());
         }
+        self.check_apps(&db, require_complete)
+    }
+
+    pub fn check_app_stores(&self) -> Result<()> {
+        let db = Self::read_database(&self.dir().join("host.sqlite"))?;
+        self.check_apps(&db, true)
+    }
+
+    fn check_apps(&self, db: &rusqlite::Connection, require_complete: bool) -> Result<()> {
         let apps = self.dir().join("apps");
         let mut statement = db
             .prepare("SELECT app FROM apps WHERE app NOT IN (SELECT app FROM remote_connectors)")?;
         for id in statement.query_map([], |row| row.get::<_, String>(0))? {
             let id = id?;
-            if !crate::apps::valid_app_id(&id)
-                || !apps
-                    .join(format!("{id}.sqlite3"))
-                    .symlink_metadata()
-                    .is_ok_and(|info| info.is_file() && info.len() > 0)
-            {
+            if !crate::apps::valid_app_id(&id) {
+                return Err(INVALID_PROFILE.into());
+            }
+            let file = apps.join(format!("{id}.sqlite3"));
+            if !file.symlink_metadata().is_ok_and(|info| info.is_file()) {
                 return Err(
                     "An installed app database is missing. Restore a complete profile backup."
                         .into(),
                 );
+            }
+            if require_complete
+                && Self::read_database(&file)?
+                    .query_row("SELECT 1 FROM __runtap_app WHERE id=1", [], |_| Ok(()))
+                    .is_err()
+            {
+                return Err(format!(
+                    "The app database for {id} is incomplete. Restore a complete profile backup."
+                )
+                .into());
             }
         }
         Ok(())
@@ -261,7 +295,7 @@ impl Profile {
             .filter(|(mode, ready)| *ready && mode.starts_with("https://"))
             .map(|(mode, _)| mode)
             .ok_or("Start the self-hosted service before issuing an operator invitation")?;
-        self.check_contents(false)?;
+        self.check_contents(false, false)?;
         Ok(origin)
     }
 

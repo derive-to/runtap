@@ -254,12 +254,7 @@ async fn client(cli: Cli) -> Result<()> {
             origin,
             check: true,
             ..
-        } => {
-            if !profile.check_mode(Some(&origin))? {
-                return Err("No initialized Runtap profile. Check the data directory or restore a complete backup.".into());
-            }
-            Ok(())
-        }
+        } => profile.check_deployment(&origin),
         Command::Host { .. } | Command::Serve { .. } => unreachable!("daemon command"),
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
