@@ -21,12 +21,10 @@
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
     [inbox, "Approvals", ListChecks],
   ] as const;
-  const personal = [
-    ["/connection?view=members", "Members & groups", Users],
-    ["/connection?view=profile", "Your profile", CircleUserRound],
-  ] as const;
+  const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
+  const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
   const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
-  const accountLinks = $derived(session.operator ? personal : [personal[1]]);
+  const accountLinks = $derived(session.operator ? [membersLink, profileLink] : [profileLink]);
   const nav = $derived([...primary, ...accountLinks]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));

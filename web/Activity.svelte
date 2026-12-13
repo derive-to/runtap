@@ -5,7 +5,7 @@
   import { onDestroy } from "svelte";
   import ListToolbar from "./ui/ListToolbar.svelte";
   import LoadingRows from "./ui/LoadingRows.svelte";
-  import { Activity, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
+  import { Activity, Check, Copy, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "./api";
   import { session } from "./session.svelte";
 
@@ -45,6 +45,19 @@
   let toolbar = $state<ListToolbar>();
   let traces = $state<Record<string,Trace | null | "loading" | {error:string}>>({});
   let search = $state(new URLSearchParams());
+  let copy = $state<{id:string; ok?:boolean}>();
+
+  async function copyReference(id:string) {
+    copy = {id};
+    const request = copy;
+    try {
+      await navigator.clipboard.writeText(id);
+      request.ok = true;
+    } catch {
+      request.ok = false;
+    }
+  }
+
   let generation = 0;
   const endpoint = $derived(diagnostics ? "/api/instance/diagnostics/"+signal : instance ? "/api/instance/activity" : "/api/activity");
 
@@ -71,6 +84,7 @@
     try {
       const rows = await api<(Run|Diagnostic)[]>(endpoint + (params.size ? "?"+params : ""));
       if (current !== generation) return;
+      copy = undefined;
       records = rows;
       traces = {};
       search = params;
@@ -173,8 +187,16 @@
                 <span class="inspect">Inspect trace <ChevronDown size={15}/></span>
               </summary>
               <div class="trace">
-                <p>{new Date(row.started_at).toLocaleString()} · {row.duration_ms} ms</p>
-                <p>Run ID · <code>{row.id}</code></p>
+                <div class="trace-heading">
+                  <p>{new Date(row.started_at).toLocaleString()} · <strong>{row.duration_ms} ms</strong></p>
+                  <Button variant="ghost" size="sm" aria-label="Copy run ID" onclick={() => copyReference(row.id)} onblur={() => copy = undefined}>
+                    {#if copy?.id === row.id && copy.ok}<Check size={15}/>Copied
+                    {:else}<Copy size={15}/>Copy run ID{/if}
+                  </Button>
+                </div>
+                {#if copy?.id === row.id && copy.ok !== undefined}
+                  <p role="status" class:sr-only={copy.ok}>{copy.ok ? "Run ID copied" : "Select the run ID below to copy it."}</p>
+                {/if}
                 {#if trace === "loading"}
                   <p role="status">Loading trace…</p>
                 {:else if trace && "error" in trace}
@@ -184,18 +206,27 @@
                     void inspect(row.id);
                   }}>Retry trace</Button>
                 {:else if trace}
+                  {#if trace.capabilities.length || trace.omitted}
+                    <ol aria-label="Operations">
+                      {#each trace.capabilities as span}
+                        <li class:failed={!span.completed}>
+                          <strong>{span.operation}</strong> · {span.completed ? "completed":"failed"} · <span>{span.duration_ms} ms at +{span.offset_ms} ms</span>
+                        </li>
+                      {/each}
+                      {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
+                    </ol>
+                  {/if}
                   {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
-                  <p>Build {trace.version}</p>
-                  {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
-                    {#if value}<p>{label} · {value}</p>{/if}
-                  {/each}
-                  <ol>
-                    {#each trace.capabilities as span}
-                      <li>{span.operation} · {span.completed ? "completed":"failed"} · {span.duration_ms} ms at +{span.offset_ms} ms</li>
-                    {/each}
-                    {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
-                  </ol>
                 {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
+                <div class="references">
+                  <p><span>Run ID · </span><code>{row.id}</code></p>
+                  {#if trace && trace !== "loading" && !("error" in trace)}
+                    {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
+                      {#if value}<p><span>{label + " · "}</span><code>{value}</code></p>{/if}
+                    {/each}
+                    <p><span>{"Build "}</span><code>{trace.version}</code></p>
+                  {/if}
+                </div>
               </div>
             </details>
           {:else}
@@ -212,7 +243,7 @@
           {/if}
         </li>
       {:else}
-        <li class="empty-state">
+        <li class:empty-state={!pending}>
           {#if pending}
             <LoadingRows label="Loading activity…"/>
           {:else if unavailable}
@@ -260,8 +291,18 @@
   details[open] .run-line {background:var(--color-paper)}
   details[open] .inspect :global(svg) {transform:rotate(180deg)}
   .trace {margin:0;padding:14px 16px;border-top:1px solid var(--color-line);display:grid;gap:6px;justify-items:start}
-  .trace p {max-width:100%}
-  .trace li {padding-block:3px}
+  .trace-heading {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;width:100%;font-size:13px}
+  .trace ol {list-style:none;padding:0}
+  .trace li {padding:4px 0}
+  .trace li.failed {color:var(--color-destructive)}
+  .trace li span,.references {font-size:13px;color:var(--color-subtle)}
+  .references {display:grid;gap:4px;width:100%;border-top:1px solid var(--color-line);margin-top:4px;padding-top:10px}
+  .references p {display:grid;grid-template-columns:7rem minmax(0,1fr);gap:8px;max-width:none}
+  .references code {user-select:all;overflow-wrap:anywhere}
+  @media(max-width:540px) {
+    .references p {grid-template-columns:5rem minmax(0,1fr)}
+    .trace {padding:10px 12px}
+  }
   @media(hover:hover) {
     .run-line:hover {background:var(--color-paper);color:var(--color-ink)}
     .run-line:hover .inspect {color:var(--accent)}
@@ -274,5 +315,4 @@
   .outcome {font-weight:550}
   .operation :global(.success) {color:#116446}
   .operation :global(.failed) {color:#a12738}
-  .empty-state:has(:global([role=status])) {display:block;padding:0}
 </style>
