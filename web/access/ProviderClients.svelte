@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { onMount, tick } from "svelte";
   import { api, errorMessage } from "../api";
   import { report, session } from "../session.svelte";
@@ -121,20 +125,20 @@
   }
 </script>
 
-<section class="panel" id="provider-client-settings">
+<Card as="section"  id="provider-client-settings">
   <h2>OAuth clients</h2>
   <ul id="provider-clients" class="record-list" aria-label="Provider OAuth clients">
     {#each clients as client (client.id)}
       <li>
         <strong>{client.label}</strong>
         <p>{[client.resource, ...client.additional_origins].join(", ")} · {client.issuer}</p>
-        <input type="url" readonly value={client.redirect_uri} aria-label={`Callback URL for ${client.label}`} />
+        <Input type="url" readonly value={client.redirect_uri} aria-label={`Callback URL for ${client.label}`} />
         {#if client.can_manage}
           <div class="actions">
             {#if !client.automatic}
-              <button type="button" disabled={saving} onclick={() => edit(client)}>Edit {client.label}</button>
+              <Button variant="outline" type="button" disabled={saving} onclick={() => edit(client)}>Edit {client.label}</Button>
             {/if}
-            <button type="button" disabled={saving || removing[client.id]} onclick={() => remove(client)}>Remove {client.label}</button>
+            <Button variant="outline" type="button" disabled={saving || removing[client.id]} onclick={() => remove(client)}>Remove {client.label}</Button>
           </div>
         {/if}
       </li>
@@ -144,61 +148,61 @@
     <summary>{editing ? `Edit ${editing.label}` : "Register an OAuth client"}</summary>
     <form id="provider-client-form" method="post" onsubmit={save}>
       <label for="provider-client-label">Client name</label>
-      <input id="provider-client-label" maxlength="160" required bind:value={label} bind:this={nameInput} />
+      <Input id="provider-client-label" maxlength={160} required bind:value={label} bind:ref={nameInput} />
       {#if !editing}
         <fieldset id="provider-client-server">
           <label for="provider-client-authority">Authorization server</label>
-          <select id="provider-client-authority" bind:value={authority}>
+          <NativeSelect id="provider-client-authority" bind:value={authority}>
             <option value="issuer">Discover from issuer</option><option value="explicit">Enter endpoints</option>
-          </select>
+          </NativeSelect>
           {#if authority === "issuer"}
             <label for="provider-client-issuer">OAuth issuer</label>
-            <input id="provider-client-issuer" type="url" required bind:value={issuer} />
+            <Input id="provider-client-issuer" type="url" required bind:value={issuer} />
           {:else}
             <label for="provider-client-authorize">Authorization endpoint</label>
-            <input id="provider-client-authorize" type="url" required bind:value={authorizationEndpoint} />
+            <Input id="provider-client-authorize" type="url" required bind:value={authorizationEndpoint} />
             <label for="provider-client-token">Token endpoint</label>
-            <input id="provider-client-token" type="url" required bind:value={tokenEndpoint} />
+            <Input id="provider-client-token" type="url" required bind:value={tokenEndpoint} />
           {/if}
           <label for="provider-client-resource">Approved API origin</label>
-          <input id="provider-client-resource" type="url" required bind:value={resource} />
+          <Input id="provider-client-resource" type="url" required bind:value={resource} />
           <label for="provider-client-origins">Additional API and profile origins, separated by spaces</label>
-          <input id="provider-client-origins" bind:value={additionalOrigins} />
+          <Input id="provider-client-origins" bind:value={additionalOrigins} />
           <label for="provider-client-scopes">Approved scopes, separated by spaces</label>
-          <input id="provider-client-scopes" bind:value={scopes} />
+          <Input id="provider-client-scopes" bind:value={scopes} />
         </fieldset>
       {/if}
       <label for="provider-client-id">Client ID</label>
-      <input id="provider-client-id" autocomplete="off" required bind:value={clientId} />
+      <Input id="provider-client-id" autocomplete="off" required bind:value={clientId} />
       <label for="provider-client-auth">Token endpoint authentication</label>
-      <select id="provider-client-auth" bind:value={authentication}>
+      <NativeSelect id="provider-client-auth" bind:value={authentication}>
         <option value="none">Public client</option>
         <option value="client_secret_basic">Client secret (Basic)</option>
         <option value="client_secret_post">Client secret (form)</option>
-      </select>
+      </NativeSelect>
       <label for="provider-client-secret">Client secret</label>
-      <input id="provider-client-secret" type="password" autocomplete="off" disabled={authentication === "none"} required={authentication !== "none" && !editing} bind:value={secret} />
+      <Input id="provider-client-secret" type="password" autocomplete="off" disabled={authentication === "none"} required={authentication !== "none" && !editing} bind:value={secret} />
       {#if session.operator}
         <div id="provider-client-sharing">
           <label for="provider-client-audience">Who can connect using this client</label>
-          <select id="provider-client-audience" bind:value={audience}>
+          <NativeSelect id="provider-client-audience" bind:value={audience}>
             <option value="private">Only me</option><option value="groups">Selected groups</option><option value="everyone">Everyone</option>
-          </select>
+          </NativeSelect>
           {#if audience === "groups"}
             <label for="provider-client-groups">Allowed groups</label>
-            <select id="provider-client-groups" multiple bind:value={groupIds}>
+            <NativeSelect id="provider-client-groups" multiple bind:value={groupIds}>
               {#each groups as group (group.id)}<option value={group.id}>{group.name}</option>{/each}
-            </select>
+            </NativeSelect>
           {/if}
         </div>
       {/if}
       <div class="actions">
-        <button id="save-provider-client" disabled={saving}>Save OAuth client</button>
+        <Button variant="outline" type="submit" id="save-provider-client" disabled={saving}>Save OAuth client</Button>
         {#if editing}
-          <button type="button" id="reset-provider-client" disabled={saving} onclick={reset}>Cancel edit</button>
+          <Button variant="outline" type="button" id="reset-provider-client" disabled={saving} onclick={reset}>Cancel edit</Button>
         {/if}
       </div>
       <p id="provider-client-status" role="status">{status}</p>
     </form>
   </details>
-</section>
+</Card>

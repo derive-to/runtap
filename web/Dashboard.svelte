@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Card from "./ui/card.svelte";
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
@@ -209,7 +210,7 @@
         <p>Couldn’t load this page. Refresh to try again.</p>
       {/await}
     {:else if ready}
-      <section id="sign-in-help" class="panel stack">
+      <Card as="section" id="sign-in-help" class="stack">
         {#if issued}
           <div id="enrollment-key" class="stack">
             <p>Save your user ID and key. You’ll need them each time you sign in.</p>
@@ -230,7 +231,7 @@
             <Button type="submit" disabled={busy}>Sign in</Button>
           </form>
         {/if}
-      </section>
+      </Card>
     {/if}
   </main>
 </div>

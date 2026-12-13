@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
@@ -59,7 +60,7 @@
   }
 </script>
 
-<section class="panel setup">
+<Card as="section" class="setup">
   <h2>Connect your agent</h2>
   <p>Agents can see services, installed apps and personal schedules. You decide which tools and accounts they can use.</p>
   <div class="choices">
@@ -79,9 +80,9 @@
       <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
       <div class="actions">
         {#each matches as match}
-          <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue {clientAlias(match.id)}</button>
+          <Button variant="outline" type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue {clientAlias(match.id)}</Button>
         {/each}
-        <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, "")}>New connection</button>
+        <Button variant="outline" type="button" disabled={pending.connect} onclick={() => selected && connect(selected, "")}>New connection</Button>
       </div>
     {:else if registration}
       {#if selected === "Claude Desktop"}
@@ -98,7 +99,7 @@
       {#if copied === "failed"}<p role="status">Clipboard unavailable. Select the text to copy it.</p>{/if}
     {/if}
   {/if}
-</section>
+</Card>
 
 {#snippet snippetValue(label: string, value: string)}
   <div class="value">
@@ -110,15 +111,14 @@
 {/snippet}
 
 <style>
-  .setup h2 { margin:0 }
-  .setup > p { max-width:64ch }
+  :global(.setup) h2 { margin:0 }
+  :global(.setup) > p { max-width:64ch }
   .choices {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:10px}
   .value :global(button) {min-width:154px}
   h3 { border-top:1px solid var(--color-line); padding-top:16px; scroll-margin-block:24px }
   .value { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--color-paper); border:1px solid var(--color-line); padding:12px; border-radius:12px }
   code { overflow-wrap:anywhere; font-size:13px }
   .value code { flex:1 1 270px }
-  button, summary { min-height:var(--control) }
   summary { line-height:var(--control) }
-  @media(max-width:580px) { .setup :global(button) { width:100% } }
+  @media(max-width:580px) { :global(.setup button) { width:100% } }
 </style>

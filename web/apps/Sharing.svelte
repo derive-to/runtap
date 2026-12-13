@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { onMount } from "svelte";
   import { api, errorMessage } from "../api";
   import { session } from "../session.svelte";
@@ -67,16 +70,16 @@
 <form id="share-app" class="panel" method="post" onsubmit={event => save(event, "member")}>
   <h3>Share app access</h3>
   <label for="share-user">User ID</label>
-  <input id="share-user" required bind:value={user}>
+  <Input id="share-user" required bind:value={user} />
   <label for="share-role">Access</label>
-  <select id="share-role" bind:value={userRole}><option value="user">Run tools</option><option value="editor">Edit and deploy</option><option value="">Remove access</option></select>
-  <button disabled={!!pending}>Update access</button>
+  <NativeSelect id="share-role" bind:value={userRole}><option value="user">Run tools</option><option value="editor">Edit and deploy</option><option value="">Remove access</option></NativeSelect>
+  <Button variant="outline" type="submit" disabled={!!pending}>Update access</Button>
 </form>
 {#if everyone !== undefined}
   <form id="everyone-share" class="panel" method="post" onsubmit={event => save(event, "everyone")}>
     <h3>Instance access</h3>
     <label><input id="everyone-access" type="checkbox" bind:checked={everyone}> Everyone on this instance can run tools</label>
-    <button disabled={!!pending}>Save instance access</button>
+    <Button variant="outline" type="submit" disabled={!!pending}>Save instance access</Button>
     <p id="everyone-status" role="status">{everyoneNote}</p>
   </form>
 {/if}
@@ -84,12 +87,12 @@
     <form id="group-share" class="panel" method="post" onsubmit={event => save(event, "group")}>
       <h3>Group access</h3>
       <label for="share-group-choice">Group</label>
-      <select id="share-group-choice" required value={group} onchange={select}>
+      <NativeSelect id="share-group-choice" required value={group} onchange={select}>
         {#each groups as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
-      </select>
+      </NativeSelect>
       <label for="share-group-role">Group role</label>
-      <select id="share-group-role" bind:value={groupRole}><option value="">No access</option><option value="user">Run tools</option><option value="editor">Edit and deploy</option></select>
-      <button disabled={!!pending}>Update group access</button>
+      <NativeSelect id="share-group-role" bind:value={groupRole}><option value="">No access</option><option value="user">Run tools</option><option value="editor">Edit and deploy</option></NativeSelect>
+      <Button variant="outline" type="submit" disabled={!!pending}>Update group access</Button>
       <p id="group-share-status" role="status">{groupNote}</p>
     </form>
 {/if}

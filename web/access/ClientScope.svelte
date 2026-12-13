@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { api, errorMessage } from "../api";
   import AppToolAccess from "./AppToolAccess.svelte";
   import { appToolSelection, qualifiedNames, toolScopeLabel, type AccessScope, type AppScope, type EventName, type Inventory, type ToolName } from "./client-scope";
@@ -79,22 +82,22 @@
   <summary>Tools and events</summary>
   {#if scope}
     <form method="post" onsubmit={save}>
-      <label>Allowed tools (app.tool, separated by commas)<input bind:value={tools} /></label>
+      <label>Allowed tools (app.tool, separated by commas)<Input bind:value={tools} /></label>
       <AppToolAccess inventory={[...inventory, ...Object.entries(scope.remote_endpoints ?? {})]} bind:selected={appTools} />
       <label>
         Event access
-        <select aria-label="Event access" bind:value={mode}>
+        <NativeSelect aria-label="Event access" bind:value={mode}>
           <option value="disabled">No events</option><option value="all">All events from allowed tools</option><option value="selected">Selected events</option>
-        </select>
+        </NativeSelect>
       </label>
       {#if mode === "selected"}
-        <label>Allowed events (app.event, separated by commas)<input bind:value={events} /></label>
+        <label>Allowed events (app.event, separated by commas)<Input bind:value={events} /></label>
       {/if}
       {#if missing}
         <p>Access was revoked for {missing} on a connected client.</p>
         <label><input type="checkbox" bind:checked={restore} />Restore access for the selected tools and apps</label>
       {/if}
-      <button disabled={pending}>Save tools and events</button>
+      <Button variant="outline" type="submit" disabled={pending}>Save tools and events</Button>
     </form>
   {/if}
   <p role="status">{status}</p>

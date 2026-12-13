@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, RequestError } from "../api";
@@ -112,7 +114,7 @@
 {#if session.inbox === null}
   <p role="alert">Couldn’t load requests and scheduled runs. Refresh approvals to try again.</p>
 {:else if session.inbox?.requests.length}
-  <section class="panel mb-5">
+  <Card as="section" class="mb-5">
     <h2>Agent requests</h2>
     <ul class="record-list">
       {#each session.inbox.requests as item (item.id)}
@@ -121,10 +123,10 @@
         </a></li>
       {/each}
     </ul>
-  </section>
+  </Card>
 {/if}
 {#if session.inbox?.jobs.length}
-  <section class="panel mb-5">
+  <Card as="section" class="mb-5">
     <h2>Scheduled runs</h2>
     <ul class="record-list">
       {#each session.inbox.jobs as job (job.id)}
@@ -134,12 +136,12 @@
       {/each}
     </ul>
     {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
-  </section>
+  </Card>
 {/if}
 <section id="agent-approvals" class:panel={!otherRequests || approvals.length > 0 || !!requested || !!active}>
   <div class="row justify-between">
     {#if !otherRequests || approvals.length || requested}<h2>Tool approvals</h2>{/if}
-    <button id="refresh-approvals" class="ml-auto min-h-11" type="button" onclick={() => load().catch(report)}>Refresh approvals</button>
+    <Button variant="outline" id="refresh-approvals" class="ml-auto" type="button" onclick={() => load().catch(report)}>Refresh approvals</Button>
   </div>
   {#if loaded && requested && !approvals.some(item => item.id === requested)}
     <p role="status">This request is no longer in your approval list.</p>
@@ -166,17 +168,17 @@
             {#if drafts[approval.id] !== original}
               <div class="actions">
                 <strong>Edited input</strong>
-                <button type="button" disabled={pending[approval.id]} onclick={() => drafts[approval.id] = original}>Restore original input</button>
+                <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => drafts[approval.id] = original}>Restore original input</Button>
               </div>
             {/if}
             <details open={Object.values(editable).some(value => typeof value !== "string" && typeof value !== "boolean")}>
               <summary>Edit input as JSON</summary>
-              <textarea rows="5" spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]}></textarea>
+              <Textarea rows={5} spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]} />
             </details>
           {/if}
           <div class="actions">
             <Button type="button" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</Button>
-            <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</button>
+            <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</Button>
           </div>
         {:else}
           <details>
@@ -195,5 +197,5 @@
 <style>
   #approval-list > li { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
   #approval-list > li > p:first-child { margin-bottom: -6px; }
-  textarea { margin-top: 6px; }
+  #approval-list :global(textarea) { margin-top: 6px; }
 </style>

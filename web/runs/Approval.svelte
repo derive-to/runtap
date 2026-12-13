@@ -62,12 +62,12 @@
 
   <div class="actions">
     {#if !proposal}
-      <button bind:this={trigger} type="button" disabled={busy} onclick={() => review(false)}>{job ? "Review run input" : "Review input"}</button>
+      <Button variant="outline" bind:ref={trigger} type="button" disabled={busy} onclick={() => review(false)}>{job ? "Review run input" : "Review input"}</Button>
     {/if}
     {#if proposal || !job}
       <Button type="button" disabled={!proposal || busy} onclick={() => review(true)}>{job ? "Approve run" : "Approve"}</Button>
     {/if}
-    {#if proposal}<button type="button" disabled={busy} aria-label="Close review" onclick={close}>Close</button>{/if}
+    {#if proposal}<Button variant="outline" type="button" disabled={busy} aria-label="Close review" onclick={close}>Close</Button>{/if}
     {#if children}{@render children()}{/if}
   </div>
   <p role="status">{status}</p>

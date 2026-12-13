@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
   import { api, errorMessage } from "../api";
   import { session, type Instance } from "../session.svelte";
 
@@ -88,11 +90,11 @@
 <form id="instance-settings" class="panel" method="post" onsubmit={save}>
   <h2>Instance settings</h2>
   <label for="instance-label">Instance name</label>
-  <input id="instance-label" maxlength="120" required bind:value={name} />
+  <Input id="instance-label" maxlength={120} required bind:value={name} />
   <label for="instance-slug">URL slug</label>
-  <input id="instance-slug" maxlength="45" required bind:value={slug} />
+  <Input id="instance-slug" maxlength={45} required bind:value={slug} />
   <a id="instance-url" href={`/instance/${session.instance!.slug}`}>{new URL(`/instance/${session.instance!.slug}`, location.origin).href}</a>
-  <button disabled={saving}>Save instance</button>
+  <Button variant="outline" type="submit" disabled={saving}>Save instance</Button>
   <p id="instance-status" role="status">{status}</p>
 </form>
 <form id="instance-icon-settings" class="panel" method="post" onsubmit={upload}>
@@ -100,9 +102,9 @@
   <label for="instance-image">Upload icon</label>
   <input id="instance-image" name="icon" type="file" accept="image/png,image/jpeg,image/webp" />
   <div class="actions">
-    <button disabled={uploading}>Save icon</button>
+    <Button variant="outline" type="submit" disabled={uploading}>Save icon</Button>
     {#if session.instance?.icon_version}
-      <button id="remove-instance-icon" type="button" disabled={uploading} onclick={remove}>Remove icon</button>
+      <Button variant="outline" id="remove-instance-icon" type="button" disabled={uploading} onclick={remove}>Remove icon</Button>
     {/if}
   </div>
   <p id="instance-icon-status" role="status">{iconStatus}</p>

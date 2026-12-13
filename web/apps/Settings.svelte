@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
   import { untrack } from "svelte";
   import { appChange } from "./change.svelte";
   import { api, appPath } from "../api";
@@ -36,17 +39,17 @@
 <div class="card-stack" data-app-pane="settings">
   <form id="app-name-form" class="panel" method="post" onsubmit={rename}>
     <label for="app-name">App name</label>
-    <input id="app-name" maxlength="128" required bind:value={name}>
-    <button disabled={change.busy}>Save name</button>
+    <Input id="app-name" maxlength={128} required bind:value={name} />
+    <Button variant="outline" type="submit" disabled={change.busy}>Save name</Button>
   </form>
   {#if app.owned}
-    <section id="delete-app-panel" class="panel">
+    <Card as="section" id="delete-app-panel">
       <details id="delete-app-details">
         <summary>Delete app</summary>
         <p>This removes the app, its source, and its app storage. It stops schedules and incoming webhooks. Saved accounts stay available.</p>
-        <button type="button" id="delete-app" disabled={change.busy} onclick={remove}>Confirm delete app</button>
+        <Button variant="destructive" type="button" id="delete-app" disabled={change.busy} onclick={remove}>Confirm delete app</Button>
       </details>
-    </section>
+    </Card>
   {/if}
   <p id="app-settings-status" role="status">{status}</p>
 </div>

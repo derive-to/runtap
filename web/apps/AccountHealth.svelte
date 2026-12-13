@@ -59,6 +59,6 @@
     {#if needsAccess && reconnect}
       <Button type="button" onclick={reconnect}>{account.oauth ? "Reconnect" : "Replace token"}</Button>
     {/if}
-    <button type="button" aria-label={`Check connection for ${account.label}`} disabled={pending} onclick={() => load("POST")}>Check connection</button>
+    <Button variant="outline" type="button" aria-label={`Check connection for ${account.label}`} disabled={pending} onclick={() => load("POST")}>Check connection</Button>
   </div>
 </div>

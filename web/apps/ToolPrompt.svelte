@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
@@ -64,7 +65,7 @@
 </script>
 
 {#if current}
-  <section id="tool-input-request" class="panel" aria-label="Tool input request" data-form-session={id}>
+  <Card as="section" id="tool-input-request"  aria-label="Tool input request" data-form-session={id}>
     <form onsubmit={event => { event.preventDefault(); void answer("accept"); }}>
       <h3 tabindex="-1" bind:this={heading}>Tool needs input</h3>
       <p>{current.form.message}</p>
@@ -73,10 +74,10 @@
       {/key}
       <div class="actions">
         <Button type="submit" disabled={unavailable}>Continue</Button>
-        <button type="button" disabled={unavailable} onclick={() => answer("decline")}>Decline input</button>
-        <button type="button" disabled={unavailable} onclick={() => answer("cancel")}>Cancel input</button>
+        <Button variant="outline" type="button" disabled={unavailable} onclick={() => answer("decline")}>Decline input</Button>
+        <Button variant="outline" type="button" disabled={unavailable} onclick={() => answer("cancel")}>Cancel input</Button>
       </div>
       <p role="status">{paused ? "Check run status before answering." : status}</p>
     </form>
-  </section>
+  </Card>
 {/if}

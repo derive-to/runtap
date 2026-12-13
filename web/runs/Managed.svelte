@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { api } from "../api";
   import type { Manifest } from "../apps/model";
   import ToolInput from "../apps/ToolInput.svelte";
@@ -54,16 +58,16 @@
 </script>
 
 {#if choice || hooks.data?.length || hooks.status}
-  <section id="managed-webhooks" class="panel stack" aria-label="Provider webhooks">
+  <Card as="section" id="managed-webhooks" class="stack" aria-label="Provider webhooks">
     <h3>Provider webhooks</h3>
     {#if choice}
       <form onsubmit={save}>
-        <div><label for="managed-webhook-definition">Webhook</label><select id="managed-webhook-definition" value={choice[0]} onchange={e => name=e.currentTarget.value}>
+        <div><label for="managed-webhook-definition">Webhook</label><NativeSelect id="managed-webhook-definition" value={choice[0]} onchange={e => name=e.currentTarget.value}>
           {#each definitions as [id]}<option>{id}</option>{/each}
-        </select></div>
+        </NativeSelect></div>
         <p>Account slot: {choice[1].account}</p>
         {#key choice[0]}<ToolInput schema={choice[1].config} bind:this={config}/>{/key}
-        <button disabled={hooks.busy}>Save webhook configuration</button>
+        <Button variant="outline" type="submit" disabled={hooks.busy}>Save webhook configuration</Button>
       </form>
     {/if}
     <ul class="record-list">
@@ -71,19 +75,19 @@
         <li>{hook.name} · {labels[hook.status] ?? hook.status} <code>{hook.callback}</code>
           <div class="actions">
             {#if ["setup_required","removal_required"].includes(hook.status)}
-              <button disabled={hooks.busy} onclick={() => setup(hook)}>{hook.status==="setup_required" ? "Complete setup" : "Finish removal"}</button>
+              <Button variant="outline" disabled={hooks.busy} onclick={() => setup(hook)}>{hook.status==="setup_required" ? "Complete setup" : "Finish removal"}</Button>
             {/if}
             {#if ["pending","register_failed","remove_failed"].includes(hook.status)}
-              <button disabled={hooks.busy} onclick={() => hooks.change(() => api(endpoint(hook.id)+"/retry","POST",{}))}>Retry webhook</button>
+              <Button variant="outline" disabled={hooks.busy} onclick={() => hooks.change(() => api(endpoint(hook.id)+"/retry","POST",{}))}>Retry webhook</Button>
             {/if}
             {#if !["removal_required","removing"].includes(hook.status)}
-              <button disabled={hooks.busy} onclick={() => hooks.change(async () => {await api(endpoint(hook.id),"DELETE"); detail=undefined})}>Remove webhook</button>
+              <Button variant="outline" disabled={hooks.busy} onclick={() => hooks.change(async () => {await api(endpoint(hook.id),"DELETE"); detail=undefined})}>Remove webhook</Button>
             {/if}
           </div>
         </li>
       {:else}<li>No configured webhooks.</li>{/each}
     </ul>
-    <button onclick={hooks.load}>Refresh webhooks</button>
+    <Button variant="outline" onclick={hooks.load}>Refresh webhooks</Button>
     {#if detail}
       {#key detail}
         {@const {data,removing} = detail}
@@ -93,19 +97,19 @@
           <p>Callback URL</p><code>{data.callback}</code>
           {#if !removing}
             {#if data.setup.signingSecret === "provider"}
-              <label>Provider signing secret<input name="secret" type="password" autocomplete="off" required></label>
+              <label>Provider signing secret<Input name="secret" type="password" autocomplete="off" required /></label>
             {:else}
-              <label>Signing secret<input readonly type={show ? "text" : "password"} value={data.secret} autocomplete="off"></label>
-              <button type="button" onclick={() => show=!show}>Show or hide signing secret</button>
+              <label>Signing secret<Input readonly type={show ? "text" : "password"} value={data.secret} autocomplete="off" /></label>
+              <Button variant="outline" type="button" onclick={() => show=!show}>Show or hide signing secret</Button>
             {/if}
             <ToolInput schema={data.state_schema} bind:this={fields}/>
           {/if}
           <label><input type="checkbox" name="confirmed" required>{removing ? "I removed this webhook in the provider." : "I added this webhook in the provider."}</label>
-          <button disabled={hooks.busy}>{removing ? "Confirm removal" : "Finish setup"}</button>
-          <button type="button" onclick={() => detail=undefined}>Close setup</button>
+          <Button variant="outline" type="submit" disabled={hooks.busy}>{removing ? "Confirm removal" : "Finish setup"}</Button>
+          <Button variant="outline" type="button" onclick={() => detail=undefined}>Close setup</Button>
         </form>
       {/key}
     {/if}
     <p role="status">{hooks.status}</p>
-  </section>
+  </Card>
 {/if}

@@ -10,6 +10,8 @@
 </script>
 
 <script lang="ts">
+  import NativeSelect from "./ui/native-select.svelte";
+  import Textarea from "./ui/textarea.svelte";
   import { isRecord } from "./apps/model";
   let { input, exact, destinations, edit, disabled }: {
     input?: unknown;
@@ -47,14 +49,13 @@
           <dt><bdi>{name}</bdi>{#if typeof value === "string" && !edit} <small>Text</small>{/if}</dt>
           <dd dir="auto">
             {#if edit && text !== undefined && name.trim()}
-              <textarea aria-label={name} {disabled} value={text} rows={text.split("\n").length}
-                oninput={event => edit?.(name, event.currentTarget.value)}></textarea>
+              <Textarea aria-label={name} {disabled} value={text} rows={text.split("\n").length} oninput={event => edit?.(name, event.currentTarget.value)} />
               {#if text.trim() !== text || text === ""}<small>Exact text: <code>{JSON.stringify(text)}</code></small>{/if}
             {:else if edit && typeof value === "boolean" && name.trim()}
-              <select aria-label={name} {disabled} value={String(value)} onchange={event => edit?.(name, event.currentTarget.value === "true")}>
+              <NativeSelect aria-label={name} {disabled} value={String(value)} onchange={event => edit?.(name, event.currentTarget.value === "true")}>
                 <option value="true">True</option>
                 <option value="false">False</option>
-              </select>
+              </NativeSelect>
             {:else}
               {text?.trim() ? text : JSON.stringify(value, null, 2)}
             {/if}
@@ -75,9 +76,6 @@
   dl > div { min-width: 0; padding: 10px 14px; }
   dl > div + div { border-top: 1px solid var(--color-line); }
   dt { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; }
-  textarea, select { font: inherit; margin: 0; min-height: var(--control); }
-  textarea { field-sizing: content; }
-  @media (pointer: coarse) { textarea, select { font-size: 16px; } }
   @media (max-width: 560px) {
     .preview dl > div { display: block; }
   }

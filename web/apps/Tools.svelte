@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "../api";
@@ -187,8 +189,7 @@
         {#if tools.length > 6 && !locked}
           <details bind:this={picker}>
             <summary>Browse {tools.length} tools</summary>
-            <input type="search" aria-label="Search tools" placeholder="Search names and descriptions" bind:value={filter}
-              onkeydown={event => { if (event.key === "Enter") event.preventDefault(); }}>
+            <Input type="search" aria-label="Search tools" placeholder="Search names and descriptions" bind:value={filter} onkeydown={event => { if (event.key === "Enter") event.preventDefault(); }} />
             <div class="matches">
               {#each matches as match (match.name)}
                 <button type="button" onclick={() => choose(match.name)}>
@@ -200,15 +201,14 @@
           </details>
         {/if}
       </div>
-      <select id="tool-name" title={selected} bind:this={selector} required disabled={locked}
-        value={selected} onchange={event => choose(event.currentTarget.value)}>
+      <NativeSelect id="tool-name" title={selected} bind:ref={selector} required disabled={locked} value={selected} onchange={event => choose(event.currentTarget.value)}>
         {#each choices as choice (choice.name)}<option value={choice.name}>{choice.label}</option>{/each}
-      </select>
+      </NativeSelect>
       <small class="tool-description">{tool.readOnly ? "Read only" : "May write"}{tool.description ? " · " + tool.description : ""}</small>
       <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
       <Button type="submit" id="run-tool-button" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</Button>
       {#if run.state === "unknown"}
-        <button type="button" onclick={run.retry}>Check run status</button>
+        <Button variant="outline" type="button" onclick={run.retry}>Check run status</Button>
       {/if}
       <p id="tool-error" class="tool-error" role="status">{error}</p>
       {#if error}
@@ -243,9 +243,9 @@
       <section id="tool-feedback" class="run-feedback" hidden={run.state !== "complete"}>
         <div class="section-heading">
           <h3><span aria-hidden="true" class="success">✓</span>Run completed</h3>
-          <button type="button" aria-label="Copy result" title="Copy result" onclick={copyResult}>
+          <Button variant="ghost" size="icon" type="button" aria-label="Copy result" title="Copy result" onclick={copyResult}>
             {#if copied}<Check size={16}/>{:else}<Copy size={16}/>{/if}
-          </button>
+          </Button>
         </div>
         {#if run.state === "complete" && run.approvedInput}
           <p>Approval confirmed. The form still shows your original inputs.</p>
@@ -270,7 +270,7 @@
 
 <style>
   #run-tool {display:grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); gap:0; border-radius:9px; background:white; box-shadow:var(--lift)}
-  #tool-name {margin-top:-8px}
+  .tool-request > :global([data-slot="native-select-wrapper"]) {margin-top:-8px}
   .picker {display:grid; grid-template-columns:1fr auto; align-items:baseline}
   .picker details {display:contents}
   .picker details::details-content {grid-column:1 / -1}
@@ -286,7 +286,6 @@
   .empty-result h3 {margin-bottom:5px}
   .tool-description {font-size:14px; line-height:1.45}
   #tool-feedback {padding:14px 16px; background:none}
-  #tool-feedback button {padding:0; width:44px; background:none; box-shadow:none}
   #tool-feedback pre {padding:12px; background:white; font-size:12px}
   @media(max-width:1060px) {
     #run-tool {grid-template-columns: minmax(0,1fr)}

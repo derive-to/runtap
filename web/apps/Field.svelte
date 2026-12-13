@@ -12,6 +12,9 @@
 </script>
 
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import Textarea from "../ui/textarea.svelte";
   import { tick, untrack } from "svelte";
   import FieldControl from "./Field.svelte";
@@ -109,11 +112,11 @@
                 else rows.delete(entry.key);
               }}
             />
-            <button type="button" aria-label={`Remove item ${index + 1} from ${title}`} onclick={() => remove(entry.key)}>Remove</button>
+            <Button variant="outline" type="button" aria-label={`Remove item ${index + 1} from ${title}`} onclick={() => remove(entry.key)}>Remove</Button>
           </li>
         {/each}
       </ol>
-      <button type="button" bind:this={add} disabled={entries.length >= field.limit} onclick={append}>Add item to {title}</button>
+      <Button variant="outline" type="button" bind:ref={add} disabled={entries.length >= field.limit} onclick={append}>Add item to {title}</Button>
     {/if}
     </div>
   </fieldset>
@@ -125,14 +128,14 @@
       {#if !required}<span>Optional</span>{/if}
     </div>
     {#if field.kind === "choices"}
-      <select {id} {required} bind:value={choice} aria-describedby={hint}>
+      <NativeSelect {id} {required} bind:value={choice} aria-describedby={hint}>
         <option value="">{required ? "Choose a value" : "Omit"}</option>
         {#each field.choices as option, index}
           <option value={String(index)}>{field.choices.every(item => typeof item === "string") && option ? option : JSON.stringify(option)}</option>
         {/each}
-      </select>
+      </NativeSelect>
     {:else if field.kind === "number" || field.kind === "integer"}
-      <input {id} {required} type="number" step="any" value={text} oninput={event => text = event.currentTarget.value} aria-describedby={hint}>
+      <Input {id} {required} type="number" step="any" value={text} oninput={event => text = event.currentTarget.value} aria-describedby={hint} />
     {:else}
       <Textarea {id} rows={field.kind === "string" ? 1 : 4} class={field.kind === "string" ? "max-h-48" : "font-mono field-sizing-fixed"} spellcheck={field.kind === "string"}
         required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></Textarea>
@@ -151,5 +154,5 @@
   .tool-field-hint { color:var(--color-subtle); font-size:13px; }
   .tool-group { padding:8px 0; }
   ol { display:grid; gap:14px; }
-  ol li > button { margin-top:8px; }
+  ol li > :global(button) { margin-top:8px; }
 </style>

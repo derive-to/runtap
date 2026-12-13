@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NativeSelect from "./ui/native-select.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onDestroy } from "svelte";
@@ -109,21 +110,21 @@
   {#if instance || diagnostics}
     <form class="panel sm:grid-cols-3 items-end" id={instance ? "activity-filters":"diagnostics-filters"} onsubmit={load}>
       {#if diagnostics}
-        <div><label for="filter-show">Show</label><select id="filter-show" value={signal} onchange={e => {signal=e.currentTarget.value; void load()}}>
+        <div><label for="filter-show">Show</label><NativeSelect id="filter-show" value={signal} onchange={e => {signal=e.currentTarget.value; void load()}}>
           <option value="requests">Request traces</option><option value="logs">Diagnostic logs</option>
-        </select></div>
+        </NativeSelect></div>
       {/if}
-      <label>{diagnostics ? "Trace ID" : "Run or trace reference"}<input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""}></label>
+      <label>{diagnostics ? "Trace ID" : "Run or trace reference"}<Input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""} /></label>
       {#if instance}
         <label>App ID<Input bind:value={app} maxlength={64} autocomplete="off" spellcheck="false" /></label>
         <label>Caller<Input bind:value={caller} maxlength={32} autocomplete="off" placeholder="User ID, me or shared" spellcheck="false" /></label>
-        <div><label for="filter-outcome">Outcome</label><select id="filter-outcome" bind:value={outcome}>
+        <div><label for="filter-outcome">Outcome</label><NativeSelect id="filter-outcome" bind:value={outcome}>
           <option value="">All outcomes</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option>
-        </select></div>
+        </NativeSelect></div>
       {/if}
-      <div><label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</label><select id="activity-hours" bind:value={hours}>
+      <div><label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</label><NativeSelect id="activity-hours" bind:value={hours}>
         <option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option>
-      </select></div>
+      </NativeSelect></div>
       <Button type="submit">{diagnostics ? "Search diagnostics" : "Search activity"}</Button>
     </form>
   {/if}
@@ -131,14 +132,14 @@
     <div class="actions">
       {#if records.length}
         <Input type="search" aria-label="Filter recent runs" placeholder="Search recent runs" bind:value={filter} />
-        <select aria-label="Run outcome" bind:value={outcome}>
+        <NativeSelect aria-label="Run outcome" bind:value={outcome}>
           <option value="">Recent runs ({records.length})</option>
           <option value="failed">Failed ({failures})</option>
           <option value="completed">Completed</option>
           <option value="cancelled">Cancelled</option>
-        </select>
+        </NativeSelect>
       {/if}
-      <button id="refresh-activity" aria-label="Refresh activity" onclick={load} disabled={pending}><RefreshCw size={16}/></button>
+      <Button variant="outline" size="icon" id="refresh-activity" aria-label="Refresh activity" onclick={load} disabled={pending}><RefreshCw size={16}/></Button>
     </div>
   {/if}
   <p role="status" id="activity-status">{status}</p>
@@ -158,7 +159,7 @@
               <p>{new Date(row.started_at).toLocaleString()} · {row.duration_ms} ms</p>
               <p>Run ID · <code>{row.id}</code></p>
               {#if trace}
-                {#if trace.job}<a class="button-link" href={appUrl(row.app) + "&view=runs"}>Open app runs</a>{/if}
+                {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
                 <p>Build {trace.version}</p>
                 {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
                   {#if value}<p>{label} · {value}</p>{/if}
@@ -187,7 +188,7 @@
       {:else}
         {#if pending}<li>Loading activity…</li>
         {:else if unavailable}<li>Activity could not load. Check the connection and try again.</li>
-        {:else if records.length}<li>No matching runs. <button onclick={() => {filter = ""; outcome = ""}}>Clear filter</button></li>
+        {:else if records.length}<li>No matching runs. <Button variant="ghost" onclick={() => {filter = ""; outcome = ""}}>Clear filter</Button></li>
         {:else}<li id="empty-activity">{diagnostics ? "No diagnostic records match these filters." : instance ? "No tool runs match these filters." : "No tool runs yet."}
           {#if !instance && !diagnostics}<p class="mt-2"><a href="/apps">Open an app</a> or ask your agent to run a tool. You’ll see what ran and whether it worked.</p>{/if}</li>{/if}
       {/each}
@@ -200,8 +201,7 @@
   #activity-views a {display:flex;align-items:center;min-height:var(--control);color:var(--color-subtle);font-size:14px}
   #activity-views a[aria-current] {color:var(--accent);box-shadow:inset 0 -2px}
   .actions :global(input) {flex:1 1 16rem}
-  .actions select {width:auto;flex:auto;max-width:16rem}
-  #refresh-activity {min-width:var(--control)}
+  .actions :global([data-slot="native-select-wrapper"]) {width:auto;flex:auto;max-width:16rem}
   #run-list > li:first-child {border-top:none;padding-top:0}
   #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
   #run-list small {color:var(--color-subtle);font-size:13px}
@@ -216,7 +216,7 @@
   .inspect {color:var(--accent);font-size:13px}
   details[open] .inspect {text-decoration:underline}
   @media(max-width:800px) {
-    .actions select {max-width:none}
+    .actions :global([data-slot="native-select-wrapper"]) {max-width:none}
     .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:9px 0}
     .run-line > small:last-of-type {grid-column:2;grid-row:1;text-align:right}
     .inspect {text-align:right}

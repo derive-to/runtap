@@ -67,8 +67,8 @@
     background:white; border:1px solid oklch(35% .025 260 / .23); border-radius:6px; padding:6px 10px;
     box-shadow:inset 0 1px 2px oklch(20% .03 260 / .03);
   }
-  label > :is(input:not([type=checkbox],[type=radio]),select,textarea) {margin-top:6px}
-  label + :is(input,textarea,select) {margin-top:-8px}
+  label > :is(input:not([type=checkbox],[type=radio]),[data-slot="native-select-wrapper"],textarea) {margin-top:6px}
+  label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:-8px}
   label:has(> input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:var(--control)}
   input:is([type=checkbox],[type=radio]) {accent-color:var(--accent); width:17px; height:17px; flex:none}
   textarea {resize:vertical}
@@ -76,14 +76,14 @@
   input::placeholder, textarea::placeholder {color:var(--color-subtle)}
   [role=status]:empty {display:none}
   details[open] > * + *, .panel > * + *, body > main > * + * {margin-top:10px}
-  dialog {margin:auto; padding:28px; width:min(92vw,32rem); border-radius:18px; box-shadow:var(--lift)}
+  dialog {margin:auto; padding:28px; width:min(92vw,32rem); border-radius:12px; box-shadow:0 16px 56px #18181b26,var(--lift)}
   dialog::backdrop {background:oklch(20% .025 260 / .36)}
   ol {list-style:decimal; padding-left:1.5em}
   iframe {width:100%; min-height:68vh}
   body > main,body > header {width:min(90%, 52rem); margin:40px auto}
   @media (hover:hover) and (pointer:fine) {
     button:enabled:hover,.button-link:hover {background:var(--color-paper)}
-    a:not(.button-link,.brand):hover {text-decoration:underline}
+    a:not(.button-link,.brand,[data-slot="button"]):hover {text-decoration:underline}
     summary:hover {color:var(--accent)}
   }
   @media (pointer:coarse), (max-width:760px) {
@@ -99,7 +99,7 @@
 @layer components {
   .primary {background:var(--color-primary); color:white; box-shadow:0 1px 2px #17204325,inset 0 1px 0 #ffffff30,inset 0 0 0 1px #0001}
   .muted, .quiet {color:var(--color-subtle)}
-  .panel {background:white; border-radius:9px; box-shadow:var(--lift); padding:16px}
+  .panel {background:white; border:1px solid var(--color-border); border-radius:10px; box-shadow:var(--shadow-xs); padding:16px}
   .panel:where(form,.stack,.flex) > * {margin-top:0}
   .stack,.card-stack,.app-workspace,.connection-layout {display:grid; gap:14px; align-content:start}
   .row,.actions,.section-heading,.app-heading,.brand,.rail,#navigation,#navigation a,.view-picker {
@@ -188,11 +188,11 @@
   .tool-error {color:oklch(45% .18 24)}
   .app-heading h2 {font-size:21px; letter-spacing:-.03em}
   #create-app-options {border-top:1px solid var(--color-line); padding-top:6px}
-  form > div > label + select {margin-top:6px}
+  form > div > label + [data-slot="native-select-wrapper"] {margin-top:6px}
   .panel form, .panel fieldset {max-width:680px}
   .panel:has(>h2) > h2 {margin-bottom:8px}
   .panel dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}
-  #delete-app,.danger {color:oklch(48% .17 25)}
+
   @media (hover:hover) and (pointer:fine) {
     #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 165); color:var(--color-ink); text-decoration:none}
     .primary:enabled:hover,a.primary:hover {background:var(--color-zinc-800)}

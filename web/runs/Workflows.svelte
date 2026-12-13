@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import type {Tool} from "../apps/model";
   import {api, appPath} from "../api";
   import {panel} from "./panel.svelte";
@@ -22,10 +26,10 @@
   }
 </script>
 
-<section id="job-controls" class="panel stack" aria-label="Workflows and webhooks">
+<Card as="section" id="job-controls" class="stack" aria-label="Workflows and webhooks">
   <div class="automation-columns">
     <div class="automation-column">
-      <div class="section-heading"><h3>Workflow runs</h3><button onclick={refresh}>Refresh runs</button></div>
+      <div class="section-heading"><h3>Workflow runs</h3><Button variant="outline" onclick={refresh}>Refresh runs</Button></div>
       {#if runs.data?.length === 0}<p class="muted">No workflow runs yet.</p>{/if}
       <ul class="record-list">
         {#each runs.data ?? [] as run (run.id)}
@@ -41,7 +45,7 @@
                 </li>
               {/each}
             </ol>
-            {#if active}<button disabled={runs.pending.has(run.id)} onclick={() => runs.change(async () => { await api(workflow+"/"+run.id,"DELETE"); await refresh(); },run.id)}>Cancel workflow</button>{/if}
+            {#if active}<Button variant="outline" disabled={runs.pending.has(run.id)} onclick={() => runs.change(async () => { await api(workflow+"/"+run.id,"DELETE"); await refresh(); },run.id)}>Cancel workflow</Button>{/if}
           </li>
         {/each}
       </ul>
@@ -53,26 +57,26 @@
         {#each sources.data?.filter(item => !item.revoked_at) ?? [] as hook (hook.id)}
           <li>{hook.tool} · <code>/webhooks/{hook.id}</code>
             {#if version && hook.version !== version} · Retired version{/if}
-            <button disabled={sources.pending.has(hook.id)} onclick={() => sources.change(() => api(hooks+"/"+hook.id,"DELETE"),hook.id)}>Revoke webhook</button>
+            <Button variant="outline" disabled={sources.pending.has(hook.id)} onclick={() => sources.change(() => api(hooks+"/"+hook.id,"DELETE"),hook.id)}>Revoke webhook</Button>
           </li>
         {/each}
       </ul>
       {#if tools.length}
         <form onsubmit={register}>
-          <div><label for="filter-tool-to-run">Tool to run</label><select id="filter-tool-to-run" required bind:value={trigger}><option value="">Choose a tool</option>{#each tools as tool}<option>{tool.name}</option>{/each}</select></div>
-          <button disabled={sources.busy || !trigger || !!credentials}>Create webhook</button>
+          <div><label for="filter-tool-to-run">Tool to run</label><NativeSelect id="filter-tool-to-run" required bind:value={trigger}><option value="">Choose a tool</option>{#each tools as tool}<option>{tool.name}</option>{/each}</NativeSelect></div>
+          <Button variant="outline" type="submit" disabled={sources.busy || !trigger || !!credentials}>Create webhook</Button>
         </form>
       {/if}
       {#if credentials}
         <p>Copy this key now. Use it as a bearer token when sending JSON with an Idempotency-Key header.</p>
         <code>{location.origin}{credentials.path}</code>
-        <label>Webhook key<input readonly value={credentials.key}></label>
-        <button onclick={() => credentials=undefined}>Dismiss key</button>
+        <label>Webhook key<Input readonly value={credentials.key} /></label>
+        <Button variant="outline" onclick={() => credentials=undefined}>Dismiss key</Button>
       {/if}
     </div>
   </div>
   <p role="status">{sources.status}</p>
-</section>
+</Card>
 
 <style>
   .automation-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; }

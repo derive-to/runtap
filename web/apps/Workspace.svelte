@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
   import { api, appPath, RequestError } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
@@ -98,12 +99,12 @@
       <button type="button" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</button>
     {/each}
   </div>
-  {#if loadError}<button type="button" onclick={() => loadManifest()}>Retry app lookup</button>{/if}
+  {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
   {#if toolVersion}
     <div hidden={pane !== "tools"}>
       {#if stale}
         <p role="status">A new version is active. Reload tools to use it. This clears your current input and result.</p>
-        <button disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</button>
+        <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
       {/if}
       {#key toolVersion.digest}
       {#await import("./Tools.svelte") then { default: Tools }}

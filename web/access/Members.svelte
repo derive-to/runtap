@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api } from "../api";
@@ -122,14 +125,20 @@
 </script>
 
 <div id="member-management" class="stack">
-  <InstanceSettings />
   <form id="invite-member" class="panel" method="post" onsubmit={createInvite}>
     <h2>Invite a member</h2>
-    <label for="member-label">Name</label>
-    <input id="member-label" required maxlength="96" bind:value={label} />
-    <label for="invitation-role">Invitation role</label>
-    <select id="invitation-role" bind:value={role}><option value="member">Member</option><option value="admin">Admin</option></select>
-    <Button type="submit" disabled={pending.invite}>Create invitation</Button>
+    <div class="invite-fields">
+      <label for="member-label">Name
+        <Input id="member-label" required maxlength={96} bind:value={label} />
+      </label>
+      <label for="invitation-role">Invitation role
+        <NativeSelect id="invitation-role" bind:value={role}>
+          <option value="member">Member</option>
+          <option value="admin">Admin</option>
+        </NativeSelect>
+      </label>
+      <Button type="submit" disabled={pending.invite}>Create invitation</Button>
+    </div>
     {#if invite}
       <div id="invite-result" class="stack">
         <p><strong>Invitation for {invite.label}</strong></p>
@@ -137,13 +146,13 @@
         {#if invite.link}
           {@const expiry = new Date(invite.expires_at * 1000)}
           <time datetime={expiry.toISOString()}>Expires {expiry.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
-          <button type="button" id="invite-copy" bind:this={inviteCopy} aria-label={`Copy invitation for ${invite.label}`} aria-describedby="invite-status" onclick={copyInvitation}>Copy invitation</button>
+          <Button variant="outline" type="button" id="invite-copy" bind:ref={inviteCopy} aria-label={`Copy invitation for ${invite.label}`} aria-describedby="invite-status" onclick={copyInvitation}>Copy invitation</Button>
         {/if}
         <p id="invite-status" role="status" tabindex="-1" bind:this={inviteNotice}>{inviteStatus}</p>
       </div>
     {/if}
   </form>
-  <section id="member-directory" class="panel">
+  <Card as="section" id="member-directory">
     <h2>Members</h2>
     <ul id="member-list" class="record-list" aria-label="Members" aria-busy={reading}>
       {#each members as member (member.id)}
@@ -157,16 +166,16 @@
           {#if member.role !== "operator" && !member.revoked && member.id !== session.user?.subject}
             <div class="actions">
               {#if member.active}
-                <select aria-label={`Role for ${member.label}`} value={member.role} disabled={pending[member.id]} onchange={event => changeRole(member, event.currentTarget)}>
+                <NativeSelect aria-label={`Role for ${member.label}`} value={member.role} disabled={pending[member.id]} onchange={event => changeRole(member, event.currentTarget)}>
                   <option value="member">Member</option><option value="admin">Admin</option>
-                </select>
+                </NativeSelect>
               {:else}
-                <button type="button" aria-label={`Renew invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={event => {
+                <Button variant="outline" type="button" aria-label={`Renew invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={event => {
                   const trigger = event.currentTarget;
                   void action(member.id, async () => showInvite(await api<Invite>(memberPath(member) + "/invite", "POST"), member.label, trigger));
-                }}>Renew invitation</button>
+                }}>Renew invitation</Button>
               {/if}
-              <button type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, async () => {
+              <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, async () => {
                 if (!confirm(`Revoke access for ${member.label}?`)) return;
                 await api(memberPath(member), "DELETE");
                 if (invite?.id === member.id) await clearInvite(member.id);
@@ -174,19 +183,20 @@
                 await tick();
                 const row = Array.from(document.querySelectorAll<HTMLElement>("[data-directory-key]")).find(element => element.dataset.directoryKey === `member:${member.id}`);
                 if (document.activeElement === document.body) row?.focus();
-              })}>Revoke</button>
+              })}>Revoke</Button>
             </div>
           {/if}
         </li>
       {/each}
     </ul>
-  </section>
-  <section id="group-directory" class="panel">
+  </Card>
+  <Card as="section" id="group-directory">
     <h2>Groups</h2>
     <form id="create-group" method="post" onsubmit={createGroup}>
-      <label for="group-name">Group name</label>
-      <input id="group-name" maxlength="96" required bind:value={groupName} />
-      <button disabled={pending.group}>Create group</button>
+      <label for="group-name">Group name
+        <Input id="group-name" maxlength={96} required bind:value={groupName} />
+      </label>
+      <Button variant="outline" type="submit" disabled={pending.group}>Create group</Button>
     </form>
     {#if !reading && groups.length === 0}<p class="muted">No groups yet.</p>{/if}
     <ul id="group-list" class="record-list" aria-label="Groups" aria-busy={reading}>
@@ -196,13 +206,13 @@
           <div class="actions">
             <h3>{group.name}</h3>
             {#if group.can_manage_members}
-              <button type="button" aria-label={`Delete ${group.name}`} aria-disabled={pending[group.id]} onclick={() => action(group.id, async () => {
+              <Button variant="outline" type="button" aria-label={`Delete ${group.name}`} aria-disabled={pending[group.id]} onclick={() => action(group.id, async () => {
                 if (!confirm(`Delete the group ${group.name}?`)) return;
                 await api(groupPath(group), "DELETE");
                 await load();
                 await tick();
                 if (document.activeElement === document.body) document.getElementById("group-name")?.focus();
-              })}>Delete</button>
+              })}>Delete</Button>
             {/if}
           </div>
           {#if group.members.length}
@@ -212,12 +222,12 @@
                 <li class="actions">
                   {name}
                   {#if group.can_manage_members}
-                    <button type="button" aria-label={`Remove ${name} from ${group.name}`} aria-disabled={pending[group.id]} onclick={() => action(group.id, async () => {
+                    <Button variant="outline" type="button" aria-label={`Remove ${name} from ${group.name}`} aria-disabled={pending[group.id]} onclick={() => action(group.id, async () => {
                       await api(groupPath(group) + "/members/" + encodeURIComponent(id), "DELETE");
                       await load();
                       await tick();
                       if (document.activeElement === document.body) document.getElementById(`group-select-${group.id}`)?.focus();
-                    })}>Remove</button>
+                    })}>Remove</Button>
                   {/if}
                 </li>
               {/each}
@@ -229,17 +239,17 @@
             <p class="muted">An operator manages members of this group because it grants app or account access.</p>
           {:else if choices.length}
             <div class="actions">
-              <select id={`group-select-${group.id}`} aria-label={`Add a member to ${group.name}`} bind:value={selected[group.id]}>
+              <NativeSelect id={`group-select-${group.id}`} aria-label={`Add a member to ${group.name}`} bind:value={selected[group.id]}>
                 <option value="">Choose a member</option>
                 {#each choices as choice (choice.id)}<option value={choice.id}>{choice.label}</option>{/each}
-              </select>
-              <button type="button" aria-label={`Add member to ${group.name}`} disabled={!selected[group.id] || pending[group.id]} onclick={() => action(group.id, async () => {
+              </NativeSelect>
+              <Button variant="outline" type="button" aria-label={`Add member to ${group.name}`} disabled={!selected[group.id] || pending[group.id]} onclick={() => action(group.id, async () => {
                 const id = selected[group.id];
                 if (!id) return;
                 await api(groupPath(group) + "/members/" + encodeURIComponent(id), "PUT");
                 selected[group.id] = "";
                 await load();
-              })}>Add member</button>
+              })}>Add member</Button>
             </div>
           {:else}
             <p class="muted">{group.members.length ? "No other active members to add." : "No active members to add."}</p>
@@ -247,10 +257,19 @@
         </li>
       {/each}
     </ul>
-  </section>
+  </Card>
+  <div class="grid items-start gap-3 md:grid-cols-2">
+    <InstanceSettings />
+  </div>
 </div>
 
 <style>
   #invite-link { overflow-wrap: anywhere; }
-  .directory-group, .directory-row { display: grid; gap: .55rem; }
+  .directory-group { display: grid; gap: .55rem; }
+  .directory-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px }
+  .invite-fields { display:grid; gap:10px }
+  @media (min-width:720px) {
+    .invite-fields, #create-group { align-items:end; grid-template-columns:minmax(0,1fr) auto }
+    .invite-fields { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto }
+  }
 </style>

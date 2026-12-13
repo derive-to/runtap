@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { api, appPath, RequestError, errorMessage } from "../api";
   import type { App } from "../apps/model";
@@ -50,28 +52,28 @@
   <summary>Schedule this tool</summary>
   <form id="schedule-tool" onsubmit={submit}>
     <p class="muted">Schedule <strong>{tool}</strong> with the current input.</p>
-    <div><label for="schedule-cadence">Timing</label><select id="schedule-cadence" bind:value={cadence}>
+    <div><label for="schedule-cadence">Timing</label><NativeSelect id="schedule-cadence" bind:value={cadence}>
       <option value="interval">One time</option>
       <option value="repeat">Repeat on an interval</option>
       <option value="cron">Cron and time zone</option>
-    </select></div>
+    </NativeSelect></div>
     {#if cadence === "cron"}
       <div class="timing-fields">
-        <label>Cron expression<input name="expression" id="cron-expression" required placeholder="30 9 * * MON-FRI" maxlength="128" spellcheck="false"></label>
-        <label>Time zone<input name="timezone" id="cron-timezone" required value="UTC" placeholder="America/New_York" maxlength="128" spellcheck="false"></label>
+        <label>Cron expression<Input name="expression" id="cron-expression" required placeholder="30 9 * * MON-FRI" maxlength={128} spellcheck="false" /></label>
+        <label>Time zone<Input name="timezone" id="cron-timezone" required value="UTC" placeholder="America/New_York" maxlength={128} spellcheck="false" /></label>
       </div>
     {:else}
       <div class="timing-fields">
-        <label>Run time<input name="due" id="due-at" type="datetime-local" required></label>
+        <label>Run time<Input name="due" id="due-at" type="datetime-local" required /></label>
         {#if cadence === "repeat"}
-          <label>Repeat every (minutes)<input id="repeat-minutes" name="minutes" type="number" min="1" max="525600" step="1" inputmode="numeric" required></label>
+          <label>Repeat every (minutes)<Input id="repeat-minutes" name="minutes" type="number" min="1" max="525600" step="1" inputmode="numeric" required /></label>
         {/if}
       </div>
     {/if}
     {#if app.editable}
-      <div><label for="run-identity">Run identity</label><select id="run-identity" name="identity">
+      <div><label for="run-identity">Run identity</label><NativeSelect id="run-identity" name="identity">
         <option value="personal">Personal account</option><option value="app">Shared app account</option>
-      </select></div>
+      </NativeSelect></div>
     {/if}
     <Button type="submit" id="schedule-tool-button" disabled={pending || stale}>Schedule tool</Button>
     <p role="status">{error}</p>

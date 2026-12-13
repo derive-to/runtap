@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Textarea from "../ui/textarea.svelte";
   import Field from "./Field.svelte";
   import { describeField, readJson } from "./schema";
 
@@ -51,7 +52,7 @@
     {#if raw}
       <div class="tool-field">
         <label class="tool-field-name" for={id}>Input JSON</label>
-        <textarea {id} rows="4" spellcheck={false} bind:value={text} {disabled} required></textarea>
+        <Textarea class="font-mono field-sizing-fixed" {id} rows={4} spellcheck={false} bind:value={text} {disabled} required />
       </div>
     {/if}
   {/if}
@@ -60,5 +61,4 @@
 <style>
   p {font-size:13px; margin-bottom:8px}
   .tool-field {gap:6px}
-  textarea {font-family:monospace; margin-top:0}
 </style>

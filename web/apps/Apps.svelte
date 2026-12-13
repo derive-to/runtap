@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, RequestError } from "../api";
@@ -198,18 +199,18 @@
           {/if}
         </button>
           {#if item.page}
-            <a class="button-link shrink-0 whitespace-nowrap" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</a>
+            <Button variant="outline" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</Button>
           {/if}
         </li>
       {/each}
     </ul>
-    {#if filter && !visibleApps.length}<p role="status">No matching apps. <button onclick={() => filter = ""}>Clear search</button></p>{/if}
+    {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options">
       <summary><Plus size={16}/>New app</summary>
       <form id="create-app" method="post" onsubmit={create}>
         <label for="app-id">App ID</label>
         <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
-        <button disabled={creating}>Create app</button>
+        <Button variant="outline" type="submit" disabled={creating}>Create app</Button>
       </form>
     </details>
   </aside>

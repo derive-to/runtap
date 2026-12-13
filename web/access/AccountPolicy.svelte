@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { accountNames } from "../apps/account";
   import { api, errorMessage } from "../api";
 
@@ -68,9 +70,9 @@
     <form method="post" onsubmit={save}>
       <label>
         Personal account access
-        <select aria-label="Personal account access" bind:value={mode}>
+        <NativeSelect aria-label="Personal account access" bind:value={mode}>
           <option value="linked">Use linked personal accounts</option><option value="selected">Choose personal accounts</option>
-        </select>
+        </NativeSelect>
       </label>
       <fieldset hidden={mode === "linked"}>
         <legend>Linked personal accounts</legend>
@@ -81,7 +83,7 @@
         {#if missing}<p>Some saved accounts are unavailable. Saving uses the checked accounts.</p>{/if}
         {#if !settings.choices.length}<p>Link a personal account in an app to add it here.</p>{/if}
       </fieldset>
-      <button disabled={pending}>Save account access</button>
+      <Button variant="outline" type="submit" disabled={pending}>Save account access</Button>
     </form>
   {/if}
   <p role="status">{status}</p>

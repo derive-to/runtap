@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
@@ -78,17 +80,17 @@
   <section id="device-login" class="stack">
     <form id="device-enter-code" class="panel" method="post" onsubmit={check}>
       <label for="device-code">Code from your terminal</label>
-      <input id="device-code" type="text" autocomplete="off" spellcheck={false} maxlength="16" required readonly={pending || Boolean(review)} bind:value={code} bind:this={codeInput} />
+      <Input id="device-code" type="text" autocomplete="off" spellcheck={false} maxlength={16} required readonly={pending || Boolean(review)} bind:value={code} bind:ref={codeInput} />
       <Button type="submit" id="check-device-code" disabled={pending || Boolean(review)}>Review access</Button>
     </form>
     {#if review}
       <form id="device-review" class="panel" method="post" onsubmit={event => { event.preventDefault(); void decide(true); }}>
         <p>Review access for code <code id="reviewed-device-code">{review.code}</code>.</p>
         <label for="device-app-scope">App access</label>
-        <select id="device-app-scope" bind:value={scope} bind:this={scopePicker}>
+        <NativeSelect id="device-app-scope" bind:value={scope} bind:ref={scopePicker}>
           <option value="selected">Selected apps</option>
           <option value="all">All apps I can access</option>
-        </select>
+        </NativeSelect>
         <div id="device-apps" hidden={scope === "all"}>
           {#each review.apps as app (app)}
             <label><input type="checkbox" value={app} bind:group={selected} />{app}</label>
@@ -99,14 +101,14 @@
           <p>Scheduled work continues after this device disconnects. Stop it in Runs.</p>
         {/if}
         <label for="device-approval-mode">Where to review tool approvals</label>
-        <select id="device-approval-mode" bind:value={approval}>
+        <NativeSelect id="device-approval-mode" bind:value={approval}>
           <option value="browser">In this browser</option>
           <option value="terminal">In the terminal</option>
-        </select>
+        </NativeSelect>
         <div class="actions">
           <Button type="submit" id="approve-device" disabled={pending}>Connect device</Button>
-          <button id="deny-device" type="button" disabled={pending} onclick={() => decide(false)}>Deny</button>
-          <button type="button" disabled={pending} onclick={changeCode}>Change code</button>
+          <Button variant="outline" id="deny-device" type="button" disabled={pending} onclick={() => decide(false)}>Deny</Button>
+          <Button variant="outline" type="button" disabled={pending} onclick={changeCode}>Change code</Button>
         </div>
       </form>
     {/if}

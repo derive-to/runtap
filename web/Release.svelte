@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "./ui/button.svelte";
   import { api } from "./api";
   type Release = { current: string; available: string; notes?: string };
   const release = api<{update?: Release}>("/api/self-host/update").then(r => r.update).catch(() => undefined);
@@ -8,7 +9,7 @@
 {#await release then update}
   {#if update}
     <aside id="release-notice">
-      <button id="open-release-notice" onclick={() => dialog.showModal()}>How to update to v{update.available}</button>
+      <Button variant="outline" id="open-release-notice" onclick={() => dialog.showModal()}>How to update to v{update.available}</Button>
     </aside>
     <dialog id="release-dialog" bind:this={dialog} aria-labelledby="release-dialog-title">
       <h2 id="release-dialog-title">How to update Runtap</h2>
@@ -19,7 +20,7 @@
         <li>Run <code>sudo ./runtap-host status</code>, check <code>/health</code> and sign in. Keep the previous release with its backup for recovery.</li>
       </ol>
       {#if update.notes}<a id="release-notes" target="_blank" rel="noopener noreferrer" href={update.notes}>Release notes</a>{/if}
-      <form method="dialog"><button>Close</button></form>
+      <form method="dialog"><Button variant="outline" type="submit">Close</Button></form>
     </dialog>
   {/if}
 {/await}

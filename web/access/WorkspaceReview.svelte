@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
@@ -111,12 +112,12 @@
   }
 </script>
 
-<section class="panel stack review" aria-label="Agent request" aria-busy={busy}>
+<Card as="section" class="stack w-full max-w-[46rem]" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
     <p role="alert" tabindex="-1" bind:this={result}>{failure}</p>
     <div class="actions">
-      {#if stale}<button disabled={busy} onclick={() => load(false)}>Deny request</button>{/if}
-      <button disabled={busy} onclick={() => load()}>Refresh status</button>
+      {#if stale}<Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>{/if}
+      <Button variant="outline" disabled={busy} onclick={() => load()}>Refresh status</Button>
     </div>
   {:else if !request}
     <p role="status">Loading request…</p>
@@ -129,17 +130,17 @@
     </h2>
     {#if request.error}<p role="alert">{request.error}</p>{/if}
     {#if request.status === "applying"}
-      <button onclick={() => load()} disabled={busy}>Refresh status</button>
+      <Button variant="outline" onclick={() => load()} disabled={busy}>Refresh status</Button>
     {:else if request.status === "approved"}
       <p>Return to your agent to continue.</p>
       {#if request.review.workflow || request.review.control}
         {#if request.id}<p>Run or schedule ID <code>{request.id}</code></p>{/if}
-        <a class="button-link" href={appUrl(request.review.app) + "&view=runs"}>View runs</a>
+        <Button variant="outline" href={appUrl(request.review.app) + "&view=runs"}>View runs</Button>
       {:else}
-        <a class="button-link" href={appUrl(request.review.app)}>Open {request.review.app}</a>
+        <Button variant="outline" href={appUrl(request.review.app)}>Open {request.review.app}</Button>
       {/if}
     {:else}
-      <a class="button-link" href="/connection">Back to connections</a>
+      <Button variant="outline" href="/connection">Back to connections</Button>
     {/if}
   {:else}
     {@const review = request.review}
@@ -300,16 +301,15 @@
       {/if}
     {/if}
     <div class="actions">
-      <button disabled={busy} onclick={() => load(false)}>Deny request</button>
+      <Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>
       <Button type="submit" disabled={busy} onclick={() => load(true)}>Approve request</Button>
     </div>
   {/if}
-</section>
+</Card>
 
 <style>
-  .review { max-width: 46rem; width: 100%; gap: 20px; }
-  header, section > section { display: grid; gap: 7px; }
-  section > section, .actions { border-top: 1px solid var(--color-line); padding-top: 18px; }
+  header, :global([data-slot="card"]) > section { display: grid; gap: 7px; }
+  :global([data-slot="card"]) > section, .actions { border-top: 1px solid var(--color-line); padding-top: 18px; }
   .steps { display: grid; gap: 12px; list-style: none; padding: 0; }
   .steps li { display: grid; gap: 8px; padding: 14px; background: var(--color-paper); border-radius: 12px; }
   .steps p { font-size: 14px; }
@@ -317,6 +317,6 @@
   .actions { justify-content: flex-end; }
   pre { font-size: 13px; overflow-wrap: anywhere; }
   @media (max-width: 420px) {
-    .actions button { width: 100%; }
+    .actions :global(button) { width: 100%; }
   }
 </style>

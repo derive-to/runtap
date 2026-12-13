@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { cadence, type Cadence, type Schedule } from "./cadence";
   import { Plus } from "@lucide/svelte";
@@ -133,7 +135,7 @@
     <div class="read-feedback row">
       <p role="status">{source.status}</p>
       {#if source.loadError}
-        <button type="button" disabled={source.loading} onclick={source.load}>Retry {resource}</button>
+        <Button variant="outline" type="button" disabled={source.loading} onclick={source.load}>Retry {resource}</Button>
       {/if}
     </div>
   {:else if initial && source.loading}
@@ -153,22 +155,22 @@
   {@const paused = fromDeclared ? s.paused : s.manually_paused}
   <div class="actions">
     {#if s.steps && cancelling === path}
-      <button type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</button>
-      <button type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</button>
+      <Button variant="outline" type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</Button>
+      <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</Button>
     {:else}
       {#if !s.suspended && (fromDeclared || current(s) || !paused)}
         {#if fromDeclared || (current(s) && !paused && !busy(s))}
-          <button type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</button>
+          <Button variant="outline" type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</Button>
         {/if}
-        <button type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</button>
+        <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</Button>
       {/if}
-      <button type="button" class="quiet-action" disabled={pending} onclick={() => s.steps ? cancelling = path : changeSchedule(path, "DELETE", fromDeclared)}>{fromDeclared ? "Remove schedule settings" : "Cancel schedule"}</button>
+      <Button variant="ghost" type="button" disabled={pending} onclick={() => s.steps ? cancelling = path : changeSchedule(path, "DELETE", fromDeclared)}>{fromDeclared ? "Remove schedule settings" : "Cancel schedule"}</Button>
     {/if}
   </div>
 {/snippet}
 
 {#snippet scheduledRuns()}
-  <section class="panel runs-panel" aria-labelledby="scheduled-runs-title">
+  <Card as="section" class="stack" aria-labelledby="scheduled-runs-title">
     <div class="section-heading">
       <h3 id="scheduled-runs-title" tabindex="-1">Scheduled runs</h3>
       {#if manifest.tools.length}<Button id="show-schedule" type="button" onclick={onSchedule}><Plus size={16} aria-hidden="true" /> Schedule a tool</Button>{/if}
@@ -184,23 +186,23 @@
             <div class="run-summary"><strong>{job.tool}</strong><time class="muted" datetime={date.toISOString()}>{date.toLocaleString()}</time></div>
             {@render stateLabel(job.state.replaceAll("_", " "))}
             {#if job.state === "pending"}
-              <button type="button" class="quiet-action" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</button>
+              <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
             {/if}
           </div>
           {#if job.state === "awaiting_approval"}
             {#if job.version !== app.active?.digest}
               <p>This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
-              <button type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</button>
+              <Button variant="outline" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
             {:else}
               <Approval {path} reload={refreshRuns} job>
-                <button type="button" class="quiet-action" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</button>
+                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
               </Approval>
             {/if}
           {/if}
         </li>
       {/each}
     </ul>
-  </section>
+  </Card>
 {/snippet}
 
 <div class="stack" data-app-pane="runs">
@@ -209,7 +211,7 @@
   {/if}
   {#if target}{@render scheduledRuns()}{/if}
   {#if recurringRows.length || recurring.status}
-    <section class="panel runs-panel" aria-labelledby="recurring-title">
+    <Card as="section" class="stack" aria-labelledby="recurring-title">
       <h3 id="recurring-title">Recurring schedules</h3>
       {@render readFeedback(recurring, "recurring schedules")}
       <ul id="recurring-schedules" aria-label="Recurring schedules">
@@ -235,13 +237,13 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </Card>
   {/if}
 
   {#if !target}{@render scheduledRuns()}{/if}
 
   {#if declaresSchedules}
-    <section id="declared-schedules" class="panel runs-panel" aria-label="App schedules">
+    <Card as="section" id="declared-schedules" class="stack" aria-label="App schedules">
       <h3>App schedules</h3>
       {@render readFeedback(declared, "app schedules", !declared.data)}
       <ul class="record-list">
@@ -261,12 +263,12 @@
                 {:else}
                   <div class="actions schedule-enable">
                     {#if d.run_as === "personal"}
-                      <select aria-label={"Approval mode for " + d.name} bind:value={modes[d.name]}>
+                      <NativeSelect aria-label={"Approval mode for " + d.name} bind:value={modes[d.name]}>
                         <option value="automatic">Skip approvals</option><option value="browser">Browser approvals</option>
-                      </select>
+                      </NativeSelect>
                     {/if}
-                    <button type="button" disabled={mutating(d.name)} onclick={() => changeSchedule(endpoint, "POST", true,
-                      { name: d.name, browser_approval: modes[d.name] === "browser" }, d.name)}>Enable</button>
+                    <Button variant="outline" type="button" disabled={mutating(d.name)} onclick={() => changeSchedule(endpoint, "POST", true,
+                      { name: d.name, browser_approval: modes[d.name] === "browser" }, d.name)}>Enable</Button>
                   </div>
                 {/if}
               {/if}
@@ -274,7 +276,7 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </Card>
   {/if}
 
   {#if manifest.workflows && Object.keys(manifest.workflows).length}
@@ -286,8 +288,6 @@
 </div>
 
 <style>
-  .runs-panel { display: grid; gap: 12px; }
-  .runs-panel > * { margin-block-start: 0; }
   .run-row { display: grid; grid-template-columns: minmax(0, 1fr) max-content auto; align-items: center; gap: 14px; }
   .run-summary { display: grid; gap: 3px; align-self: center; }
   .run-summary :is(time, span) { font-size: 13px; }
@@ -297,13 +297,12 @@
   .run-state.positive { background: oklch(96% .035 159); color: oklch(39% .082 159); }
   .run-state.problem { background: oklch(96% .027 27); color: oklch(43% .12 24); }
   .run-row :global(.actions) { justify-content: flex-end; gap: 6px; }
-  .quiet-action { color: var(--color-subtle); background: transparent; box-shadow: none; }
-  .schedule-enable select { width: auto; }
+  .schedule-enable :global([data-slot="native-select-wrapper"]) { width: auto; }
   .read-feedback { align-items: center; }
   .read-feedback p { color: oklch(43% .12 24); }
   @media (max-width: 720px) {
     .run-row { grid-template-columns: minmax(0, 1fr) max-content; }
-    .run-row :global(.actions), .run-row > .quiet-action { grid-column: 1 / -1; justify-content: flex-start; }
+    .run-row :global(.actions), .run-row > :global(button) { grid-column: 1 / -1; justify-content: flex-start; }
   }
   @media (max-width: 390px) {
     .run-row { gap: 9px; }
