@@ -433,7 +433,7 @@ impl Accounts {
 
     pub fn can_use(&self, app: &str, principal: &Principal) -> Result<bool> {
         let db = self.db()?;
-        Ok(current_session(&db, principal)? && can_use(&db, app, principal.subject(), false)?)
+        Ok(principal.session_current(&db)? && can_use(&db, app, principal.subject(), false)?)
     }
 
     pub(crate) fn owns_app(&self, app: &str, actor: &Principal) -> Result<bool> {
@@ -445,7 +445,7 @@ impl Accounts {
 
     pub fn can_edit(&self, app: &str, principal: &Principal) -> Result<bool> {
         let db = self.db()?;
-        Ok(current_session(&db, principal)? && can_use(&db, app, principal.subject(), true)?)
+        Ok(principal.session_current(&db)? && can_use(&db, app, principal.subject(), true)?)
     }
 
     pub(crate) fn with_job_access<'a, T>(
@@ -546,7 +546,7 @@ impl Accounts {
     ) -> Result<Vec<AppAccess>> {
         let connection = self.db()?;
         let db = connection.unchecked_transaction()?;
-        if !current_session(&db, actor)? || !user_active(&db, actor.subject())? {
+        if !actor.session_current(&db)? || !user_active(&db, actor.subject())? {
             return Ok(Vec::new());
         }
         let mut query = db.prepare_cached(
@@ -1328,12 +1328,8 @@ pub(super) fn require_owner(db: &Connection, app: &str, subject: &str) -> Result
     )?)
 }
 
-fn current_session(db: &Connection, actor: &Principal) -> rusqlite::Result<bool> {
-    Ok(super::cli::current(db, actor)? && actor.browser_current_or_absent(db)?)
-}
-
 fn require_current_session(db: &Connection, actor: &Principal) -> Result<()> {
-    allowed(current_session(db, actor)?)
+    allowed(actor.session_current(db)?)
 }
 
 fn require_app_access(db: &Connection, app: &str, actor: &Principal, editing: bool) -> Result<()> {

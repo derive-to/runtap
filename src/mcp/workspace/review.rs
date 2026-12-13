@@ -178,7 +178,12 @@ impl Workspace {
                     Json(install.clone()),
                 )
                 .await?;
-                install.reviewed = manifest["reviewed"].as_str().map(str::to_owned);
+                install.reviewed = Some(
+                    manifest["reviewed"]
+                        .as_str()
+                        .ok_or_else(ApiError::internal)?
+                        .to_owned(),
+                );
                 review["manifest"] = manifest;
                 (Change::Install(install), review, app, tools)
             }
@@ -231,11 +236,21 @@ impl Workspace {
         tx.execute("DELETE FROM workspace_requests WHERE expires_at<=?1", [now])
             .map_err(internal)?;
         let change_json = serde_json::to_string(&change).map_err(|_| ApiError::internal())?;
+        let review_json = review.to_string();
+        let existing: Option<String> = tx.query_row(
+            "SELECT r.receipt FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
+             WHERE r.grant_id=?1 AND r.pending=?2 AND r.review=?3 AND g.subject=?4 AND g.expires_at>?5",
+            params![actor.grant_id(),change_json,review_json,actor.principal().subject(),now], |row| row.get(0)
+        ).optional().map_err(internal)?;
+        if let Some(value) = existing {
+            tx.commit().map_err(internal)?;
+            return serde_json::from_str(&value).map_err(|_| ApiError::internal());
+        }
         let allowed: bool = tx
             .query_row(
                 "SELECT count(*)<128 AND count(*) FILTER(WHERE grant_id=?1)<32
               AND (NOT ?2 OR count(*) FILTER(WHERE pending=?3)<12)
-             FROM workspace_requests",
+             FROM workspace_requests WHERE pending IS NOT NULL OR expires_at IS NULL",
                 params![
                     actor.grant_id(),
                     matches!(change, Change::Deploy),
@@ -254,7 +269,7 @@ impl Workspace {
             "INSERT INTO workspace_requests(id,grant_id,expires_at,review,pending,receipt)
              SELECT ?1,w.grant_id,?3,?4,?5,?6 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
              WHERE w.grant_id=?2 AND g.subject=?7 AND g.expires_at>?8",
-            params![id,actor.grant_id(),now+900_000,review.to_string(),change_json,receipt.to_string(),actor.principal().subject(),now]
+            params![id,actor.grant_id(),now+900_000,review_json,change_json,receipt.to_string(),actor.principal().subject(),now]
         ).map_err(internal)?;
         if inserted == 0 {
             return Err(missing());
@@ -266,7 +281,7 @@ impl Workspace {
     pub(super) fn status(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let value: String = db.query_row(
-            "SELECT receipt FROM workspace_requests WHERE id=?1 AND grant_id=?2 AND expires_at>?3",
+            "SELECT receipt FROM workspace_requests WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3)",
             params![id,actor.grant_id(),now_millis()], |row| row.get(0)
         ).optional().map_err(internal)?.ok_or_else(missing)?;
         serde_json::from_str(&value).map_err(|_| ApiError::internal())
@@ -280,7 +295,7 @@ impl Workspace {
             let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
             db.query_row(
                 "SELECT r.grant_id,r.review,r.pending,r.receipt FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
-                 WHERE r.id=?1 AND g.subject=?2 AND r.expires_at>?3 AND g.expires_at>?3",
+                 WHERE r.id=?1 AND g.subject=?2 AND (r.expires_at IS NULL OR r.expires_at>?3) AND g.expires_at>?3",
                 params![id,user.subject(),now_millis()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
             ).optional().map_err(internal)?.ok_or_else(missing)?
         };
@@ -302,8 +317,11 @@ impl Workspace {
         let state = if approve { "applying" } else { "denied" };
         let claimed = db
             .execute(
-                "UPDATE workspace_requests SET pending=NULL,receipt=json_object('status',?2)
-              WHERE id=?1 AND pending IS NOT NULL AND expires_at>?3",
+                "UPDATE workspace_requests SET pending=NULL,receipt=json_object('status',?2),
+                    expires_at=CASE WHEN ?2='denied' THEN ?3+86400000 END,
+                    review=json_object('action',review->>'action','app',review->>'app')
+                 WHERE id=?1 AND pending IS NOT NULL AND expires_at>?3 AND EXISTS(
+                    SELECT 1 FROM agent_grants WHERE id=workspace_requests.grant_id AND expires_at>?3)",
                 params![id, state, now_millis()],
             )
             .map_err(internal)?;
@@ -317,14 +335,15 @@ impl Workspace {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let mut stmt = db
             .prepare(
-                "SELECT r.id,r.review->>'action',r.review->>'app' FROM workspace_requests r
+                "SELECT r.id,r.review->>'action',r.review->>'app',r.receipt->>'status' FROM workspace_requests r
              JOIN agent_grants g ON g.id=r.grant_id
-             WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2 AND r.pending IS NOT NULL
+             WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2
+               AND (r.pending IS NOT NULL OR r.receipt->>'status'='uncertain')
              ORDER BY r.expires_at,r.id",
             )
             .map_err(internal)?;
         stmt.query_map(params![user.subject(),now_millis()], |row| Ok(json!({
-            "id":row.get::<_, String>(0)?, "action":row.get::<_, String>(1)?, "app":row.get::<_, String>(2)?
+            "id":row.get::<_, String>(0)?, "action":row.get::<_, String>(1)?, "app":row.get::<_, String>(2)?, "status":row.get::<_, String>(3)?
         }))).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)
     }
 
@@ -446,11 +465,6 @@ fn missing() -> ApiError {
 fn display(request: &Request) -> Value {
     let mut result = request.receipt.clone();
     result["review"] = request.review.clone();
-    if result["status"] != "pending"
-        && let Some(control) = result["review"]["control"].as_object_mut()
-    {
-        control.remove("execution");
-    }
     result["grant"] = request.grant.clone();
     result
 }
@@ -528,16 +542,36 @@ async fn decide(
     let request = ws.request(&id, &user)?;
     let change = request.change.ok_or_else(already_decided)?;
     ws.claim(&id, decision.approve)?;
-    if decision.approve {
+    if !decision.approve {
+        return Ok(Json(display(&ws.request(&id, &user)?)));
+    }
+    tokio::spawn(async move {
+        let reviewer = user.clone().reviewing(&request.actor);
         let receipt = ws
-            .apply(&user, &request.actor, change, &request.review)
+            .apply(&reviewer, &request.actor, change, &request.review)
             .await
             .unwrap_or_else(|e| json!({"status":"failed","error":e.1}));
-        let db = ws.approvals.db.lock().map_err(|_| ApiError::internal())?;
-        db.execute("UPDATE workspace_requests SET receipt=?2 WHERE id=?1 AND receipt->>'status'='applying'",
-            params![id,receipt.to_string()]).map_err(internal)?;
-    }
-    Ok(Json(display(&ws.request(&id, &user)?)))
+        let changed = ws
+            .approvals
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal())?
+            .execute(
+                "UPDATE workspace_requests SET receipt=?2, expires_at=?3+86400000
+             WHERE id=?1 AND expires_at IS NULL",
+                params![id, receipt.to_string(), now_millis()],
+            )
+            .map_err(internal)?;
+        if changed != 1 {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The agent disconnected. Check Activity before trying this change again.",
+            ));
+        }
+        Ok(Json(display(&ws.request(&id, &user)?)))
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
 }
 
 async fn pending(
@@ -585,6 +619,87 @@ mod tests {
     };
     use std::time::Duration;
 
+    #[tokio::test]
+    #[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+    async fn claimed_workspace_install_outlives_browser_but_not_revocation() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = Profile::open(Some(home.path().join("profile"))).unwrap();
+        let accounts = Arc::new(Accounts::open(profile.dir()).unwrap());
+        let users = Arc::new(Users::open(profile.dir()).unwrap());
+        let owner = fixture_principal(profile.dir(), "owner");
+        let assets = std::env::var("RUNTAP_TEST_ASSETS").unwrap();
+        let host = hosted_test_state(
+            profile,
+            accounts.clone(),
+            users,
+            PublicHttp::new().unwrap(),
+            Some(std::path::Path::new(&assets)),
+            "https://runtap.test",
+        );
+        let store = Arc::new(Approvals::open(host.profile_dir(), accounts.clone(), None).unwrap());
+        let ws = Arc::new(Workspace::new(host.clone(), store));
+        for (app, revoke) in [("keep", false), ("withdraw", true)] {
+            let origin = "https://runtap.test/mcp";
+            let grant = accounts
+                .issue_workspace(&owner, origin, Transport::Http, Duration::from_secs(60))
+                .unwrap();
+            let agent = accounts
+                .authenticate_agent(grant.token(), origin, Transport::Http)
+                .unwrap();
+            let proposal = ws
+                .propose(
+                    &agent,
+                    Proposal::Install {
+                        app: app.into(),
+                        entry: Some("ledger".into()),
+                        tools: vec![],
+                        origin: None,
+                    },
+                )
+                .await
+                .ok()
+                .unwrap();
+            let id = proposal["request_id"].as_str().unwrap();
+            let hold = host.lock_app_lifecycle(app).await;
+            let response = tokio::spawn(decide(
+                Extension(ws.clone()),
+                owner.clone(),
+                Path(id.to_owned()),
+                Json(Decision { approve: true }),
+            ));
+            let wait_for = |state: &'static str| {
+                let (agent, ws) = (agent.clone(), ws.clone());
+                tokio::time::timeout(Duration::from_secs(15), async move {
+                    loop {
+                        let current = ws.status(&agent, id).ok().unwrap();
+                        if current["status"] == state {
+                            return;
+                        }
+                        assert!(
+                            matches!(current["status"].as_str(), Some("pending" | "applying")),
+                            "{current}"
+                        );
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+            };
+            wait_for("applying").await.unwrap();
+            if revoke {
+                accounts.revoke_agent(&owner, agent.grant_id()).unwrap();
+                drop(hold);
+                assert!(response.await.unwrap().is_err());
+                assert!(!accounts.app_exists(app).unwrap());
+                assert!(!host.apps.database_path_occupied(app).unwrap());
+            } else {
+                response.abort();
+                assert!(response.await.is_err());
+                drop(hold);
+                wait_for("approved").await.unwrap();
+                assert!(accounts.owns_app(app, &owner).unwrap());
+            }
+        }
+    }
+
     #[test]
     fn reviews_survive_restart_once_and_only_for_the_original_grant() {
         let home = tempfile::tempdir().unwrap();
@@ -619,11 +734,11 @@ mod tests {
         let agent = issue();
         let other = issue();
         let workspace = open();
-        let submit = || {
+        let submit = |tool: &str| {
             workspace
                 .submit(
                     &agent,
-                    json!({"app":"summary","action":"access","tools":["list"]}),
+                    json!({"app":"summary","action":"access","tools":[tool]}),
                     Change::Access("version-a".into()),
                 )
                 .ok()
@@ -632,11 +747,31 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        let pending = submit();
-        let interrupted = submit();
-        let denied = submit();
-        let expired = submit();
+        let pending = submit("list");
+        assert_eq!(
+            submit("list"),
+            pending,
+            "retry must recover a pending decision"
+        );
+        let interrupted = submit("get");
+        let denied = submit("update");
+        let expired = submit("delete");
         workspace.claim(&interrupted, true).ok().unwrap();
+        let expiry: Option<i64> = workspace
+            .approvals
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT expires_at FROM workspace_requests WHERE id=?1",
+                [&interrupted],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            expiry, None,
+            "submission expiry cannot delete a claimed request"
+        );
         workspace.claim(&denied, false).ok().unwrap();
         workspace
             .approvals
@@ -650,10 +785,13 @@ mod tests {
             .unwrap();
         drop(workspace);
         let workspace = open();
-        assert_eq!(
-            workspace.pending(&owner).ok().unwrap(),
-            vec![json!({"id":pending,"app":"summary","action":"access"})]
-        );
+        let inbox = workspace.pending(&owner).ok().unwrap();
+        assert_eq!(inbox.len(), 2);
+        for (id, status) in [(&pending, "pending"), (&interrupted, "uncertain")] {
+            assert!(
+                inbox.contains(&json!({"id":id,"app":"summary","action":"access","status":status}))
+            );
+        }
         assert!(workspace.pending(&colleague).ok().unwrap().is_empty());
         assert!(workspace.request(&pending, &colleague).is_err());
         assert!(workspace.status(&other, &pending).is_err());

@@ -97,6 +97,7 @@ pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Opt
 pub struct Principal {
     pub(super) subject: String,
     pub(super) browser_session: Option<[u8; 32]>,
+    pub(super) reviewing_grant: Option<String>,
     pub(crate) cli: Option<super::cli::AuthorizedCli>,
 }
 
@@ -105,6 +106,7 @@ impl Principal {
         Self {
             subject,
             browser_session: None,
+            reviewing_grant: None,
             cli: None,
         }
     }
@@ -125,11 +127,19 @@ impl Principal {
         }
     }
 
-    pub(super) fn browser_current_or_absent(
-        &self,
-        db: &rusqlite::Connection,
-    ) -> rusqlite::Result<bool> {
-        Ok(self.browser_session.is_none() || self.current_browser(db)?.is_some())
+    pub(crate) fn reviewing(mut self, agent: &super::AuthorizedAgent) -> Self {
+        self.reviewing_grant = Some(agent.grant_id().to_owned());
+        self
+    }
+
+    pub(super) fn session_current(&self, db: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        if let Some(grant) = &self.reviewing_grant
+            && !super::grants::workspace_active(db, grant, self.subject())?
+        {
+            return Ok(false);
+        }
+        Ok(super::cli::current(db, self)?
+            && (self.browser_session.is_none() || self.current_browser(db)?.is_some()))
     }
 
     pub(crate) fn same_browser_session(&self, other: &Self) -> bool {

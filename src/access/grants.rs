@@ -597,12 +597,24 @@ pub(super) fn workspace_current(
     db: &rusqlite::Connection,
     actor: &AuthorizedAgent,
 ) -> Result<bool> {
-    Ok(db.query_row(
+    Ok(workspace_active(
+        db,
+        actor.grant_id(),
+        actor.principal().subject(),
+    )?)
+}
+
+pub(super) fn workspace_active(
+    db: &rusqlite::Connection,
+    grant: &str,
+    subject: &str,
+) -> rusqlite::Result<bool> {
+    db.query_row(
         "SELECT EXISTS(SELECT 1 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
              WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3)",
-        params![actor.grant, actor.caller.subject(), now()],
+        params![grant, subject, now()],
         |r| r.get(0),
-    )?)
+    )
 }
 
 fn write_agent_grant(
@@ -711,7 +723,7 @@ pub(super) fn require_current_principal(
     db: &rusqlite::Connection,
     caller: &Principal,
 ) -> Result<()> {
-    (super::users::user_active(db, caller.subject())? && caller.browser_current_or_absent(db)?)
+    (super::users::user_active(db, caller.subject())? && caller.session_current(db)?)
         .then_some(())
         .ok_or(AccountError::Forbidden)
 }

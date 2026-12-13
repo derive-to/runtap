@@ -149,11 +149,11 @@ impl Approvals {
             "CREATE TABLE IF NOT EXISTS workspace_requests (
                 id TEXT PRIMARY KEY NOT NULL,
                 grant_id TEXT NOT NULL REFERENCES workspace_grants(grant_id) ON DELETE CASCADE,
-                expires_at INTEGER NOT NULL, review TEXT NOT NULL,
+                expires_at INTEGER, review TEXT NOT NULL,
                 pending TEXT, receipt TEXT NOT NULL
              ) WITHOUT ROWID;
              DELETE FROM workspace_requests WHERE expires_at<=unixepoch('subsec')*1000;
-             UPDATE workspace_requests SET receipt=json_object('status','uncertain','error','Runtap stopped during approval. Check the app or automation before requesting this change again.')
+             UPDATE workspace_requests SET expires_at=unixepoch('subsec')*1000+86400000, receipt=json_object('status','uncertain','error','Runtap stopped during approval. Check the app or automation before requesting this change again.')
                WHERE receipt->>'status'='applying';
              CREATE TABLE IF NOT EXISTS mcp_approvals (
                  id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, grant_id TEXT NOT NULL,

@@ -74,6 +74,10 @@ try {
   await stop();
   await start();
   assert.deepEqual(await status(), proposal);
+  assert.deepEqual(await call("runtap_request", { action: "deploy", app, files, tools: ["list", "record"] }), proposal);
+  const inbox = await (await page.request.get(origin + "/api/mcp/pending")).json();
+  assert.equal(inbox.requests.length, 1);
+  assert.equal(inbox.requests[0].id, proposal.request_id);
   await page.goto(proposal.approval_url);
   await page.getByRole("heading", { name: /Deploy weekly/ }).waitFor();
   await page.getByRole("button", { name: "Approve request", exact: true }).click();

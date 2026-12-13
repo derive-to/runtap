@@ -939,13 +939,16 @@ impl Build {
         })
     }
 
-    pub(crate) fn catalog_digest(&self, release: &crate::catalog::Release) -> Result<String> {
+    pub(crate) fn catalog_digest(
+        &self,
+        release: Option<&crate::catalog::Release>,
+    ) -> Result<String> {
         Ok(build_digest(
             &self.source_revision,
             &self.runtime,
             &self.artifact,
             &serde_json::to_string(&self.manifest)?,
-            Some(&serde_json::to_string(release)?),
+            release.map(serde_json::to_string).transpose()?.as_deref(),
         ))
     }
 }

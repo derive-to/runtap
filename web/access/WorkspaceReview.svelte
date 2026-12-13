@@ -134,9 +134,9 @@
     {#if request.error}<p role="alert">{request.error}</p>{/if}
     {#if request.status === "applying"}
       <Button variant="outline" onclick={() => load()} disabled={busy}>Refresh status</Button>
-    {:else if request.status === "approved"}
-      <p>Return to your agent to continue.</p>
-      {#if request.review.workflow || request.review.control}
+    {:else if request.status === "approved" || request.status === "uncertain"}
+      {#if request.status === "approved"}<p>Return to your agent to continue.</p>{/if}
+      {#if request.review.action === "workflow" || request.review.action === "control"}
         {#if request.id}<p>Run or schedule ID <code>{request.id}</code></p>{/if}
         <Button variant="outline" href={appUrl(request.review.app) + "&view=runs"}>View runs</Button>
       {:else}

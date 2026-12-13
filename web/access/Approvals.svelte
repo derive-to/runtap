@@ -123,7 +123,7 @@
       <ul class="divide-y border-t">
         {#each session.inbox.requests as item (item.id)}
           <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={"/connection?request=" + item.id}>
-            <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">Review <ArrowRight size={15} aria-hidden="true" /></span>
+            <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{item.status === "uncertain" ? "Check outcome" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
           </Button></li>
         {/each}
       </ul>

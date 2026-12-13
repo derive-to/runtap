@@ -368,9 +368,8 @@ impl Users {
         let digest = secret_hash(b"session", token)?;
         let user = self.session_user(&digest, now)?;
         Ok(Principal {
-            subject: user.id,
             browser_session: Some(digest),
-            cli: None,
+            ..Principal::new(user.id)
         })
     }
 
@@ -575,7 +574,7 @@ pub(super) fn admin_role(db: &Connection, subject: &str) -> rusqlite::Result<Opt
 }
 
 fn require_operator(db: &Connection, principal: &Principal) -> Result<()> {
-    (admin_role(db, principal.subject())?.is_some() && principal.browser_current_or_absent(db)?)
+    (admin_role(db, principal.subject())?.is_some() && principal.session_current(db)?)
         .then_some(())
         .ok_or(UserError::Denied)
 }
