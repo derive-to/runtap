@@ -295,6 +295,37 @@ fn workflow_request(effect: Effect, requires_approval: bool) -> WorkflowRequest 
 }
 
 #[test]
+fn cancelling_a_later_step_stops_pending_work_in_the_same_occurrence_only() {
+    let (dir, store) = temp_store();
+    let mut request = workflow_request(Effect::External, false);
+    request.steps[1].approval_required = true;
+    let run = store.create_workflow(request, 10).unwrap();
+    let first = store.claim_due(20).unwrap().unwrap();
+    let another = store
+        .create_workflow(workflow_request(Effect::Local, false), 20)
+        .unwrap();
+    store.cancel(&run.steps[1].id, 21).unwrap();
+    assert!(matches!(
+        store.mark_dispatched(&first, 22),
+        Err(JobError::Conflict)
+    ));
+    drop(store);
+    let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    let stopped = reopened.workflow("ledger", &run.id).unwrap();
+    assert_eq!(stopped.state, WorkflowState::Cancelled);
+    assert!(
+        stopped
+            .steps
+            .iter()
+            .all(|step| step.state == State::Cancelled && step.dispatched_at.is_none())
+    );
+    assert_eq!(
+        reopened.claim_due(23).unwrap().unwrap().job().summary.id,
+        another.steps[0].id
+    );
+}
+
+#[test]
 fn workflow_and_approval_preserve_identity_across_restart() {
     let (dir, store) = temp_store();
     let workflow = store

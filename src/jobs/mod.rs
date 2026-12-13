@@ -693,8 +693,21 @@ impl JobStore {
     }
 
     pub fn cancel(&self, id: &str, now: i64) -> Result<()> {
-        self.transition(CANCEL_JOB, params![id, now])
-            .inspect(|_| self.notify())
+        self.write(|tx| {
+            let workflow: Option<String> = tx
+                .query_row(
+                    &format!("{CANCEL_JOB} RETURNING workflow"),
+                    params![id, now],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(JobError::Conflict)?;
+            if let Some(workflow) = workflow {
+                workflows::stop_steps(tx, &workflow, now)?;
+            }
+            Ok(())
+        })
+        .inspect(|_| self.notify())
     }
 
     fn notify(&self) {
