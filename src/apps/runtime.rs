@@ -845,7 +845,7 @@ impl AppRuntime {
     ) -> Result<T> {
         let summary = &job.summary;
         let caller = match workflow {
-            Some(access) => self.authored_caller(job, manifest, access)?,
+            Some(access) => self.authored_caller(job, manifest, access)?.caller,
             None => self.scheduled_caller(job)?,
         };
         let tool = manifest
@@ -929,6 +929,21 @@ impl AppRuntime {
         reviewed: ReviewedInvocation,
     ) -> Result<ToolOutput> {
         let invocation = &reviewed.invocation;
+        if let Some(lease) = &invocation.workflow {
+            let tool = invocation.definition();
+            invocation.caller.confirm(
+                &self.accounts,
+                &invocation.app,
+                &tool.name,
+                Some(tool.read_only),
+            )?;
+            lease.confirm(
+                self,
+                &invocation.caller,
+                &invocation.app,
+                InvocationPhase::BeforeDispatch,
+            )?;
+        }
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
             InvokeAs::Agent(_) => "mcp",
@@ -978,6 +993,7 @@ impl AppRuntime {
             workflow,
             forms,
         } = invocation;
+        let admitted_workflow = workflow.is_some() && admission.is_some();
         let external_job = job_id.is_some() && receipt_key.is_none() && workflow.is_none();
         let manifest = build.manifest();
         let tool = &manifest.tools[tool_index];
@@ -1026,7 +1042,9 @@ impl AppRuntime {
                 Some(sandbox) => sandbox,
                 None => self.runner.admit().await?,
             };
-            context.confirm_at(InvocationPhase::BeforeDispatch)?;
+            if !admitted_workflow {
+                context.confirm()?;
+            }
             let reply = sandbox
                 .execute(
                     &build,
@@ -1526,10 +1544,6 @@ impl ApplicationContext {
     }
 
     fn confirm(&self) -> Result<()> {
-        self.confirm_at(InvocationPhase::Running)
-    }
-
-    fn confirm_at(&self, phase: InvocationPhase) -> Result<()> {
         self.caller.confirm(
             &self.runtime.accounts,
             &self.app,
@@ -1540,9 +1554,12 @@ impl ApplicationContext {
             ExecutionAuthority::Active => {
                 Ok(self.runtime.apps.require_active(&self.app, &self.version)?)
             }
-            ExecutionAuthority::Workflow(lease) => {
-                lease.confirm(&self.runtime, &self.caller, &self.app, phase)
-            }
+            ExecutionAuthority::Workflow(lease) => lease.confirm(
+                &self.runtime,
+                &self.caller,
+                &self.app,
+                InvocationPhase::Running,
+            ),
             ExecutionAuthority::ManagedWebhook(lease) => {
                 lease.confirm(&self.runtime, &self.caller, &self.manifest)
             }

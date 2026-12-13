@@ -108,6 +108,14 @@ impl WorkflowLease {
         if identities != &self.scope.bindings {
             return Err(AccountError::StaleApproval.into());
         }
+        self.check_credentials(credentials, phase)
+    }
+
+    fn check_credentials(
+        &self,
+        credentials: &ApprovalBindings,
+        phase: InvocationPhase,
+    ) -> Result<()> {
         let Some((manifest, index)) = &self.reviewed else {
             return Ok(());
         };
@@ -188,6 +196,11 @@ impl WorkflowLease {
         *count += 1;
         Ok(Some(step))
     }
+}
+
+pub(crate) struct AuthoredCaller {
+    pub(super) caller: InvokeAs,
+    credentials: ApprovalBindings,
 }
 
 pub(crate) struct AuthoredExecution {
@@ -362,7 +375,7 @@ impl AppRuntime {
         job: &Job,
         manifest: &Manifest,
         scope: &WorkflowAccess,
-    ) -> Result<InvokeAs> {
+    ) -> Result<AuthoredCaller> {
         let summary = &job.summary;
         let caller = match &job.identity {
             RunIdentity::App => InvokeAs::Background,
@@ -395,17 +408,21 @@ impl AppRuntime {
                 caller
             }
         };
-        if !self.accounts.with_workflow_links(
-            &summary.app_id,
-            None,
-            caller.account_caller(),
-            &review_slots(manifest, &caller, None),
-            scope.origin_tool.as_deref(),
-            |links, _| links == scope.bindings,
-        )? {
-            return Err(AccountError::StaleApproval.into());
-        }
-        Ok(caller)
+        let credentials = self
+            .accounts
+            .with_workflow_links(
+                &summary.app_id,
+                None,
+                caller.account_caller(),
+                &review_slots(manifest, &caller, None),
+                scope.origin_tool.as_deref(),
+                |links, credentials| (links == scope.bindings).then_some(credentials),
+            )?
+            .ok_or(AccountError::StaleApproval)?;
+        Ok(AuthoredCaller {
+            caller,
+            credentials,
+        })
     }
 
     pub(crate) async fn authored_receipt(
@@ -448,24 +465,24 @@ impl AppRuntime {
 }
 
 impl AuthoredExecution {
-    pub(crate) fn authorize(&self) -> Result<InvokeAs> {
+    pub(crate) fn authorize(&self) -> Result<AuthoredCaller> {
         let job = self.lease.claim.job();
-        let caller = self
-            .runtime
-            .authored_caller(job, self.build.manifest(), &self.lease.scope)?;
+        let authorized =
+            self.runtime
+                .authored_caller(job, self.build.manifest(), &self.lease.scope)?;
         self.lease.confirm(
             &self.runtime,
-            &caller,
+            &authorized.caller,
             &job.summary.app_id,
             InvocationPhase::BeforeDispatch,
         )?;
-        Ok(caller)
+        Ok(authorized)
     }
 
     pub(crate) async fn replay(
         &self,
         history: &[Value],
-        external: Option<(&str, &str, InvokeAs, std::time::Duration)>,
+        external: Option<(&str, &str, AuthoredCaller, std::time::Duration)>,
     ) -> Result<Value> {
         let job = self.lease.claim.job();
         let summary = &job.summary;
@@ -477,7 +494,7 @@ impl AuthoredExecution {
                 pending: Mutex::new(Some(0)),
             })
         });
-        let authority = external.map(|(name, key, caller, _)| {
+        let authority = external.map(|(name, key, AuthoredCaller { caller, .. }, _)| {
             attempt["external"] = json!({"name":name,"key":key});
             let mut workflow = self.lease.clone();
             workflow.external = step.clone();
@@ -534,7 +551,10 @@ impl AuthoredExecution {
 
     pub(crate) async fn tool(
         &self,
-        caller: InvokeAs,
+        AuthoredCaller {
+            caller,
+            credentials,
+        }: AuthoredCaller,
         tool: String,
         input: Value,
         access: StepAccess,
@@ -565,12 +585,10 @@ impl AuthoredExecution {
         workflow.access = access;
         if job.approval_bindings.is_some() {
             workflow.reviewed = Some((Arc::clone(self.build.manifest()), tool_index));
-            workflow.confirm(
-                &self.runtime,
-                &caller,
-                &summary.app_id,
-                InvocationPhase::BeforeDispatch,
-            )?;
+            self.runtime
+                .apps
+                .require_active(&summary.app_id, &summary.version)?;
+            workflow.check_credentials(&credentials, InvocationPhase::BeforeDispatch)?;
         }
         let prepared = PreparedInvocation {
             sources: job.sources.clone(),
