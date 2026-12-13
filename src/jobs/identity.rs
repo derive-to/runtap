@@ -292,7 +292,7 @@ impl JobStore {
         for candidate in rows.query_map(params![app, actor.subject(), shared], |row| {
             Ok((
                 JobSummary::from_row(row)?,
-                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>("workflow")?,
             ))
         })? {
             let (summary, workflow) = candidate?;

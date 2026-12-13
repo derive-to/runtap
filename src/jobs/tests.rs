@@ -1058,6 +1058,16 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
     accounts.register_app("ledger", &owner).unwrap();
     assert!(store.pending_reviews(&owner, &accounts).unwrap().is_empty());
     let second = &workflow.steps[1].id;
+    let assert_waiting = |item: &JobSummary| {
+        assert_eq!(json!(item)["waiting_for_input"], true);
+    };
+    assert!(json!(workflow.steps[0]).get("waiting_for_input").is_none());
+    assert_waiting(&workflow.steps[1]);
+    assert_waiting(&store.get(second).unwrap().summary);
+    let list = store
+        .visible_jobs("ledger", &owner, &accounts, true)
+        .unwrap();
+    assert_waiting(list.iter().find(|job| &job.id == second).unwrap());
     assert!(matches!(
         store.approve("ledger", second),
         Err(JobError::Conflict)
@@ -1076,6 +1086,16 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
 
     let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
     let resolved = json!({"note":"second", "message":"passed through"});
+    assert!(
+        json!(store.get(second).unwrap().summary)
+            .get("waiting_for_input")
+            .is_none()
+    );
+    assert!(
+        json!(store.workflow("ledger", &workflow.id).unwrap().steps[1])
+            .get("waiting_for_input")
+            .is_none()
+    );
     assert_eq!(store.approval_input("ledger", second).unwrap(), resolved);
     assert_eq!(
         store.pending_reviews(&owner, &accounts).unwrap()[0]["id"],

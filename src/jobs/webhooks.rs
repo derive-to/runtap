@@ -156,7 +156,7 @@ impl JobStore {
                  WHERE webhook_deliveries.webhook=?1 AND webhook_deliveries.delivery=?2"
                 ),
                 params![id, delivery],
-                |row| Ok((JobSummary::from_row(row)?, row.get(11)?)),
+                |row| Ok((JobSummary::from_row(row)?, row.get("input")?)),
             )
             .optional()?;
         if let Some((job, first_input)) = prior {

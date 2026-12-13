@@ -47,8 +47,8 @@ const LOCAL_RETRY_DELAY_MS: i64 = 1000;
 const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
     approval_bindings,subject,grant_id,workflow,selected_accounts,source_accounts,
-    (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope";
-const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
+    (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope, pending_inputs IS NOT NULL AS waiting_for_input";
+const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, pending_inputs IS NOT NULL AS waiting_for_input";
 const CANCEL_JOB: &str =
     "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
     WHERE id=coalesce((SELECT stored_id FROM job_reviews WHERE id=?1),?1)
@@ -191,10 +191,13 @@ pub struct JobSummary {
     pub finished_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     account_change: Option<selections::AccountChange>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    waiting_for_input: bool,
 }
 
 impl JobSummary {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let state = State::from_row(row, 7)?;
         Ok(Self {
             id: row.get(0)?,
             app_id: row.get(1)?,
@@ -203,7 +206,9 @@ impl JobSummary {
             effect: Effect::from_row(row, 4)?,
             due_at: row.get(5)?,
             created_at: row.get(6)?,
-            state: State::from_row(row, 7)?,
+            state,
+            waiting_for_input: matches!(state, State::Pending | State::AwaitingApproval)
+                && row.get("waiting_for_input")?,
             claimed_at: row.get(8)?,
             dispatched_at: row.get(9)?,
             finished_at: row.get(10)?,
