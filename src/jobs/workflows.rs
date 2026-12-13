@@ -308,9 +308,7 @@ fn bind_previous(
         remaining = remaining.checked_sub(payload(value).ok()?.len())?;
         properties.insert(key, value.clone());
     }
-    payload(&input)
-        .ok()
-        .filter(|input| input.len() <= MAX_SCHEDULED_INPUT)
+    super::scheduled_payload(&input).ok()
 }
 
 fn read_workflow(db: &Connection, app: &str, id: &str) -> Result<Workflow> {

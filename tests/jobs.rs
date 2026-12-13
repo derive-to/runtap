@@ -228,6 +228,205 @@ async fn deploy_authored(host: &Host, app: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn authored_reviews_expire_on_termination_and_never_offer_oversized_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let mut host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let runs = format!("{app}/workflow-runs");
+    for via_sdk in [false, true] {
+        let start = json!({"workflow":"gated","input":{"text":"draft"}});
+        let run = value(
+            host.admin(Method::POST, &runs, Some(start)).await,
+            StatusCode::CREATED,
+        )
+        .await;
+        let path = format!("{runs}/{}", run["id"].as_str().unwrap());
+        let waiting = wait_workflow(&host, &path, |r| r["review"].is_object()).await;
+        let decision = format!("{app}/jobs/{}", waiting["review"]["id"].as_str().unwrap());
+        let preview = value(
+            host.admin(Method::GET, &format!("{decision}/approval"), None)
+                .await,
+            StatusCode::OK,
+        )
+        .await;
+        let closed = if via_sdk {
+            host.admin(
+                Method::POST,
+                &format!("{app}/tools/stop"),
+                Some(json!({"run":run["id"]})),
+            )
+            .await
+        } else {
+            host.admin(Method::DELETE, &path, None).await
+        };
+        let stopped = value(closed, StatusCode::OK).await;
+        assert_eq!(stopped["status"], "terminated");
+        assert!(stopped.get("review").is_none());
+        drop(host.daemon);
+        host = Host::start(&profile).await;
+        assert_eq!(
+            value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await,
+            stopped
+        );
+        assert_eq!(
+            host.decide(&decision, &preview["token"]).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            value(
+                host.admin(Method::GET, "/api/mcp/pending", None).await,
+                StatusCode::OK
+            )
+            .await["jobs"],
+            json!([])
+        );
+    }
+    let body = json!({"workflow":"expanded","input":{"text":"A".repeat(25*1024)}});
+    let run = value(
+        host.admin(Method::POST, &runs, Some(body)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let path = format!("{runs}/{}", run["id"].as_str().unwrap());
+    let refused = wait_workflow(&host, &path, |r| {
+        r["review"].is_object() || r["status"] == "errored"
+    })
+    .await;
+    assert_eq!(refused["error"], "step input too large or deeply nested");
+    assert!(refused.get("review").is_none());
+    assert_eq!(
+        value(
+            host.admin(Method::GET, "/api/mcp/pending", None).await,
+            StatusCode::OK
+        )
+        .await["jobs"],
+        json!([])
+    );
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 0);
+}
+
+async fn personal_reporter(host: &Host, label: &str) -> String {
+    let source = json!({"label":label, "origin":"https://reporter.example.test", "token":format!("synthetic-{label}")});
+    let account = value(
+        host.admin(Method::POST, "/api/accounts", Some(source))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    account["id"].as_str().unwrap().to_owned()
+}
+
+async fn link_reporter(host: &Host, id: &str) {
+    let reply = host
+        .admin(
+            Method::PUT,
+            "/api/apps/workflow-ledger/accounts/reporter",
+            Some(json!({"account":id})),
+        )
+        .await;
+    assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+}
+
+async fn interrupt_reviewed_write(
+    host: Host,
+    profile: &Path,
+    run: &str,
+    save: &str,
+    token: &Value,
+    replacement: &str,
+) -> Host {
+    let count = "/api/apps/workflow-ledger/tools/count";
+    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER unavailable_checkpoint BEFORE INSERT ON authored_workflow_checkpoints
+        BEGIN SELECT RAISE(ABORT,'checkpoint unavailable'); END;",
+    )
+    .unwrap();
+    let (a, b) = tokio::join!(host.decide(save, token), host.decide(save, token));
+    assert_ne!(a.is_success(), b.is_success());
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let committed = value(
+                host.admin(Method::POST, count, Some(json!({}))).await,
+                StatusCode::OK,
+            )
+            .await;
+            if committed["total"] == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("mutation committed before checkpoint");
+    let interrupted = value(host.admin(Method::GET, run, None).await, StatusCode::OK).await;
+    assert_eq!(interrupted["status"], "running");
+    assert_eq!(interrupted["step"], "save");
+    link_reporter(&host, replacement).await;
+    drop(host.daemon);
+    db.execute_batch("DROP TRIGGER unavailable_checkpoint")
+        .unwrap();
+    drop(db);
+    Host::start(profile).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn receipt_recovery_does_not_authorize_another_workflow_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let work = personal_reporter(&host, "Work").await;
+    let personal = personal_reporter(&host, "Personal").await;
+    link_reporter(&host, &work).await;
+    let runs = format!("{app}/workflow-runs");
+    let input = json!({"text":"save once"});
+    let request = json!({"workflow":"followup","input":input});
+    let started = value(
+        host.admin(Method::POST, &runs, Some(request)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let run = format!("{runs}/{}", started["id"].as_str().unwrap());
+    let saved = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
+    let path = format!("{app}/jobs/{}", saved["review"]["id"].as_str().unwrap());
+    let proposal = value(
+        host.admin(Method::GET, &format!("{path}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    let host =
+        interrupt_reviewed_write(host, &profile, &run, &path, &proposal["token"], &personal).await;
+    let stopped = wait_workflow(&host, &run, |r| {
+        r["status"] == "errored" || r["status"] == "complete"
+    })
+    .await;
+    assert_eq!(stopped["error"], "account access changed");
+    assert_eq!(stopped["step"], "copy");
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 1);
+    let latest = host
+        .admin(
+            Method::POST,
+            &format!("{app}/tools/latest"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(value(latest, StatusCode::OK).await, input);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn authored_approvals_bind_each_resolved_step_once_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
@@ -236,6 +435,9 @@ async fn authored_approvals_bind_each_resolved_step_once_across_restart() {
     let runs = format!("{app}/workflow-runs");
     let jobs = format!("{app}/jobs");
     let deployed = deploy_authored(&host, app).await;
+    let work = personal_reporter(&host, "Work").await;
+    let personal = personal_reporter(&host, "Personal").await;
+    link_reporter(&host, &work).await;
     let input = json!({"text":"prepared ✓"});
     let resolved = json!({"text":"PREPARED ✓"});
     let record = json!({"workflow":"reviewed","input":input,"key":"review"});
@@ -257,6 +459,7 @@ async fn authored_approvals_bind_each_resolved_step_once_across_restart() {
     )
     .await;
     assert_eq!(review["input"], input);
+    assert_eq!(review["accounts"], json!([]));
     assert_eq!(
         serde_json::from_str::<Value>(review["input_json"].as_str().unwrap()).unwrap(),
         input
@@ -326,6 +529,47 @@ async fn authored_approvals_bind_each_resolved_step_once_across_restart() {
     )
     .await;
     assert_eq!(proposal["input"], resolved);
+    assert_eq!(proposal["accounts"][0]["label"], "Work");
+    link_reporter(&host, &personal).await;
+    assert_eq!(
+        host.decide(&save, &proposal["token"]).await,
+        StatusCode::CONFLICT
+    );
+    let stale = value(
+        host.admin(Method::GET, &format!("{save}/approval"), None)
+            .await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(
+        stale["error"]
+            .as_str()
+            .unwrap()
+            .contains("Restore the original account")
+    );
+    link_reporter(&host, &work).await;
+    let rotated = host
+        .admin(
+            Method::PUT,
+            &format!("/api/accounts/{work}"),
+            Some(json!({"token":"rotated-credential"})),
+        )
+        .await;
+    assert_eq!(rotated.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        host.decide(&save, &proposal["token"]).await,
+        StatusCode::CONFLICT
+    );
+    let refreshed = value(
+        host.admin(Method::GET, &format!("{save}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_ne!(proposal["token"], refreshed["token"]);
+    assert_eq!(refreshed["accounts"], proposal["accounts"]);
+    assert_eq!(refreshed["input"], resolved);
+    assert!(!refreshed.to_string().contains("rotated-credential"));
     let count = format!("{app}/tools/count");
     assert_eq!(
         value(
@@ -335,42 +579,15 @@ async fn authored_approvals_bind_each_resolved_step_once_across_restart() {
         .await,
         json!({"total":0})
     );
-    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER unavailable_checkpoint BEFORE INSERT ON authored_workflow_checkpoints
-        BEGIN SELECT RAISE(ABORT,'checkpoint unavailable'); END;",
-    )
-    .unwrap();
-    let (a, b) = tokio::join!(
-        host.decide(&save, &proposal["token"]),
-        host.decide(&save, &proposal["token"])
-    );
-    assert_ne!(a.is_success(), b.is_success());
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let committed = value(
-                host.admin(Method::POST, &count, Some(json!({}))).await,
-                StatusCode::OK,
-            )
-            .await;
-            if committed["total"] == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    let host =
+        interrupt_reviewed_write(host, &profile, &run, &save, &refreshed["token"], &personal).await;
+    let done = wait_workflow(&host, &run, |r| {
+        r["status"] == "complete" || r["status"] == "errored"
     })
-    .await
-    .expect("mutation committed before checkpoint");
-    let interrupted = value(host.admin(Method::GET, &run, None).await, StatusCode::OK).await;
-    assert_eq!(interrupted["status"], "running");
-    assert_eq!(interrupted["step"], "save");
-    drop(host.daemon);
-    db.execute_batch("DROP TRIGGER unavailable_checkpoint")
-        .unwrap();
-    drop(db);
-    let host = Host::start(&profile).await;
-    let done = wait_workflow(&host, &run, |r| r["status"] == "complete").await;
+    .await;
+    assert_eq!(done["status"], "complete", "{done}");
     assert_eq!(done["output"], resolved);
+    link_reporter(&host, &work).await;
     assert!(done.get("review").is_none());
     assert_eq!(
         value(

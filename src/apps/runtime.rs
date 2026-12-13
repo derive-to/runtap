@@ -811,10 +811,14 @@ impl AppRuntime {
         job: &Job,
         approver: &Principal,
         manifest: &Manifest,
+        workflow: Option<&crate::jobs::authored::WorkflowAccess>,
         review: impl FnOnce(&[Slot<'_>], Vec<Vec<ReviewLink>>, &[String]) -> T,
     ) -> Result<T> {
         let summary = &job.summary;
-        let caller = self.scheduled_caller(job)?;
+        let caller = match workflow {
+            Some(access) => self.authored_caller(job, manifest, access)?,
+            None => self.scheduled_caller(job)?,
+        };
         let tool = manifest
             .tools
             .iter()

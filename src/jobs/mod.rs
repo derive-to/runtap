@@ -46,7 +46,8 @@ const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
     approval_bindings,subject,grant_id,workflow,selected_accounts";
 const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
-const CANCEL_JOB: &str = "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2
+const CANCEL_JOB: &str =
+    "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
     WHERE id=coalesce((SELECT stored_id FROM job_reviews WHERE id=?1),?1)
     AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL";
 const RUNNABLE: &str = "ready.state='pending' AND NOT EXISTS (
@@ -441,11 +442,28 @@ impl JobStore {
     }
 
     pub fn approval_input(&self, app: &str, id: &str) -> Result<Value> {
+        self.review_target(app, id).map(|(input, _)| input)
+    }
+
+    fn review_target(
+        &self,
+        app: &str,
+        id: &str,
+    ) -> Result<(Value, Option<authored::WorkflowAccess>)> {
         self.connect(false)?
             .query_row(
-                "SELECT input FROM job_reviews WHERE id=?1 AND app_id=?2",
+                "SELECT input,origin_tool,bindings FROM job_reviews WHERE id=?1 AND app_id=?2",
                 params![id, app],
-                |row| crate::sqlite::json(row, 0),
+                |row| {
+                    let access = match crate::sqlite::optional_json(row, 2)? {
+                        Some(bindings) => Some(authored::WorkflowAccess {
+                            origin_tool: row.get(1)?,
+                            bindings,
+                        }),
+                        None => None,
+                    };
+                    Ok((crate::sqlite::json(row, 0)?, access))
+                },
             )
             .optional()?
             .ok_or(JobError::Conflict)
@@ -829,7 +847,11 @@ fn schedule_input(request: &Schedule, now: i64) -> Result<String> {
     if request.due_at < 0 || now < 0 {
         return Err(JobError::Invalid("timestamp"));
     }
-    let input = payload(&request.input)?;
+    scheduled_payload(&request.input)
+}
+
+fn scheduled_payload(value: &Value) -> Result<String> {
+    let input = payload(value)?;
     if input.len() > MAX_SCHEDULED_INPUT {
         return Err(JobError::Invalid("input size"));
     }

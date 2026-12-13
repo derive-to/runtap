@@ -821,8 +821,8 @@ fn with_job_review<T>(
         ..
     } = *scope;
     let app = &job.summary.app_id;
-    let input = store
-        .approval_input(app, &job.summary.id)
+    let (input, workflow) = store
+        .review_target(app, &job.summary.id)
         .map_err(job_error)?;
     let runtime = state.runtime()?;
     let (active, manifest) = runtime.active_manifest(app)?;
@@ -834,7 +834,7 @@ fn with_job_review<T>(
     }
     let manifest: Manifest = serde_json::from_value(manifest).map_err(|_| ApiError::internal())?;
     let prepare_review = || {
-        runtime.with_job_account_review(job, actor, &manifest, |slots, links, origins| {
+        runtime.with_job_account_review(job, actor, &manifest, workflow.as_ref(), |slots, links, origins| {
             let (accounts, bindings) = review_accounts(&manifest, slots, links)?;
             let scoped = (
                 &job.summary.id,
@@ -858,6 +858,12 @@ fn with_job_review<T>(
                 },
                 bindings,
             )
+        }).map_err(|error| match error {
+            crate::apps::runtime::InvocationError::Account(crate::access::AccountError::StaleApproval) if workflow.is_some() => ApiError(
+                StatusCode::CONFLICT,
+                "The workflow account changed. Restore the original account to review this step, or stop the workflow.",
+            ),
+            error => ApiError::from(error),
         })?
     };
     if pin_version {

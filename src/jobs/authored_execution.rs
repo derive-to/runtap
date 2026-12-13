@@ -190,12 +190,48 @@ async fn advance(
     claim: &Claim,
     spec: &AuthoredState,
 ) -> Progress {
+    let key = |name: &str| {
+        format!(
+            "workflow-{}-{}",
+            claim.job().summary.id,
+            hex::encode(Sha256::digest(name.as_bytes()))
+        )
+    };
+    let checkpoint = |name: &str, kind: &str, output: Value, due: i64| {
+        let receipt = json!({"step":{"name":name,"kind":kind},"output":output});
+        if fits(&receipt, &spec.history) {
+            Progress::Checkpoint { due, receipt }
+        } else {
+            Progress::Fail("checkpoint size")
+        }
+    };
+    if let Some(name) = &spec.unfinished_step {
+        match runtime.authored_receipt(claim.job(), key(name)).await {
+            Ok(Some(output)) => return checkpoint(name, "mutation", output, now_millis()),
+            Ok(None) => {}
+            Err(_) if spec.attempts < 3 => {
+                return Progress::Retry(now_millis().saturating_add(1000));
+            }
+            Err(_) => return Progress::Fail("mutation receipt unavailable"),
+        }
+    }
     let execution = match runtime.authored_execution(store.clone(), claim.clone(), spec) {
         Ok(execution) => execution,
         Err(error) => return Progress::Fail(reason(&error)),
     };
     if spec.review.is_some() != claim.job().approval_bindings.is_some() {
         return Progress::Fail("review unavailable");
+    }
+    let authority = execution.authorize(&spec.access);
+    let can_finish = spec.review.is_none()
+        && spec
+            .history
+            .last()
+            .is_some_and(|receipt| receipt["step"]["kind"] == "mutation");
+    if let Err(error) = &authority
+        && !can_finish
+    {
+        return Progress::Fail(reason(error));
     }
     let next = match &spec.review {
         Some(action) => action.clone(),
@@ -234,20 +270,9 @@ async fn advance(
     {
         return Progress::Fail("workflow step");
     }
-    let key = || {
-        format!(
-            "workflow-{}-{}",
-            claim.job().summary.id,
-            hex::encode(Sha256::digest(name.as_bytes()))
-        )
-    };
-    let checkpoint = |kind: &str, output: Value, due: i64| {
-        let receipt = json!({"step":{"name":name,"kind":kind},"output":output});
-        if fits(&receipt, &spec.history) {
-            Progress::Checkpoint { due, receipt }
-        } else {
-            Progress::Fail("checkpoint size")
-        }
+    let caller = match authority {
+        Ok(caller) => caller,
+        Err(error) => return Progress::Fail(reason(&error)),
     };
     let retry = |options: &Options, reason| match options.retry_time(spec.attempts) {
         Some(due) => Progress::Retry(due),
@@ -257,6 +282,7 @@ async fn advance(
         Step::Sleep { duration } => {
             return match duration.millis() {
                 Some(wait) => checkpoint(
+                    &name,
                     "sleep",
                     Value::Null,
                     now_millis().saturating_add(wait as i64),
@@ -269,22 +295,22 @@ async fn advance(
             if timestamp < 0 || timestamp.saturating_sub(now) > MAX_INTERVAL as i64 {
                 return Progress::Fail("sleep timestamp");
             }
-            return checkpoint("sleepUntil", Value::Null, timestamp.max(now));
+            return checkpoint(&name, "sleepUntil", Value::Null, timestamp.max(now));
         }
         Step::External { options } => {
             if !options.valid() {
                 return Progress::Fail("step options");
             }
-            let key = key();
+            let key = key(&name);
             let output = tokio::time::timeout(
                 options.timeout(),
-                execution.replay(&spec.history, Some((&name, &key))),
+                execution.replay(&spec.history, Some((&name, &key, caller))),
             )
             .await;
             return match output {
                 Ok(Ok(reply)) => match serde_json::from_value::<ExternalReply>(reply) {
                     Ok(ExternalReply::Complete { output }) => {
-                        checkpoint("external", output, now_millis())
+                        checkpoint(&name, "external", output, now_millis())
                     }
                     Ok(ExternalReply::Failed { .. })
                         if store.authored_in_flight(claim).unwrap_or(true) =>
@@ -321,13 +347,16 @@ async fn advance(
     if !options.valid() {
         return Progress::Fail("step options");
     }
+    if super::scheduled_payload(&input).is_err() {
+        return Progress::Fail("step input too large or deeply nested");
+    }
     match tokio::time::timeout(
         options.timeout(),
-        execution.tool(tool, input, access, key()),
+        execution.tool(caller, tool, input, access, key(&name)),
     )
     .await
     {
-        Ok(Ok(output)) => checkpoint(tag, output, now_millis()),
+        Ok(Ok(output)) => checkpoint(&name, tag, output, now_millis()),
         Ok(Err(InvocationError::ApprovalRequired))
             if spec.review.is_none() && claim.job().identity.subject().is_some() =>
         {

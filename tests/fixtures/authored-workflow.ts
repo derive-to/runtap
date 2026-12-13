@@ -9,6 +9,7 @@ const note = {
 
 export default defineApp({
   name: "Workflow ledger",
+  accounts: { reporter: { scope: "personal", origin: "https://reporter.example.test" } },
   migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
   workflows: {
     deliver: workflow({ description: "Save a note after review time", input: note, output: note }, async ({ step }, input) => {
@@ -27,6 +28,12 @@ export default defineApp({
     }),
     gated: workflow({ input: note }, async ({ step }, input) =>
       step.runMutation("requires approval", "restricted", input)),
+    followup: workflow({ input: note }, async ({ step }, input) => {
+      const saved = await step.runMutation("save", "restricted", input);
+      return step.runMutation("copy", "record", saved);
+    }),
+    expanded: workflow({ input: note }, async ({ step }, input) =>
+      step.runMutation("save", "restricted", { text: input.text.repeat(12) })),
     later: workflow({ input: note }, async ({ step }, input) => {
       await step.sleepUntil("next hour", Date.now() + 3600000);
       return input;
@@ -36,6 +43,10 @@ export default defineApp({
     start: {
       input: note,
       run: ({ workflows }, input) => workflows.start({ workflow: "deliver", input, key: "request-1" }),
+    },
+    stop: {
+      input: { type: "object", properties: { run: { type: "string" } }, required: ["run"] },
+      run: ({ workflows }, input) => workflows.terminate({ run: input.run }),
     },
     latest: {
       readOnly: true,
@@ -54,6 +65,7 @@ export default defineApp({
     },
     inspect: {
       input: note,
+      network: { accounts: [] },
       readOnly: true,
       approval: true,
       async run(_, input) {
@@ -62,6 +74,7 @@ export default defineApp({
     },
     restricted: {
       input: note,
+      network: { accounts: ["reporter"] },
       approval: true,
       async run({ sql }, input) {
         await sql.execute("INSERT INTO records VALUES (?)", [input.text]);

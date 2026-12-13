@@ -30,7 +30,7 @@ CREATE VIEW IF NOT EXISTS job_reviews AS
 SELECT j.id AS stored_id,coalesce(w.review_id,j.id) AS id,j.app_id,
        CASE WHEN w.job IS NULL THEN j.tool ELSE w.review->>'$.action.tool' END AS tool,
        CASE WHEN w.job IS NULL THEN j.input ELSE w.review->'$.action.input' END AS input,
-       j.created_at,j.subject,j.grant_id,j.workflow,w.current_step
+       j.created_at,j.subject,j.grant_id,j.workflow,w.current_step,w.origin_tool,w.bindings
 FROM scheduled_jobs AS j LEFT JOIN authored_workflow_runs AS w ON w.job=j.id
 WHERE j.state='awaiting_approval' AND j.pending_inputs IS NULL
       AND (w.job IS NULL OR w.review_id IS NOT NULL);
@@ -106,9 +106,14 @@ pub(crate) struct AuthoredListInput {
     cursor: Option<String>,
 }
 
-pub(crate) struct AuthoredState {
+pub(crate) struct WorkflowAccess {
     pub origin_tool: Option<String>,
     pub bindings: ApprovalBindings,
+}
+
+pub(crate) struct AuthoredState {
+    pub access: WorkflowAccess,
+    pub(super) unfinished_step: Option<String>,
     pub attempts: u32,
     pub history: Vec<Value>,
     pub(super) review: Option<Value>,
@@ -272,11 +277,7 @@ impl JobStore {
             "UPDATE authored_workflow_runs SET stopped=1 WHERE job=?1",
             [id],
         )?;
-        tx.execute(
-            "UPDATE scheduled_jobs SET state='cancelled', finished_at=?2, generation=generation+1
-             WHERE id=?1 AND state IN ('pending','claimed')",
-            params![id, now_millis()],
-        )?;
+        tx.execute(super::CANCEL_JOB, params![id, now_millis()])?;
         let view = self.read_authored(&tx, self.get_from(&tx, id)?)?;
         tx.commit()?;
         self.notify();
@@ -332,11 +333,14 @@ impl JobStore {
         claim: &Claim,
     ) -> Result<Option<AuthoredState>> {
         let id = &claim.job.summary.id;
-        let Some((origin_tool, bindings, attempts, review)) = db
+        let Some((access, attempts, review, step)) = db
             .query_row(
-                "SELECT origin_tool,bindings,attempts,review FROM authored_workflow_runs WHERE job=?1",
+                "SELECT origin_tool,bindings,attempts,review,current_step FROM authored_workflow_runs WHERE job=?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?, crate::sqlite::optional_json(row, 3)?)),
+                |row| {
+                    let access = WorkflowAccess { origin_tool: row.get(0)?, bindings: crate::sqlite::json(row, 1)? };
+                    Ok((access, row.get(2)?, crate::sqlite::optional_json(row, 3)?, row.get::<_,Option<String>>(4)?))
+                },
             )
             .optional()?
         else {
@@ -345,12 +349,13 @@ impl JobStore {
         let mut rows = db.prepare(
             "SELECT receipt FROM authored_workflow_checkpoints WHERE job=?1 ORDER BY ordinal",
         )?;
-        let history = rows
+        let history: Vec<Value> = rows
             .query_map([id], |row| crate::sqlite::json(row, 0))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Some(AuthoredState {
-            origin_tool,
-            bindings: serde_json::from_str(&bindings)?,
+            access,
+            unfinished_step: step
+                .filter(|name| history.last().is_none_or(|r| r["step"]["name"] != *name)),
             attempts,
             history,
             review,
