@@ -1,6 +1,6 @@
 # First release review
 
-Start with the [architecture and call trace](../ARCHITECTURE.md). The [register](audit.tsv) covers 65 original questions and 128 related findings. It records 151 improvements, 23 consolidations, 18 decisions to retain behavior and one removal. Filter by ID or decision in a spreadsheet. IDs prefixed with X are findings from implementation and verification.
+Start with the [architecture and call trace](../ARCHITECTURE.md). The [register](audit.tsv) covers 65 original questions and 129 related findings. It records 152 improvements, 23 consolidations, 18 decisions to retain behavior and one removal. Filter by ID or decision in a spreadsheet. IDs prefixed with X are findings from implementation and verification.
 
 The reference is Runtap `e47cf64` with catalog `6d067a1`. The [catalog lock](../deploy/catalog.lock) specifies the independent release to test. Commits in the register refer to this repository unless identified as catalog changes. Historical measurements describe the revision tested. Paths such as `initial/` and `progress/` identify private review records. Builds and tests never read those directories.
 
