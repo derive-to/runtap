@@ -71,6 +71,8 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   })).structuredContent;
   await first.close();
   await page.goto(approval_url);
+  await page.getByText(name, { exact: true }).waitFor();
+  if (evidence) await page.screenshot({path:join(evidence,"agent-review.png"),fullPage:true});
   await button("Deny request").click();
   await page.getByText("Request denied", { exact: true }).waitFor();
   const refresh = refresh_token => fetch(origin + "/oauth/token", {
@@ -84,10 +86,15 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   assert.equal(status.structuredContent.status, "denied");
   assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
   await next.close();
-  await page.goto(origin + "/connection");
+  await page.goto(origin + "/apps");
+  await page.getByRole("link", { name: "Manage agent access" }).click();
   await button("Revoke " + name).click();
   await page.getByText("Client registration and linked grants revoked.", { exact: true }).waitFor();
   await assert.rejects(connect(renewed.access_token));
   assert.equal((await refresh(renewed.refresh_token)).status, 400);
+  await page.goto(origin + "/apps");
+  await page.getByRole("link", { name: "Connect an agent", exact: true }).waitFor();
+  await page.goto(origin + "/connection");
+  await button("Scoped tokens").waitFor();
   console.log("PASS empty workspace OAuth consent, scope isolation, denied request, rotation and revocation.");
 }

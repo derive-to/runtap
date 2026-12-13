@@ -1,4 +1,7 @@
 <script lang="ts">
+  import AgentTask from "../access/AgentTask.svelte";
+  import { hasWorkspaceAccess, type Grant } from "../access/client-scope";
+  import { onMount } from "svelte";
   import Input from "../ui/input.svelte";
   import Button from "../ui/button.svelte";
   import { ArrowRight, ChevronRight, NotebookPen, Search } from "@lucide/svelte";
@@ -11,6 +14,27 @@
 
   const services = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
+  let authorized = $state<boolean | "loading" | "unavailable">("loading");
+  let lookup: AbortController | undefined;
+
+  async function checkAccess() {
+    if (!session.user) return;
+    lookup?.abort();
+    lookup = new AbortController();
+    const { signal } = lookup;
+    try {
+      const grants = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+      if (!signal.aborted) authorized = hasWorkspaceAccess(grants, session.user.origin + "/mcp");
+    } catch {
+      if (!signal.aborted) authorized = "unavailable";
+    }
+  }
+
+  onMount(() => {
+    void checkAccess();
+    return () => lookup?.abort();
+  });
+
   let query = $state("");
   let installing = $state(false);
 
@@ -30,48 +54,67 @@
   }
 </script>
 
-<section class="welcome grid gap-3">
-  <div class="mb-1 flex flex-wrap items-center gap-4 border-b pb-5">
-    <div class="flex-[1_1_18rem] space-y-1">
-      <h2 class="text-2xl font-semibold tracking-tight">Start with your agent</h2>
-      <p class="text-muted-foreground">Ask for a Monday project update, a shared dashboard or a daily digest.</p>
-    </div>
-    <Button href="/connection">Connect an agent <ArrowRight/></Button>
-  </div>
-  <div class="flex flex-wrap items-center justify-between gap-x-2">
-    <h3 class="text-base font-semibold">Explore services</h3>
-    <Button variant="ghost" size="sm" class="-mr-3" href="/catalog">Browse catalog <ArrowRight/></Button>
-  </div>
-  {#if session.user?.catalog}
-    <form action="/catalog" class="relative">
-      <Search aria-hidden="true" size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"/>
-      <Input type="search" class="pl-9 pr-12" aria-label="Find a service" name="q" bind:value={query} placeholder="Search services or tasks" maxlength={100} />
-      <Button class="absolute top-1/2 right-px -translate-y-1/2" variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight/></Button>
-    </form>
-  {/if}
-  {#await services}
-    <p class="muted" role="status">Loading services…</p>
-  {:then entries}
-    {#if entries?.length}
-      {@const matches = searchCatalog(entries, query)}
-      <div class="services grid gap-x-4 gap-y-1 md:grid-cols-2">
-        {#each matches.slice(0,6) as {entry, tool} (entry.id)}
-          <Button variant="ghost" class="h-auto w-full justify-start gap-3 py-3 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
-            <Mark {entry} compact/>
-            <span class="min-w-0 flex-1">
-              <span class="font-semibold">{entry.title}</span>
-              <small class="mt-0.5 block text-pretty font-normal text-muted-foreground">{tool?.replaceAll("_", " ") ?? entry.description}</small>
-            </span>
-            <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
-          </Button>
+<svelte:document onvisibilitychange={() => { if (!document.hidden) void checkAccess(); }} />
+
+<section class="welcome grid gap-6">
+  <div class="grid items-center gap-5 border-b pb-6 min-[1100px]:grid-cols-2 min-[1100px]:gap-10">
+    <div class="space-y-3">
+      <h2 class="text-2xl font-semibold tracking-tight">{authorized === true ? "What’s next?" : "Start with your agent"}</h2>
+      <p class="max-w-md leading-relaxed text-muted-foreground">
+        {#if authorized === true}
+          Ask your agent to use a service or build an app. Review requests here, then open the finished app from this page.
         {:else}
-          <p role="status" class="py-4 text-muted-foreground">No services match. Try a different task.</p>
-        {/each}
-      </div>
+          Describe a task in chat. Your agent can use services, build apps and schedule work. You review access here.
+        {/if}
+      </p>
+      {#if authorized === "loading"}
+        <div class="h-(--control) w-40 animate-pulse rounded-md bg-muted" role="status" aria-label="Checking agent access"></div>
+      {:else if authorized === "unavailable"}
+        <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
+      {:else if authorized}
+        <Button href="/connection" variant="outline">Manage agent access <ArrowRight/></Button>
+      {:else}
+        <Button href="/connection">Connect an agent <ArrowRight/></Button>
+      {/if}
+    </div>
+    <AgentTask/>
+  </div>
+  <div class="grid gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-x-2">
+      <h3 class="text-base font-semibold">Explore services</h3>
+      <Button variant="ghost" size="sm" class="-mr-2" href="/catalog">Browse catalog <ArrowRight/></Button>
+    </div>
+    {#if session.user?.catalog}
+      <form action="/catalog" class="relative">
+        <Search aria-hidden="true" size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"/>
+        <Input type="search" class="pl-9 pr-12" aria-label="Find a service" name="q" bind:value={query} placeholder="Search services or tasks" maxlength={100} />
+        <Button class="absolute top-1/2 right-px -translate-y-1/2" variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight/></Button>
+      </form>
     {/if}
-  {:catch}
-    <p role="alert">Services couldn’t load. Open the catalog to try again.</p>
-  {/await}
+    {#await services}
+      <p class="muted" role="status">Loading services…</p>
+    {:then entries}
+      {#if entries?.length}
+        {@const matches = searchCatalog(entries, query)}
+        <div class="services grid gap-x-4 md:grid-cols-2">
+          {#each matches.slice(0,6) as {entry, tool} (entry.id)}
+            <Button variant="ghost" class="h-auto w-full justify-start gap-3 px-2 py-2.5 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
+              <Mark {entry} compact/>
+              <span class="min-w-0 flex-1">
+                <span class="font-medium">{entry.title}</span>
+                <small class="mt-0.5 block font-normal text-muted-foreground">{tool?.replaceAll("_", " ") ?? entry.description}</small>
+              </span>
+              <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
+            </Button>
+          {:else}
+            <p role="status" class="py-4 text-muted-foreground">No services match. Try a different task.</p>
+          {/each}
+        </div>
+      {/if}
+    {:catch}
+      <p role="alert">Services couldn’t load. Open the catalog to try again.</p>
+    {/await}
+  </div>
 </section>
 {#await suggestion}
   <p class="muted" role="status">Loading the example app…</p>

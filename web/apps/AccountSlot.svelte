@@ -149,7 +149,7 @@
   <p class="muted">{definition.scope === "app" ? "People with access to this app can run tools using this account." : "Only your calls use this connection."} Requests go to <strong>{definition.origin}</strong>.</p>
   {@render children()}
   {#if definition.many && linked.length}
-    <ul id="account-links" class="record-list" aria-label="Linked accounts">
+    <ul id="linked-accounts" class="record-list" aria-label="Linked accounts">
       {#each linked as account (account.id)}
         <li>
           <div class="section-heading">

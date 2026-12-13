@@ -6,7 +6,7 @@
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeft, ChevronRight } from "@lucide/svelte";
+  import { CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeft, ChevronRight, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -232,12 +232,12 @@
   <main id="workspace" tabindex="-1">
     <div class="page-title row justify-between">
       <h1 id="heading">{title}</h1>
-      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="outline" id="leave" disabled={busy} onclick={leave}>Sign out</Button>{/if}
+      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="ghost" id="leave" class="text-muted-foreground" disabled={busy} onclick={leave}><LogOut/>Sign out</Button>{/if}
     </div>
     {#if session.user && title === "Connections"}
-      <nav class="tabs" aria-label="Connections">
+      <nav class="tabs mb-5" aria-label="Connections">
         {#each tabs as [href, label]}
-          <a {href} aria-current={path === href ? "page" : undefined}>{label}</a>
+          <Button variant="tab" size="compact" {href} aria-current={path === href ? "page" : undefined}>{label}</Button>
         {/each}
       </nav>
     {/if}

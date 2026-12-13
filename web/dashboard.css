@@ -119,18 +119,9 @@
   #workspace:has(.apps-layout) #heading {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
   #message {margin:10px 0 24px;font-size:14px}
   #message.quiet {margin:0;color:var(--color-subtle);font-size:12px;position:absolute;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  .page-title {margin-bottom:14px}
+  .page-title {@apply mb-4}
   #workspace:has(.apps-layout) .page-title {margin:0}
-  .tabs {@apply flex flex-wrap items-center gap-x-3 border-b sm:gap-x-5}
-  nav.tabs {@apply mb-4}
-  .tabs > a {
-    @apply -mb-px inline-flex min-h-(--control) items-center rounded-none border-b-2 border-transparent bg-transparent px-0.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground hover:no-underline;
-  }
-  .tabs > a[aria-current] {@apply border-foreground text-foreground}
-  @media(max-width:440px) {
-    .tabs {@apply gap-x-2}
-    .tabs > a {@apply px-0 text-[13px]}
-  }
+  .tabs {@apply flex w-fit max-w-full items-center rounded-lg bg-muted p-[3px] text-muted-foreground}
   .guest #workspace {max-width:420px;padding-top:10vh}
   .guest .rail {justify-content:center}
   .shell:not(.guest) {background:white;min-height:100dvh}
@@ -159,6 +150,10 @@
       content:attr(aria-label);position:fixed;left:var(--rail);white-space:nowrap;
       padding:5px 9px;border-radius:6px;background:var(--color-primary);
       color:var(--color-primary-foreground);font-size:12px;pointer-events:none
+    }
+    @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+      .compact #navigation a.hint:hover:not(:focus-visible)::after {animation:show-hint 100ms ease-out 350ms backwards}
+      @keyframes show-hint {from {opacity:0}}
     }
     @supports (anchor-scope:--item) {
       .compact #navigation a::after {position-anchor:--item;top:anchor(center);transform:translateY(-50%)}

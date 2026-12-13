@@ -99,9 +99,9 @@
       </div>
     {/if}
   </div>
-  <div id="app-views" class="tabs -mt-1" aria-label="App sections" role="group">
+  <div id="app-views" class="tabs max-sm:w-full" aria-label="App sections" role="group">
     {#each sections as [id, label] (id)}
-      <Button variant="tab" class="-mb-px px-0.5 max-sm:px-0 max-sm:text-[13px]" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
+      <Button variant="tab" size="compact" class="max-sm:px-1 max-[380px]:px-0.5 max-[380px]:text-xs" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
     {/each}
   </div>
   {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}

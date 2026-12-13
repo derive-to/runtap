@@ -12,12 +12,13 @@
   import Profile from "./Profile.svelte";
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
+  import AgentTask from "./AgentTask.svelte";
   import AgentSetup from "./AgentSetup.svelte";
   import ClientScope from "./ClientScope.svelte";
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
   import {
-    appToolSelection, clientAlias, grantName, qualifiedNames, toolScopeLabel,
+    appToolSelection, clientAlias, grantName, hasWorkspaceAccess, qualifiedNames, toolScopeLabel,
     type AccessScope, type AppScope, type Grant, type Inventory, type Permissions,
   } from "./client-scope";
 
@@ -110,6 +111,7 @@
 
   let grantsRead = 0;
   let grantsStale = $state(false);
+  const authorized = $derived(!grantsStale && hasWorkspaceAccess(grants, mcpUrl));
   async function loadGrants() {
     const current = ++grantsRead;
     try {
@@ -223,7 +225,10 @@
   {:else if members}
     <Members />
   {:else}
-    <div id="connection-setup" class="stack">
+    <div id="connection-setup" class="stack gap-5 pt-1">
+      {#if authorized && !initialApp && !focusGrant && !grants.some(grant => grant.tools.length || grant.app_tools?.length || grant.maintenance?.length)}
+        <AgentTask/>
+      {/if}
       {#if grants.length || grantsStale || (focusGrant && grantsLoaded)}
         <Card as="section">
           <h2>Active access</h2>
@@ -277,9 +282,9 @@
       {#if clientsFailed}
         <Button variant="outline" onclick={() => loadClients().catch(fail)}>Retry agent setup</Button>
       {:else if clientsLoaded && !grantResult}
-        <AgentSetup {showTokens} {clients} {added} {hosted} url={mcpUrl} />
+        <AgentSetup {authorized} {showTokens} {clients} {added} {hosted} url={mcpUrl} />
       {/if}
-      <nav class="flex gap-1 text-muted-foreground max-sm:grid max-sm:grid-cols-3 max-sm:[&>button]:w-full max-sm:[&>button]:px-1 max-sm:[&>button]:text-[13px]" aria-label="Connection shortcuts">
+      <nav class="flex flex-wrap gap-1 border-t pt-3 text-muted-foreground max-sm:[&>button]:px-2 max-sm:[&>button]:text-[13px]" aria-label="Connection shortcuts">
         <Button variant="ghost" onclick={manageClients}>Manage clients</Button>
         <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</Button>
         <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" aria-expanded={customOpen} aria-controls="agent-client" onclick={() => customOpen = !customOpen}>Custom OAuth</Button>
@@ -404,9 +409,9 @@
           </ul>
         </Card>
       {/if}
-      <details data-slot="card">
-        <summary class="w-full justify-start">Instance details</summary>
-        <dl>
+      <details class="border-t pt-2">
+        <summary class="w-full justify-start text-muted-foreground hover:text-foreground">Instance details</summary>
+        <dl class="grid gap-2 [&>div]:grid [&>div]:grid-cols-[8rem_1fr] [&>div]:gap-3">
           <div><dt>Profile</dt><dd id="profile-name">{user.profile}</dd></div>
           <div><dt>Service address</dt><dd id="service-address">{user.origin}</dd></div>
           <div><dt>User ID</dt><dd id="user-id">{user.subject}</dd></div>

@@ -224,8 +224,22 @@ impl Accounts {
         if !workspace_current(&db, actor)? {
             return Err(AccountError::Forbidden);
         }
-        Ok(db.query_row("SELECT id,transport,expires_at FROM agent_grants WHERE id=?1",[actor.grant_id()],|r|
-            Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"transport":r.get::<_,String>(1)?,"expires_at":r.get::<_,i64>(2)?})))?)
+        Ok(db.query_row(
+            "SELECT g.id,g.transport,g.expires_at,c.name
+             FROM agent_grants g
+             LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
+             LEFT JOIN oauth_clients c ON c.id=s.client_id
+             WHERE g.id=?1",
+            [actor.grant_id()],
+            |row| {
+                Ok(serde_json::json!({
+                    "id": row.get::<_, String>(0)?,
+                    "transport": row.get::<_, String>(1)?,
+                    "expires_at": row.get::<_, i64>(2)?,
+                    "client": row.get::<_, Option<String>>(3)?,
+                }))
+            },
+        )?)
     }
 
     pub(crate) fn check_workspace_version(

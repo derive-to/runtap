@@ -13,11 +13,12 @@
 				outline:
 					"bg-background text-foreground hover:bg-accent hover:text-accent-foreground border shadow-xs",
 				secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80 shadow-xs",
-				tab: "rounded-none border-b-2 border-transparent bg-transparent text-muted-foreground hover:text-foreground aria-pressed:border-foreground aria-pressed:text-foreground motion-safe:active:scale-100",
+				tab: "min-h-8 max-[761px]:min-h-11 pointer-coarse:min-h-11 flex-auto whitespace-nowrap border border-transparent bg-transparent px-2.5 py-1 text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-current:bg-background aria-current:text-foreground aria-current:shadow-xs motion-safe:active:scale-100",
 				ghost: "bg-transparent shadow-none hover:bg-accent hover:text-accent-foreground",
 				link: "text-primary underline-offset-4 hover:underline",
 			},
 			size: {
+				compact: "px-3 max-sm:px-2 max-sm:text-[13px] max-[380px]:px-1 max-[380px]:text-xs",
 				default: "min-h-(--control) px-3 py-1.5 has-[>svg]:px-3",
 				sm: "min-h-(--control) gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
 				lg: "h-10 rounded-md px-6 has-[>svg]:px-4",

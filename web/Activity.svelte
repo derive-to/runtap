@@ -130,7 +130,7 @@
   {#if session.operator}
     <nav id="activity-views" class="tabs mb-0" aria-label="Activity views">
       {#each views as [suffix,label]}
-        <a aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</a>
+        <Button variant="tab" size="compact" aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</Button>
       {/each}
     </nav>
   {/if}

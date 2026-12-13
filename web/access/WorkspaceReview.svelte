@@ -51,7 +51,7 @@
   type Request = {
     id?: string;
     status: "pending" | "approved" | "denied" | "applying" | "failed";
-    grant?: { id: string; transport: string; expires_at: number };
+    grant?: { client: string | null; id: string; transport: string; expires_at: number };
     review: Review;
     error?: string;
   };
@@ -149,10 +149,17 @@
     {@const workflow = review.workflow ?? review.control?.execution}
     {@const plan = workflow && JSON.parse(workflow.plan_json) as Plan}
     <header class="grid gap-2">
-      <small>Agent request · {session.user?.label}</small>
+      <div class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        {#if request.grant?.client}
+          <Badge variant="secondary"><bdi>{request.grant.client}</bdi></Badge>
+        {:else}
+          <span>Agent request</span>
+        {/if}
+        <span>Reviewing as <bdi>{session.user?.label}</bdi></span>
+      </div>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
       {#if request.grant}
-        <p class="muted text-sm">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
+        <p class="text-[13px] text-muted-foreground">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
       {/if}
       {#if review.entry}<p>Catalog entry <code>{review.entry}</code> · {review.feed === "local" ? "Runtap catalog" : review.feed || "Built-in"}</p>{/if}
     </header>

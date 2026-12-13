@@ -75,3 +75,8 @@ export function serviceAccess(grants: Grant[]) {
   }
   return services;
 }
+
+export function hasWorkspaceAccess(grants: Grant[], url: string) {
+  return grants.some(grant => grant.workspace && grant.expires_at > Date.now()
+    && (grant.transport === "stdio" || grant.audience === url));
+}

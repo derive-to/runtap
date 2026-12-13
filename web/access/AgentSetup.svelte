@@ -1,9 +1,9 @@
 <script lang="ts">
-  import Card from "../ui/card.svelte";
+  import AgentTask from "./AgentTask.svelte";
   import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
-  import { Copy, Check, Terminal, Monitor } from "@lucide/svelte";
+  import { Copy, Check, Terminal, Monitor, SquareCode, ChevronRight } from "@lucide/svelte";
   import { api } from "../api";
   import { accountActions } from "../session.svelte";
 
@@ -13,9 +13,10 @@
     "Claude Desktop": "https://claude.ai/api/mcp/auth_callback",
   };
   type Agent = keyof typeof callbacks;
+  const agents = Object.keys(callbacks) as Agent[];
   type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
-  let { clients, hosted, url, added, showTokens }: {
-    showTokens: () => void;
+  let { clients, hosted, url, added, showTokens, authorized }: {
+    showTokens: () => void; authorized: boolean;
     clients: Registration[]; added: (client: Registration) => void; hosted: boolean; url: string;
   } = $props();
 
@@ -60,22 +61,31 @@
   }
 </script>
 
-<Card as="section" class="setup max-sm:[&_button]:w-full">
-  <h2>Connect your agent</h2>
-  <p class="text-muted-foreground">Agents can discover services, apps and personal schedules. You choose which tools and accounts they can use.</p>
-  <div class="choices grid gap-2 pt-1 md:grid-cols-3">
-    {#each Object.keys(callbacks) as agent}
-      <Button class="w-full" variant={selected === agent ? "default" : "outline"} aria-pressed={selected === agent}
-        disabled={pending.connect} onclick={() => connect(agent as Agent)}>
-        {#if agent === "Claude Desktop"}<Monitor size={17} aria-hidden="true"/>{:else}<Terminal size={17} aria-hidden="true"/>{/if}
-        Connect {agent}
+<section class="setup grid gap-3">
+  <div class="space-y-1">
+    <h2>{authorized ? "Connect another agent" : "Choose your agent"}</h2>
+    <p class="text-muted-foreground">Each agent can find services and request access. You choose which tools and accounts it can use.</p>
+  </div>
+  <div class="choices grid gap-2 min-[840px]:grid-cols-3">
+    {#each agents as agent}
+      {@const Icon = agent === "Codex" ? Terminal : agent === "Claude Code" ? SquareCode : Monitor}
+      {@const methodId = "method-" + agent.replaceAll(" ", "-")}
+      <Button class="w-full justify-start gap-3 rounded-lg py-3 text-left aria-pressed:border-primary aria-pressed:bg-muted"
+        variant="outline" aria-pressed={selected === agent} aria-label={"Connect " + agent} aria-describedby={methodId}
+        disabled={pending.connect} onclick={() => connect(agent)}>
+        <Icon class="size-5" aria-hidden="true"/>
+        <span class="min-w-0">
+          Connect {agent}
+          <small class="block font-normal" id={methodId}>{agent === "Claude Desktop" ? hosted ? "Custom connector" : "Local configuration" : "Terminal command"}</small>
+        </span>
+        {#if selected === agent}<Check class="ml-auto" aria-hidden="true"/>{:else}<ChevronRight class="ml-auto text-muted-foreground" aria-hidden="true"/>{/if}
       </Button>
     {/each}
   </div>
   {#if selected}
-    <h3 class="scroll-m-6 border-t pt-4" tabindex="-1" bind:this={heading}>{selected} setup</h3>
+    <h3 class="mt-1 scroll-m-6 border-t pt-4" tabindex="-1" bind:this={heading}>{selected} setup</h3>
     {#if selected === "Claude Desktop" && !hosted}
-      <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); showTokens()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
+      <p>Choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); showTokens()}}>Connect agent over stdio</a> and select Claude Desktop. Local access lasts 12 hours. For renewable access, use a publicly reachable HTTPS instance of Runtap.</p>
     {:else if matches.length && !registration}
       <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
       <div class="actions">
@@ -94,17 +104,20 @@
         {@render snippetValue("command", command)}
         <details><summary>Already added?</summary><p>Sign in again with <code>{selected === "Codex" ? "codex -c mcp_oauth_callback_port=36296" : "claude"} mcp login {alias}</code>. This creates a separate grant. Revoke the previous one if you no longer use it.</p></details>
       {/if}
-      <p>Start a new chat and ask “Which services can I use?”</p>
+      {#if !authorized}
+        <p>After you approve the connection, start a new chat in {selected}.</p>
+        <AgentTask/>
+      {/if}
       <small>Access lasts up to 30 days. Revoke one connection under Active access. Removing a registered client ends all its connections.</small>
       {#if copied === "failed"}<p role="status">Clipboard unavailable. Select the text to copy it.</p>{/if}
     {/if}
   {/if}
-</Card>
+</section>
 
 {#snippet snippetValue(label: string, value: string)}
   <div class="value flex flex-wrap items-center gap-3 rounded-lg border bg-secondary/50 p-3">
     <code class="min-w-0 flex-[1_1_16rem] select-all text-[13px]">{value}</code>
-    <Button class="min-w-40" type="button" aria-live="polite" onclick={() => copy(value)}>
+    <Button class="min-w-40 max-sm:w-full" type="button" aria-live="polite" onclick={() => copy(value)}>
       {#if copied === value}<Check size={16}/>Copied{:else}<Copy size={16}/>Copy {label}{/if}
     </Button>
   </div>
