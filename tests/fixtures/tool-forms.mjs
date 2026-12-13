@@ -150,10 +150,12 @@ try {
 
   await page.getByText("Schedule this tool", exact).click();
   await field("Run time").fill("2099-12-01T10:00");
-  const scheduledRequest = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/jobs"));
+  const scheduledResponse = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/jobs"));
   await button("Schedule tool").click();
-  assert.deepEqual((await scheduledRequest).postDataJSON().input, typed);
+  const scheduled = await scheduledResponse;
+  assert.deepEqual(scheduled.request().postDataJSON().input, typed);
   await page.getByText("Tool scheduled.", exact).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("run"), (await scheduled.json()).id);
   assert.equal(await button("Runs").getAttribute("aria-pressed"), "true");
   await page.locator("#jobs").getByText(/record.*pending/).waitFor();
   await button("Tools").click();

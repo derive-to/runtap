@@ -947,6 +947,49 @@ fn an_uncertain_occurrence_pauses_the_series_across_restart() {
 }
 
 #[test]
+fn newer_history_keeps_pending_work_visible_and_cancellable() {
+    let (dir, store) = temp_store();
+    let accounts = crate::access::Accounts::open(dir.path()).unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    let other = crate::access::users::fixture_principal(dir.path(), "other");
+    accounts.register_app("ledger", &owner).unwrap();
+    let pending = store
+        .schedule_as(
+            schedule(1_000, Effect::Local),
+            0,
+            false,
+            RunIdentity::personal(&owner),
+        )
+        .unwrap();
+    for created in 1..=100 {
+        let job = store
+            .schedule(schedule(500, Effect::Local), created)
+            .unwrap();
+        store.cancel(&job.id, created + 1).unwrap();
+    }
+    store
+        .schedule_as(
+            schedule(500, Effect::Local),
+            101,
+            false,
+            RunIdentity::personal(&other),
+        )
+        .unwrap();
+
+    let list = store
+        .visible_jobs("ledger", &owner, &accounts, true)
+        .unwrap();
+    assert_eq!(list.len(), 100);
+    assert_eq!(list[0].id, pending.id);
+    assert_eq!(list[1].created_at, 100);
+    store.cancel(&list[0].id, 200).unwrap();
+    assert_eq!(
+        store.get(&pending.id).unwrap().summary.state,
+        State::Cancelled
+    );
+}
+
+#[test]
 fn a_scheduled_agent_can_only_read_its_exact_live_grant_jobs() {
     use crate::access::{Accounts, AgentPermissions, GrantScope, ToolAccess, Transport};
 
