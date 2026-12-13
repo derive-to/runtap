@@ -5,9 +5,10 @@
   import { api, errorMessage } from "../api";
   import { isRecord } from "../apps/model";
 
-  let { path, reload, kind = "plan", children }: {
-    path: string; reload: () => Promise<void>; kind?: "plan" | "run" | "step"; children?: Snippet;
+  let { path, reload, kind = "plan", multiple = false, children }: {
+    path: string; reload: () => Promise<void>; kind?: "plan" | "run" | "step"; multiple?: boolean; children?: Snippet;
   } = $props();
+  const step = $derived(multiple || kind === "step");
   type Proposal = Destinations & {
     input: unknown; input_json: string; token: string;
     blocked_step?: { app: string; tool: string; change: "replace" | "relink" };
@@ -40,7 +41,7 @@
         else return;
         if (signal.aborted) return;
         proposal = undefined;
-        status = action === "decline" ? "Workflow stopped." : "Run approved.";
+        status = action === "decline" ? "Workflow stopped." : step ? "Step approved." : "Run approved.";
         await reload();
       } else {
         const next = await api<Proposal>(path + "/approval", "GET", undefined, signal);
@@ -91,7 +92,7 @@
       <Button variant="outline" bind:ref={trigger} type="button" disabled={busy} onclick={() => review("read")}>{kind === "run" ? "Review run input" : "Review input"}</Button>
     {/if}
     {#if proposal || kind === "plan"}
-      <Button type="button" disabled={!proposal || busy} onclick={() => review("approve")}>{kind === "run" ? "Approve run" : kind === "step" ? "Approve step" : "Approve"}</Button>
+      <Button type="button" disabled={!proposal || busy} onclick={() => review("approve")}>{step ? "Approve step" : kind === "run" ? "Approve run" : "Approve"}</Button>
     {/if}
     {#if kind === "step"}
       <Button variant="outline" type="button" disabled={busy} onclick={() => review("decline")}>Decline and stop</Button>

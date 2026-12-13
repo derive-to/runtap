@@ -7,7 +7,7 @@
   import Button from "../ui/button.svelte";
   import { cadence, type Cadence, type Schedule } from "./cadence";
   import { ChevronDown, Plus } from "@lucide/svelte";
-  import { api, appPath, RequestError, runsUrl } from "../api";
+  import { api, appPath, errorMessage, RequestError, runsUrl } from "../api";
   import { displayName, type App, type Manifest } from "../apps/model";
   import Approval from "./Approval.svelte";
   import ActionPreview from "../ActionPreview.svelte";
@@ -15,6 +15,7 @@
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
   import WorkflowPlan from "./WorkflowPlan.svelte";
+  import PlanPreview, { type Workflow } from "./PlanPreview.svelte";
   import { accountUrl, type AccountIssue, type PlanPosition, planLabel, recovery, workflowRuns } from "./workflows";
   import { panel } from "./panel.svelte";
 
@@ -38,6 +39,8 @@
   let inspected = $state(target);
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
   let cancelling = $state("");
+  let openPlan = $state("");
+  const openPath = $derived(base + "/schedules/" + encodeURIComponent(openPlan));
   let review = $state({key: "", mode: "browser"});
 
   const recheckPermissions = () => onPermissionError();
@@ -235,6 +238,28 @@
   </div>
 {/snippet}
 
+{#snippet plan(s: Schedule)}
+  {#if current(s) && !s.account_changed}
+    <details class="mt-2 text-sm" open={openPlan === s.id} ontoggle={event => {
+      if (event.currentTarget.open) openPlan = s.id;
+      else if (openPlan === s.id) openPlan = "";
+    }}>
+      <summary>View plan</summary>
+      {#if openPlan === s.id}
+        <div class="mt-3 grid min-w-0 gap-4 wrap-anywhere">
+          {#await api<Workflow>(openPath)}
+            <p class="muted" role="status">Loading plan…</p>
+          {:then workflow}
+            <PlanPreview {workflow}/>
+          {:catch error}
+            <p role="status">{errorMessage(error)}</p>
+          {/await}
+        </div>
+      {/if}
+    </details>
+  {/if}
+{/snippet}
+
 {#snippet runLabel(job: Job, date: Date)}
   <span class="grid gap-0.5 text-left">
     {#if job.plan}<bdi class="text-[13px] text-muted-foreground">{planLabel(job.plan)}</bdi>{/if}
@@ -292,7 +317,7 @@
               <p class="mt-1 text-sm text-muted-foreground">Cancelling also stops the remaining steps in this run.</p>
             {/if}
             {#if waiting && current && !job.account_change && !job.waiting_for_input}
-              <Approval {path} reload={refreshRuns} kind="run">
+              <Approval {path} reload={refreshRuns} kind="run" multiple={(job.plan?.total ?? 0) > 1}>
                 <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path, job.id)}>Cancel run</Button>
               </Approval>
             {:else if waiting || job.state === "pending"}
@@ -336,7 +361,7 @@
             <div class="run-row">
               <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
                 <strong><bdi>{s.name ?? action}</bdi></strong>
-                <span class="muted">{s.name ? action + " · " : ""}{cadence(s)} · {s.selected_accounts ? "Selected personal accounts" : s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
+                <span class="muted">{s.name ? action + " · " : ""}{cadence(s)} · {s.selected_accounts ? "Selected personal accounts" : s.run_as === "personal" ? "Personal" : s.requires_owner_access ? "Shared · Requires your access to every app" : "Shared"}</span>
                 {#if cancelling === schedulePath(s)}
                   <span role="status">Cancelling stops pending steps and future runs.</span>
                 {:else if scheduleDetail(s)}
@@ -347,7 +372,8 @@
               <RunState state={scheduleState(s)}/>
               {@render controls(s)}
             </div>
-            {#if s.steps}
+            {@render plan(s)}
+            {#if s.steps && (s.last_workflow || openPlan !== s.id)}
               <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} {standalone} runs={workflows} refresh={refreshRuns}/>
             {/if}
           </li>
@@ -387,6 +413,7 @@
                 {/if}
               {/if}
             </div>
+            {#if d.can_control && d.schedule}{@render plan(d.schedule)}{/if}
             {#if d.can_control && !d.schedule && review.key === key}
               <div class="mt-3 grid gap-3">
                 <h4>Proposed input</h4>

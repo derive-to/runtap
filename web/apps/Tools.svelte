@@ -7,7 +7,7 @@
   import { onDestroy, tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { api, appPath, errorMessage, RequestError } from "../api";
-  import { type App, type Manifest, type Tool, labelsFor } from "./model";
+  import { type App, type Manifest, labelsFor } from "./model";
   import { approvalPath, followApproval, type Review } from "../approval";
   import { ArrowRight, Play, Copy, Check, CircleCheck, LoaderCircle } from "@lucide/svelte";
   import ActionPreview from "../ActionPreview.svelte";
@@ -23,10 +23,11 @@
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
     | { state: "complete"; result: unknown; approvedInput?: string };
 
-  let { app, tools, selected, onSelect, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
+  let { app, manifest, selected, onSelect, connections, onAccess, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
     selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess?: (purpose: string, tool: string) => void;
-    app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (runId: string | undefined, review: boolean) => void; onPermissionError: () => void;
+    app: App; manifest: Manifest; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (runId: string | undefined, review: boolean) => void; onPermissionError: () => void;
   } = $props();
+  const {tools, digest} = $derived(manifest);
   const connection = $derived(connections?.[selected]);
   const accountAction = $derived(connection === "connect" ? "Connect account"
     : connection === "reconnect" ? "Fix account access"
@@ -296,7 +297,7 @@
     {#if !stale}
     {#await import("../runs/ScheduleTool.svelte") then { default: ScheduleTool }}
       {#key tool.name}
-        <ScheduleTool {app} {digest} {stale} tool={tool.name} {readInput} expanded={expandSchedule} {onScheduled} {onPermissionError} />
+        <ScheduleTool {app} {manifest} {tool} {readInput} expanded={expandSchedule} {onScheduled} {onPermissionError} />
       {/key}
     {/await}
     {/if}

@@ -44,7 +44,9 @@ pub(crate) fn routes() -> Router<HostState> {
         .route("/api/apps/{id}/schedules", get(schedules).post(recur))
         .route(
             "/api/apps/{id}/schedules/{schedule}",
-            delete(cancel_schedule).patch(pause_schedule),
+            get(schedule_plan)
+                .delete(cancel_schedule)
+                .patch(pause_schedule),
         )
         .route(
             "/api/apps/{id}/schedules/{schedule}/run",
@@ -415,6 +417,21 @@ pub(crate) async fn workspace_schedules(
     serde_json::to_value(rows).map_err(|_| ApiError::internal())
 }
 
+async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
+    item_scope(request, |scope, id| {
+        let (access, rule) = scope.schedule(id)?;
+        if rule.cancelled_at.is_some()
+            || !visible_schedule(&scope, &rule, scope.shared).map_err(job_error)?
+        {
+            return Err(ApiError::not_found());
+        }
+        with_schedule_execution(&scope, &access, &rule, ScheduleUse::Inspect, |plan| {
+            Ok(Json(plan))
+        })
+    })
+    .await
+}
+
 pub(crate) async fn workspace_schedule(
     state: &HostState,
     actor: &AuthorizedAgent,
@@ -453,7 +470,7 @@ pub(crate) async fn workspace_schedule(
                 return Err(ApiError(StatusCode::CONFLICT,
                     "Finish or cancel the current run in Runs before requesting another."));
             }
-            review["execution"] = with_schedule_execution(&scope,&access,&rule,Some(&actor),Ok)?;
+            review["execution"] = with_schedule_execution(&scope, &access, &rule, ScheduleUse::Agent(&actor), Ok)?;
         }
         Ok(review)
     }).await
@@ -664,33 +681,50 @@ async fn schedule_control<T: Send + 'static>(
                 )?
                 .map_err(job_error);
         }
-        with_schedule_execution(&scope, &access, &rule, agent, |execution| {
-            if workspace.as_ref().is_some_and(|w| w.execution != execution) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Schedule or accounts changed. Review the current schedule again.",
-                ));
-            }
-            control(
-                store,
-                ScheduleAccess {
-                    active_version: Some(&rule.version),
-                    ..access
-                },
-            )
-            .map_err(job_error)
-        })
+        with_schedule_execution(
+            &scope,
+            &access,
+            &rule,
+            agent.map_or(ScheduleUse::Direct, ScheduleUse::Agent),
+            |execution| {
+                if workspace.as_ref().is_some_and(|w| w.execution != execution) {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Schedule or accounts changed. Review the current schedule again.",
+                    ));
+                }
+                control(
+                    store,
+                    ScheduleAccess {
+                        active_version: Some(&rule.version),
+                        ..access
+                    },
+                )
+                .map_err(job_error)
+            },
+        )
     })
     .await
+}
+
+enum ScheduleUse<'a> {
+    Direct,
+    Inspect,
+    Agent(&'a AuthorizedAgent),
 }
 
 fn with_schedule_execution<T>(
     scope: &JobScope<'_>,
     access: &ScheduleAccess<'_>,
     rule: &RecurringSchedule,
-    agent: Option<&AuthorizedAgent>,
+    purpose: ScheduleUse<'_>,
     apply: impl FnOnce(Value) -> Reply<T>,
 ) -> Reply<T> {
+    let (agent, preview) = match purpose {
+        ScheduleUse::Direct => (None, false),
+        ScheduleUse::Inspect => (None, true),
+        ScheduleUse::Agent(agent) => (Some(agent), true),
+    };
     let editing = rule.run_as == RunMode::App;
     let pins = rule
         .steps
@@ -698,8 +732,7 @@ fn with_schedule_execution<T>(
         .map(|s| (s.app_id.clone(), s.version.clone()))
         .chain([(scope.app.into(), rule.version.clone())]);
     let mut targets = BTreeMap::new();
-    let needs_review = agent.is_some() || rule.restricted();
-    if needs_review {
+    if preview || rule.restricted() {
         for (app, version) in pins.clone() {
             if targets.contains_key(&app)
                 || (app == scope.app
@@ -731,9 +764,9 @@ fn with_schedule_execution<T>(
     }
     let slots = workflow_slots(&targets, !editing);
     scope.with_pins(pins, editing, &slots, agent, Some(rule), |links| {
-        let Some(agent) = agent else {
+        if !preview {
             return apply(Value::Null);
-        };
+        }
         if links.selected
             && !rule.restricted()
             && slots.values().flatten().any(|slot| slot.scope == SlotScope::Personal)
@@ -745,9 +778,9 @@ fn with_schedule_execution<T>(
         }
         let db = scope.store.connect(false).map_err(job_error)?;
         let request = access.plan(&db).map_err(job_error)?;
-        let review = super::workspace::WorkflowReview::control(agent, rule, &request)
-            .check(scope.actor, &request, &targets, &slots, links.accounts)?
-            .ok_or_else(ApiError::internal)?;
+        let review = request.review(
+            &request.schedule_plan(rule), agent.map(AuthorizedAgent::principal), &targets, &slots, links.accounts,
+        )?;
         apply(review)
     })
 }
@@ -1226,14 +1259,10 @@ fn save_workflow(
     let agent = review.as_ref().map(|r| r.agent.clone());
     let workspace = agent.as_ref();
     scope.with_pins(pins, !personal, &slots, workspace, None, |links| {
-        if let Some(review) = review {
-            request.select_accounts(&targets, &slots, &links)?;
-            request.approved_id = review.approved_id();
-            if let Some(preview) =
-                review.check(actor, &request, &targets, &slots, links.accounts)?
-            {
-                return Ok(preview);
-            }
+        if let Some(review) = review
+            && let Some(preview) = review.check(actor, &mut request, &targets, &slots, links)?
+        {
+            return Ok(preview);
         }
         let now = now_millis();
         let saved = if let Some((cadence, version)) = cadence.zip(root) {
@@ -1646,7 +1675,7 @@ pub(super) fn active_target(state: &HostState, app: &str) -> Reply<(String, Mani
     ))
 }
 
-fn tool_definition<'a>(manifest: &'a Manifest, tool: &str) -> Reply<&'a ToolDefinition> {
+pub(super) fn tool_definition<'a>(manifest: &'a Manifest, tool: &str) -> Reply<&'a ToolDefinition> {
     manifest
         .tools
         .iter()
@@ -1858,9 +1887,24 @@ mod tests {
             .is_empty()
         );
         assert_eq!(list().await.ok().unwrap().0.len(), 100);
+        let inspect = |user: &Principal| {
+            schedule_plan((
+                State(host.clone()),
+                user.clone(),
+                Path(("digest".into(), id.clone())),
+            ))
+        };
+        assert!(matches!(
+            inspect(&operator).await,
+            Err(ApiError(StatusCode::NOT_FOUND, _))
+        ));
         accounts
             .set_role("outbox", &operator, &editor, None)
             .unwrap();
+        assert!(matches!(
+            inspect(&editor).await,
+            Err(ApiError(StatusCode::NOT_FOUND, _))
+        ));
         let rows = list().await.ok().unwrap().0;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, visible.id);

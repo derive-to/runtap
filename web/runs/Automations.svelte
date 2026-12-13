@@ -45,7 +45,7 @@
         step.accounts?.flatMap(account => account.label ?? account.current_label ?? []) ?? []))];
       const identitiesUsed = accounts.slice(0, 2).join(", ") + (accounts.length > 2 ? " +" + (accounts.length - 2) : "");
       const owner = rule.selected_accounts ? "Selected accounts" + (identitiesUsed ? " · " + identitiesUsed : "")
-        : rule.run_as === "personal" ? "Personal" : rule.can_control ? "Shared" : "Shared · View only";
+        : rule.run_as === "personal" ? "Personal" : rule.requires_owner_access ? "Shared · Your access" : rule.can_control ? "Shared" : "Shared · View only";
       const other = identities.get(action);
       identities.set(action, {tools: other && other.tools !== tools ? "" : tools, repeated: !!other});
       const key = [rule.name, tools, schedule, owner].join(" ");

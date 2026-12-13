@@ -149,6 +149,11 @@ async function verifyDeparture(operator, member, editor, origin, memberId, edito
   const task = { tool: "record", input: { message: "Stop this work" }, due_at: Date.now() + 3_600_000, run_as: "personal" };
   const personal = await (await api(member, origin, copy + "/jobs", "POST", task, 201)).json();
   const series = await (await api(member, origin, copy + "/schedules", "POST", { ...task, every_seconds: 3600 }, 201)).json();
+  const planPath = copy + "/schedules/" + series.id;
+  const saved = await (await api(member, origin, planPath, "GET")).json();
+  assert.deepEqual(saved.plan.steps[0].input, task.input);
+  await api(editor, origin, planPath, "GET", undefined, 404);
+  await api(operator, origin, planPath, "GET", undefined, 404);
   await deployMessaging(member, origin, "announcements");
   const link = "/api/apps/announcements/accounts/workspace";
   const old = await (await api(member, origin, "/api/accounts", "POST", {

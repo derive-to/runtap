@@ -6,6 +6,7 @@
   import { api, appPath, runsUrl, workflowUrl } from "../api";
   import { refreshInbox } from "../session.svelte";
   import Approval from "./Approval.svelte";
+  import RunAs from "./RunAs.svelte";
   import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import type { App, Manifest } from "../apps/model";
@@ -67,10 +68,9 @@
         <p>{definition.description ?? ""}</p>
         {#key workflow}<ToolInput schema={definition.input} bind:this={input}/>{/key}
         <details><summary>Input schema</summary><pre>{JSON.stringify(definition.input,null,2)}</pre></details>
-        <div><Label for="filter-run-as">Run as</Label><NativeSelect id="filter-run-as" bind:value={identity}>
-          <option value="personal">Personal accounts</option>
-          {#if app.editable}<option value="app">Shared app accounts</option>{/if}
-        </NativeSelect></div>
+        {#if app.editable}
+          <RunAs bind:value={identity} hint="Shared workflows can’t use personal accounts. A step that needs your approval will stop the workflow."/>
+        {/if}
         <Button type="submit" disabled={runs.busy}>Start workflow</Button>
       </form>
     {/if}

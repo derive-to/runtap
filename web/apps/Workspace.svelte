@@ -26,9 +26,9 @@
   const title = $derived(app.name ?? manifest?.name ?? app.id);
   const handoff = $derived(requestedPane === "access" && !!(purpose || requestedTool));
   const version = $derived(app.active?.digest);
-  let toolVersion = $state<{digest: string; tools: Manifest["tools"]; initial: string}>();
+  let toolVersion = $state<{manifest: Manifest; initial: string}>();
   let touched = $state(false);
-  const stale = $derived(toolVersion && toolVersion.digest !== version);
+  const stale = $derived(toolVersion && toolVersion.manifest.digest !== version);
   let load: AbortController | undefined;
   const scope = new AbortController();
   const { signal } = scope;
@@ -100,7 +100,7 @@
   $effect(() => {
     if (pane === "tools" && version && manifest && !touched) {
       const initial = (preferred && preferred.name) || manifest.tools[0]?.name || "";
-      toolVersion = {digest: version, tools: manifest.tools, initial};
+      toolVersion = {manifest, initial};
     }
   });
   onDestroy(() => scope.abort());
@@ -149,17 +149,17 @@
         <p role="status">A new version is active. Reload tools to use it. This clears all tool drafts and the current result.</p>
         <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
       {/if}
-      {#if requestedTool && !toolVersion.tools.some(tool => tool.name === requestedTool)}
+      {#if requestedTool && !toolVersion.manifest.tools.some(tool => tool.name === requestedTool)}
         <p role="status">This tool is unavailable in the installed version.</p>
-        {#if toolVersion.tools.length}
+        {#if toolVersion.manifest.tools.length}
           <Button variant="outline" onclick={() => explore("")}>Browse tools</Button>
         {/if}
       {:else}
-        {#key toolVersion.digest}
+        {#key toolVersion.manifest.digest}
           {#await import("./Tools.svelte") then { default: Tools }}
             <Tools {app} selected={requestedTool || toolVersion.initial} onSelect={explore}
               connections={stale ? undefined : manifest?.connections} onAccess={access ? connect : undefined}
-              digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true}
+              manifest={toolVersion.manifest} stale={!!stale} onTouch={() => touched = true}
               {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
           {/await}
         {/key}

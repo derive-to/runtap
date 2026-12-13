@@ -120,7 +120,7 @@
             {@render skipButton(run.id)}
           {:else}
             {#key job.id}
-              <Approval kind={steps ? "run" : "plan"} path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
+              <Approval multiple={run.steps.length > 1} kind={steps ? "run" : "plan"} path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
                 {@render skipButton(run.id)}
               </Approval>
             {/key}

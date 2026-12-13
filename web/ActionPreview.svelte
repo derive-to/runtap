@@ -1,7 +1,7 @@
 <script module lang="ts">
   export type Destinations = {
     public_origins: string[];
-    accounts: { slot: string; scope: string; label?: string; hint?: string; origin: string }[];
+    accounts: { slot: string; scope: string; label?: string | null; hint?: string; origin: string }[];
   };
   export function needsExact(value: unknown): boolean {
     if (typeof value === "number") return !Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value));
@@ -48,7 +48,7 @@
       </ul>
     </div>
   {/if}
-  {#if !isRecord(input) || needsExact(input)}
+  {#if input !== undefined && (!isRecord(input) || needsExact(input))}
     <pre>{exact}</pre>
   {:else if fields.length}
     <dl class="divide-y rounded-lg border bg-card [&>div]:px-3 [&>div]:py-2.5">
@@ -72,7 +72,7 @@
         </div>
       {/each}
     </dl>
-  {:else}
+  {:else if input !== undefined}
     <p class="muted">No input fields.</p>
   {/if}
 </div>

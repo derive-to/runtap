@@ -4,13 +4,17 @@
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { api, appPath, RequestError, errorMessage } from "../api";
-  import type { App } from "../apps/model";
+  import { displayName, type App, type Manifest, type Tool } from "../apps/model";
+  import RunAs from "./RunAs.svelte";
   import { onDestroy } from "svelte";
-  let {app, digest, stale, tool, readInput, expanded, onScheduled, onPermissionError}: {
-    app: App; digest: string; stale: boolean; tool: string; readInput: () => {value: unknown} | undefined; expanded: boolean;
+  let {app, manifest, tool, readInput, expanded, onScheduled, onPermissionError}: {
+    app: App; manifest: Manifest; tool: Tool; readInput: () => {value: unknown} | undefined; expanded: boolean;
     onScheduled: (runId: string | undefined, review: boolean) => void; onPermissionError: () => void;
   } = $props();
 
+  const personal = $derived((tool.network?.accounts ?? Object.keys(manifest.accounts))
+    .some(name => manifest.accounts[name]?.scope === "personal"));
+  let identity = $state("personal");
   let cadence = $state("interval");
   let pending = $state(false);
   let error = $state("");
@@ -20,7 +24,7 @@
 
   async function submit(event: SubmitEvent & {currentTarget: HTMLFormElement}) {
     event.preventDefault();
-    if (pending || stale) return;
+    if (pending) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     const selected = tool;
@@ -36,10 +40,11 @@
         : {due_at: Date.parse(String(fields.get("due"))), every_seconds: minutes ? minutes * 60 : undefined};
       const run = await api<{ id: string; state?: string }>(appPath(app.id) + (oneTime ? "/jobs" : "/schedules"), "POST", {
         name: fields.get("name")?.toString().trim() || undefined,
-        tool, input: input.value, run_as: fields.get("identity") ?? "personal", ...timing,
-      }, signal, { "If-Match": `"${digest}"` });
+        tool: tool.name, input: input.value, run_as: identity, ...timing,
+      }, signal, { "If-Match": `"${manifest.digest}"` });
       if (!signal.aborted && selected === tool) {
         form.reset();
+        identity = "personal";
         cadence = "interval";
         onScheduled(oneTime ? run.id : undefined, run.state === "awaiting_approval");
       }
@@ -54,7 +59,7 @@
 <details id="schedule-options" data-slot="card" open={expanded || !!error}>
   <summary>Schedule this tool</summary>
   <form id="schedule-tool" onsubmit={submit}>
-    <p class="muted">Schedule <strong>{tool}</strong> with the current input.</p>
+    <p class="muted">Schedule <strong title={tool.name}>{displayName(tool.name)}</strong> with the current input.</p>
     <div><Label for="schedule-cadence">Timing</Label><NativeSelect id="schedule-cadence" bind:value={cadence}>
       <option value="interval">One time</option>
       <option value="repeat">Repeat on an interval</option>
@@ -78,11 +83,9 @@
       <small id="name-visibility">Agents with schedule access can see this name.</small>
     {/if}
     {#if app.editable}
-      <div><Label for="run-identity">Run identity</Label><NativeSelect id="run-identity" name="identity">
-        <option value="personal">Personal account</option><option value="app">Shared app account</option>
-      </NativeSelect></div>
+      <RunAs bind:value={identity} hint={personal ? "Shared runs can’t use personal accounts. Choose Personal if this tool needs one." : undefined}/>
     {/if}
-    <Button type="submit" id="schedule-tool-button" disabled={pending || stale}>Schedule tool</Button>
+    <Button type="submit" id="schedule-tool-button" disabled={pending}>Schedule tool</Button>
     <p role="status">{error}</p>
   </form>
 </details>

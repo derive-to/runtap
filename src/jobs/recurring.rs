@@ -73,7 +73,8 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
     coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration),
-    CASE WHEN series.declaration IS NOT NULL AND series.subject IS NOT NULL THEN series.automatic END";
+    CASE WHEN series.declaration IS NOT NULL AND series.subject IS NOT NULL THEN series.automatic END,
+    series.subject IS NOT NULL AND plan.personal IS 0";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -117,6 +118,8 @@ pub struct RecurringSchedule {
     pub last_state: Option<State>,
     pub last_failure: Option<Failure>,
     pub run_as: RunMode,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub requires_owner_access: bool,
     pub paused: bool,
     pub manually_paused: bool,
     pub suspended: bool,
@@ -194,6 +197,7 @@ impl RecurringSchedule {
             declaration: row.get(16)?,
             name: row.get(17)?,
             automatic_approval: row.get(18)?,
+            requires_owner_access: row.get(19)?,
             last_state,
             last_failure,
             run_as: if row.get(12)? {

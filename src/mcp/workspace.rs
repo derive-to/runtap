@@ -67,7 +67,7 @@ pub(super) fn definitions() -> Vec<Tool> {
                 "base":{"type":"string","description":"Update with base from runtap_read source."},
                 "schedule":{"type":"string","description":"Schedule ID for control."},
                 "command":{"type":"string","enum":["run","pause","resume","cancel"]},
-                "plan":{"type":"object","description":"Workflow only, omit tools. {name:'Weekly project digest',run_as:'personal',cron:{expression:'0 9 * * MON',timezone:'UTC'},steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]}. Use a short public name for recurring work. For one run replace name and cron with due_at (Unix ms). Include app in steps. Separate approval from interactive access."},
+                "plan":{"type":"object","description":"Workflow only, omit tools. {name:'Weekly project digest',run_as:'personal',cron:{expression:'0 9 * * MON',timezone:'UTC'},steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]}. Use personal for your accounts. app excludes personal accounts. Use a short public name for recurring work. For one run replace name and cron with due_at (Unix ms). Include app in steps. Separate approval from interactive access."},
                 "entry":{"type":"string","description":"Catalog ID when different from app ID."},
                 "origin":{"type":"string","description":"Configurable service origin."}
             }),

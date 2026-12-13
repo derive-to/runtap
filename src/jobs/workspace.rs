@@ -17,7 +17,10 @@ use crate::{
     },
 };
 
-use super::{RecurringSchedule, WorkflowRequest, web::submit_workflow};
+use super::{
+    RecurringSchedule, WorkflowRequest,
+    web::{submit_workflow, tool_definition},
+};
 
 impl super::JobStore {
     pub(crate) fn saved_plan(&self, app: &str, id: &str) -> rusqlite::Result<Option<Value>> {
@@ -90,10 +93,6 @@ pub(super) struct WorkflowReview {
 }
 
 impl WorkflowReview {
-    pub(super) fn approved_id(&self) -> Option<String> {
-        self.expected.as_ref().map(|(id, _)| id.clone())
-    }
-
     async fn submit(self, state: &HostState, actor: &Principal, app: &str) -> Reply<Value> {
         if !matches!(self.plan["run_as"].as_str(), Some("personal" | "app")) {
             return Err(ApiError(
@@ -115,94 +114,22 @@ impl WorkflowReview {
         .await
     }
 
-    pub(super) fn control(
-        agent: &AuthorizedAgent,
-        rule: &RecurringSchedule,
-        request: &WorkflowRequest,
-    ) -> Self {
-        let steps = request
-            .steps
-            .iter()
-            .map(|step| {
-                json!({
-                    "app_id":step.target.app_id, "tool":step.target.tool, "input":step.target.input,
-                    "from_previous":step.from_previous, "approval_required":step.approval_required,
-                })
-            })
-            .collect::<Vec<_>>();
-        Self {
-            agent: agent.clone(),
-            plan: json!({"schedule":rule.id,"name":rule.name,"version":rule.version,"run_as":rule.run_as,
-                "cadence":rule.cadence,"steps":steps}),
-            expected: None,
-        }
-    }
-
     pub(super) fn check(
         self,
         actor: &Principal,
-        request: &WorkflowRequest,
+        request: &mut WorkflowRequest,
         targets: &BTreeMap<String, (String, Manifest)>,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
-        mut links: BTreeMap<&str, Vec<Vec<ReviewLink>>>,
+        links: JobLinks<'_>,
     ) -> Reply<Option<Value>> {
-        let mut apps = BTreeMap::new();
-        let mut bindings = BTreeMap::new();
-        for (id, (version, manifest)) in targets {
-            let (accounts, keys) = review_accounts(
-                manifest,
-                &slots[id.as_str()],
-                links.remove(id.as_str()).unwrap_or_default(),
-            )?;
-            apps.insert(
-                id,
-                json!({
-                    "version":version,"accounts":accounts,"public_origins":manifest.public_origins,
-                }),
-            );
-            bindings.insert(id, keys);
-        }
-        let mut steps = Vec::new();
-        for step in &request.steps {
-            let target = &step.target;
-            let tool = targets[&target.app_id]
-                .1
-                .tools
-                .iter()
-                .find(|tool| tool.name == target.tool)
-                .ok_or_else(ApiError::not_found)?;
-            let account_slots: Vec<_> = slots[target.app_id.as_str()]
-                .iter()
-                .filter(|slot| tool.permits_account(slot.name))
-                .map(|slot| slot.name)
-                .collect();
-            steps.push(json!({
-                "account_slots":account_slots,
-                "app_id":target.app_id,"tool":target.tool,
-                "approval_required":step.approval_required,"approval_policy":tool.approval_policy,
-            }));
-        }
-        let plan_json =
-            serde_json::to_string_pretty(&self.plan).map_err(|_| ApiError::internal())?;
-        let owner = request
-            .owner
-            .as_ref()
-            .map(|o| o.subject.clone())
-            .unwrap_or_else(|| format!("App {}", request.app_id));
-        let selected = request
-            .steps
-            .iter()
-            .any(|step| step.selected_accounts.is_some());
-        let mut review = json!({
-            "selected_accounts": selected,
-            "app_id": request.app_id, "owner": owner, "submitted_by": actor.subject(),
-            "plan": self.plan, "plan_json": plan_json, "apps": apps, "steps": steps,
-        });
-        let bytes = serde_json::to_vec(&(&review, bindings)).map_err(|_| ApiError::internal())?;
-        review["token"] = json!(hex::encode(Sha256::digest(bytes)));
+        request.select_accounts(targets, slots, &links)?;
+        let review = request.review(&self.plan, Some(actor), targets, slots, links.accounts)?;
         match self.expected {
             None => Ok(Some(review)),
-            Some((_, expected)) if expected == review => Ok(None),
+            Some((id, expected)) if expected == review => {
+                request.approved_id = Some(id);
+                Ok(None)
+            }
             Some(_) => Err(ApiError(
                 StatusCode::CONFLICT,
                 "Workflow changed. Review the current apps and accounts again.",
@@ -212,7 +139,88 @@ impl WorkflowReview {
 }
 
 impl WorkflowRequest {
-    pub(super) fn select_accounts(
+    pub(super) fn schedule_plan(&self, rule: &RecurringSchedule) -> Value {
+        let steps = self
+            .steps
+            .iter()
+            .map(|step| {
+                json!({
+                    "app_id":step.target.app_id, "tool":step.target.tool, "input":step.target.input,
+                    "from_previous":step.from_previous, "approval_required":step.approval_required,
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({"schedule":rule.id,"name":rule.name,"version":rule.version,"run_as":rule.run_as,
+            "cadence":rule.cadence,"steps":steps})
+    }
+
+    pub(super) fn review(
+        &self,
+        plan: &Value,
+        actor: Option<&Principal>,
+        targets: &BTreeMap<String, (String, Manifest)>,
+        slots: &BTreeMap<&str, Vec<Slot<'_>>>,
+        mut links: BTreeMap<&str, Vec<Vec<ReviewLink>>>,
+    ) -> Reply<Value> {
+        let mut apps = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
+        for (id, (version, manifest)) in targets {
+            let (accounts, keys) = review_accounts(
+                manifest,
+                &slots[id.as_str()],
+                links.remove(id.as_str()).unwrap_or_default(),
+            )?;
+            apps.insert(id, json!({"version":version,"accounts":accounts}));
+            bindings.insert(id, keys);
+        }
+        let personal = self.owner.as_ref().is_some_and(|owner| owner.personal);
+        let mut steps = Vec::new();
+        for step in &self.steps {
+            let target = &step.target;
+            let manifest = &targets[&target.app_id].1;
+            let tool = tool_definition(manifest, &target.tool)?;
+            let excluded = !personal
+                && manifest.accounts.iter().any(|(name, account)| {
+                    account.scope == crate::runner::AccountScope::Personal
+                        && tool.permits_account(name)
+                });
+            let account_slots: Vec<_> = slots[target.app_id.as_str()]
+                .iter()
+                .filter(|slot| tool.permits_account(slot.name))
+                .map(|slot| slot.name)
+                .collect();
+            steps.push(json!({
+                "account_slots":account_slots,
+                "public_origins":tool.origins(manifest), "personal_accounts_excluded":excluded,
+                "app_id":target.app_id,"tool":target.tool,
+                "approval_required":step.approval_required,"approval_policy":tool.approval_policy,
+            }));
+        }
+        let plan_json = serde_json::to_string_pretty(plan).map_err(|_| ApiError::internal())?;
+        let owner = self
+            .owner
+            .as_ref()
+            .map(|o| o.subject.clone())
+            .unwrap_or_else(|| format!("App {}", self.app_id));
+        let selected = self
+            .steps
+            .iter()
+            .any(|step| step.selected_accounts.is_some());
+        let mut review = json!({
+            "selected_accounts": selected,
+            "app_id": self.app_id, "owner": owner,
+            "plan": plan, "plan_json": plan_json, "apps": apps, "steps": steps,
+        });
+        if let Some(actor) = actor {
+            review["submitted_by"] = json!(actor.subject());
+            let bytes =
+                serde_json::to_vec(&(&review, bindings)).map_err(|_| ApiError::internal())?;
+            review["token"] = json!(hex::encode(Sha256::digest(bytes)));
+        }
+        Ok(review)
+    }
+
+    fn select_accounts(
         &mut self,
         targets: &BTreeMap<String, (String, Manifest)>,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
@@ -223,12 +231,7 @@ impl WorkflowRequest {
         }
         for step in &mut self.steps {
             let app = step.target.app_id.as_str();
-            let tool = targets[app]
-                .1
-                .tools
-                .iter()
-                .find(|tool| tool.name == step.target.tool)
-                .ok_or_else(ApiError::not_found)?;
+            let tool = tool_definition(&targets[app].1, &step.target.tool)?;
             let accounts = links.accounts.get(app).into_iter().flatten();
             let pins = slots[app]
                 .iter()

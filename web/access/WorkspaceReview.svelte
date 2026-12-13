@@ -7,31 +7,12 @@
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
   import { refreshAt, refreshInbox, session, type DecisionTime } from "../session.svelte";
-  import { isRecord, type Manifest, type Slot } from "../apps/model";
-  import ActionPreview, { needsExact } from "../ActionPreview.svelte";
+  import type { Manifest, Slot } from "../apps/model";
+  import PlanPreview, { type Workflow } from "../runs/PlanPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
   import type { Review as Activation } from "../apps/activation";
-  import { cadence, type Cadence, type Schedule } from "../runs/cadence";
+  import { cadence, type Schedule } from "../runs/cadence";
 
-  type Plan = {
-    name?: string;
-    run_as: "personal" | "app";
-    cron?: Cadence["cron"] | null;
-    every_seconds?: number | null;
-    due_at?: number | null;
-    steps: { input: unknown; from_previous?: Record<string, string> }[];
-  };
-  type Workflow = {
-    owner: string;
-    plan_json: string;
-    selected_accounts: boolean;
-    steps: { app_id: string; tool: string; account_slots: string[]; approval_required: boolean; approval_policy?: string }[];
-    apps: Record<string, {
-      accounts: { slot: string; scope: string; label: string | null; hint?: string; origin: string }[];
-      public_origins: string[];
-      version: string;
-    }>;
-  };
   type Review = {
     action: "install" | "access" | "deploy" | "workflow" | "control";
     app: string;
@@ -67,19 +48,6 @@
     | ({ status: "pending" } & DecisionTime)
     | { status: "approved" | "denied" | "applying" | "uncertain" | "failed" }
   );
-
-  function stepInputs({ input, from_previous }: Plan["steps"][number]) {
-    const mappings = Object.entries(from_previous ?? {});
-    if (!isRecord(input)) {
-      const exact = needsExact(input);
-      return { mappings, omitted: exact ? ["Input"] : [], preview: exact ? undefined : input };
-    }
-    const safe = { ...input };
-    const omitted = Object.keys(safe).filter(key => needsExact(safe[key]));
-    for (const key of omitted) delete safe[key];
-    const preview = !Object.keys(safe).length && (mappings.length || omitted.length) ? undefined : safe;
-    return { preview, mappings, omitted };
-  }
 
   let { id }: { id: string } = $props();
   let request = $state.raw<Request>();
@@ -208,7 +176,7 @@
     {@const review = request.review}
     {@const manifest = review.manifest}
     {@const workflow = review.workflow ?? review.control?.execution}
-    {@const plan = workflow && JSON.parse(workflow.plan_json) as Plan}
+    {@const plan = workflow?.plan}
     <header class="grid gap-2">
       <div class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         {#if request.grant?.client}
@@ -254,62 +222,10 @@
       </section>
     {/if}
     {#if workflow && plan}
-      {@const accounts = Object.values(workflow.apps).flatMap(target => target.accounts)}
-      <section>
-        <h3>{workflow.steps.length > 1 ? "Workflow steps" : "Tool"}</h3>
-        <ol class="steps grid list-none gap-3 pl-0 [&_bdi]:whitespace-pre-wrap">
-          {#each workflow.steps as step, i}
-            {@const { preview, mappings, omitted } = stepInputs(plan.steps[i])}
-            <li class="grid gap-2 rounded-lg border bg-secondary/50 p-3">
-              <div class="row">
-                <strong>{i + 1}. <bdi>{step.app_id}.{step.tool}</bdi></strong>
-                {#if step.approval_required}<Badge variant="outline">Approval required</Badge>{:else if step.approval_policy}<Badge variant="outline">Approval depends on input</Badge>{/if}
-              </div>
-              {#if workflow.steps.length > 1}
-                {@const linked = workflow.apps[step.app_id]?.accounts.filter(account => account.label && step.account_slots.includes(account.slot))}
-                {#each linked ?? [] as account}
-                  <small><bdi>{account.label}</bdi> · {account.scope === "app" ? "Shared" : "Personal"}{account.hint ? " · " + account.hint : ""}</small>
-                {/each}
-              {/if}
-              {#if preview !== undefined}
-                <ActionPreview input={preview} exact={JSON.stringify(preview, null, 2)} />
-              {/if}
-              {#if omitted.length}
-                <p>See the exact inputs below for {#each omitted as field, j}{j ? ", " : ""}<bdi>{field}</bdi>{/each}.</p>
-              {/if}
-              {#each mappings as [field, pointer]}
-                <p><strong><bdi>{field}</bdi></strong> uses {#if pointer}the value at <code><bdi>{pointer}</bdi></code> from step {i}{:else}the entire result of step {i}{/if}.</p>
-              {/each}
-            </li>
-          {/each}
-        </ol>
-      </section>
-      <section>
-        <h3>Accounts and destinations</h3>
-        {#if workflow.selected_accounts && accounts.some(account => account.scope === "personal")}
-          <p>Only the personal accounts shown here can be used. Unlinking one or replacing its token blocks affected steps.{accounts.some(account => account.scope === "app") ? " Shared accounts follow the app’s links." : ""}</p>
-        {:else if accounts.length}
-          <p>These are the current links. Future runs follow changes to the app’s linked accounts.</p>
-        {/if}
-        {#each Object.entries(workflow.apps) as [app, target]}
-          <div>
-            <strong>{app}</strong>
-            <small> · Version {target.version.slice(0, 12)}</small>
-            {#each target.accounts as account}
-              <div class="mt-2 grid gap-0.5">
-                <p><strong><bdi>{account.label ?? "No linked account"}</bdi></strong> · {account.scope === "app" ? "Shared" : "Personal"}{account.hint ? " · " + account.hint : ""}</p>
-                <small><bdi>{account.slot}</bdi> · <bdi>{account.origin}</bdi></small>
-              </div>
-            {/each}
-            {#each target.public_origins as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
-            {#if !target.accounts.length && !target.public_origins.length}<p>No accounts or public destinations declared.</p>{/if}
-          </div>
-        {/each}
-      </section>
-      <details open={needsExact(plan) || workflow.plan_json !== JSON.stringify(plan, null, 2)}>
-        <summary>Exact inputs and result mappings</summary>
-        <pre class="max-h-none">{workflow.plan_json}</pre>
-      </details>
+      {#if plan.run_as === "app" && workflow.owner === session.user?.subject}
+        <p>You need to keep editor access to every app in this shared workflow.</p>
+      {/if}
+      <PlanPreview {workflow}/>
     {:else if !review.control}
       <section>
         <h3>Agent access</h3>

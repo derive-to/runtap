@@ -16,12 +16,15 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     }
     export default defineApp({
       accounts:{archive:{origin:'${service}',scope:'personal',many:true},inbox:{origin:'${service}',scope:'personal',many:true},board:{origin:'${service}',scope:'app',many:true}},
+      publicOrigins:["https://docs.example.com"],
       migrations:["CREATE TABLE delivered(ids TEXT)"],
+      schedules:{checkin:{tool:"report",input:{purpose:"Team check-in"},run_as:"personal",cadence:{every_seconds:3600}}},
       workflows:{other:workflow({input:{type:"object"}},async()=>({ok:true})),
         collect:workflow({input:{type:"object"}},async({step})=>step.do("inspect",readAccounts))},
       tools:{
         start:{input:{type:"object"},run:({workflows},input)=>workflows.start({workflow:"collect",input,key:"weekly-child"})},
         children:{readOnly:true,input:{type:"object"},run:async({workflows})=>({ids:(await workflows.list()).items.map(x=>x.id)})},
+        summary:{readOnly:true,network:{publicOrigins:["https://docs.example.com"]},input:{type:"object"},run:(_,input)=>input},
         gate:{readOnly:true,network:{},input:{type:"object"},run:()=>({ready:true})},
         readInbox:{readOnly:true,network:{accounts:['inbox']},input:{type:"object"},run:async(ctx)=>({seen:(await ctx.accounts('inbox')).length})},
         archive:{readOnly:true,network:{accounts:['archive']},input:{type:"object"},run:async(ctx)=>({seen:(await ctx.accounts('archive')).length})},
@@ -110,6 +113,81 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const accounts = { personal: [work], shared: [team], archive: [] };
   const runs = async () => (await api(path + "/tools/history", "POST", {})).rows;
   let series, pending, delayed, gate, digest, archive;
+
+  async function checkSavedPlans() {
+    const shared = await api(path + "/workflows", "POST", {
+      ...plan, run_as: "app", name: "Team archive",
+      steps: [
+        { tool: "summary", input: { project: "Monday report" } },
+        { app_id: "weekly", tool: "record", input: {}, from_previous: { message: "/project" } },
+        { tool: "readInbox", input: {} },
+        { tool: "gate", input: {} },
+      ],
+    });
+    const sharedPath = path + "/schedules/" + shared.id;
+    const inspect = await api(sharedPath);
+    assert.equal(inspect.plan.run_as, "app");
+    assert.equal(inspect.token, undefined);
+    assert.equal(inspect.submitted_by, undefined);
+    assert.deepEqual(inspect.steps.map(step => step.public_origins), [["https://docs.example.com"], [], [], []]);
+    assert.deepEqual(inspect.steps.map(step => step.personal_accounts_excluded), [false, false, true, false]);
+    assert.deepEqual(inspect.steps[2].account_slots, []);
+    assert.deepEqual(inspect.plan.steps[0].input, { project: "Monday report" });
+    assert.equal(inspect.plan.steps[1].from_previous.message, "/project");
+    assert.ok(!JSON.stringify(inspect).includes(home));
+    await page.goto(origin + "/apps?app=" + app + "&view=runs&schedule=" + shared.id);
+    const sharedRow = page.locator("#schedule-" + shared.id);
+    await sharedRow.getByText("View plan", {exact: true}).click();
+    await sharedRow.getByText("Monday report", {exact: true}).waitFor();
+    assert.match(await sharedRow.innerText(), /Shared.*your access/i);
+    assert.equal(await sharedRow.getByText("https://docs.example.com", { exact: true }).count(), 1);
+    assert.equal(await sharedRow.getByText(/can’t use personal accounts/).count(), 1);
+    assert.match(await sharedRow.innerText(), /message.*uses.*project.*step 1/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    if (evidence) await sharedRow.screenshot({path: evidence + "/team-plan.png"});
+    await api(sharedPath, "DELETE");
+    await api(sharedPath, "GET", undefined, 404);
+    assert.deepEqual(await runs(), []);
+    console.log("PASS stored plan shows exact values, result mappings, per-step destinations and ownership without triggering work.");
+
+    const declared = page.locator("#declared-schedules");
+    for (const [mode, label] of [["automatic","Runs without asking for approval"],["browser","Browser approvals"]]) {
+      await declared.getByRole("button", {name:"Review schedule"}).click();
+      await declared.getByLabel("Approval mode for checkin").selectOption(mode);
+      await declared.getByRole("button", {name:"Enable schedule"}).click();
+      await declared.getByText(label, {exact:true}).waitFor();
+      await page.reload();
+      await declared.getByText(label, {exact:true}).waitFor();
+      await declared.getByText("View plan", {exact:true}).click();
+      await declared.getByText("Team check-in", {exact:true}).waitFor();
+      if (evidence) await declared.screenshot({path: evidence + "/declared-" + mode + ".png"});
+      await declared.getByRole("button", {name:"Remove schedule settings"}).click();
+      await declared.getByRole("button", {name:"Review schedule"}).waitFor();
+    }
+    console.log("PASS both approval modes and the original input are visible after reloading app schedules.");
+
+    await page.locator("#authored-workflow-filter").selectOption("collect");
+    const authored = page.locator("#authored-workflows");
+    await authored.getByLabel("Run as").selectOption("app");
+    await authored.getByText(/needs your approval will stop the workflow/).waitFor();
+    for (const [tool, warns] of [["readInbox", true], ["gate", false], ["report", true]]) {
+      await page.goto(origin + "/apps?app=" + app + "&view=tools&tool=" + tool);
+      const schedule = page.locator("#schedule-options");
+      await schedule.getByText("Schedule this tool", {exact: true}).click();
+      const identity = schedule.getByLabel("Run as");
+      const warning = schedule.getByText(/can’t use personal accounts/);
+      assert.equal(await identity.inputValue(), "personal");
+      assert.equal(await warning.count(), 0);
+      await identity.selectOption("app");
+      if (warns) await warning.waitFor();
+      else assert.equal(await warning.count(), 0);
+      if (tool === "readInbox" && evidence) await schedule.screenshot({path: evidence + "/shared-identity.png"});
+      await identity.selectOption("personal");
+      assert.equal(await warning.count(), 0);
+    }
+    console.log("PASS run identity guidance follows the selected tool’s permitted accounts and workflow review model.");
+  }
+
   try {
     await select();
     const local = (
@@ -133,6 +211,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     await select(work, home);
     await staleDecision(stale, /Workflow changed/);
     assert.deepEqual(await api(path + "/schedules"), []);
+    await checkSavedPlans();
     await select(work);
     const broad = await api(path + "/workflows", "POST", { ...plan, name: "All personal accounts" });
     assert.equal(broad.selected_accounts, false);
@@ -279,6 +358,8 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.match(await waitingRow.innerText(), /Archive digest.*Step 1 of 2/s);
   assert.match(await waitingRow.innerText(), /Cancelling also stops the remaining steps/);
   assert.match(await waitingRow.innerText(), /Work/);
+  assert.equal(await waitingRow.getByRole("button", {name: "Approve step", exact: true}).count(), 1);
+  assert.equal(await waitingRow.getByRole("button", {name: "Approve run", exact: true}).count(), 0);
   if (evidence) await waitingRow.screenshot({path: evidence + "/selected-decision.png"});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   const dashboard = origin + "/apps?app=" + app + "&view=runs&schedule=" + digest.id;
@@ -290,6 +371,14 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.match(await shown.nth(1).innerText(), /Archive/);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   if (evidence) await digestRow.screenshot({ path: evidence + "/selected-steps.png" });
+  await digestRow.getByText("View plan", {exact: true}).click();
+  const shownPlan = digestRow.locator("ol.steps > li");
+  await shownPlan.nth(1).waitFor();
+  assert.match(await shownPlan.nth(0).innerText(), /Work/);
+  assert.doesNotMatch(await shownPlan.nth(0).innerText(), /Archive|Travel/);
+  assert.match(await shownPlan.nth(1).innerText(), /Archive/);
+  assert.doesNotMatch(await shownPlan.nth(1).innerText(), /Work|Travel/);
+  if (evidence) await digestRow.screenshot({ path: evidence + "/saved-plan.png" });
   const selected = (await api(path + "/schedules")).find((rule) => rule.id === series.id);
   assert.equal(selected.selected_accounts, true);
   assert.ok(!JSON.stringify(selected).includes(work));
