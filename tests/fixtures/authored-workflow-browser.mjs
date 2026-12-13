@@ -144,11 +144,15 @@ try {
   const [pending] = (await request("GET", "/api/mcp/pending", undefined, 200)).jobs;
   const decision = app + "/jobs/" + pending.id;
   const proposal = await request("GET", decision + "/approval", undefined, 200);
-  const files = await request("GET", app + "/source", undefined, 200);
+  async function reviewDeployment(code) {
+    const files = await request("GET", app + "/source", undefined, 200);
+    files.files[0].base64 = Buffer.from(code).toString("base64");
+    const staged = await request("PUT", app + "/source", files, 200);
+    const { review } = await request("POST", app + "/deploy", staged, 202);
+    return review;
+  }
   const migrated = Buffer.from(source, "base64").toString().replace('NOT NULL)"]', 'NOT NULL)", "CREATE INDEX by_text ON records(text)"]');
-  files.files[0].base64 = Buffer.from(migrated).toString("base64");
-  const next = await request("PUT", app + "/source", files, 200);
-  const { review: activation } = await request("POST", app + "/deploy", next, 202);
+  const activation = await reviewDeployment(migrated);
   assert.equal(activation.migrations, 1);
   await request("POST", app + "/activation-review", { token: activation.token }, 200);
   const paused = "Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again.";
@@ -188,6 +192,28 @@ try {
   jobs.close();
   await panel.getByText("quick · Terminated", { exact: true }).waitFor();
   assert.equal(await count(), 3);
+
+  await panel.getByLabel("Workflow", { exact: true }).selectOption("delayed");
+  await panel.getByLabel("text", { exact: true }).fill("Stop before saving");
+  await panel.getByRole("button", { name: "Start workflow", exact: true }).click();
+  const sleeping = panel.getByText("delayed · Waiting", { exact: true });
+  await sleeping.waitFor();
+  const withoutWorkflows = migrated.replace(/  workflows: \{.*?\n  tools: \{/s, "  tools: {");
+  const removal = await reviewDeployment(withoutWorkflows);
+  assert.equal(removal.migrations, 0);
+  await request("POST", app + "/activation-review", { token: removal.token }, 200);
+  await page.reload();
+  await sleeping.click();
+  assert.ok(await panel.getByLabel("Workflow", { exact: true }).isHidden());
+  assert.ok(await panel.getByRole("button", { name: "Start workflow", exact: true }).isHidden());
+  await panel.getByRole("button", { name: "Terminate run", exact: true }).click();
+  await panel.getByText("delayed · Terminated", { exact: true }).waitFor();
+  await page.reload();
+  await panel.getByText("delayed · Terminated", { exact: true }).waitFor();
+  await panel.getByText("deliver · Complete", { exact: true }).click();
+  await panel.getByText("BROWSER NOTE", { exact: true }).waitFor();
+  assert.equal(await count(), 3);
+  console.log("PASS Removing every workflow kept past results and allowed a sleeping run to be stopped before it wrote");
   assert.deepEqual(errors, []);
   console.log("PASS Chromium started, reviewed, resumed and terminated workflows, including three distinct decisions on one URL, one reviewed write, no denied write and loss of member access");
 } finally {
