@@ -164,6 +164,25 @@ try {
     await byButton("Expand sidebar").press("Enter");
     await byButton("Collapse sidebar").waitFor();
     assert.equal(await sidebarWidth(), expanded);
+    if (process.env.RUNTAP_CATALOG_DIR && !invite) {
+      await byLink("Integrations").click();
+      await byLink("Add integration").click();
+      await byButton("Install GitHub").click();
+      await page.locator("#install-catalog").getByRole("button", { name: "Install GitHub", exact: true }).click();
+      await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
+      assert.equal(await byLink("Integrations").getAttribute("aria-current"), "page");
+      await byLink("Apps").click();
+      await byButton("ledger").waitFor();
+      assert.equal(await page.locator("#app-list li").count(), 1);
+      await byLink("Connections").click();
+      await byLink("Integrations").click();
+      const integrations = page.getByRole("list", { name: "Installed integrations" });
+      await integrations.getByRole("link", { name: "GitHub", exact: true }).waitFor();
+      assert.equal(await integrations.getByRole("listitem").count(), 1);
+      await integrations.getByRole("link", { name: "Connect account" }).click();
+      await page.waitForURL(url => url.searchParams.get("app") === "github" && url.searchParams.get("view") === "access");
+      console.log("PASS installed GitHub from Connections, kept Ledger separate and opened account setup");
+    }
   }
   assert.deepEqual(errors, []);
   console.log(baseline ? "Captured packaged baseline Ledger flow" : "PASS clean dashboard installed Ledger, ran and read back a note, and separated tools, runs, and deployments on desktop and mobile");

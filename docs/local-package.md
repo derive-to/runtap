@@ -20,7 +20,7 @@ Check for unfinished work in the dashboard and [back up your profile and
 keys](#back-up-and-restore). Run `./install` in the new download. The
 installer restarts the selected profile on the new release. Other running
 profiles switch on their next restart. Installed apps stay on their active
-builds until an editor reviews an update in **Connections → Catalog**.
+builds until an editor reviews an update in **Connections → Integrations → Add integration**.
 
 Run the same installer again to repair damaged files. If the launcher points
 at a release missing its metadata, the installer refuses to replace it.

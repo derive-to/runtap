@@ -1,0 +1,49 @@
+<script lang="ts">
+  import Badge from "../ui/badge.svelte";
+  import Card from "../ui/card.svelte";
+  import Button from "../ui/button.svelte";
+  import { api, appUrl, errorMessage, RequestError } from "../api";
+  import { report } from "../session.svelte";
+  import type { CatalogEntry } from "../Catalog.svelte";
+  import Mark from "../catalog/Mark.svelte";
+
+  const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
+  let installing = $state(false);
+
+  async function install(entry: CatalogEntry) {
+    installing = true;
+    try {
+      const app = await api<{ id: string }>("/api/catalog/install", "POST", { entry: entry.id, id: entry.id });
+      location.assign(appUrl(app.id));
+    } catch (error) {
+      if (error instanceof RequestError && [404, 409].includes(error.status)) {
+        location.assign("/catalog?" + new URLSearchParams({ install: entry.id }));
+      } else {
+        report(error);
+        installing = false;
+      }
+    }
+  }
+</script>
+
+{#await suggestion}
+  <p class="muted" role="status">Loading sample app…</p>
+{:then starter}
+  {#if starter}
+    <Card as="section" aria-label="Sample app" class="flex flex-wrap items-center gap-3 shadow-none">
+      <Mark entry={starter}/>
+      <div class="flex-[1_1_12rem] space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-base font-semibold">{starter.title}</h3>
+          <Badge variant="secondary">Sample app</Badge>
+        </div>
+        <p class="text-sm text-muted-foreground">{starter.onboarding}</p>
+      </div>
+      <Button variant="outline" class="max-sm:w-full" id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
+        {installing ? "Installing…" : "Install " + starter.title}
+      </Button>
+    </Card>
+  {/if}
+{:catch error}
+  <p role="alert">{errorMessage(error)}</p>
+{/await}

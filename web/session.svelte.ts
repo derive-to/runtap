@@ -23,6 +23,7 @@ export async function refreshInbox() {
 }
 
 export const session = $state({
+  integrationOpen: false,
   inbox: undefined as Inbox | null | undefined,
   user: undefined as Identity | undefined,
   instance: undefined as Instance | undefined,

@@ -48,7 +48,7 @@ Open the private **Pair** link printed by the installer. If it expires, run
 3. Review the GitHub installation and allow just `get_public_repository`.
    Public repository counts work without a GitHub login.
 
-For private work, link an account in **Apps → Access**. Connect another agent
+For private work, open **Connections → Integrations** and choose **Connect account** for GitHub. Connect another agent
 to the same instance and grant it the tools and personal accounts it needs.
 You can reuse an existing login without giving every agent the same access.
 Use [one hosted instance](SELF-HOST.md) to work across devices.

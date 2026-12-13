@@ -271,6 +271,8 @@ fn connections(
 
 #[derive(Serialize)]
 struct Listing {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    integration: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     connection: Option<ConnectionSummary>,
     #[serde(flatten)]
@@ -288,6 +290,7 @@ fn listing(
     access: crate::access::AppAccess,
 ) -> Reply<Listing> {
     let mut summary = state.apps.get(&access.id)?;
+    let integration = summary.catalog.is_some() && !summary.page;
     if !access.editable {
         summary.copied_from = None;
         summary.catalog = None;
@@ -298,6 +301,7 @@ fn listing(
         None
     };
     Ok(Listing {
+        integration,
         connection,
         summary,
         editable: access.editable,
@@ -347,6 +351,7 @@ async fn copy(
     Ok((
         StatusCode::CREATED,
         Json(Listing {
+            integration: false,
             connection: None,
             summary,
             editable: true,

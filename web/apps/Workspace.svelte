@@ -21,6 +21,7 @@
 
   let manifest = $state<Manifest>();
   let loadError = $state(false);
+  const switchLabel = $derived(app.integration ? "Switch integration" : "Switch app");
   const title = $derived(app.name ?? manifest?.name ?? app.id);
   const version = $derived(app.active?.digest);
   let toolVersion = $state<{digest:string; tools:Manifest["tools"]}>();
@@ -85,7 +86,7 @@
       {#if title.toLowerCase() !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}
         <ChevronsUpDown class="text-muted-foreground" size={16}/>
-        <NativeSelect aria-label="Switch app" title="Switch app" value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
+        <NativeSelect aria-label={switchLabel} title={switchLabel} value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
           {#each apps as item (item.id)}
             <option value={item.id}>{item.name && item.name !== item.id ? item.name + " · " : ""}{item.id}</option>
           {/each}

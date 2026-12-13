@@ -1,8 +1,8 @@
 # Install and manage integrations
 
-The standard distribution includes a snapshot of the independent catalog. Open **Connections → Catalog** to search it. Choose **Sample apps** to try Ledger offline. In the standalone runtime, the catalog opens directly to Ledger.
+The standard distribution includes a snapshot of the independent catalog. Open **Connections → Integrations → Add integration** to search it. Choose **Sample apps** to try Ledger offline. In the standalone runtime, the catalog opens directly to Ledger.
 
-Search for a task like **send email** or an exact tool name. If you can edit an
+Search for a task like **send email** or an exact tool name. After installation, select the integration’s name in **Connections → Integrations** to run its tools. Apps with their own interface, like Ledger, appear in **Apps**. If you can edit an
 installed integration, **Connect account** opens Access. For an app someone
 shared with you, open **Apps**, select the shared app and link your own
 account in **Access**. Installing from Catalog creates a separate copy. A linked account is a saved

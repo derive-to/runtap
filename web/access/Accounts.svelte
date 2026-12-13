@@ -1,5 +1,6 @@
 <script lang="ts">
   import Label from "../ui/label.svelte";
+  import { Plus } from "@lucide/svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -26,9 +27,12 @@
   const access = $derived(accessByApp(grants ?? []));
   const installed = $derived(new Map(apps?.map(app => [app.id, app])));
   const listed = $derived(new Set([
-    ...(apps ?? []).filter(app => app.connection?.total).map(app => app.id),
+    ...(apps ?? []).filter(app => app.integration || app.connection?.total).map(app => app.id),
     ...access.keys(),
   ]));
+
+  const integrations = $derived([...listed].filter(id => installed.get(id)?.integration));
+  const otherAccess = $derived([...listed].filter(id => !installed.get(id)?.integration));
 
   let editor: AccountEditor;
   let accounts = $state<Account[]>([]);
@@ -116,37 +120,62 @@
   {#if apps === undefined || grants === undefined}
     <p role="status">{apps === undefined ? "Loading integrations…" : "Loading agent access…"}</p>
   {/if}
-  {#if listed.size}
-    <Card as="section">
-      <h2>App and integration access</h2>
-      {#if access.size}<p class="muted">Select an agent to review its permissions. Personal account access is separate.</p>{/if}
-      <ul class="record-list" aria-label="App and integration access">
-        {#each listed as id (id)}
-          {@const app = installed.get(id)}
-          {@const entry = app?.catalog?.feed === "local" ? catalog?.find(item => item.id === app.catalog?.entry) : undefined}
-          {@const title = app?.name || entry?.title || id}
-          {@const connection = app?.connection}
-          {@const agents = access.get(id)}
-          <li>
-            <div class="section-heading">
-              <strong class="row">{#if entry}<Mark {entry} compact />{/if}<bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
-              {#if connection?.total}
-                <Button variant="outline" size="sm" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</Button>
-              {:else if app}
-                <Button variant="outline" size="sm" href={appUrl(id)}>Open app</Button>
-              {/if}
-            </div>
-            {#each agents ?? [] as [grant, scopes] (grant.id)}
-              <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
-                <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
-                <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
+  {#if access.size}<p class="muted">Select an agent to review its permissions. Connecting an account doesn’t grant agent access.</p>{/if}
+  {#snippet rows(ids: string[], label: string)}
+    <ul class="record-list" aria-label={label}>
+      {#each ids as id (id)}
+        {@const app = installed.get(id)}
+        {@const entry = app?.catalog?.feed === "local" ? catalog?.find(item => item.id === app.catalog?.entry) : undefined}
+        {@const title = app?.name || entry?.title || id}
+        {@const connection = app?.connection}
+        {@const agents = access.get(id)}
+        <li>
+          <div class="section-heading">
+            {#if app?.integration}
+              <a class="row min-h-11 font-medium" href={appUrl(id)} aria-describedby="installed-integrations">
+                {#if entry}<Mark {entry} compact/>{/if}
+                <bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}
               </a>
             {:else}
-              {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
-            {/each}
-          </li>
-        {/each}
-      </ul>
+              <strong><bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
+            {/if}
+            {#if connection?.total}
+              <Button variant="outline" size="sm" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</Button>
+            {:else if app?.integration}
+              <Button variant="outline" size="sm" href={appUrl(id)}>View tools</Button>
+            {:else if app}
+              <Button variant="outline" size="sm" href={appUrl(id)}>Open app</Button>
+            {/if}
+          </div>
+          {#each agents ?? [] as [grant, scopes] (grant.id)}
+            <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
+              <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
+              <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
+            </a>
+          {:else}
+            {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
+          {/each}
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
+  <Card as="section">
+    <div class="section-heading">
+      <h2 id="installed-integrations">Installed integrations</h2>
+      <Button variant="outline" size="sm" href="/catalog"><Plus/>{session.user?.catalog ? "Add integration" : "Browse catalog"}</Button>
+    </div>
+    {#if integrations.length}
+      {@render rows(integrations, "Installed integrations")}
+      {#if grants && !access.size}<small class="block">No active agent grants for these integrations.</small>{/if}
+    {:else if apps}
+      <p class="muted">No integrations installed.</p>
+    {/if}
+  </Card>
+  {#if otherAccess.length}
+    {@const label = apps ? "App access" : "Agent access"}
+    <Card as="section">
+      <h2>{label}</h2>
+      {@render rows(otherAccess, label)}
     </Card>
   {/if}
   {#if !ready || unavailable || accounts.length || !listed.size}
@@ -156,9 +185,6 @@
     {:else if !ready}<p role="status">Loading accounts…</p>
     {:else if !accounts.length}
       <p id="empty-accounts" class="muted">No accounts connected yet.</p>
-      {#if session.user?.catalog}
-        <Button variant="outline" href="/catalog">Browse integrations</Button>
-      {/if}
     {/if}
     <ul id="account-list" class="record-list" aria-label="Connected accounts">
       {#each accounts as account (account.id)}

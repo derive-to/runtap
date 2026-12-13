@@ -3,20 +3,18 @@
   import { activeGrants, workspaceGrants } from "../access/grants.svelte";
   import type { Grant } from "../access/client-scope";
   import { onMount } from "svelte";
-  import Badge from "../ui/badge.svelte";
-  import Card from "../ui/card.svelte";
+  import Sample from "./Sample.svelte";
   import Input from "../ui/input.svelte";
   import Button from "../ui/button.svelte";
   import { ArrowRight, ChevronRight, Search } from "@lucide/svelte";
-  import { api, appUrl, errorMessage, RequestError } from "../api";
-  import { report, session } from "../session.svelte";
+  import { api } from "../api";
+  import { session } from "../session.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
 
   import { searchCatalog } from "../catalog/search";
   import Mark from "../catalog/Mark.svelte";
 
   const integrations = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
-  const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
   let access = $state<Grant[] | "loading" | "unavailable">("loading");
   const active = activeGrants(() => Array.isArray(access) ? access : []);
   const authorized = $derived(Array.isArray(access)
@@ -42,22 +40,6 @@
   });
 
   let query = $state("");
-  let installing = $state(false);
-
-  async function install(entry: CatalogEntry) {
-    installing = true;
-    try {
-      const app = await api<{ id: string }>("/api/catalog/install", "POST", { entry: entry.id, id: entry.id });
-      location.assign(appUrl(app.id));
-    } catch (error) {
-      if (error instanceof RequestError && [404, 409].includes(error.status)) {
-        location.assign("/catalog?" + new URLSearchParams({ install: entry.id }));
-      } else {
-        report(error);
-        installing = false;
-      }
-    }
-  }
 </script>
 
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void checkAccess(); }} />
@@ -85,27 +67,7 @@
     </div>
     <div class="rounded-xl bg-muted/60 p-4"><AgentTask/></div>
   </div>
-  {#await suggestion}
-    <p class="muted" role="status">Loading sample app…</p>
-  {:then starter}
-    {#if starter}
-      <Card as="section" aria-label="Sample app" class="flex flex-wrap items-center gap-3 shadow-none">
-        <Mark entry={starter}/>
-        <div class="flex-[1_1_12rem] space-y-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <h3 class="text-base font-semibold">{starter.title}</h3>
-            <Badge variant="secondary">Sample app</Badge>
-          </div>
-          <p class="text-sm text-muted-foreground">{starter.onboarding}</p>
-        </div>
-        <Button variant="outline" class="max-sm:w-full" id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
-          {installing ? "Installing…" : "Install " + starter.title}
-        </Button>
-      </Card>
-    {/if}
-  {:catch error}
-    <p role="alert">{errorMessage(error)}</p>
-  {/await}
+  <Sample/>
   {#if session.user?.catalog}
     <div class="grid gap-2">
       <div class="flex flex-wrap items-center justify-between gap-x-2">

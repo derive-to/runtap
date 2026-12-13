@@ -12,6 +12,7 @@
   import Automations from "../runs/Automations.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
+  import Sample from "./Sample.svelte";
   import Starter from "./Starter.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App } from "./model";
@@ -33,10 +34,16 @@
   let latest: Promise<boolean>;
   const app = $derived(apps?.find(item => item.id === selected));
 
+  const directory = $derived(apps?.filter(item => !item.integration) ?? []);
+  $effect(() => {
+    session.integrationOpen = !!app?.integration;
+    return () => { session.integrationOpen = false; };
+  });
+
   function entryFor(item: App) {
     return item.catalog?.feed === "local" ? catalog.find(e => e.id === item.catalog?.entry) : undefined;
   }
-  const visibleApps = $derived((apps ?? []).filter(item =>
+  const visibleApps = $derived(directory.filter(item =>
     [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
 
@@ -51,7 +58,7 @@
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
       if (signal.aborted) return false;
       if (request !== generation) return latest;
-      if (!requestedCatalog && current.some(item => item.catalog?.feed === "local")) {
+      if (!requestedCatalog && current.some(item => item.catalog?.feed === "local" && (!item.integration || item.id === selected))) {
         requestedCatalog = true;
         void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
           .then(entries => catalog = entries).catch(() => {});
@@ -161,6 +168,10 @@
   }
 
   async function removed(app: App, providerCleanup: number) {
+    if (app.integration && !providerCleanup) {
+      location.replace("/accounts");
+      return;
+    }
     apps = apps?.filter(item => item.id !== app.id);
     selected = null;
     pane = "";
@@ -180,14 +191,14 @@
     {#if apps?.length === 0}
       <Starter/>
     {:else if apps}
-      <h2 class="sr-only">{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
-      {@const add = session.user?.catalog ? "Add integration" : "Add app"}
-      <div class="flex items-center justify-between gap-2">
-        <Automations compact {apps}/>
-        <Button class="ml-auto max-sm:px-2" variant="outline" href="/catalog" title={add} aria-label={add}>
-          <Plus/><span class="max-sm:hidden">{add}</span><span class="sm:hidden">Add</span>
-        </Button>
-      </div>
+      <Automations compact {apps}/>
+      {#if !directory.length}
+        <div class="space-y-2 py-2">
+          <h2>Build your first app</h2>
+          <p class="text-muted-foreground">Ask your agent to build an app using your <a href="/accounts">integrations</a>, or try the sample below.</p>
+        </div>
+        <Sample/>
+      {/if}
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">
         <p>Couldn’t load your apps. {initialFailure}</p>
@@ -196,7 +207,7 @@
     {:else}
       <LoadingRows label="Loading apps…"/>
     {/if}
-    {#if (apps?.length ?? 0) > 5 || filter}
+    {#if directory.length > 5 || filter}
       <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></Label>
     {/if}
     <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
@@ -215,7 +226,7 @@
                 </Badge>
               {/if}
             </span>
-            <small class="block font-normal">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
+            <small class="block font-normal">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "App" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
           </span>
           {#if !item.page}<ChevronRight class="text-muted-foreground" size={15}/>{/if}
         </Button>
@@ -240,7 +251,7 @@
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} entry={entryFor(app)} apps={apps ?? []} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

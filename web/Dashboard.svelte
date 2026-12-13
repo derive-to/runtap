@@ -24,10 +24,11 @@
   const approvalsLink = [inbox, "Approvals", ListChecks] as const;
   const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
   const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
-  const tabs = [["/connection","Agents"],["/accounts","Integrations"],["/catalog","Catalog"]];
+  const tabs = [["/connection","Agents"],["/accounts","Integrations"]];
+  const section = $derived(path === "/catalog" || session.integrationOpen ? "/accounts" : path);
   const nav = $derived([...primary, approvalsLink, ...(session.operator ? [membersLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
-    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));
+    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === section) ? "/connection" : section)));
   const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
     : path === "/activity" && session.operator && view === "instance" ? "Instance activity"
     : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
@@ -258,7 +259,7 @@
     {#if session.user && title === "Connections"}
       <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
         {#each tabs as [href, label]}
-          <Button variant="tab" size="compact" {href} aria-current={path === href ? "page" : undefined}>{label}</Button>
+          <Button variant="tab" size="compact" {href} aria-current={section === href ? "page" : undefined}>{label}</Button>
         {/each}
       </nav>
     {/if}

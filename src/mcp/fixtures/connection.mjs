@@ -193,7 +193,7 @@ try {
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   await page.getByRole("link", { name: "Integrations", exact: true }).click();
-  await page.getByRole("list", { name: "App and integration access" }).getByRole("listitem")
+  await page.getByRole("list", { name: "App access" }).getByRole("listitem")
     .filter({ hasText: "journal" }).getByRole("link", { name: /Unlinked HTTP token/ }).click();
   await page.waitForFunction(id => document.activeElement?.id === "grant-" + id, grantId);
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });

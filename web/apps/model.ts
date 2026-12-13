@@ -1,6 +1,7 @@
 export type Version = { digest: string; source_revision: string; created_at?: number; git_commit?: string };
 export type App = {
   page?: boolean;
+  integration?: boolean;
   catalog?: { feed: string; entry: string; release: string; origin?: string };
   id: string;
   name?: string;
