@@ -1,201 +1,115 @@
 <script lang="ts">
-  import ClientCredentials from "./ClientCredentials.svelte";
-  import Label from "../ui/label.svelte";
+  import { registry, type ProviderClient } from "./provider-client";
   import Button from "../ui/button.svelte";
-  import Input from "../ui/input.svelte";
-  import NativeSelect from "../ui/native-select.svelte";
-  import { onMount, tick } from "svelte";
-  import { api, errorMessage } from "../api";
+  import { onMount } from "svelte";
+  import { api } from "../api";
   import { report, session } from "../session.svelte";
+  import type { OAuth } from "../apps/account";
+  import ProviderClientForm from "./ProviderClientForm.svelte";
 
-  type Audience = { type: "private" | "everyone" } | { type: "groups"; groups: string[] };
-  type ProviderClient = {
-    id: string;
-    label: string;
-    issuer: string;
-    resource: string;
-    additional_origins: string[];
-    redirect_uri: string;
-    can_manage: boolean;
-    automatic: boolean;
-    client_id: string;
-    authentication: string;
-    audience: Audience;
-    revision: string;
-  };
-  type Group = { id: string; name: string };
-  const path = "/api/provider-oauth/clients";
+  let { guide, onSaved, onCancel }: {
+    guide?: OAuth;
+    onSaved?: () => Promise<void>;
+    onCancel?: () => void;
+  } = $props();
+
   let clients = $state<ProviderClient[]>([]);
-  let groups = $state<Group[]>([]);
   let editing = $state<ProviderClient>();
   let open = $state(false);
-  let nameInput = $state<HTMLInputElement>();
-  let label = $state("");
-  let authority = $state("issuer");
-  let issuer = $state("");
-  let authorizationEndpoint = $state("");
-  let tokenEndpoint = $state("");
-  let resource = $state("");
-  let additionalOrigins = $state("");
-  let scopes = $state("");
-  let clientId = $state("");
-  let authentication = $state("none");
-  let secret = $state("");
-  let audience = $state<Audience["type"]>("private");
-  let groupIds = $state<string[]>([]);
+  let ready = $state(false);
+  let failure = $state(false);
   let status = $state("");
-  let saving = $state(false);
-  let removing = $state<Record<string, boolean>>({});
+  let removing = $state("");
+  const heading = $derived(session.operator ? "Provider setup" : "Advanced connection settings");
+  const matches = $derived(clients.filter(c => !c.automatic && c.redirect_uri === guide?.redirect_uri
+    && (c.scopes.length > 0) === (guide.scopes.length > 0)));
 
   async function load() {
-    const [listed, available] = await Promise.all([
-      api<{ clients: ProviderClient[] }>(path),
-      session.operator ? api<Group[]>("/api/groups") : [],
-    ]);
-    clients = listed.clients.filter(client => client.can_manage);
-    groups = available;
+    failure = false;
+    try {
+      const result = await api<{ clients: ProviderClient[] }>(registry);
+      clients = result.clients.filter(client => client.can_manage);
+      if (guide && matches.length === 1) editing = matches[0];
+      ready = true;
+    } catch (error) {
+      failure = true;
+      report(error);
+    }
   }
 
-  onMount(() => { void load().catch(report); });
-
-  function reset() {
-    editing = undefined;
-    label = "";
-    authority = "issuer";
-    issuer = authorizationEndpoint = tokenEndpoint = resource = additionalOrigins = scopes = clientId = secret = "";
-    authentication = "none";
-    audience = "private";
-    groupIds = [];
-  }
-
-  async function edit(client: ProviderClient) {
-    editing = client;
-    open = true;
-    label = client.label;
-    clientId = client.client_id;
-    authentication = client.authentication;
-    secret = "";
-    audience = client.audience.type;
-    groupIds = client.audience.type === "groups" ? [...client.audience.groups] : [];
-    status = "";
-    await tick();
-    nameInput?.focus();
-  }
+  onMount(() => { void load(); });
 
   async function remove(client: ProviderClient) {
-    if (removing[client.id]) return;
-    removing[client.id] = true;
+    if (removing || !confirm("Remove " + client.label + "? New connections and reconnections will stop. Existing accounts keep their access.")) return;
+    removing = client.id;
     try {
-      await api(`${path}/${encodeURIComponent(client.id)}`, "DELETE");
-      if (editing?.id === client.id) reset();
+      await api(registry + "/" + encodeURIComponent(client.id), "DELETE");
+      if (editing?.id === client.id) close();
       await load();
     } catch (error) {
       report(error);
-    } finally {
-      removing[client.id] = false;
-    }
+    } finally { removing = ""; }
   }
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    if (saving) return;
-    saving = true;
-    status = "";
-    const audienceType = session.operator ? audience : "private";
-    const client = {
-      label, client_id: clientId, authentication,
-      client_secret: authentication === "none" ? (editing ? "" : undefined) : secret || undefined,
-      audience: audienceType === "groups" ? { type: audienceType, groups: groupIds } : { type: audienceType },
-    };
-    try {
-      if (editing) {
-        await api(`${path}/${encodeURIComponent(editing.id)}`, "PATCH", { ...client, revision: editing.revision });
-      } else {
-        const server = authority === "issuer" ? { issuer } : { authorizationEndpoint, tokenEndpoint };
-        await api(path, "POST", { server, client: { ...client, resource, additional_origins: additionalOrigins.trim().split(/\s+/).filter(Boolean), scopes: scopes.trim().split(/\s+/).filter(Boolean) } });
-      }
-      reset();
-      await load();
-      status = "OAuth client saved.";
-    } catch (error) {
-      status = errorMessage(error);
-    } finally {
-      secret = "";
-      saving = false;
-    }
+  function close() {
+    open = false;
+    editing = undefined;
+    onCancel?.();
+  }
+
+  async function saved() {
+    if (onSaved) return onSaved();
+    close();
+    await load();
+    status = "OAuth client saved.";
   }
 </script>
 
-<section id="provider-client-settings" class="border-t pt-2">
-  {#if clients.length}<h2>OAuth clients</h2>{/if}
-  <ul id="provider-clients" class="record-list" aria-label="Provider OAuth clients">
-    {#each clients as client (client.id)}
-      <li>
-        <strong>{client.label}</strong>
-        <p>{[client.resource, ...client.additional_origins].join(", ")} · {client.issuer}</p>
-        <Input type="url" readonly value={client.redirect_uri} aria-label={`Callback URL for ${client.label}`} />
-        {#if client.can_manage}
+{#snippet form()}
+  {#key editing?.id}
+    <ProviderClientForm {editing} {guide} {matches} onSelect={item => editing = item} onSaved={saved} onCancel={close} />
+  {/key}
+{/snippet}
+
+{#if failure}
+  <Button variant="outline" type="button" onclick={load}>Retry loading provider setup</Button>
+{:else if guide}
+  {#if ready}{@render form()}{:else}<p role="status">Loading provider setup…</p>{/if}
+{:else}
+  <details id="provider-client-settings" class="border-t pt-2">
+    <summary>{heading}</summary>
+    {#if session.operator}
+      <p class="text-sm text-muted-foreground">Start from an integration to use its settings. You can also register a provider manually.</p>
+    {/if}
+    <ul id="provider-clients" class="record-list" aria-label="Provider OAuth clients">
+      {#each clients as client (client.id)}
+        <li class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0 flex-auto">
+            <strong><bdi>{client.label}</bdi></strong>
+            {#if client.automatic}
+              <details class="text-sm text-muted-foreground">
+                <summary>Provider callback URL</summary>
+                <code class="wrap-anywhere">{client.redirect_uri}</code>
+              </details>
+            {/if}
+            <p class="text-sm wrap-anywhere text-muted-foreground">{client.automatic ? "Automatic · " : ""}{client.audience.type === "private" ? "Only you" : client.audience.type === "groups" ? "Selected groups" : "Everyone"} · {client.resource}</p>
+          </div>
           <div class="actions">
             {#if !client.automatic}
-              <Button variant="outline" type="button" disabled={saving} onclick={() => edit(client)}>Edit {client.label}</Button>
+              <Button variant="outline" size="sm" type="button" disabled={open} onclick={() => { editing = client; open = true; status = ""; }}>Edit {client.label}</Button>
             {/if}
-            <Button variant="outline" type="button" disabled={saving || removing[client.id]} onclick={() => remove(client)}>Remove {client.label}</Button>
+            <Button variant="ghost" size="sm" type="button" class="text-destructive" disabled={open || !!removing} onclick={() => remove(client)}>Remove {client.label}</Button>
           </div>
-        {/if}
-      </li>
-    {/each}
-  </ul>
-  <details id="provider-client-registration" bind:open>
-    <summary>{editing ? `Edit ${editing.label}` : "Register an OAuth client"}</summary>
-    <form id="provider-client-form" method="post" onsubmit={save}>
-      <Label for="provider-client-label">Client name</Label>
-      <Input id="provider-client-label" maxlength={160} required bind:value={label} bind:ref={nameInput} />
-      {#if !editing}
-        <fieldset id="provider-client-server">
-          <Label for="provider-client-authority">Authorization server</Label>
-          <NativeSelect id="provider-client-authority" bind:value={authority}>
-            <option value="issuer">Discover from issuer</option><option value="explicit">Enter endpoints</option>
-          </NativeSelect>
-          {#if authority === "issuer"}
-            <Label for="provider-client-issuer">OAuth issuer</Label>
-            <Input id="provider-client-issuer" type="url" required bind:value={issuer} />
-          {:else}
-            <Label for="provider-client-authorize">Authorization endpoint</Label>
-            <Input id="provider-client-authorize" type="url" required bind:value={authorizationEndpoint} />
-            <Label for="provider-client-token">Token endpoint</Label>
-            <Input id="provider-client-token" type="url" required bind:value={tokenEndpoint} />
-          {/if}
-          <Label for="provider-client-resource">Approved API origin</Label>
-          <Input id="provider-client-resource" type="url" required bind:value={resource} />
-          <Label for="provider-client-origins">Additional API and profile origins, separated by spaces</Label>
-          <Input id="provider-client-origins" bind:value={additionalOrigins} />
-          <Label for="provider-client-scopes">Approved scopes, separated by spaces</Label>
-          <Input id="provider-client-scopes" bind:value={scopes} />
-        </fieldset>
-      {/if}
-      <ClientCredentials id="provider-client" bind:clientId bind:secret bind:authentication
-        savedSecret={!!editing && editing.authentication !== "none"}/>
-      {#if session.operator}
-        <div id="provider-client-sharing">
-          <Label for="provider-client-audience">Who can connect using this client</Label>
-          <NativeSelect id="provider-client-audience" bind:value={audience}>
-            <option value="private">Only me</option><option value="groups">Selected groups</option><option value="everyone">Everyone</option>
-          </NativeSelect>
-          {#if audience === "groups"}
-            <Label for="provider-client-groups">Allowed groups</Label>
-            <NativeSelect id="provider-client-groups" multiple bind:value={groupIds}>
-              {#each groups as group (group.id)}<option value={group.id}>{group.name}</option>{/each}
-            </NativeSelect>
-          {/if}
-        </div>
-      {/if}
-      <div class="actions">
-        <Button variant="outline" type="submit" id="save-provider-client" disabled={saving}>Save OAuth client</Button>
-        {#if editing}
-          <Button variant="outline" type="button" id="reset-provider-client" disabled={saving} onclick={reset}>Cancel edit</Button>
-        {/if}
-      </div>
-      <p id="provider-client-status" role="status">{status}</p>
-    </form>
+        </li>
+      {/each}
+    </ul>
+    <details id="provider-client-registration" bind:open ontoggle={event => {
+      if (!event.currentTarget.open) editing = undefined;
+      else status = "";
+    }}>
+      <summary>{editing ? `Edit ${editing.label}` : "Register an OAuth client"}</summary>
+      {#if open}{@render form()}{/if}
+    </details>
+    <p role="status" class="text-sm empty:hidden">{status}</p>
   </details>
-</section>
+{/if}

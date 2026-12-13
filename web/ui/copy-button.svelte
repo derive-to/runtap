@@ -33,7 +33,7 @@
   }
 
   $effect(() => {
-    if (!message) return;
+    if (message !== "Copied") return;
     const timer = setTimeout(() => status = "", 2400);
     return () => clearTimeout(timer);
   });
@@ -48,3 +48,6 @@
   {#if variant !== "icon"}{message === "Copied" ? message : label}{/if}
 </Button>
 <span role="status" class={message && message !== "Copied" ? "text-sm text-muted-foreground" : "sr-only"}>{message}</span>
+{#if !select && variant === "default" && message && message !== "Copied"}
+  <input readonly {value} aria-label={label} class="w-full min-w-0 text-sm" onfocus={event => event.currentTarget.select()} />
+{/if}

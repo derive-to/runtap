@@ -36,7 +36,9 @@
     {/if}
     {#key JSON.stringify([slot[0], manifest.digest])}
       <AccountSlot replacement={manifest.replacements?.includes(slot[0])} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
-        name={names[slots.indexOf(slot)]} setup={app.integration ? setup : undefined} definition={slot[1]} bind:locked {onChanged} {onError}>
+        name={names[slots.indexOf(slot)]} service={app.name ?? manifest.name ?? app.id}
+        request={new URL("/apps?" + new URLSearchParams({ app: app.id, view: "access", purpose: slot[0] }), location.origin).href}
+        setup={app.integration ? setup : undefined} definition={slot[1]} bind:locked {onChanged} {onError}>
         {#if slots.length > 1}
           <Label for="slot-name">Account purpose</Label>
           <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>

@@ -13,8 +13,8 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, definition, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; definition: Slot; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
+  let { path, version, name, service, request, definition, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
+    path: string; version:string; name: string; service: string; request: string; definition: Slot; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
@@ -235,7 +235,7 @@
 {#snippet credentials()}
   {#if oauth}
     {#key oauth.configuration}
-      <AppOAuth bind:this={authorization} bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {setup} options={oauth}
+      <AppOAuth bind:this={authorization} bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {service} {request} {setup} options={oauth} refresh={() => load()}
         shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
     {/key}
   {:else}

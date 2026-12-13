@@ -120,6 +120,7 @@ try {
   } else {
     const accountsPage = await page.goto(`${fixture.origin}/accounts`);
     assert.equal(accountsPage.status(), 200);
+    await page.getByText("Provider setup", { exact: true }).click();
     await page.getByText("Register an OAuth client", { exact: true }).click();
     const registration = page.locator("#provider-client-form");
     await registration.getByLabel("Client name", { exact: true }).fill("Browser fixture client");
@@ -144,20 +145,22 @@ try {
     await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access&purpose=work&tool=whoami`);
     await page.getByText("Connect or reconnect an account", { exact: true }).click();
     const connect = page.locator("#connect-custom-provider");
-    await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
-    const client = connect.getByLabel("OAuth client", { exact: true });
+    await connect.getByText("Connection options", { exact: true }).click();
+    const client = connect.getByLabel("Connection setup", { exact: true });
     await client.selectOption({ label: "Enter a client" });
+    await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
     await connect.getByLabel("Client authentication").selectOption("client_secret_post");
     await connect.getByLabel("Client secret", {exact: true}).fill("discard-this-value");
-    await client.selectOption({ label: "Browser fixture client" });
+    await client.selectOption({ label: "Browser fixture client · Personal" });
     await client.selectOption({ label: "Enter a client" });
+    await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
     assert.equal(await connect.getByLabel("Client secret", {exact: true}).inputValue(), "");
-    await client.selectOption({ label: "Browser fixture client" });
+    await client.selectOption({ label: "Browser fixture client · Personal" });
     assert.equal(await connect.locator("#custom-oauth-credentials").count(), 0);
     assert.equal(await connect.locator("#custom-oauth-redirect").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
     await connect.getByLabel("New account name", { exact: true }).fill("Browser fixture account");
-    await connect.getByRole("button", { name: "Continue to provider" }).click();
+    await connect.getByRole("button", { name: "Connect custom-oauth", exact: true }).click();
     await page.getByRole("link", { name: "Authorize fixture account" }).click();
     await page.getByText("Your account is connected.", { exact: true }).waitFor();
     await page.getByRole("link", { name: "Return to app access" }).click();

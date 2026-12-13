@@ -7,20 +7,179 @@ async function capture(page, name, width) {
   const dir = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
   if (dir) {
     await mkdir(dir, { recursive: true });
-    await page.screenshot({ path: join(dir, name + "-" + width + ".png"), fullPage: true });
+    await page.screenshot({ path: join(dir, name + "-" + width + ".png"), fullPage: true, animations: "disabled" });
   }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
 }
 
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const text = (page, name) => page.getByText(name, { exact: true });
+const read = (page, path) => page.evaluate(async path => {
+  const response = await fetch("/api/" + path);
+  if (!response.ok) throw Error(path + ": " + response.status);
+  return response.json();
+}, path);
+
+async function expectMemberView(page) {
+  const copy = await page.locator("body").innerText();
+  assert.doesNotMatch(copy, /OAuth|client secret|callback URL|authentication method|work:read|Provider details/i);
+  assert.equal(await page.getByLabel("Client secret", { exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("Client ID", { exact: true }).count(), 0);
+}
+
+async function consent(page) {
+  const connect = button(page, "Connect Team Inbox");
+  await connect.waitFor();
+  await expectMemberView(page);
+  const post = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/work/authorize"));
+  await connect.click();
+  const body = (await post).postDataJSON();
+  assert.deepEqual(Object.keys(body.client).sort(), ["id", "revision"]);
+  assert.equal(body.label, "Team Inbox");
+  const authorize = page.getByRole("link", { name: "Authorize fixture account" });
+  await authorize.waitFor();
+  const query = new URL(page.url()).searchParams;
+  assert.equal(query.get("client_id"), "custom-client");
+  assert.equal(query.get("scope"), "work:read");
+  await authorize.click();
+  await text(page, "Your account is connected.").waitFor();
+  await page.getByRole("link", { name: "Return to app access" }).click();
+  await page.locator("#account-health").waitFor();
+  await expectMemberView(page);
+  const attached = await read(page, "apps/team-inbox/accounts/work");
+  assert.equal(attached.label, "Team Inbox");
+  assert.deepEqual((await read(page, "accounts")).map(account => account.id), [attached.id]);
+  return attached.id;
+}
+
+async function whoami(page, expected) {
+  await button(page, "Tools").click();
+  await button(page, "Run tool").click();
+  await text(page, expected).waitFor();
+}
+
 export async function teamConsent(origin, admin, alice, morgan) {
   const inbox = origin + "/apps?app=team-inbox&view=access&purpose=work";
-  for (const [page, name, width] of [[admin, "admin", 1366], [alice, "missing", 390], [morgan, "member", 1366]]) {
-    await page.goto(inbox);
-    await page.locator("#connect-custom-provider").waitFor();
-    await capture(page, name, width);
+  const members = origin + "/connection?view=members";
+  const add = async name => {
+    await admin.getByLabel("Add a member to Finance").selectOption({ label: name });
+    await button(admin, "Add member to Finance").click();
+    await button(admin, "Remove " + name + " from Finance").waitFor();
+  };
+
+  await alice.goto(inbox + "&tool=whoami&unrelated=for-me-only");
+  await button(alice, "Copy setup link").waitFor();
+  await capture(alice, "missing", 390);
+  await expectMemberView(alice);
+  const href = await alice.getByRole("link", { name: "this setup link" }).getAttribute("href");
+  assert.equal(href, inbox);
+  await alice.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await alice.bringToFront();
+  await button(alice, "Copy setup link").click();
+  await button(alice, "Copied").waitFor();
+  assert.equal(await alice.evaluate(() => navigator.clipboard.readText()), inbox);
+  await text(alice, "Connection options").click();
+  await button(alice, "Use my own client").click();
+  await alice.getByLabel("Client ID", { exact: true }).waitFor();
+  await button(alice, "Cancel").click();
+  await expectMemberView(alice);
+
+  await admin.goto(members);
+  await admin.getByLabel("Group name", { exact: true }).fill("Finance");
+  await button(admin, "Create group").click();
+  await add("Member");
+  await admin.goto(href);
+  await button(admin, "Set up for workspace").click();
+  const form = admin.locator("#provider-client-form");
+  await form.waitFor();
+  await capture(admin, "admin", 1366);
+  await capture(admin, "admin", 390);
+  assert.equal(await form.getByLabel("Who can connect").inputValue(), "private");
+  const callback = await form.getByLabel("Provider callback URL").inputValue();
+  assert.match(callback, /^https:\/\/runtap\.test\/api\/provider-oauth\/custom\/callback\/[a-f0-9]{64}$/);
+  assert.equal(await form.getByLabel("Client authentication").inputValue(), "client_secret_basic");
+  assert.match(await form.innerText(), /work:read/);
+  await form.getByLabel("Client ID", { exact: true }).fill("custom-client");
+  await form.getByLabel("Client secret", { exact: true }).fill("custom-fixture-secret");
+  await form.getByLabel("Who can connect").selectOption("groups");
+  assert(await button(admin, "Save setup").isDisabled());
+  await form.getByLabel("Finance", { exact: true }).check();
+  await button(admin, "Save setup").click();
+  await button(admin, "Connect Team Inbox").waitFor();
+  const registry = await read(admin, "provider-oauth/clients");
+  assert.equal(registry.clients.length, 1);
+  const registration = registry.clients[0];
+  assert.equal(registration.audience.type, "groups");
+  assert.equal(registration.redirect_uri, callback);
+  assert.deepEqual(registration.scopes, ["work:read"]);
+  assert.deepEqual(registration.additional_origins, []);
+  assert.deepEqual(await read(admin, "accounts"), []);
+  assert.equal(await read(admin, "apps/team-inbox/accounts/work"), null);
+
+  await morgan.goto(inbox);
+  await button(morgan, "Copy setup link").waitFor();
+  await expectMemberView(morgan);
+  assert.deepEqual((await read(morgan, "provider-oauth/clients")).clients, []);
+  await button(alice, "Check again").click();
+  await button(alice, "Connect Team Inbox").waitFor();
+  await capture(alice, "ready", 390);
+  await capture(alice, "member", 1366);
+  const first = await consent(alice);
+  await whoami(alice, "first-fixture-user");
+  assert.deepEqual((await read(alice, "provider-oauth/clients")).clients, [
+    { id: registration.id, label: registration.label, can_manage: false },
+  ]);
+  console.log("PASS missing setup, copied request, guided registration, private default and group availability");
+
+  await admin.goto(members);
+  await add("Morgan");
+  await button(morgan, "Check again").click();
+  const second = await consent(morgan);
+  assert.notEqual(first, second);
+  await whoami(morgan, "second-fixture-user");
+  const report = inbox.replace("team-inbox", "team-report");
+  await alice.goto(report);
+  const picker = alice.getByLabel("Connected account", { exact: true });
+  await picker.selectOption(first);
+  await button(alice, "Save account link").click();
+  await alice.locator("#account-health").waitFor();
+  assert.equal((await read(alice, "apps/team-report/accounts/work")).id, first);
+  await whoami(alice, "first-fixture-user");
+  assert.equal(await read(morgan, "apps/team-report/accounts/work"), null);
+  const denied = await morgan.evaluate(async id => {
+    const response = await fetch("/api/apps/team-report/accounts/work", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ account: id }),
+    });
+    return response.status;
+  }, first);
+  assert.equal(denied, 404);
+  assert.equal(await read(morgan, "apps/team-report/accounts/work"), null);
+  console.log("PASS two independent consents, two provider identities, explicit custom app reuse and cross-user linking denied");
+
+  await button(admin, "Remove Member from Finance").click();
+  await button(admin, "Remove Member from Finance").waitFor({ state: "detached" });
+  await alice.goto(inbox);
+  await text(alice, "Connect or reconnect an account").click();
+  await button(alice, "Copy setup link").waitFor();
+  await whoami(alice, "first-fixture-user");
+  await alice.goto(origin + "/accounts");
+  await button(alice, "Disconnect Team Inbox").click();
+  await button(alice.getByRole("dialog"), "Disconnect").click();
+  await button(alice, "Disconnect Team Inbox").waitFor({ state: "detached" });
+  assert.deepEqual(await read(alice, "accounts"), []);
+  for (const app of ["team-report", "team-inbox"]) {
+    assert.equal(await read(alice, "apps/" + app + "/accounts/work"), null);
   }
-  await admin.goto(origin + "/accounts");
-  await admin.locator("#provider-client-registration summary").click();
-  await capture(admin, "manual", 1366);
-  assert.doesNotMatch(await alice.locator("body").innerText(), /OAuth|client secret|callback URL|authentication method/i);
+  assert.equal((await read(morgan, "apps/team-inbox/accounts/work")).id, second);
+  await morgan.goto(inbox);
+  await whoami(morgan, "second-fixture-user");
+  await alice.goto(inbox);
+  await button(alice, "Copy setup link").waitFor();
+  await add("Member");
+  await button(alice, "Check again").click();
+  assert.notEqual(await consent(alice), first);
+  await whoami(alice, "first-fixture-user");
+  assert.equal(await read(alice, "apps/team-report/accounts/work"), null);
+  assert.equal((await read(admin, "provider-oauth/clients")).clients.length, 1);
+  console.log("PASS removing setup eligibility blocks new consent, disconnect clears both links, a fresh connection leaves other links untouched");
 }
