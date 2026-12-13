@@ -186,7 +186,12 @@ try {
   assert.ok(!cli("list").some(app => app.id === "unrelated"));
   assert.match(command(["copy", "notes", "unrelated"], 1).stderr, /That app already exists/);
   assert.match(command(["create", "unrelated"], 1).stderr, /App not found/);
-  assert.match(command(["install", "ledger", "unrelated"], 1).stderr, /App not found/);
+  const occupied = join(apps, "unrelated.sqlite3");
+  const original = await readFile(occupied);
+  const conflict = command(["install", "ledger", "unrelated"], 1);
+  assert.equal(conflict.stdout, "");
+  assert.equal(conflict.stderr.trim(), "App ID unavailable. Choose a new ID and review again.");
+  assert.deepEqual(await readFile(occupied), original);
   assert.ok(!cli("list").some(app => app.id === "unrelated"));
   assert.equal(cli("copy", "notes", "interrupted").id, "interrupted");
   assert.match(command(["create", "partial"], 1).stderr, /That app already exists/);
