@@ -39,11 +39,12 @@ export function searchCatalog(entries: CatalogEntry[], query: string) {
     let matches = tools.filter(tool => required.every(term => contains(tool.label, term)));
     if (required.length && !matches.length) {
       if (!description.includes(task.join(" "))) return [];
-      matches = tools.filter(tool => contains(tool.label, required[0]));
+      matches = tools.filter(tool => contains(tool.label, required[0]) &&
+        tool.label.split(" ").every(term => task.includes(term)));
     }
     const exact = matches.filter(tool => tool.label === phrase);
-    const named = exact.length ? exact : matches.filter(tool =>
-      id + " " + tool.label === phrase || title + " " + tool.label === phrase);
+    const named = exact.length ? exact : matches.filter(tool => [id, title].some(scope =>
+      phrase === scope + " " + tool.label || phrase === tool.label + " " + scope));
     const choices = named.length ? named : matches;
     const tool = required.length ? key ?? (choices.length === 1 ? choices[0].name : undefined) : undefined;
     const rank = title === phrase || id === phrase ? 0
