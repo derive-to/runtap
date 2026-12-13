@@ -31,6 +31,7 @@
   import ActivationReview from "./apps/ActivationReview.svelte";
 
   import Mark from "./catalog/Mark.svelte";
+  import { installedEntry } from "./catalog/installed.svelte";
   import { searchCatalog } from "./catalog/search";
   import { connectionLabel, type Installation } from "./apps/account";
 
@@ -79,8 +80,7 @@
   const byEntry = $derived.by(() => {
     const groups = new Map<string,Installation[]>();
     for (const app of installed) {
-      const entry = app.catalog?.feed === feed ? app.catalog?.entry
-        : feed === session.user?.catalog ? app.instance_entry : undefined;
+      const entry = feed && installedEntry(app, feed);
       if (!entry) continue;
       const group = groups.get(entry) ?? [];
       group.push(app);

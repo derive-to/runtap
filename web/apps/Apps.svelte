@@ -10,7 +10,7 @@
   import { report, session } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
-  import type { CatalogEntry } from "../Catalog.svelte";
+  import { localCatalog } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import Sample from "./Sample.svelte";
   import Starter from "./Starter.svelte";
@@ -23,8 +23,6 @@
   let apps = $state<App[]>();
   let initialFailure = $state("");
   let lost = $state<string>();
-  let requestedCatalog = false;
-  let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
   let purpose = $state(params.get("purpose") ?? "");
   let tool = $state(params.get("tool") ?? "");
@@ -45,9 +43,7 @@
     return () => { session.integrationOpen = false; };
   });
 
-  function entryFor(item: App) {
-    return item.catalog?.feed === "local" ? catalog.find(e => e.id === item.catalog?.entry) : undefined;
-  }
+  const entryFor = localCatalog(() => app ? [app] : directory);
   const visibleApps = $derived(directory.filter(item =>
     [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
@@ -64,11 +60,6 @@
       if (signal.aborted) return false;
       if (request !== generation) return latest;
       if (document.hidden && apps) return false;
-      if (!requestedCatalog && current.some(item => item.catalog?.feed === "local" && (!item.integration || item.id === selected))) {
-        requestedCatalog = true;
-        void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
-          .then(entries => catalog = entries).catch(() => {});
-      }
       const previous = app;
       const next = current.find(item => item.id === selected);
       initialFailure = "";

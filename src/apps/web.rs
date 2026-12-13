@@ -284,7 +284,7 @@ fn listing(
         summary.copied_from = None;
         if let Some(release) = summary.catalog.take()
             && integration
-            && options.connections
+            && (options.connections || release.feed == "local")
             && crate::catalog::suggested().as_ref() == Some(&release.feed)
         {
             instance_entry = Some(release.entry);

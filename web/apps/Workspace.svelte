@@ -24,6 +24,7 @@
   let loadError = $state(false);
   const switchLabel = $derived(app.integration ? "Switch integration" : "Switch app");
   const title = $derived(app.name ?? manifest?.name ?? app.id);
+  const handoff = $derived(requestedPane === "access" && !!(purpose || requestedTool));
   const version = $derived(app.active?.digest);
   let toolVersion = $state<{digest: string; tools: Manifest["tools"]; initial: string}>();
   let touched = $state(false);
@@ -31,7 +32,7 @@
   let load: AbortController | undefined;
   const scope = new AbortController();
   const { signal } = scope;
-  const access = $derived(app.owned || (requestedPane === "access" && !!(purpose || requestedTool))
+  const access = $derived(app.owned || handoff
     || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
   const overview = $derived(app.integration && app.active && access);
   const sections = $derived([
@@ -110,7 +111,7 @@
     <div class="switcher relative flex min-h-(--control) min-w-0 items-center gap-2 rounded-md focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 [&_[data-slot=native-select-wrapper]]:absolute [&_[data-slot=native-select-wrapper]]:inset-0 [&_[data-slot=native-select-wrapper]]:opacity-0 [&_select]:h-full">
       {#if entry?.icon}<Mark {entry} compact/>{/if}
       <h2 id="app-detail-title" class="text-xl font-semibold tracking-tight" tabindex="-1">{title}</h2>
-      {#if title.toLowerCase() !== app.id}<small>{app.id}</small>{/if}
+      {#if title.toLowerCase().replace(/ +/g, "-") !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}
         <ChevronsUpDown class="text-muted-foreground" size={16}/>
         <NativeSelect aria-label={switchLabel} title={switchLabel} value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
@@ -121,9 +122,9 @@
       {/if}
     </div>
     {#if !app.integration || !app.active}<Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
-    {#if app.active}
+    {#if app.active && (!handoff || manifest?.page)}
       <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
-        <Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>
+        {#if !handoff}<Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
         {#if manifest?.page}
           <Button id="open-app-page" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></Button>
         {/if}

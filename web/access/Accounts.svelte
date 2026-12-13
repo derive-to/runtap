@@ -10,19 +10,13 @@
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
   import { accountNames, connectionLabel, type Account, type Installation } from "../apps/account";
-  import type { CatalogEntry } from "../Catalog.svelte";
+  import { localCatalog } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import AccountEditor from "./AccountEditor.svelte";
   import { grantName, accessByApp, type Grant } from "./client-scope";
 
   let apps = $state<Installation[] | null>();
-  let catalog = $state<CatalogEntry[]>();
-  $effect(() => {
-    if (!catalog && apps?.some(app => app.catalog?.feed === "local")) {
-      catalog = [];
-      void api<CatalogEntry[]>("/api/catalog?feed=local").then(entries => catalog = entries).catch(() => {});
-    }
-  });
+  const entryFor = localCatalog(() => apps);
   let grants = $state<Grant[] | null>();
   const access = $derived(accessByApp(grants ?? []));
   const installed = $derived(new Map(apps?.map(app => [app.id, app])));
@@ -125,7 +119,7 @@
     <ul class="record-list" aria-label={label}>
       {#each ids as id (id)}
         {@const app = installed.get(id)}
-        {@const entry = app?.catalog?.feed === "local" ? catalog?.find(item => item.id === app.catalog?.entry) : undefined}
+        {@const entry = app && entryFor(app)}
         {@const title = app?.name || entry?.title || id}
         {@const connection = app?.connection}
         {@const agents = access.get(id)}
