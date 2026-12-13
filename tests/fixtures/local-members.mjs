@@ -170,6 +170,19 @@ try {
   const response = await issued;
   assert.equal(response.status(), 201);
   const grant = await response.json();
+  await connection.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => new Promise(resolve => { window.completeCopy = resolve; }) },
+    });
+  });
+  await button(connection, "Copy client settings").click();
+  await button(connection, "Codex").click();
+  await connection.evaluate(() => window.completeCopy());
+  const feedback = connection.locator("#agent-client-result").getByRole("status");
+  assert.equal(await feedback.innerText(), "", "A late copy must not confirm the new format");
+  await button(connection, "Copy client settings").click();
+  await connection.evaluate(() => window.completeCopy());
+  assert.equal(await feedback.innerText(), "Client settings copied.");
   await connection.close();
   client = new Client({ name: "Runtap Local member", version: "1.0.0" });
   await client.connect(new StdioClientTransport({
