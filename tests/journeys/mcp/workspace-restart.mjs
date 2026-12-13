@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -132,10 +132,55 @@ try {
   await page.clock.install();
   await checkReceipts(app);
   await checkDeadlines(app);
+  await checkSchedulePages();
 } finally {
   await stop();
   await browser.close();
   await rm(home, { recursive: true, force: true });
+}
+
+async function checkSchedulePages() {
+  const app = "rotations";
+  const cli = (...args) => {
+    const output = spawnSync(binary, ["--profile", join(home, "profile"), "app", ...args], {
+      env: { ...process.env, HOME: home }, encoding: "utf8",
+    });
+    assert.equal(output.status, 0, output.stderr);
+    return { rows: JSON.parse(output.stdout), after: output.stderr.match(/--after (\S+)/)?.[1] };
+  };
+  cli("install", "ledger", app);
+  const create = async run_as => {
+    const data = { run_as, tool: "list", input: {}, due_at: Date.now() + 3600000, every_seconds: 3600 };
+    const response = await page.request.post(origin + "/api/apps/" + app + "/schedules", { headers: { origin }, data });
+    assert.equal(response.status(), 201);
+    return (await response.json()).id;
+  };
+  const read = after => call("runtap_read", { topic: "schedules", app, after });
+  const hidden = await create("app");
+  const oldest = await create("personal");
+  const second = await create("personal");
+  for (let i = 2; i < 100; i++) await create("personal");
+  await create("app");
+  const full = await read();
+  assert.equal(full.schedules.length, 100);
+  assert.equal(full.schedules.at(-1).id, oldest);
+  assert.equal(full.next_after, undefined);
+
+  await create("personal");
+  const first = cli("schedules", app);
+  const agent = await read();
+  assert.equal(first.rows.length, 100);
+  assert.equal(agent.schedules.length, 100);
+  assert.ok(agent.schedules.every(row => row.run_as === "personal"));
+  assert.deepEqual({ cli: !!first.after, mcp: !!agent.next_after }, { cli: true, mcp: true });
+  await create("personal");
+  const last = cli("schedules", app, "--after", first.after);
+  assert.deepEqual(last.rows.map(row => row.id), [second, oldest, hidden]);
+  assert.equal(last.after, undefined);
+  const next = await read(agent.next_after);
+  assert.deepEqual(next.schedules.map(row => row.id), [oldest]);
+  assert.equal(next.next_after, undefined);
+  console.log("PASS CLI and MCP both reach the oldest schedule. Shared schedules stay hidden from the agent.");
 }
 
 async function checkReceipts(app) {
