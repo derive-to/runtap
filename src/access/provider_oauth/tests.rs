@@ -2000,6 +2000,18 @@ async fn deploy_custom_app(host: &HostFixture, app: &str, declaration: Value) {
 fn custom_app_source(declaration: Value) -> String {
     let origin = declaration["origin"].as_str().unwrap();
     let endpoint = format!("{origin}/custom/profile");
+    let run = if declaration["many"] == true {
+        r#"const users = await Promise.all((await ctx.accounts("work")).map(async account => {
+            const reply = await account.fetch(endpoint);
+            if (!reply.ok) throw new Error("Unusable account");
+            return (await reply.json()).sub;
+        }));
+        return users.sort();"#
+    } else {
+        r#"const reply = await ctx.account("work").fetch(endpoint);
+        if (!reply.ok) throw new Error("Unusable account");
+        return reply.json();"#
+    };
     format!(
         r#"
         import {{ defineApp }} from '@runtap/sdk';
@@ -2016,9 +2028,8 @@ fn custom_app_source(declaration: Value) -> String {
                 whoami: {{
                     input: {{type:"object"}},
                     async run(ctx) {{
-                        const reply = await ctx.account("work").fetch("{endpoint}");
-                        if (!reply.ok) throw new Error("Unusable account");
-                        return reply.json();
+                        const endpoint = "{endpoint}";
+                        {run}
                     }},
                 }},
             }},
@@ -2090,7 +2101,7 @@ async fn replace_source(host: &HostFixture, app: &str, source: &str) -> Value {
 #[tokio::test]
 #[ignore = "requires the independent HTTPS provider fixture and runner assets"]
 async fn changing_a_shared_api_preserves_each_editors_independent_links() {
-    let (host, base) = provider_host();
+    let (host, base) = related_provider_host();
     let owner = &host.owner;
     let member = &host.member;
     let first = base.origin().ascii_serialization();
@@ -2099,13 +2110,15 @@ async fn changing_a_shared_api_preserves_each_editors_independent_links() {
     let app = "team-accounts";
     let link = "/api/apps/team-accounts/accounts/work";
     let read = || host.request(Method::GET, link, Some(owner), ORIGIN, Value::Null);
-    let source = |origin: &str| {
-        custom_app_source(json!({
-            "origin":origin, "scope":"app", "many":true,
+    let declaration = |origin: &str, scope: &str| {
+        json!({
+            "origin":origin, "scope":scope, "many":true,
             "oauth":{"issuer":issuer.as_str(),"allowedOrigins":[first,next],"scopes":["work:read"],
                 "profileEndpoint":format!("{first}/custom/profile")}
-        }))
+        })
     };
+    let source = |origin: &str| custom_app_source(declaration(origin, "app"));
+    let who = || host.post("/api/apps/team-accounts/tools/whoami", member, json!({}));
     deploy_source(&host, app, &source(&first)).await;
     host.accounts
         .set_role(
@@ -2130,14 +2143,33 @@ async fn changing_a_shared_api_preserves_each_editors_independent_links() {
     assert_eq!(status, StatusCode::CREATED, "{saved}");
     let setup = |revision| json!({"id":saved["id"], "revision":revision});
     let mut ids = Vec::new();
-    for (actor, name) in [(owner, "First"), (member, "Second")] {
+    for (actor, name, scenario) in [
+        (owner, "First", "ok"),
+        (member, "Second", "different_identity"),
+    ] {
         let input = json!({"label":name,"client":setup(1)});
-        let (callback, response) = consent_for(&host, actor, link, input, "ok").await;
+        let (callback, response) = consent_for(&host, actor, link, input, scenario).await;
         let (status, result) = host.post(&callback, actor, response).await;
         assert_eq!(status, StatusCode::OK, "{result}");
         ids.push(result["account"]["id"].clone());
     }
     assert_eq!(read().await.1.as_array().unwrap().len(), 2);
+    assert_eq!(
+        who().await.1,
+        json!(["first-fixture-user", "second-fixture-user"])
+    );
+    let private = "/api/apps/private/accounts/work";
+    deploy_custom_app(&host, "private", declaration(&first, "personal")).await;
+    let (callback, response) = consent_for(
+        &host,
+        owner,
+        private,
+        json!({"label":"Old","client":setup(1)}),
+        "ok",
+    )
+    .await;
+    let (status, former) = host.post(&callback, owner, response).await;
+    assert_eq!(status, StatusCode::OK, "{former}");
     replace_source(&host, app, &source(&next)).await;
     assert_eq!(read().await.1, json!([]));
     let path = format!("{clients}/{}", saved["id"].as_str().unwrap());
@@ -2152,8 +2184,14 @@ async fn changing_a_shared_api_preserves_each_editors_independent_links() {
     let (callback, response) =
         consent_for(&host, owner, link, renew.clone(), "missing_scope").await;
     let omitted = host.post(&callback, owner, response).await.0;
+    assert_eq!(who().await.1, json!(["first-fixture-user"]));
+    let mut single = declaration(&next, "app");
+    single["many"] = json!(false);
+    replace_source(&host, app, &custom_app_source(single)).await;
     let (callback, response) = consent_for(&host, owner, link, renew, "ok").await;
     let explicit = host.post(&callback, owner, response).await.0;
+    assert_eq!(who().await.1["sub"], "first-fixture-user");
+    replace_source(&host, app, &source(&next)).await;
     let visible = read().await.1;
     let (callback, response) = consent_for(
         &host,
@@ -2172,19 +2210,41 @@ async fn changing_a_shared_api_preserves_each_editors_independent_links() {
         .unwrap()
         .iter()
         .any(|a| a["id"] == ids[1]);
+    let personal = declaration(&next, "personal");
+    replace_source(&host, "private", &custom_app_source(personal.clone())).await;
+    let (callback, response) = consent_for(
+        &host,
+        owner,
+        private,
+        json!({"label":"New","client":setup(2)}),
+        "different_identity",
+    )
+    .await;
+    assert_eq!(
+        host.post(&callback, owner, response).await.0,
+        StatusCode::OK
+    );
+    deploy_custom_app(&host, "notes", personal).await;
+    let (reuse, _) = host
+        .authorize(
+            "/api/apps/notes/accounts/work/authorize",
+            owner,
+            json!({"account_id":former["account"]["id"],"client":setup(2)}),
+        )
+        .await;
+    assert_eq!((reuse, kept), (StatusCode::OK, true));
     assert_eq!(
         (omitted, explicit, kept),
         (StatusCode::OK, StatusCode::OK, true)
     );
     assert_eq!(visible, json!([{"id":ids[0],"label":"First"}]));
     assert_eq!(restored, json!([{"id":ids[1],"label":"Second"}]));
+    assert_eq!(who().await.1, json!(["second-fixture-user"]));
     replace_source(&host, app, &source(&next)).await;
     assert_eq!(read().await.1.as_array().unwrap().len(), 2);
 }
 
-#[tokio::test]
-#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
-async fn scoped_identity_https_fixture() {
+fn related_provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
         .parse()
@@ -2198,6 +2258,14 @@ async fn scoped_identity_https_fixture() {
     let assets = std::env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
     let host = HostFixture::open(http, Some(Path::new(&assets)));
     let base = Url::parse(&format!("https://remote.runtap.test:{port}/")).unwrap();
+    (host, base)
+}
+
+#[tokio::test]
+#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
+async fn scoped_identity_https_fixture() {
+    let (host, base) = related_provider_host();
+    let port = base.port().unwrap();
     let origin = base.origin().ascii_serialization();
     let related = format!("https://related.runtap.test:{port}");
     for (app, api, scopes) in [

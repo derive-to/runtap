@@ -1366,7 +1366,9 @@ impl Accounts {
                 )?
                 .query_map([&account.id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            write_link(tx, save.app, actor, &save.slot, &account.id)?;
+            if save.linked != Some(&account.id) {
+                write_link(tx, save.app, actor, &save.slot, &account.id)?;
+            }
             Ok(account)
         })
     }
@@ -1510,6 +1512,14 @@ fn write_link(
         |row| row.get(0),
     )?)?;
     if slot.many {
+        if slot.scope == SlotScope::Personal {
+            db.execute(
+                "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
+                 AND (oauth_origin IS NOT ?5 OR
+                      COALESCE(oauth_grant,(SELECT provider FROM provider_accounts WHERE id=account))<>?4)",
+                params![app, slot.name, subject, slot.provider, slot.oauth_origin],
+            )?;
+        }
         let count = db.query_row(
             "SELECT count(*) FROM account_links l JOIN provider_accounts a ON a.id=l.account
              WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.account<>?4
