@@ -172,12 +172,7 @@ impl Workspace {
                     index_digest: Some(index.digest().to_owned()),
                     reviewed: None,
                 };
-                let Json(manifest) = catalog::web::inspect(
-                    State(host.clone()),
-                    actor.principal().clone(),
-                    Json(install.clone()),
-                )
-                .await?;
+                let manifest = catalog::web::preview(host, &install).await?;
                 install.reviewed = Some(
                     manifest["reviewed"]
                         .as_str()

@@ -112,13 +112,7 @@ impl Workspace {
                         origin,
                         reviewed: None,
                     };
-                    catalog::web::inspect(
-                        axum::extract::State(host.clone()),
-                        actor.principal().clone(),
-                        axum::Json(input),
-                    )
-                    .await?
-                    .0
+                    catalog::web::preview(host, &input).await?
                 };
                 if let Some(name) = tool {
                     let tool = manifest::tool(&manifest, &name)

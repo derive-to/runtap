@@ -152,6 +152,7 @@ pub struct AppSummary {
     pub catalog: Option<crate::catalog::Release>,
 }
 
+#[derive(Clone)]
 pub struct Build {
     pub source_revision: String,
     pub runtime: String,

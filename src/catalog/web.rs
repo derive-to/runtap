@@ -189,12 +189,16 @@ pub(crate) async fn inspect(
     _: Principal,
     Json(input): Json<Install>,
 ) -> Reply<Json<Value>> {
-    let (_, files, release) = download(&state, &input).await?;
-    let build = state.runtime()?.build_new_source(&files).await?;
+    preview(&state, &input).await.map(Json)
+}
+
+pub(crate) async fn preview(state: &HostState, input: &Install) -> Reply<Value> {
+    let (_, files, release) = download(state, input).await?;
+    let build = state.runtime()?.catalog_build(&files).await?;
     let reviewed = build.catalog_digest(release.as_ref())?;
     let mut manifest = build.manifest;
     manifest["reviewed"] = json!(reviewed);
-    Ok(Json(manifest))
+    Ok(manifest)
 }
 
 #[derive(Deserialize)]
@@ -269,7 +273,7 @@ async fn install_source(
     release: Option<super::Release>,
     reviewed: Option<&str>,
 ) -> Reply<Version> {
-    let build = runtime.build_new_source(&files).await?;
+    let build = runtime.catalog_build(&files).await?;
     if let Some(reviewed) = reviewed
         && build.catalog_digest(release.as_ref())? != reviewed
     {

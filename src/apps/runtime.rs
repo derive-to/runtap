@@ -175,6 +175,7 @@ pub struct AppRuntime {
     apps: AppStore,
     accounts: Arc<Accounts>,
     runner: Runner,
+    catalog_build: Arc<Mutex<Option<Build>>>,
     http: PublicHttp,
     activity: Option<Activity>,
     jobs: Option<crate::jobs::JobStore>,
@@ -321,6 +322,7 @@ impl AppRuntime {
             apps,
             accounts,
             runner,
+            catalog_build: Arc::default(),
             http,
             activity: None,
             jobs: None,
@@ -438,6 +440,23 @@ impl AppRuntime {
         })
         .await
         .map_err(|_| StoreError::Invalid("deployment task"))?
+    }
+
+    pub(crate) async fn catalog_build(&self, source: &[super::SourceFile]) -> Result<Build> {
+        let revision = super::source_digest(source, None)?;
+        if let Ok(cache) = self.catalog_build.lock()
+            && let Some(build) = cache.as_ref()
+            && build.source_revision == revision
+        {
+            return Ok(build.clone());
+        }
+        let build = Build::compile(&self.runner, source, revision).await?;
+        if build.artifact.len() <= 2 * 1024 * 1024
+            && let Ok(mut cache) = self.catalog_build.lock()
+        {
+            *cache = Some(build.clone());
+        }
+        Ok(build)
     }
 
     pub(crate) async fn build_new_source(&self, source: &[super::SourceFile]) -> Result<Build> {
