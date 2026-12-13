@@ -90,6 +90,17 @@ try {
   await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
   const call = async (name, args) => (await workspace.callTool({ name, arguments: args })).structuredContent;
   const inspect = tool => call("runtap_read", {topic: "app", app: "ledger", tool});
+  const summary = await inspect();
+  assert.deepEqual(Object.keys(summary.capabilities).sort(), [...summary.tools].sort());
+  assert.equal(summary.capabilities.list.readOnly, true);
+  assert.ok(summary.capabilities.record.description);
+  assert.ok(Object.values(summary.capabilities).every(info =>
+    Object.keys(info).every(key => ["description", "readOnly", "approval", "approvalPolicy"].includes(key))));
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    const { capabilities } = await call("runtap_read", { topic: "app", app: "github" });
+    assert.equal(capabilities.get_public_repository.readOnly, true);
+    assert.equal(capabilities.create_issue.approval, true);
+  }
   assert.deepEqual(await inspect("ledger.record"), await inspect("record"));
   await assert.rejects(inspect("other.record"), /Tool not found.*Omit tool/);
   await assert.rejects(call("runtap_query", {tool: "ledger.list"}), /outside the agent grant.*runtap_search/);

@@ -39,12 +39,12 @@ pub(super) fn definitions() -> Vec<Tool> {
         search_tool(),
         describe(
             READ,
-            "Inspect a tool schema (topic app), get a dashboard starter or SDK examples, test files, or read approved source and schedules.",
+            "Inspect an app, get a dashboard starter or SDK examples, test files, or read approved source and schedules.",
             json!({
                 "topic":{"type":"string","enum":["app","starter","sdk","check","source","schedules"]},
                 "origin":{"type":"string","description":"For app with configuration, supply the service origin."},
                 "section":{"type":"string","description":"SDK title. Omit to list."},
-                "app":{"type":"string"},"tool":{"type":"string","description":"For app. Omit to list tools."},
+                "app":{"type":"string"},"tool":{"type":"string","description":"For topic app, omit for a capability and approval overview. Specify one tool only when you need its input schema."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Complete text files for check."},
                 "tests":{"type":"array","maxItems":8,"items":{"type":"object","required":["tool","input"],"properties":{"tool":{"type":"string"},"input":{}}},"description":"Check in order on one disposable database. No accounts or network."}
             }),

@@ -13,14 +13,17 @@ in chat.
 
 When `runtap_search` is listed, use it with a short service or task query.
 An exact name like `github.get_public_repository` also works. Omit the query
-to browse. If the result includes `tool`, use its input schema and follow
+to browse service descriptions, installed apps and current grants. If the result includes `tool`, use its input schema and follow
 `next` without a second lookup. When `granted_tools` is present, choose the matching definition there and use its input schema directly. For other matches inspect the installed tool from
 `matches` with `runtap_read`. Catalog tools can differ from the installed
 version. A targeted search lists only matching grants in `granted`. Continue with `after` if the result
 includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
 an optional tool name to inspect its schema. For example, use
 `{"topic":"app","app":"ledger","tool":"ledger.record"}`. Omit `tool` to
-list valid names. If configuration is
+list valid names. When the overview fits in 8 KiB, `capabilities` describes
+each tool and its declared read-only and approval flags. Use it to compare
+tools without fetching each schema. Check `granted` before using a tool.
+If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.
 

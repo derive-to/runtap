@@ -132,12 +132,26 @@ impl Workspace {
                         ))?;
                     Ok(json!({"app":app,"installed":installed,"tool":tool.definition}))
                 } else {
-                    let tools = manifest::tools(&manifest)
-                        .map(|t| t.name)
-                        .collect::<Vec<_>>();
-                    Ok(
-                        json!({"app":app,"installed":installed,"tools":tools,"name":manifest["name"],"next":"Use topic app with tool for its input schema. Use runtap_request with the app ID string and required tool names. For source or updates, request action access with edit=true."}),
-                    )
+                    let tools: Vec<_> = manifest::tools(&manifest).map(|t| t.name).collect();
+                    let mut result = json!({
+                        "app": app, "installed": installed, "tools": tools, "name": manifest["name"],
+                        "next": "Use topic app with tool for a specific input schema. Use runtap_request with the app ID and only the tool names needed. For source or updates, request action access with edit=true."
+                    });
+                    let capabilities: BTreeMap<_, _> = manifest::tools(&manifest)
+                        .map(|tool| {
+                            let info = ["description", "readOnly", "approval", "approvalPolicy"]
+                                .into_iter()
+                                .filter_map(|key| {
+                                    tool.definition.get(key).map(|value| (key, value))
+                                })
+                                .collect::<BTreeMap<_, _>>();
+                            (tool.name, info)
+                        })
+                        .collect();
+                    if serde_json::to_writer(&mut [0u8; 8192][..], &capabilities).is_ok() {
+                        result["capabilities"] = json!(capabilities);
+                    }
+                    Ok(result)
                 }
             }
         }
