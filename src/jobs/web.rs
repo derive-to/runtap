@@ -498,15 +498,16 @@ pub(crate) async fn workspace_control(
     agent: &AuthorizedAgent,
     app: &str,
     reviewed: &Value,
+    approved_id: String,
 ) -> Reply<Value> {
     let id = reviewed["schedule"]["id"]
         .as_str()
         .ok_or_else(ApiError::internal)?;
     let action = reviewed["action"].as_str().ok_or_else(ApiError::internal)?;
-    let workspace = Some(WorkspaceControl {
+    let workspace = WorkspaceControl {
         agent: agent.clone(),
         execution: reviewed["execution"].clone(),
-    });
+    };
     let request = (
         State(state.clone()),
         actor.clone(),
@@ -515,13 +516,13 @@ pub(crate) async fn workspace_control(
     let mut receipt = json!({"id":id,"action":action});
     match action {
         "pause" | "resume" => {
-            set_pause(request, action == "pause", workspace).await?;
+            set_pause(request, action == "pause", Some(workspace)).await?;
         }
         "run" => {
-            receipt["job"] = json!(run_now(request, workspace).await?);
+            receipt["job"] = json!(run_now(request, Some((workspace, approved_id))).await?);
         }
         "cancel" => {
-            stop_schedule(request, workspace).await?;
+            stop_schedule(request, Some(workspace)).await?;
         }
         _ => {
             return Err(ApiError(
@@ -654,9 +655,13 @@ async fn run_schedule(request: JobItem) -> Reply<(StatusCode, Json<JobSummary>)>
     Ok((StatusCode::ACCEPTED, Json(run_now(request, None).await?)))
 }
 
-async fn run_now(request: JobItem, workspace: Option<WorkspaceControl>) -> Reply<JobSummary> {
-    schedule_control(request, false, workspace, |store, access| {
-        store.run_recurring_now(access, now_millis())
+async fn run_now(
+    request: JobItem,
+    reviewed: Option<(WorkspaceControl, String)>,
+) -> Reply<JobSummary> {
+    let (workspace, approved_id) = reviewed.unzip();
+    schedule_control(request, false, workspace, move |store, access| {
+        store.run_recurring_now(access, now_millis(), approved_id)
     })
     .await
 }

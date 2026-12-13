@@ -42,8 +42,11 @@ impl super::JobStore {
             return Ok(Some(schedule));
         }
         let mut jobs = db.prepare(
-            "SELECT j.id,j.app_id FROM workflows AS w JOIN scheduled_jobs AS j ON j.workflow=w.id
-             WHERE w.id=?1 AND w.app_id=?2 ORDER BY j.ordinal",
+            "SELECT j.id,j.app_id,j.ordinal FROM workflows AS w JOIN scheduled_jobs AS j ON j.workflow=w.id
+             WHERE w.id=?1 AND w.app_id=?2
+             UNION ALL
+             SELECT id,app_id,0 FROM scheduled_jobs WHERE id=?1 AND app_id=?2 AND workflow IS NULL
+             ORDER BY ordinal",
         )?;
         let steps = jobs
             .query_map([id, app], |row| {
@@ -261,6 +264,10 @@ mod tests {
     use super::*;
     use crate::jobs::{workspace_schedule, workspace_schedules};
 
+    fn work_id() -> String {
+        super::super::random_id::<16>().unwrap()
+    }
+
     async fn workspace_control(
         host: &HostState,
         actor: &Principal,
@@ -270,7 +277,7 @@ mod tests {
         action: &str,
     ) -> Reply<Value> {
         let proposal = workspace_schedule(host, agent, app, id, action).await?;
-        crate::jobs::workspace_control(host, actor, agent, app, &proposal).await
+        crate::jobs::workspace_control(host, actor, agent, app, &proposal, work_id()).await
     }
     use crate::{
         access::{Accounts, AppRole, SlotScope, Transport, VaultKey, users::Users},
@@ -368,16 +375,8 @@ mod tests {
             .authenticate_agent(grant.token(), audience, Transport::Http)
             .unwrap();
         let preview = |plan| review_workflow(&host, &agent, "tracker", plan);
-        let activate = |review| {
-            activate_workflow(
-                &host,
-                &actor,
-                &agent,
-                "tracker",
-                review,
-                super::super::random_id::<16>().unwrap(),
-            )
-        };
+        let activate =
+            |review| activate_workflow(&host, &actor, &agent, "tracker", review, work_id());
         let no_interactive_access = || {
             assert!(accounts.agent_tools(&agent).unwrap().is_empty());
             for id in ["tracker", "outbox"] {
@@ -392,16 +391,9 @@ mod tests {
         no_interactive_access();
         let unauthorized = preview(plan.clone()).await.ok().unwrap();
         assert!(
-            activate_workflow(
-                &host,
-                &owner,
-                &agent,
-                "tracker",
-                unauthorized,
-                super::super::random_id::<16>().unwrap()
-            )
-            .await
-            .is_err()
+            activate_workflow(&host, &owner, &agent, "tracker", unauthorized, work_id())
+                .await
+                .is_err()
         );
         let mut wrong = plan.clone();
         wrong.as_object_mut().unwrap().remove("run_as");
@@ -522,7 +514,8 @@ mod tests {
         assert!(!resume.to_string().contains("fixture value"));
         relink();
         assert!(matches!(
-            crate::jobs::workspace_control(&host, &actor, &agent, "tracker", &resume).await,
+            crate::jobs::workspace_control(&host, &actor, &agent, "tracker", &resume, work_id())
+                .await,
             Err(ApiError(StatusCode::CONFLICT, _))
         ));
         assert_eq!(list().await.ok().unwrap()[0]["paused"], true);
@@ -530,7 +523,7 @@ mod tests {
         let run = inspect("run").await.ok().unwrap();
         relink();
         assert!(matches!(
-            crate::jobs::workspace_control(&host, &actor, &agent, "tracker", &run).await,
+            crate::jobs::workspace_control(&host, &actor, &agent, "tracker", &run, work_id()).await,
             Err(ApiError(StatusCode::CONFLICT, _))
         ));
         assert_eq!(list().await.ok().unwrap()[0]["last_job"], Value::Null);
@@ -568,17 +561,10 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        let personal = activate_workflow(
-            &host,
-            &actor,
-            &agent,
-            "outbox",
-            member,
-            super::super::random_id::<16>().unwrap(),
-        )
-        .await
-        .ok()
-        .unwrap();
+        let personal = activate_workflow(&host, &actor, &agent, "outbox", member, work_id())
+            .await
+            .ok()
+            .unwrap();
         let series = personal["id"].as_str().unwrap();
         assert_eq!(
             workspace_schedules(&host, &agent, "outbox")
@@ -643,7 +629,7 @@ mod tests {
         let updated = deploy(&host, "outbox", "single target drift");
         assert_ne!(updated, personal.version);
         assert!(
-            crate::jobs::workspace_control(&host, &actor, &agent, "outbox", &review)
+            crate::jobs::workspace_control(&host, &actor, &agent, "outbox", &review, work_id())
                 .await
                 .is_err()
         );

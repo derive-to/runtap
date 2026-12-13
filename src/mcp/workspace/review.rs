@@ -400,7 +400,11 @@ impl Workspace {
             .execute(
                 "UPDATE workspace_requests SET pending=NULL,receipt=json_object('status',?2),
                     expires_at=CASE WHEN ?2='denied' THEN ?3+86400000 END,
-                    review=json_object('action',review->>'action','app',review->>'app')
+                    review=CASE WHEN ?2='applying' AND review->>'$.control.action'='run' THEN
+                        json_object('action','control','app',review->>'app','run',json_object(
+                          'schedule',review->>'$.control.schedule.id','command','run',
+                          'name',review->>'$.control.schedule.name'))
+                    ELSE json_object('action',review->>'action','app',review->>'app') END
                  WHERE id=?1 AND pending IS NOT NULL AND expires_at>?3 AND EXISTS(
                     SELECT 1 FROM agent_grants WHERE id=workspace_requests.grant_id AND expires_at>?3)",
                 params![id, state, now_millis()],
@@ -500,9 +504,15 @@ impl Workspace {
                 prepared.apply(host, reviewer, app).await?
             }
             Change::Control => {
-                let result =
-                    crate::jobs::workspace_control(host, reviewer, actor, app, &review["control"])
-                        .await?;
+                let result = crate::jobs::workspace_control(
+                    host,
+                    reviewer,
+                    actor,
+                    app,
+                    &review["control"],
+                    work_id(request_id),
+                )
+                .await?;
                 let schedule = &review["control"]["schedule"];
                 let receipt = json!({
                     "schedule":result["id"], "command":result["action"], "name":schedule["name"],
@@ -569,17 +579,28 @@ impl Workspace {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let plans = db
             .prepare(
-                "SELECT id,review->>'app' FROM workspace_requests
-                 WHERE receipt->>'status'='uncertain' AND review->>'action'='workflow'",
+                "SELECT id,review->>'app',review->>'run' FROM workspace_requests
+                 WHERE receipt->>'status'='uncertain' AND
+                 (review->>'action'='workflow' OR review->>'$.run.command'='run')",
             )?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    crate::sqlite::optional_json::<Value>(row, 2)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (request, app) in plans {
-            let receipt = match jobs.saved_plan(&app, &work_id(&request))? {
-                Some(run) => self.plan_receipt(&app, &run),
-                None => {
+        for (request, app, control) in plans {
+            let receipt = match (jobs.saved_plan(&app, &work_id(&request))?, control) {
+                (Some(run), Some(receipt)) => {
+                    self.work_receipt(&app, receipt, run["steps"].get(0), &run["steps"])
+                }
+                (Some(run), None) => self.plan_receipt(&app, &run),
+                (None, Some(_)) => {
+                    json!({"status":"failed","error":"Runtap stopped before starting this run. Ask your agent to try again."})
+                }
+                (None, None) => {
                     json!({"status":"failed","error":"Runtap stopped before creating this automation. Ask your agent to try again."})
                 }
             };

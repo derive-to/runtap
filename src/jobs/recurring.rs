@@ -473,6 +473,7 @@ impl JobStore {
         &self,
         access: ScheduleAccess<'_>,
         now: i64,
+        approved_id: Option<String>,
     ) -> Result<JobSummary> {
         self.write(|tx| {
             let rule = access.read(tx)?;
@@ -488,7 +489,7 @@ impl JobStore {
                     "Enable the schedule and finish or cancel its current run before running it now.",
                 ))?;
             let next_due = occurrence.next_due(now)?;
-            occurrence.enqueue(tx, now, Some(now), next_due)
+            occurrence.enqueue(tx, now, Some(now), next_due, approved_id)
         })
         .inspect(|_| self.notify())
     }
@@ -788,6 +789,7 @@ impl Occurrence {
         now: i64,
         run_at: Option<i64>,
         next_due: Option<i64>,
+        approved_id: Option<String>,
     ) -> Result<JobSummary> {
         if let Some(run_at) = run_at {
             self.target.due_at = run_at;
@@ -796,13 +798,14 @@ impl Occurrence {
             for step in &mut self.steps {
                 step.target.due_at = self.target.due_at;
             }
-            let mut workflow = WorkflowRequest::new(
+            let mut request = WorkflowRequest::new(
                 self.target.app_id,
                 self.steps,
                 self.subject
                     .map(|subject| WorkflowOwner { subject, personal }),
-            )
-            .insert(db, now)?;
+            );
+            request.approved_id = approved_id;
+            let mut workflow = request.insert(db, now)?;
             let anchor = workflow
                 .steps
                 .last()
@@ -821,7 +824,7 @@ impl Occurrence {
                 &self.target,
                 now,
                 self.approval_required,
-                super::Origin::Direct(&identity),
+                super::Origin::Direct(&identity, approved_id),
                 None,
             )?;
             let anchor = job.id.clone();
@@ -853,7 +856,7 @@ pub(super) fn materialize_due(db: &Connection, now: i64, target: Option<&str>) -
             .and_then(|due| Ok((due.next_due(now)?, due)));
         match result {
             Ok((next_due, occurrence)) => {
-                occurrence.enqueue(db, now, None, next_due)?;
+                occurrence.enqueue(db, now, None, next_due, None)?;
             }
             Err(
                 JobError::Invalid(_) | JobError::Sql(rusqlite::Error::FromSqlConversionFailure(..)),

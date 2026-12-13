@@ -183,7 +183,7 @@ impl JobStore {
             },
             now,
             target.approval_required,
-            super::Origin::Direct(&super::RunIdentity::App),
+            super::Origin::Direct(&super::RunIdentity::App, None),
             None,
         )?;
         tx.execute(

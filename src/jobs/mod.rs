@@ -414,7 +414,8 @@ impl JobStore {
         approval: bool,
         identity: RunIdentity,
     ) -> Result<JobSummary> {
-        self.write(|tx| insert_job(tx, &request, now, approval, Origin::Direct(&identity), None))
+        let origin = Origin::Direct(&identity, None);
+        self.write(|tx| insert_job(tx, &request, now, approval, origin, None))
             .inspect(|_| self.notify())
     }
 
@@ -821,7 +822,7 @@ impl JobStore {
 }
 
 enum Origin<'a> {
-    Direct(&'a RunIdentity),
+    Direct(&'a RunIdentity, Option<String>),
     Authored(&'a RunIdentity, &'a ResultSources),
     Step {
         workflow: &'a str,
@@ -844,15 +845,19 @@ fn insert_job(
     origin: Origin<'_>,
     selected_accounts: Option<&ApprovalBindings>,
 ) -> Result<JobSummary> {
+    let id = match &origin {
+        Origin::Direct(_, Some(id)) => id.clone(),
+        _ => random_id::<16>()?,
+    };
     let sources = match &origin {
         Origin::Authored(_, sources) => encode_sources(sources)?,
         _ => None,
     };
     let (subject, grant, workflow, ordinal, bindings) = match origin {
-        Origin::Direct(RunIdentity::Workflow { .. }) => {
+        Origin::Direct(RunIdentity::Workflow { .. }, _) => {
             return Err(JobError::Invalid("detached workflow identity"));
         }
-        Origin::Direct(identity) | Origin::Authored(identity, _) => {
+        Origin::Direct(identity, _) | Origin::Authored(identity, _) => {
             let grant = match identity {
                 RunIdentity::Agent { grant, .. } => Some(grant),
                 _ => None,
@@ -877,7 +882,7 @@ fn insert_job(
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) RETURNING {SUMMARY_FIELDS}"
         ),
         params![
-            random_id::<16>()?,
+            id,
             request.app_id,
             request.version,
             request.tool,

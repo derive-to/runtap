@@ -1435,7 +1435,7 @@ fn cron_controls_persist_pause_skip_muted_ticks_and_keep_the_original_cadence() 
     };
     assert_eq!(rule.next_due, Some(60_000));
     let now = 15_000;
-    let first = store.run_recurring_now(access(), now).unwrap();
+    let first = store.run_recurring_now(access(), now, None).unwrap();
     assert_eq!(first.due_at, now);
     assert_eq!(first.state, State::AwaitingApproval);
     assert_eq!(
@@ -1453,7 +1453,7 @@ fn cron_controls_persist_pause_skip_muted_ticks_and_keep_the_original_cadence() 
 
     assert!(store.list_recurring("ledger", 1).unwrap()[0].manually_paused);
     assert!(matches!(
-        store.run_recurring_now(access(), 70_000),
+        store.run_recurring_now(access(), 70_000, None),
         Err(JobError::ScheduleConflict(_))
     ));
     assert_eq!(store.next_due().unwrap(), None);
@@ -1505,7 +1505,7 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
         shared: true,
     };
     assert!(matches!(
-        store.run_recurring_now(access("somebody-else", Some(VERSION)), 5),
+        store.run_recurring_now(access("somebody-else", Some(VERSION)), 5, None),
         Err(JobError::NotFound)
     ));
     assert!(matches!(
@@ -1513,7 +1513,7 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
         Err(JobError::NotFound)
     ));
     assert!(matches!(
-        store.run_recurring_now(access(owner.subject(), None), 5),
+        store.run_recurring_now(access(owner.subject(), None), 5, None),
         Err(JobError::ScheduleConflict(_))
     ));
     let barrier = Barrier::new(9);
@@ -1526,8 +1526,11 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    let result =
-                        store.run_recurring_now(access(owner.subject(), Some(VERSION)), 60_000);
+                    let result = store.run_recurring_now(
+                        access(owner.subject(), Some(VERSION)),
+                        60_000,
+                        None,
+                    );
                     assert!(result.is_ok() || matches!(result, Err(JobError::ScheduleConflict(_))));
                 })
             })
