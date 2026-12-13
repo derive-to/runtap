@@ -113,7 +113,7 @@ pub(crate) struct StepReview {
     pub id: String,
     pub tool: String,
     #[serde(flatten)]
-    pub(super) account_issue: Option<super::selections::AccountIssue>,
+    pub(super) context: Option<super::selections::ReviewContext>,
 }
 
 #[derive(Serialize)]
@@ -383,7 +383,7 @@ impl JobStore {
                 |row| {
                     let review = match job.summary.state {
                         State::AwaitingApproval => Some(StepReview {
-                            account_issue: None,
+                            context: None,
                             id: row.get(3)?,
                             tool: row.get(4)?,
                         }),

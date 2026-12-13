@@ -8,7 +8,7 @@ export function planLabel({name, step, total}: PlanPosition) {
 }
 
 export type AccountChange = "relink" | "replace";
-export type AccountIssue = { account_change?: AccountChange; account_purpose?: string; current_label?: string };
+export type AccountIssue = { version_unavailable?: boolean; account_change?: AccountChange; account_purpose?: string; current_label?: string };
 export const accountUrl = (app: string, purpose: string) =>
   appUrl(app) + "&" + new URLSearchParams({ view: "access", purpose });
 

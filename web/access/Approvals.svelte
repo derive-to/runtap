@@ -160,14 +160,26 @@
       <h2 class="pr-10 text-base">{session.inbox.jobs.some(job => job.workflow) ? "Run approvals" : "Scheduled runs"}</h2>
       <ul class="divide-y border-t">
         {#each session.inbox.jobs as job (job.id)}
-          <li><Button variant="ghost" class="h-auto min-h-12 w-full justify-between px-1 text-left" href={job.workflow ? workflowUrl(job.app, job.workflow.id) : runsUrl(job.app, job.id)}>
+          {#snippet label()}
             <span class="grid min-w-0 gap-0.5 whitespace-normal wrap-anywhere">
               {#if job.workflow}<bdi>{job.workflow.step}</bdi>
               {:else if job.plan}<bdi>{planLabel(job.plan)}</bdi>{/if}
               <bdi class={job.workflow || job.plan ? "text-[13px] font-normal text-muted-foreground" : ""}>{job.app}.{job.tool}</bdi>
             </span>
-            <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{job.account_change ? "Blocked" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
-          </Button></li>
+          {/snippet}
+          <li>
+            {#if job.version_unavailable}
+              <div class="flex min-h-12 items-center justify-between gap-2 px-1 py-2 text-sm">
+                {@render label()}
+                <span class="shrink-0 text-muted-foreground">App unavailable</span>
+              </div>
+            {:else}
+              <Button variant="ghost" class="h-auto min-h-12 w-full justify-between px-1 text-left" href={job.workflow ? workflowUrl(job.app, job.workflow.id) : runsUrl(job.app, job.id)}>
+                {@render label()}
+                <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{job.account_change ? "Blocked" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
+              </Button>
+            {/if}
+          </li>
         {/each}
       </ul>
       {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}

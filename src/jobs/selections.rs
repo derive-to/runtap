@@ -46,7 +46,7 @@ type AppLinks = BTreeMap<(String, String), String>;
 pub(super) struct Selections<'a> {
     state: &'a HostState,
     actor: &'a Principal,
-    apps: BTreeMap<String, AppLinks>,
+    apps: BTreeMap<String, Option<AppLinks>>,
     owned: Option<PersonalLabels>,
 }
 
@@ -71,14 +71,17 @@ impl<'a> Selections<'a> {
         let current = match self.apps.entry(app.into()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(match self.state.apps.active_manifest(app) {
-                Ok(Some((_, manifest))) => self
-                    .state
-                    .accounts
-                    .personal_links(app, self.actor, &manifest)?,
-                Ok(None) | Err(StoreError::NotFound(_)) => AppLinks::new(),
-                Err(_) => return Err(JobError::Rejected(Failure::VersionUnavailable)),
+                Ok(Some((_, manifest))) => Some(
+                    self.state
+                        .accounts
+                        .personal_links(app, self.actor, &manifest)?,
+                ),
+                Ok(None) | Err(StoreError::NotFound(_)) => Some(AppLinks::new()),
+                Err(_) => None,
             }),
-        };
+        }
+        .as_ref()
+        .ok_or(JobError::Rejected(Failure::VersionUnavailable))?;
         let mut accounts = Vec::with_capacity(pins.len());
         for (key, pin) in pins {
             let slot = key.split('/').next().unwrap_or(key).to_owned();
@@ -175,6 +178,8 @@ pub(crate) struct ReviewContext {
     pub(crate) issue: Option<AccountIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) plan: Option<PlanPosition>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) version_unavailable: bool,
 }
 
 pub(crate) fn review_contexts<'a>(
@@ -207,10 +212,15 @@ pub(crate) fn review_contexts<'a>(
     let mut rows = query.query([serde_json::to_string(&ids)?])?;
     let mut selections = Selections::new(state, actor);
     while let Some(row) = rows.next()? {
-        let issue = match crate::sqlite::optional_json::<ApprovalBindings>(row, 2)? {
-            Some(pins) => selections.issue(&row.get::<_, String>(1)?, &pins)?,
-            None => None,
-        };
+        let (issue, version_unavailable) =
+            match crate::sqlite::optional_json::<ApprovalBindings>(row, 2)? {
+                Some(pins) => match selections.issue(&row.get::<_, String>(1)?, &pins) {
+                    Ok(issue) => (issue, false),
+                    Err(JobError::Rejected(Failure::VersionUnavailable)) => (None, true),
+                    Err(error) => return Err(error),
+                },
+                None => (None, false),
+            };
         let total = row.get(4)?;
         let name: Option<String> = row.get(5)?;
         let plan = if total > 1 || name.is_some() {
@@ -222,8 +232,15 @@ pub(crate) fn review_contexts<'a>(
         } else {
             None
         };
-        if issue.is_some() || plan.is_some() {
-            contexts.insert(row.get(0)?, ReviewContext { issue, plan });
+        if issue.is_some() || plan.is_some() || version_unavailable {
+            contexts.insert(
+                row.get(0)?,
+                ReviewContext {
+                    issue,
+                    plan,
+                    version_unavailable,
+                },
+            );
         }
     }
     Ok(contexts)

@@ -10,7 +10,7 @@ export const refreshAt = (time: DecisionTime, started: number) => started + (tim
 type Inbox = {
   subject: string;
   tools: number;
-  jobs: {id:string; app:string; tool:string; account_change?:string; plan?:PlanPosition; workflow?:{id:string; step:string}}[];
+  jobs: {id:string; app:string; tool:string; version_unavailable?:boolean; account_change?:string; plan?:PlanPosition; workflow?:{id:string; step:string}}[];
   requests: ({ id: string; app: string; action: string } & (
     | ({ status: "pending"; name: string | null; command: string | null; tool_count?: number; edit?: boolean } & DecisionTime)
     | { status: "uncertain" }

@@ -81,7 +81,7 @@
     {/if}
     {#if runs.status}<p role="alert">{runs.status}</p>{:else if !runs.data}<p role="status">Loading workflow…</p>{/if}
     {#each runs.data?.items ?? [] as run (run.id)}
-      {@const paused = run.review && run.version !== app.active?.digest}
+      {@const paused = run.review && (run.review.version_unavailable || run.version !== app.active?.digest)}
       {@const state = paused ? "Review paused" : run.review?.account_change ? "Blocked" : run.review ? "Review required" : labels[run.status] ?? run.status}
       {@const date = new Date(run.created_at)}
       {#snippet details()}
@@ -106,7 +106,9 @@
             <Button href={workflowUrl(app.id, run.id)}>Review step</Button>
           {/if}
         {:else if active(run)}
-          {#if paused}
+          {#if run.review?.version_unavailable}
+            <p>App unavailable. Check the deployment before reviewing.</p>
+          {:else if paused}
             <p>Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again.</p>
           {:else if run.review?.account_change}
             {#if run.review.account_change === "relink" && run.review.account_purpose}

@@ -74,7 +74,7 @@
       {@const step = steps?.[index]}
       {@const job = run?.steps[index]}
       {@const waiting = active && index > current}
-      {@const changed = job?.account_change || step?.accounts?.some(account => account.change)}
+      {@const changed = job?.version_unavailable || job?.account_change || step?.accounts?.some(account => account.change)}
       <li id={job?.state === "awaiting_approval" && !standalone.has(job.id) ? "run-" + job.id : undefined}>
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span title={item.app_id + "." + item.tool}><strong>{step?.app_name || displayName(item.app_id)}</strong> · {displayName(item.tool)}</span>
@@ -108,6 +108,9 @@
         {/each}
         {#if job?.account_change === "relink" && job.account_purpose && !steps && !standalone.has(job.id)}
           <a href={accountUrl(job.app_id, job.account_purpose)}>Relink <bdi>{job.current_label}</bdi></a>
+        {/if}
+        {#if job?.version_unavailable}
+          <p class="muted">App unavailable. Check the deployment before reviewing.</p>
         {/if}
         {#if job?.account_change && !steps && waiting}
           <p class="muted">{recovery(job.account_change)}</p>

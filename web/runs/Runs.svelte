@@ -270,7 +270,7 @@
     <strong title={job.tool}>{displayName(job.tool)}</strong>
     <time class="text-[13px] font-normal text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
   </span>
-  <RunState state={job.waiting_for_input ? "Waiting for input" : job.account_change ? "Blocked" : job.state}/>
+  <RunState state={job.waiting_for_input ? "Waiting for input" : job.account_change || job.version_unavailable ? "Blocked" : job.state}/>
 {/snippet}
 
 {#snippet scheduleAction()}
@@ -318,7 +318,7 @@
           {/if}
           {#if !terminal}
             {@const waiting = job.state === "awaiting_approval"}
-            {@const current = job.version === app.active?.digest}
+            {@const current = !job.version_unavailable && job.version === app.active?.digest}
             {#if job.plan && job.plan.step < job.plan.total && (waiting || job.state === "pending")}
               <p class="mt-1 text-sm text-muted-foreground">Cancelling also stops the remaining steps in this run.</p>
             {/if}
@@ -327,7 +327,9 @@
                 <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path, job.id)}>Cancel run</Button>
               </Approval>
             {:else if waiting || job.state === "pending"}
-              {#if !current}
+              {#if job.version_unavailable}
+                <p class="mt-1 text-sm">App unavailable. Check the deployment before reviewing.</p>
+              {:else if !current}
                 <p class="mt-1 text-sm">This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
               {:else if job.account_change === "replace"}
                 <p class="mt-1 text-sm">{recovery(job.account_change)}</p>

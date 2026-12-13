@@ -834,6 +834,9 @@ async fn pending(
         .map_err(|_| ApiError::internal())?;
         for job in &mut jobs {
             if let Some(context) = job["id"].as_str().and_then(|id| contexts.get(id)) {
+                if context.version_unavailable {
+                    job["version_unavailable"] = json!(true);
+                }
                 if let Some(issue) = &context.issue {
                     job["account_change"] = json!(issue.account_change);
                 }
