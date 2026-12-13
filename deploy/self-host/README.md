@@ -13,6 +13,8 @@ sha256sum "$output"
 ```
 
 Distribute the outer archive. Share its checksum through a trusted channel.
+Keep this exact file with its backups. The builder refuses to replace it. To
+rebuild the same revision, choose a fresh directory with `--output`.
 
 ## Exercise HTTPS on loopback
 

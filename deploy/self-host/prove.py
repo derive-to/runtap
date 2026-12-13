@@ -344,6 +344,8 @@ def prove(data):
         assert (image != inspect["Image"]) == bool(PREVIOUS)
         if RELEASE:
             assert "Running " + version in operator("status", capture=True).stdout
+            if PREVIOUS:
+                edge.check_catalog()
         assert edge.tools(token)("ledger.list", {}) == RECORD
         print(f"PASS scoped MCP grant and Ledger row after {initial_version} to {version}", flush=True)
         pending = deployment / "upgrade"
