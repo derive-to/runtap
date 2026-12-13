@@ -51,7 +51,6 @@ const HTTP_DRAIN: Duration = Duration::from_secs(3);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(20);
 
 pub struct Host {
-    _lease: Option<Arc<File>>,
     profile: Profile,
     authority: String,
     origin: String,
@@ -69,6 +68,7 @@ pub struct Host {
     pub(crate) remote: Remote,
     pub(crate) public_http: crate::net::PublicHttp,
     pub(crate) activity: Activity,
+    _lease: Option<Arc<File>>,
 }
 
 impl Host {
@@ -253,7 +253,10 @@ async fn serve_instance(
         users.prepare_local_operator()?;
     }
     let accounts = Arc::new(Accounts::open(profile.dir())?);
-    open_configured_vault(&accounts, public.is_none().then_some(&profile))?;
+    if let Some(key) = configured_key(public.is_none().then_some(&profile), accounts.has_vault()?)?
+    {
+        accounts.unlock(key).map_err(vault_error)?;
+    }
     let apps = AppStore::open(profile.dir())?;
     accounts.recover_app_claims(|app, stage| apps.discard_interrupted_app(app, stage))?;
     if let Err(error) = apps.clear_interrupted_apps() {
@@ -328,14 +331,14 @@ async fn serve_instance(
     if let Some(binding) = new_profile {
         profile.write_durable("instance-mode", binding.as_bytes())?;
     }
-    let _events = dispatch.spawn_event_delivery();
+    let events = dispatch.spawn_event_delivery();
     let dashboard_origin: Arc<str> = state.origin().into();
     let mut routes = routes.merge(oauth.routes()).merge(mcp::routes(
         state.accounts.clone(),
         dispatch.clone(),
         dashboard_origin.clone(),
     ));
-    let _stdio = if state.is_hosted() {
+    let stdio = if state.is_hosted() {
         None
     } else {
         routes = routes.merge(mcp::stdio_grant_routes(state.accounts.clone()));
@@ -396,6 +399,10 @@ async fn serve_instance(
         },
     };
     timeout(SHUTDOWN_BUDGET - HTTP_DRAIN, async {
+        events.stop().await;
+        if let Some(bridge) = stdio {
+            bridge.stop().await;
+        }
         if let Some(scheduler) = &state.scheduler {
             scheduler.stop().await;
         }
@@ -412,15 +419,18 @@ async fn serve_instance(
     result
 }
 
-fn open_configured_vault(accounts: &Accounts, local: Option<&Profile>) -> Result<()> {
+fn configured_key(
+    local: Option<&Profile>,
+    initialized: bool,
+) -> Result<Option<crate::access::VaultKey>> {
     use std::{
         io::Read,
         os::unix::fs::{MetadataExt, OpenOptionsExt},
     };
     let path = match (std::env::var_os("RUNTAP_VAULT_KEY_FILE"), local) {
         (Some(path), _) => std::path::PathBuf::from(path),
-        (None, Some(profile)) => profile.vault_key(accounts.has_vault()?)?,
-        (None, None) => return Ok(()),
+        (None, Some(profile)) => profile.vault_key(initialized)?,
+        (None, None) => return Ok(None),
     };
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK)
         .open(&path).map_err(|error|format!("Cannot open the vault key at {}. Restore the original key before starting. {error}",path.display()))?;
@@ -433,13 +443,18 @@ fn open_configured_vault(accounts: &Accounts, local: Option<&Profile>) -> Result
     let mut secret = zeroize::Zeroizing::new([0; 32]);
     hex::decode_to_slice(encoded.trim(), &mut *secret)
         .map_err(|_| "The vault key must contain 64 hex digits")?;
-    accounts
-        .unlock(crate::access::VaultKey::new(secret))
-        .map_err(|e|match e {
-            crate::access::AccountError::Cipher => "Cannot unlock the account vault. Restore its original key.",
-            _ => "Cannot open the account database. Check profile permissions and available disk space.",
-        })?;
-    Ok(())
+    Ok(Some(crate::access::VaultKey::new(secret)))
+}
+
+fn vault_error(error: crate::access::AccountError) -> &'static str {
+    match error {
+        crate::access::AccountError::Cipher => {
+            "Cannot unlock the account vault. Restore its original key."
+        }
+        _ => {
+            "Cannot open the account database. Check profile permissions and available disk space."
+        }
+    }
 }
 
 async fn shutdown(state: HostState, mut terminate: signal::unix::Signal) {

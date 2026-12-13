@@ -19,6 +19,34 @@ impl VaultKey {
         Self(bytes)
     }
 
+    pub(crate) fn verify(db: &Connection, key: Option<&Self>) -> Result<bool> {
+        let sealed = db
+            .query_row(
+                "SELECT nonce,ciphertext FROM vault_check WHERE singleton=1",
+                [],
+                |row| {
+                    Ok(Sealed {
+                        nonce: row.get(0)?,
+                        ciphertext: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(sealed) = sealed {
+            let opened = Sealed::decrypt(
+                key.ok_or(AccountError::Cipher)?,
+                KEY_CHECK,
+                &sealed.nonce,
+                &sealed.ciphertext,
+            )?;
+            if opened.as_slice() != KEY_CHECK {
+                return Err(AccountError::Cipher);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new((&*self.0).into())
     }
@@ -68,24 +96,7 @@ pub(super) struct Vault(Mutex<Option<VaultKey>>);
 
 impl Vault {
     pub(super) fn unlock(&self, db: &Connection, key: VaultKey) -> Result<()> {
-        let sealed = db
-            .query_row(
-                "SELECT nonce,ciphertext FROM vault_check WHERE singleton=1",
-                [],
-                |row| {
-                    Ok(Sealed {
-                        nonce: row.get(0)?,
-                        ciphertext: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?;
-        if let Some(sealed) = sealed {
-            let opened = Sealed::decrypt(&key, KEY_CHECK, &sealed.nonce, &sealed.ciphertext)?;
-            if opened.as_slice() != KEY_CHECK {
-                return Err(AccountError::Cipher);
-            }
-        } else {
+        if !VaultKey::verify(db, Some(&key))? {
             if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM provider_accounts)",
                 [],

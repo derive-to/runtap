@@ -109,28 +109,13 @@ if [ -z "$release" ]; then
 fi
 "$release/runtap" --version
 ln -s "$release/runtap" "$stage/current"
-mv -fh "$stage/current" "$target"
 if [ "$release" = "$current" ] && [ "$state" != Stopped ]; then
     echo 'This release is already running. Open the pairing link to reconnect.'
-    "$target" pair
-    exit 0
+    "$release/runtap" pair
+else
+    "$release/runtap" restart
 fi
+mv -fh "$stage/current" "$target"
 printf 'Installed %s\n' "$target"
 case ":$PATH:" in *":$bin:"*) ;; *) echo 'For shorter commands, run: export PATH="$HOME/.local/bin:$PATH"' ;; esac
-if ! "$target" restart; then
-    if ! state=$("$target" status); then
-        echo "Unable to check service state. Verify the selected release and profile." >&2
-        exit 1
-    fi
-    if [ "$state" != Stopped ]; then
-        echo "Check $target status. If ready, run $target pair for a fresh link." >&2
-        exit 1
-    fi
-    if [ -n "$previous" ] && [ "$(readlink "$target")" = "$release/runtap" ]; then
-        ln -s "$previous" "$stage/previous"
-        mv -fh "$stage/previous" "$target"
-        echo "Restored the previous launcher. Run $target start after resolving the error." >&2
-    fi
-    exit 1
-fi
 echo 'Open the pairing link in your browser to get started.'

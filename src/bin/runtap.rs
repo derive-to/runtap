@@ -240,8 +240,8 @@ async fn run(cli: Cli) -> Result<()> {
             check: true,
             ..
         } => {
-            if profile.hosted_origin()? != origin {
-                return Err("This profile belongs to a different HTTPS origin".into());
+            if !profile.check_mode(Some(&origin))? {
+                return Err("Finish setting up the hosted profile before checking it.".into());
             }
             Ok(())
         }

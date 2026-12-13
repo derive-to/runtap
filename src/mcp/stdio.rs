@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy},
     net::{UnixListener, UnixStream},
+    sync::Notify,
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
@@ -67,6 +68,7 @@ const ACCEPTED: u8 = 1;
 
 pub struct StdioBridge {
     task: JoinHandle<()>,
+    stop: Arc<Notify>,
     socket: PathBuf,
 }
 
@@ -96,8 +98,14 @@ impl StdioBridge {
             let _ = remove_socket(&socket);
             return Err(error.into());
         }
-        let task = tokio::spawn(accept(listener, accounts, dispatch, origin));
-        Ok(Self { task, socket })
+        let stop = Arc::new(Notify::new());
+        let task = tokio::spawn(accept(listener, accounts, dispatch, origin, stop.clone()));
+        Ok(Self { task, stop, socket })
+    }
+
+    pub(crate) async fn stop(mut self) {
+        self.stop.notify_one();
+        let _ = (&mut self.task).await;
     }
 }
 
@@ -125,19 +133,23 @@ async fn accept(
     accounts: Arc<Accounts>,
     dispatch: Arc<PublishedTools>,
     origin: Arc<str>,
+    stop: Arc<Notify>,
 ) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
+            biased;
+            _ = stop.notified() => break,
+            _ = connections.join_next(), if !connections.is_empty() => {}
             result = listener.accept() => {
-                let Ok((socket, _)) = result else { return };
+                let Ok((socket, _)) = result else { break };
                 if connections.len() < MAX_CONNECTIONS {
                     connections.spawn(serve(socket, accounts.clone(), dispatch.clone(), origin.clone()));
                 }
             }
-            _ = connections.join_next(), if !connections.is_empty() => {}
         }
     }
+    connections.shutdown().await;
 }
 
 async fn serve(

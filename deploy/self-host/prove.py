@@ -360,6 +360,31 @@ def prove(data):
                 edge.check_catalog()
         assert edge.tools(token)("ledger.list", {}) == RECORD
         print(f"PASS scoped MCP grant and Ledger row after {initial_version} to {version}", flush=True)
+        settings = deployment / "runtap.env"
+
+        def refuse_wrong_origin(action):
+            original_settings = settings.read_text()
+            try:
+                settings.write_text(original_settings.replace(ORIGIN, "https://other.example"))
+                refusal = operator(action, capture=True, check=False)
+                assert refusal.returncode != 0 and "different instance mode or HTTPS origin" in refusal.stderr, refusal
+                assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+            finally:
+                settings.write_text(original_settings)
+
+        refuse_wrong_origin("start")
+        key = deployment / "vault.key"
+        original_key = key.read_bytes()
+        try:
+            key.write_text(secrets.token_hex(32))
+            refusal = operator("backup", str(backup), capture=True, check=False)
+            assert refusal.returncode != 0 and "original key" in refusal.stderr, refusal
+            assert not backup.exists()
+            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+            assert edge.tools(token)("ledger.list", {}) == RECORD
+        finally:
+            key.write_bytes(original_key)
+        print("PASS wrong origin and vault key refused before live reconfiguration or backup", flush=True)
         pending = deployment / "upgrade"
         with subprocess.Popen(
             [release / "runtap-host", "upgrade"], start_new_session=True,
@@ -383,18 +408,9 @@ def prove(data):
         refusal = operator("backup", str(backup), capture=True, check=False)
         assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
         assert not backup.exists()
-        with (deployment / "runtap.env").open("a") as settings:
-            settings.write("RUNTAP_NO_UPDATE_CHECK=1")
-        settings = deployment / "runtap.env"
-        original_settings = settings.read_text()
-        try:
-            settings.write_text(original_settings.replace(ORIGIN, "https://other.example"))
-            refusal = operator("upgrade", capture=True, check=False)
-            assert refusal.returncode != 0 and "different HTTPS origin" in refusal.stderr, refusal
-            assert pending.readlink() == target
-            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
-        finally:
-            settings.write_text(original_settings.replace(ORIGIN, f'"{ORIGIN}"'))
+        refuse_wrong_origin("upgrade")
+        assert pending.readlink() == target
+        settings.write_text(settings.read_text().replace(ORIGIN, f'"{ORIGIN}"') + "RUNTAP_NO_UPDATE_CHECK=1")
         due = int(time.time() * 1000) + 75000
         _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
             "tool": "record", "input": {"message": "job survived Compose recreation"},
@@ -460,13 +476,16 @@ def prove(data):
         damaged = data / "damaged"
         damaged.mkdir(mode=0o700)
         subprocess.run(["tar", "-xzf", backup, "-C", damaged], check=True)
-        (damaged / "profile/jobs.sqlite").unlink()
         broken = data / "damaged.tgz"
-        subprocess.run(["tar", "-czf", broken, "-C", damaged, "."], check=True)
-        refusal = operator("restore", str(broken), bundle=release, capture=True, check=False)
-        assert refusal.returncode != 0 and "profile format" in refusal.stderr, refusal
-        assert not deployment.exists()
-        print("PASS incomplete profile refused before publishing a restored directory", flush=True)
+        for name, message in [("jobs.sqlite", "profile format"), ("apps/ledger.sqlite3", "app database")]:
+            missing = damaged / "profile" / name
+            saved = missing.rename(data / "excluded")
+            subprocess.run(["tar", "-czf", broken, "-C", damaged, "."], check=True)
+            saved.rename(missing)
+            refusal = operator("restore", str(broken), bundle=release, capture=True, check=False)
+            assert refusal.returncode != 0 and message in refusal.stderr, refusal
+            assert not deployment.exists()
+        print("PASS missing queue or app refused before publishing a restored directory", flush=True)
         operator("restore", str(backup), bundle=release)
         status = operator("status", capture=True).stdout
         assert f"Run {deployment}/runtap-host start." in status

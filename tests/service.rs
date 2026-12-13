@@ -643,12 +643,18 @@ fn local_profile_retains_origin_and_requires_its_original_vault() {
             .unwrap()
     };
     let first = successful(run(&["start"]));
-    let second = successful(run(&["restart"]));
-    successful(run(&["stop"]));
-    assert_eq!(origin(&first), origin(&second));
     let id = std::fs::read_to_string(profile.join("vault-id")).unwrap();
     let key = home.path().join(".runtap-keys").join(id);
     let backup = home.path().join("backup");
+    let running = successful(run(&["status"]));
+    std::fs::rename(&key, &backup).unwrap();
+    let refusal = run(&["restart"]);
+    std::fs::rename(&backup, &key).unwrap();
+    assert!(!refusal.status.success());
+    assert_eq!(successful(run(&["status"])), running);
+    let second = successful(run(&["restart"]));
+    successful(run(&["stop"]));
+    assert_eq!(origin(&first), origin(&second));
     std::fs::rename(&key, &backup).unwrap();
     let error = run(&["start"]);
     assert!(!error.status.success());
@@ -707,7 +713,17 @@ fn incompatible_profiles_are_refused_before_any_store_changes() {
         assert!(original == stores());
     }
     fs::write(&marker, "runtap/1\nhttps://team.example").unwrap();
-    successful(cli(&profile, &check));
+    let id = fs::read_to_string(profile.join("vault-id")).unwrap();
+    successful(
+        command(&profile)
+            .args(check)
+            .env(
+                "RUNTAP_VAULT_KEY_FILE",
+                home.path().join(".runtap-keys").join(id),
+            )
+            .output()
+            .unwrap(),
+    );
     assert!(
         !cli(
             &profile,
@@ -765,6 +781,17 @@ fn interrupted_setup_is_retryable_but_an_incomplete_restore_cannot_start() {
         assert!(!path.exists());
         fs::rename(saved, path).unwrap();
     }
+    let queue = profile.join("jobs.sqlite");
+    let saved = home.path().join("saved");
+    let marker_value = fs::read(&marker).unwrap();
+    fs::rename(&queue, &saved).unwrap();
+    fs::write(&marker, pending).unwrap();
+    let incomplete = cli(&profile, &["start"]);
+    assert!(!incomplete.status.success());
+    assert!(!queue.exists());
+    fs::write(&marker, marker_value).unwrap();
+    fs::rename(saved, queue).unwrap();
+
     let partial = home.path().join("partial");
     fs::create_dir(&partial).unwrap();
     fs::set_permissions(&partial, fs::metadata(&profile).unwrap().permissions()).unwrap();

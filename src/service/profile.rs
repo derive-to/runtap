@@ -10,10 +10,11 @@ use super::{Connection, Error, Result};
 
 const PROFILE_FORMAT: &str = "runtap/1\n";
 const INITIALIZING: &str = "initializing\n";
-const DATABASES: [&str; 4] = [
+const STORES: [&str; 5] = [
     "host.sqlite",
-    "jobs.sqlite",
+    "apps",
     "activity.sqlite",
+    "jobs.sqlite",
     "events.sqlite",
 ];
 const INVALID_PROFILE: &str = "Unknown or incomplete profile format. Use the matching Runtap release or restore a complete backup. To start fresh, choose a new profile.";
@@ -132,7 +133,7 @@ impl Profile {
 
     pub(crate) fn read_mode(&self) -> Result<Option<(String, bool)>> {
         let marker = self.dir().join("instance-mode");
-        let mut stores = DATABASES.into_iter().chain(["vault-id", "apps"]);
+        let mut stores = STORES.into_iter().chain(["vault-id"]);
         if !marker.try_exists()?
             && stores.all(|name| matches!(self.dir().join(name).try_exists(), Ok(false)))
         {
@@ -148,22 +149,19 @@ impl Profile {
         if mode != "local" && super::hosted_authority(mode).is_err() {
             return Err(INVALID_PROFILE.into());
         }
-        if pending.is_none() {
-            let metadata = |name: &str| {
-                self.dir()
-                    .join(name)
-                    .symlink_metadata()
-                    .map_err(|_| INVALID_PROFILE)
-            };
-            if !metadata("apps")?.is_dir() {
-                return Err(INVALID_PROFILE.into());
+        let mut required = pending.is_none();
+        for name in STORES.into_iter().rev() {
+            let metadata = self.dir().join(name).symlink_metadata();
+            match metadata {
+                Err(error) if !required && error.kind() == io::ErrorKind::NotFound => continue,
+                Ok(info) if name == "apps" && info.is_dir() => {}
+                Ok(info)
+                    if name != "apps"
+                        && info.is_file()
+                        && (pending.is_some() || info.len() > 0) => {}
+                _ => return Err(INVALID_PROFILE.into()),
             }
-            for name in DATABASES {
-                let info = metadata(name)?;
-                if !info.is_file() || info.len() == 0 {
-                    return Err(INVALID_PROFILE.into());
-                }
-            }
+            required = true;
         }
         Ok(Some((mode.to_owned(), pending.is_none())))
     }
@@ -175,7 +173,48 @@ impl Profile {
         if recorded != origin.unwrap_or("local") {
             return Err("This profile belongs to a different instance mode or HTTPS origin".into());
         }
+        if ready {
+            self.check_contents(origin.is_none())?;
+        }
         Ok(ready)
+    }
+
+    fn check_contents(&self, local: bool) -> Result<()> {
+        use rusqlite::{Connection, OpenFlags};
+        let mut uri = url::Url::from_file_path(self.dir().join("host.sqlite"))
+            .map_err(|_| INVALID_PROFILE)?;
+        if !self.dir().join("host.sqlite-wal").try_exists()? {
+            uri.set_query(Some("immutable=1"));
+        }
+        let db = Connection::open_with_flags(
+            uri.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let key = super::configured_key(local.then_some(self), true)?;
+        let sealed =
+            crate::access::VaultKey::verify(&db, key.as_ref()).map_err(super::vault_error)?;
+        if key.is_some() && !sealed {
+            return Err(INVALID_PROFILE.into());
+        }
+        let apps = self.dir().join("apps");
+        let mut statement = db.prepare("SELECT app FROM apps")?;
+        for id in statement.query_map([], |row| row.get::<_, String>(0))? {
+            let id = id?;
+            if !crate::apps::valid_app_id(&id)
+                || !apps
+                    .join(format!("{id}.sqlite3"))
+                    .symlink_metadata()
+                    .is_ok_and(|info| info.is_file() && info.len() > 0)
+            {
+                return Err(
+                    "An installed app database is missing. Restore a complete profile backup."
+                        .into(),
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn bind_mode(&self, origin: Option<&str>) -> Result<Option<String>> {

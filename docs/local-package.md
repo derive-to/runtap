@@ -27,9 +27,10 @@ at a release missing its metadata, the installer refuses to replace it.
 Stop all profiles, check `readlink ~/.local/bin/runtap` and move just the
 launcher aside. Keep it until the replacement starts. If the installed
 release matches, Runtap reuses it and leaves a running service uninterrupted.
-Use `runtap restart` to apply changes to environment variables. If startup
-fails and the service is stopped, the installer restores the previous
-launcher if it was still in place. Fix the reported problem and run `runtap start`.
+Use `runtap restart` to apply changes to environment variables. The installer
+switches the launcher only after the new service starts. If startup fails,
+fix the reported problem.
+Use the previous launcher to check `runtap status` and start it again if needed.
 
 If the installer reports an unknown profile format, leave the profile intact.
 Use the release that created it or restore a complete backup with its matching

@@ -128,7 +128,8 @@ check_profile() {
   local origin settings="$1/runtap.env"
   origin=$(compose config | sed -n 's/^ *RUNTAP_ORIGIN: //p')
   engine run --rm --pull=never --network=none --read-only --cap-drop=ALL \
-    --volume "$1/profile:/profile:ro" "$image" --profile /profile host --origin "$origin" --check
+    --volume "$1/profile:/profile:ro" --volume "$1/vault.key:/vault.key:ro" \
+    --env RUNTAP_VAULT_KEY_FILE=/vault.key "$image" --profile /profile host --origin "$origin" --check
 }
 
 require_local_image() {
@@ -258,7 +259,11 @@ case "$1" in
         engine ps --all --filter "label=com.docker.compose.project=$project" \
           --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
         ;;
-      start) start ;;
+      start)
+        container=$(compose ps --status running -q runtap)
+        if [[ -n $container ]]; then check_profile "$data"; fi
+        start
+        ;;
       invite) compose exec -T runtap runtap operator-invite ;;
       reset) compose exec -T runtap runtap operator-reset ;;
       stop) compose down ;;
@@ -273,6 +278,7 @@ case "$1" in
           [[ $(engine inspect --format '{{.Config.Image}}' "$container") == "$(compose config --images runtap)" ]] ||
             fail 'Deployment differs from saved settings. Finish the upgrade before backing up.'
         fi
+        check_profile "$data"
         active=$(compose ps --status running --status restarting --services)
         if [[ -n $active ]]; then
           mapfile -t running <<< "$active"
@@ -293,10 +299,11 @@ case "$1" in
             load_control "$pending"
           fi
           require_local_image "$image"
-          check_profile "$data"
         else
           load_release
-          check_profile "$data"
+        fi
+        check_profile "$data"
+        if [[ ! -L $pending ]]; then
           save_release "$data" upgrade
           load_control "$pending"
         fi
