@@ -638,7 +638,7 @@ async fn schedule_control<T: Send + 'static>(
             return state
                 .accounts
                 .with_job_access(
-                    apps.map(|app| (app, &[][..])),
+                    apps.map(|app| (app, &[][..], None)),
                     actor,
                     editing,
                     agent,
@@ -680,7 +680,7 @@ fn with_schedule_execution<T>(
         .map(|s| (s.app_id.clone(), s.version.clone()))
         .chain([(scope.app.into(), rule.version.clone())]);
     let mut targets = BTreeMap::new();
-    let needs_review = agent.is_some() || rule.selected_accounts;
+    let needs_review = agent.is_some() || rule.restricted();
     if needs_review {
         for (app, version) in pins.clone() {
             if targets.contains_key(&app)
@@ -712,16 +712,21 @@ fn with_schedule_execution<T>(
         }
     }
     let slots = workflow_slots(&targets, !editing);
-    scope.with_pins(pins, editing, &slots, agent, |mut links| {
-        if !needs_review {
-            return apply(Value::Null);
-        }
-        let db = scope.store.connect(false).map_err(job_error)?;
-        let request = access.plan(&db).map_err(job_error)?;
-        request.check_selection(&slots, &mut links)?;
+    scope.with_pins(pins, editing, &slots, agent, Some(rule), |links| {
         let Some(agent) = agent else {
             return apply(Value::Null);
         };
+        if links.selected
+            && !rule.restricted()
+            && slots.values().flatten().any(|slot| slot.scope == SlotScope::Personal)
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "This schedule follows all linked personal accounts. Run it in Automations or request one limited to selected accounts.",
+            ));
+        }
+        let db = scope.store.connect(false).map_err(job_error)?;
+        let request = access.plan(&db).map_err(job_error)?;
         let review = super::workspace::WorkflowReview::control(agent, rule, &request)
             .check(scope.actor, &request, &targets, &slots, links.accounts)?
             .ok_or_else(ApiError::internal)?;
@@ -1076,7 +1081,7 @@ pub(super) fn submit_workflow(
         .map(|(app, (version, _))| (app.clone(), version.clone()));
     let agent = review.as_ref().map(|r| r.agent.clone());
     let workspace = agent.as_ref();
-    scope.with_pins(pins, !personal, &slots, workspace, |links| {
+    scope.with_pins(pins, !personal, &slots, workspace, None, |links| {
         if let Some(review) = review {
             request.select_accounts(&targets, &slots, &links)?;
             if let Some(preview) =
@@ -1352,7 +1357,7 @@ impl JobScope<'_> {
         editing: bool,
         action: impl FnOnce() -> super::Result<T>,
     ) -> Reply<T> {
-        self.with_pins(pins, editing, &BTreeMap::new(), None, |_| {
+        self.with_pins(pins, editing, &BTreeMap::new(), None, None, |_| {
             action().map_err(job_error)
         })
     }
@@ -1363,6 +1368,7 @@ impl JobScope<'_> {
         editing: bool,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
         workspace: Option<&AuthorizedAgent>,
+        rule: Option<&RecurringSchedule>,
         action: impl FnOnce(JobLinks<'_>) -> Reply<T>,
     ) -> Reply<T> {
         let pins: Vec<_> = pins.into_iter().collect();
@@ -1373,7 +1379,13 @@ impl JobScope<'_> {
                         .map(|(app, _)| app.as_str())
                         .filter(|app| *app != self.app),
                 )
-                .map(|app| (app, slots.get(app).map_or(&[][..], Vec::as_slice)));
+                .map(|app| {
+                    (
+                        app,
+                        slots.get(app).map_or(&[][..], Vec::as_slice),
+                        rule.and_then(|r| r.selection(app)),
+                    )
+                });
             self.state
                 .accounts
                 .with_job_access(apps, self.actor, editing, workspace, action)

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    access::{AccountError, AuthorizedAgent, JobLinks, Principal, ReviewLink, Slot, SlotScope},
+    access::{AuthorizedAgent, JobLinks, Principal, ReviewLink, Slot, SlotScope},
     apps::runtime::review_accounts,
     runner::Manifest,
     service::{
@@ -201,54 +201,6 @@ impl WorkflowRequest {
                 })
                 .collect();
             step.selected_accounts = Some(pins);
-        }
-        Ok(())
-    }
-
-    pub(super) fn check_selection(
-        &self,
-        slots: &BTreeMap<&str, Vec<Slot<'_>>>,
-        links: &mut JobLinks<'_>,
-    ) -> Reply<()> {
-        if !self
-            .steps
-            .iter()
-            .any(|step| step.selected_accounts.is_some())
-        {
-            return if links.hidden {
-                Err(AccountError::OutsideConnection.into())
-            } else {
-                Ok(())
-            };
-        }
-        for (&app, slots) in slots {
-            let mut pins: BTreeMap<_, _> = self
-                .steps
-                .iter()
-                .filter(|step| step.target.app_id == app)
-                .filter_map(|step| step.selected_accounts.as_ref())
-                .flatten()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
-                .collect();
-            let accounts = links.accounts.get_mut(app).into_iter().flatten();
-            for (slot, rows) in slots.iter().zip(accounts) {
-                if slot.scope == SlotScope::Personal {
-                    rows.retain(|link| {
-                        let key = slot.binding_key(&link.account);
-                        if pins.get(key.as_str()) != Some(&link.approval_key.as_str()) {
-                            return false;
-                        }
-                        pins.remove(key.as_str());
-                        true
-                    });
-                }
-            }
-            if !pins.is_empty() {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "A reviewed personal account changed or is unavailable. Restore its link or approve a replacement automation.",
-                ));
-            }
         }
         Ok(())
     }

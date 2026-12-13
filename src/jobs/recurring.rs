@@ -81,7 +81,7 @@ pub struct ScheduledStep {
     #[serde(skip_deserializing)]
     pub retired: bool,
     #[serde(skip_serializing)]
-    selected_accounts: Option<serde::de::IgnoredAny>,
+    pub(super) selected_accounts: Option<super::ApprovalBindings>,
     pub app_id: String,
     pub version: String,
     pub tool: String,
@@ -119,6 +119,23 @@ pub struct RecurringSchedule {
 }
 
 impl RecurringSchedule {
+    pub(super) fn restricted(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.selected_accounts.is_some())
+    }
+
+    pub(super) fn selection(&self, app: &str) -> Option<super::ApprovalBindings> {
+        self.steps
+            .iter()
+            .filter(|step| step.app_id == app)
+            .filter_map(|step| step.selected_accounts.clone())
+            .reduce(|mut accounts, next| {
+                accounts.extend(next);
+                accounts
+            })
+    }
+
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let last_state = if matches!(row.get_ref(10)?, rusqlite::types::ValueRef::Null) {
             None
@@ -149,7 +166,11 @@ impl RecurringSchedule {
             created_at: row.get(7)?,
             cancelled_at,
             last_job: row.get(9)?,
-            selected_accounts: steps.iter().any(|step| step.selected_accounts.is_some()),
+            selected_accounts: steps.iter().any(|step| {
+                step.selected_accounts
+                    .as_ref()
+                    .is_some_and(|pins| !pins.is_empty())
+            }),
             steps,
             last_workflow: row.get(15)?,
             declaration: row.get(16)?,

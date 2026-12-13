@@ -76,6 +76,10 @@ impl From<AccountError> for ApiError {
                 StatusCode::FORBIDDEN,
                 "Allow this personal account for the agent in Connections, then request review again.",
             ),
+            AccountError::StaleApproval => Self(
+                StatusCode::CONFLICT,
+                "A reviewed personal account changed or is unavailable. Restore its link or approve a replacement automation.",
+            ),
             AccountError::Forbidden => Self::not_found(),
             AccountError::Invalid => Self(StatusCode::BAD_REQUEST, "Invalid account settings."),
             AccountError::Locked => Self(StatusCode::LOCKED, "The account vault is locked."),

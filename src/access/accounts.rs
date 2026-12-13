@@ -133,7 +133,6 @@ pub struct ResolvedAccount {
 pub(crate) struct JobLinks<'a> {
     pub accounts: BTreeMap<&'a str, Vec<Vec<ReviewLink>>>,
     pub selected: bool,
-    pub hidden: bool,
 }
 
 pub(crate) struct ReviewLink {
@@ -457,7 +456,7 @@ impl Accounts {
 
     pub(crate) fn with_job_access<'a, T>(
         &self,
-        apps: impl IntoIterator<Item = (&'a str, &'a [Slot<'a>])>,
+        apps: impl IntoIterator<Item = (&'a str, &'a [Slot<'a>], Option<BTreeMap<String, String>>)>,
         actor: &Principal,
         editing: bool,
         workspace: Option<&AuthorizedAgent>,
@@ -483,11 +482,13 @@ impl Accounts {
             let mut links = JobLinks {
                 accounts: BTreeMap::new(),
                 selected: selected.is_some(),
-                hidden: false,
             };
-            for (app, slots) in apps {
+            for (app, slots, pins) in apps {
                 allowed(can_use(tx, app, actor.subject(), editing)?)?;
                 if !slots.is_empty() {
+                    let caller = pins
+                        .as_ref()
+                        .map_or(caller, |pins| Caller::Selected(actor, pins));
                     let mut reviewed = Self::review_links(tx, app, caller, slots)?;
                     if let Some(selection) = &selected {
                         for (slot, rows) in slots.iter().zip(&mut reviewed) {
@@ -500,10 +501,9 @@ impl Accounts {
                                     .iter()
                                     .any(|entry| entry.app == app && entry.account == row.account)
                             });
-                            if rows.is_empty() {
+                            if rows.is_empty() || (pins.is_some() && before != rows.len()) {
                                 return Err(AccountError::OutsideConnection);
                             }
-                            links.hidden |= before != rows.len();
                         }
                     }
                     links.accounts.insert(app, reviewed);

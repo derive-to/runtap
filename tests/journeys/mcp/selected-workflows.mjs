@@ -20,10 +20,10 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const code = `import {defineApp,workflow} from "@runtap/sdk";
     async function readAccounts(ctx) {
       const ids=async slot=>(await ctx.accounts(slot)).map(x=>x.id).sort();
-      return {personal:await ids('inbox'),shared:await ids('board')};
+      return {personal:await ids('inbox'),shared:await ids('board'),archive:await ids('archive')};
     }
     export default defineApp({
-      accounts:{inbox:{origin:'${service}',scope:'personal',many:true},board:{origin:'${service}',scope:'app',many:true}},
+      accounts:{archive:{origin:'${service}',scope:'personal',many:true},inbox:{origin:'${service}',scope:'personal',many:true},board:{origin:'${service}',scope:'app',many:true}},
       migrations:["CREATE TABLE delivered(ids TEXT)"],
       workflows:{other:workflow({input:{type:"object"}},async()=>({ok:true})),
         collect:workflow({input:{type:"object"}},async({step})=>step.do("inspect",readAccounts))},
@@ -115,7 +115,14 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const review = async (proposal) => {
     const { review } = await read(proposal);
     const workflow = review.workflow ?? review.control.execution;
-    assert.deepEqual(workflow.apps.inbox.accounts.map((account) => account.label).sort(), ["Team", "Work"]);
+    assert.deepEqual(
+      workflow.apps.inbox.accounts.map(({ slot, label }) => [slot, label]),
+      [
+        ["archive", null],
+        ["board", "Team"],
+        ["inbox", "Work"],
+      ],
+    );
     assert.equal(workflow.selected_accounts, true);
     assert.ok(!JSON.stringify(workflow).includes(home));
   };
@@ -154,11 +161,25 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     assert.fail(JSON.stringify(result));
   };
   const jobResult = async (id) => (await wait(path + "/jobs/" + id, (view) => view.job.state === "completed")).result;
-  const accounts = { personal: [work], shared: [team] };
+  const accounts = { personal: [work], shared: [team], archive: [] };
   const runs = async () => (await api(path + "/tools/history", "POST", {})).rows;
   let series, pending, delayed, gate;
   try {
     await select();
+    const local = (
+      await client.callTool({
+        name: "runtap_request",
+        arguments: {
+          action: "workflow",
+          app: "weekly",
+          plan: { ...plan, name: "Local only", steps: [{ tool: "list", input: {} }] },
+        },
+      })
+    ).structuredContent;
+    const localSchedule = await api("mcp/requests/" + local.request_id, "POST", { approve: true });
+    assert.equal(localSchedule.status, "approved");
+    assert.equal((await api("apps/weekly/schedules"))[0].selected_accounts, false);
+    await api("apps/weekly/schedules/" + localSchedule.id, "DELETE");
     await assert.rejects(schedule(plan), /Allow this personal account/);
     await select(work);
     const stale = await schedule(plan);
@@ -169,20 +190,24 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     await select(work);
     const broad = await api(path + "/workflows", "POST", { ...plan, name: "All personal accounts" });
     assert.equal(broad.selected_accounts, false);
-    await assert.rejects(
+    const requestControl = (rule, command) =>
       client.callTool({
         name: "runtap_request",
-        arguments: {
-          action: "control",
-          app,
-          schedule: broad.id,
-          command: "run",
-        },
-      }),
-      /Allow this personal account/,
-    );
-    await api(path + "/schedules/" + broad.id, "DELETE");
+        arguments: { action: "control", app, schedule: rule.id, command },
+      });
     series = await approve(await schedule(plan), "selected-accounts");
+    await api(path + "/accounts/archive", "PUT", { account: home });
+    const sameScopeRun = await requestControl(series, "run");
+    await review(sameScopeRun.structuredContent);
+    await api("mcp/requests/" + sameScopeRun.structuredContent.request_id, "POST", { approve: false });
+    await api(path + "/accounts/archive", "PUT", { unlink: home });
+    await select(work, home);
+    await assert.rejects(requestControl(broad, "run"), /all linked personal accounts/);
+    await api(path + "/schedules/" + broad.id, "PATCH", { paused: true });
+    await assert.rejects(requestControl(broad, "resume"), /all linked personal accounts/);
+    await select(work);
+    await assert.rejects(requestControl(broad, "resume"), /all linked personal accounts/);
+    await api(path + "/schedules/" + broad.id, "DELETE");
     const guarded = await approve(
       await schedule({
         run_as: "personal",
@@ -214,10 +239,18 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   }
   await api("oauth/clients/" + client_id, "DELETE");
   const travel = await connect("Travel", "inbox");
+  await api(path + "/accounts/archive", "PUT", { account: home });
   await restart();
   const jobPath = path + "/jobs/" + pending;
   const step = await api(jobPath + "/approval");
-  assert.deepEqual(step.accounts.map((account) => account.label).sort(), ["Team", "Work"]);
+  assert.deepEqual(
+    step.accounts.map(({ slot, label }) => [slot, label]),
+    [
+      ["archive", null],
+      ["board", "Team"],
+      ["inbox", "Work"],
+    ],
+  );
   await api(jobPath + "/approve", "POST", { token: step.token });
   assert.deepEqual(await jobResult(pending), accounts);
   const control = (command) => call("runtap_request", { action: "control", app, schedule: series.id, command });
@@ -227,6 +260,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.ok(!JSON.stringify(selected).includes(work));
   assert.deepEqual(await api(path + "/tools/inspect", "POST", {}), {
     personal: [work, home, travel].sort(),
+    archive: [home],
     shared: [team],
   });
   await page.goto(origin + "/automations");
