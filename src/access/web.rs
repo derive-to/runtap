@@ -26,7 +26,10 @@ pub(crate) fn routes() -> Router<HostState> {
             "/api/apps/{id}/accounts/{slot}/health/{account}",
             get(account_health).post(check_account),
         )
-        .route("/api/apps/{id}/members/{member}", put(share))
+        .route(
+            "/api/apps/{id}/members/{member}",
+            get(member_access).put(share),
+        )
 }
 
 async fn list(State(state): State<HostState>, actor: Principal) -> Reply<Json<Vec<Account>>> {
@@ -278,16 +281,19 @@ pub(super) fn slot_for<'a>(name: &'a str, declaration: &'a AccountSlot) -> Slot<
     Slot::for_account(name, declaration)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Role {
-    Editor,
-    User,
+async fn member_access(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, member)): Path<(String, String)>,
+) -> Reply<Json<super::groups::MemberAccess>> {
+    Ok(Json(state.accounts.member_access(&actor, &id, &member)?))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Share {
-    role: Option<Role>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    role: Option<AppRole>,
 }
 
 async fn share(
@@ -302,15 +308,7 @@ async fn share(
         .map_err(|_| ApiError::internal())?
         .map(|user| user.principal())
         .ok_or_else(ApiError::not_found)?;
-    state.accounts.set_role(
-        &id,
-        &actor,
-        &member,
-        input.role.map(|role| match role {
-            Role::Editor => AppRole::Editor,
-            Role::User => AppRole::User,
-        }),
-    )?;
+    state.accounts.set_role(&id, &actor, &member, input.role)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

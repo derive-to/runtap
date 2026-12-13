@@ -260,6 +260,41 @@ try {
   await record("Member note");
   await verifyMemberActivity(operator, member, origin, "Member note");
 
+  const memberId = (await (await api(member, origin, "/api/session", "GET")).json()).subject;
+  const sharing = "/api/apps/ledger/members/" + memberId;
+  await api(member, origin, sharing, "GET", undefined, 404);
+  const checkAccess = async (label, expected) => {
+    const next = operator.waitForResponse(response => response.url().endsWith(sharing) && response.request().method() === "GET");
+    await operator.getByRole("button", { name: label, exact: true }).click();
+    assert.equal((await next).status(), 200);
+    await operator.locator("#member-access").filter({hasText:expected}).waitFor();
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === "ledger.record"));
+  };
+  await operator.getByLabel("Member", {exact:true}).selectOption({label:"Fixture member"});
+  await operator.getByText("Can run tools via Reviewers.", { exact: true }).waitFor();
+  await operator.getByLabel("Direct access", {exact:true}).selectOption("user");
+  await checkAccess("Update access","Direct access updated.");
+  await operator.getByLabel("Group role").selectOption("editor");
+  await checkAccess("Update group access","Can edit and deploy via Reviewers.");
+  await operator.getByLabel("Everyone on this instance can run tools").check();
+  await checkAccess("Save instance access","Everyone on this instance can run tools.");
+  await operator.getByLabel("Direct access", {exact:true}).selectOption({label:"Remove direct access"});
+  await checkAccess("Update access", "Direct access removed. Can edit and deploy via Reviewers. Everyone on this instance can run tools.");
+  await api(member, origin, "/api/apps/ledger/source", "GET");
+  await screenshot(operator, "operator-sharing");
+  await operator.setViewportSize({width:390,height:844});
+  await screenshot(operator, "operator-sharing-mobile");
+  assert.equal(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await operator.setViewportSize({width:1280,height:720});
+  await operator.getByLabel("Group role").selectOption("");
+  await checkAccess("Update group access","Everyone on this instance can run tools.");
+  await api(member, origin, "/api/apps/ledger/source", "GET", undefined,404);
+  await operator.getByLabel("Group role").selectOption("user");
+  await checkAccess("Update group access","Can run tools via Reviewers. Everyone on this instance can run tools.");
+  await operator.getByLabel("Everyone on this instance can run tools").uncheck();
+  await checkAccess("Save instance access","Can run tools via Reviewers.");
+  console.log("PASS direct, editor group and everyone grants agree with browser and live MCP access after each change");
+
   await operator.getByRole("link", { name: "Members & groups" }).click();
   await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).click();
   await operator.getByLabel("Add a member to Reviewers").waitFor();
@@ -404,6 +439,7 @@ try {
     assert.equal(created.steps[0].tool, step.tool);
     assert.equal(created.steps[0].state, "awaiting_approval");
     await workflow.getByRole("button", { name: "Refresh runs" }).click();
+    return created;
   }
   await submitWorkflow("team-handoff", {tool:"post",input:handoff});
   const inbox = "/api/mcp/pending";
@@ -446,18 +482,27 @@ try {
   await operator.getByLabel("Switch app", { exact: true }).selectOption("ledger");
   await operator.getByRole("button", { name: "Runs", exact: true }).click();
   const localMessage = "Operator approved this exact Ledger entry";
-  await submitWorkflow("ledger", {tool:"record",input:{message:localMessage},approval_required:true});
+  const reviewedRun = await submitWorkflow("ledger", {tool:"record",input:{message:localMessage},approval_required:true});
   await review.waitFor();
   assert.equal(await approve.isEnabled(), false);
   await review.click();
   await workflow.getByText(localMessage, { exact: false }).waitFor();
   await approve.click();
-  await operator.waitForFunction(async () => {
-    const response = await fetch("/api/apps/ledger/workflows");
-    return response.ok && (await response.json()).some(run => run.state === "completed");
-  });
+  const deadline = Date.now() + 14_000;
+  for (;;) {
+    const runs = await (await api(operator, origin, "/api/apps/ledger/workflows", "GET")).json();
+    const reviewed = runs.find(run => run.id === reviewedRun.id);
+    assert.ok(reviewed, "Reviewed workflow must be visible to its approver");
+    if (reviewed.state === "completed") {
+      assert.equal(reviewed.steps[0].state, "completed");
+      break;
+    }
+    assert.ok(["waiting", "running"].includes(reviewed.state) && Date.now() < deadline, reviewed.state);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
   const savedRecords = await (await api(operator, origin, "/api/apps/ledger/tools/list", "POST", {})).json();
   assert.equal(savedRecords.notes[0].message, localMessage);
+  assert.equal(savedRecords.notes.filter(note => note.message === localMessage).length, 1);
   console.log("PASS reviewed Ledger workflow completed and persisted the exact approved entry");
   const reviewMessage = "Keep this reviewed input visible";
   const jobs = "/api/apps/ledger/jobs";

@@ -3,6 +3,7 @@
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
+  import Identifier from "../ui/identifier.svelte";
   import { onMount, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { report, session } from "../session.svelte";
@@ -76,6 +77,7 @@
     <Input id="personal-label" required maxlength={96} autocomplete="name" bind:value={label} />
     <Button variant="outline" type="submit" disabled={!profile || pending.name}>Save name</Button>
     <p id="personal-name-status" role="status">{notices.name ?? ""}</p>
+    {#if session.user}<Identifier label="User ID" value={session.user.subject}/>{/if}
   </form>
   <Card as="section">
     <h2>Active sessions</h2>
