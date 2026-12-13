@@ -12,6 +12,10 @@ export default defineApp({
   accounts: { reporter: { scope: "personal", origin: "https://reporter.example.test" } },
   migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
   workflows: {
+    filled: workflow({ input: note }, async ({ step }, input) => {
+      await step.do("fill", async () => input.text.repeat(1024 * 1024 - 56));
+      return step.runMutation("start", "start", input);
+    }),
     batch: workflow({ input: note }, async ({ step }, input) => {
       await step.do("prepare", async () => input.text.repeat(900 * 1024));
       return step.runMutation("save", "largeRecord", input);

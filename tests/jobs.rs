@@ -400,6 +400,33 @@ async fn start_fixture_workflow(host: &Host, name: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn full_history_stops_a_child_before_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    deploy_authored(&host, "/api/apps/workflow-ledger").await;
+    let path = start_fixture_workflow(&host, "filled").await;
+    let run = wait_workflow(&host, &path, |r| {
+        matches!(r["status"].as_str(), Some("complete" | "errored"))
+    })
+    .await;
+    assert_eq!(run["error"], "checkpoint size", "{run}");
+    assert_eq!(run["step"], "start");
+    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+    let (history, runs): (i64, i64) = db
+        .query_row(
+            "SELECT length(receipt)+2, (SELECT count(*) FROM authored_workflow_runs)
+         FROM authored_workflow_checkpoints WHERE job=?1",
+            [run["id"].as_str().unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(history, 1024 * 1024);
+    assert_eq!(runs, 1, "the only run should be the parent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn oversized_history_rolls_back_the_mutation_and_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");

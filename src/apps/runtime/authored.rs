@@ -2,7 +2,7 @@ use crate::{
     jobs::{
         AuthoredListInput, AuthoredRun, AuthoredStart, AuthoredStartInput, Claim, JobStore,
         Schedule,
-        authored::{AuthoredState, MutationLimit, WorkflowAccess},
+        authored::{AuthoredState, CheckpointBudget, WorkflowAccess},
     },
     runner::WorkflowAction,
 };
@@ -13,7 +13,7 @@ use super::*;
 pub(crate) enum StepAccess {
     External,
     Query,
-    Mutation(MutationLimit),
+    Mutation(CheckpointBudget),
 }
 
 #[derive(Clone)]

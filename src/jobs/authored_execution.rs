@@ -15,7 +15,7 @@ use crate::{
 use super::{
     Claim, JobStore, Result,
     authored::{
-        AuthoredState, MAX_HISTORY_BYTES, MAX_STEPS, MutationLimit, Progress, step_receipt,
+        AuthoredState, CheckpointBudget, MAX_HISTORY_BYTES, MAX_STEPS, Progress, step_receipt,
     },
     now_millis, payload,
     scheduler::persist_transition,
@@ -70,6 +70,18 @@ enum Step {
     SleepUntil {
         timestamp: i64,
     },
+}
+
+impl Step {
+    fn tag(&self) -> &'static str {
+        match self {
+            Self::Query { .. } => "query",
+            Self::Mutation { .. } => "mutation",
+            Self::External { .. } => "external",
+            Self::Sleep { .. } => "sleep",
+            Self::SleepUntil { .. } => "sleepUntil",
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -306,12 +318,16 @@ async fn advance(
         Some(due) => Progress::Retry(due),
         None => Progress::Fail(reason),
     };
-    let (tool, input, options, access, tag) = match kind {
+    let tag = kind.tag();
+    let Some(budget) = CheckpointBudget::for_step(spec.remaining_bytes, &name, tag) else {
+        return Progress::Fail("checkpoint size");
+    };
+    let (tool, input, options, access) = match kind {
         Step::Sleep { duration } => {
             return match duration.millis() {
                 Some(wait) => checkpoint(
                     &name,
-                    "sleep",
+                    tag,
                     Value::Null.into(),
                     now_millis().saturating_add(wait as i64),
                 ),
@@ -323,7 +339,7 @@ async fn advance(
             if timestamp < 0 || timestamp.saturating_sub(now) > MAX_INTERVAL as i64 {
                 return Progress::Fail("sleep timestamp");
             }
-            return checkpoint(&name, "sleepUntil", Value::Null.into(), timestamp.max(now));
+            return checkpoint(&name, tag, Value::Null.into(), timestamp.max(now));
         }
         Step::External { options } => {
             if !options.valid() {
@@ -338,7 +354,7 @@ async fn advance(
             return match output {
                 Ok(Ok(reply)) => match serde_json::from_value::<ExternalReply>(reply) {
                     Ok(ExternalReply::Complete { output }) => {
-                        checkpoint(&name, "external", output.into(), now_millis())
+                        checkpoint(&name, tag, output.into(), now_millis())
                     }
                     Ok(ExternalReply::Failed { .. })
                         if store.authored_in_flight(claim).unwrap_or(true) =>
@@ -365,21 +381,12 @@ async fn advance(
             tool,
             input,
             options,
-        } => (tool, input, options, StepAccess::Query, "query"),
+        } => (tool, input, options, StepAccess::Query),
         Step::Mutation {
             tool,
             input,
             options,
-        } => {
-            let limit = MutationLimit::new(spec.remaining_bytes, &name);
-            (
-                tool,
-                input,
-                options,
-                StepAccess::Mutation(limit),
-                "mutation",
-            )
-        }
+        } => (tool, input, options, StepAccess::Mutation(budget)),
     };
     if !options.valid() {
         return Progress::Fail("step options");

@@ -1906,14 +1906,19 @@ fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
 
 #[test]
 fn mutation_budget_matches_exact_checkpoint_size_and_depth() {
-    use authored::{MutationLimit, step_receipt};
+    use authored::{CheckpointBudget, step_receipt};
     let name = "Review \"a\" — 週";
     let mut output = json!({"row": "A \n\"title\""});
     let receipt = |value| step_receipt(name, "mutation", value);
     let len = payload(&receipt(output.clone())).unwrap().len();
-    assert!(MutationLimit::new(len, name).permits(&output));
-    assert!(!MutationLimit::new(len - 1, name).permits(&output));
-    let limit = MutationLimit::new(MAX_PAYLOAD_BYTES, name);
+    let budget = |available| CheckpointBudget::for_step(available, name, "mutation");
+    assert!(budget(len).unwrap().permits(&output));
+    assert!(!budget(len - 1).unwrap().permits(&output));
+    let smallest = payload(&receipt(json!(0))).unwrap().len();
+    assert!(budget(smallest - 1).is_none());
+    assert!(budget(smallest).unwrap().permits(&json!(0)));
+    assert!(!budget(smallest).unwrap().permits(&json!(10)));
+    let limit = budget(MAX_PAYLOAD_BYTES).unwrap();
     for _ in 0..=MAX_PAYLOAD_DEPTH {
         assert_eq!(
             limit.permits(&output),

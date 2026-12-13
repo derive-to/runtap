@@ -55,13 +55,12 @@ pub(super) fn step_receipt(name: &str, kind: &str, output: Value) -> Value {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct MutationLimit(usize);
+pub(crate) struct CheckpointBudget(usize);
 
-impl MutationLimit {
-    pub(super) fn new(available: usize, name: &str) -> Self {
-        let empty = step_receipt(name, "mutation", Value::Null);
-        let overhead = empty.to_string().len() - "null".len();
-        Self(available.saturating_sub(overhead))
+impl CheckpointBudget {
+    pub(super) fn for_step(available: usize, name: &str, kind: &str) -> Option<Self> {
+        let smallest = step_receipt(name, kind, Value::from(0)).to_string().len();
+        available.checked_sub(smallest).map(|extra| Self(1 + extra))
     }
 
     pub(crate) fn permits(self, output: &Value) -> bool {
