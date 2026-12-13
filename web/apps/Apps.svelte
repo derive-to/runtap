@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "../ui/button.svelte";
+  import LoadingRows from "../ui/LoadingRows.svelte";
   import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, RequestError } from "../api";
@@ -16,6 +17,7 @@
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   let apps = $state<App[]>();
+  let initialFailure = $state("");
   let requestedCatalog = false;
   let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
@@ -53,6 +55,7 @@
       }
       const previous = app;
       const next = current.find(item => item.id === selected);
+      initialFailure = "";
       apps = current;
       if (previous && !next) {
         session.message = `You no longer have access to ${previous.id}. Ask the app owner if you need access again.`;
@@ -66,6 +69,8 @@
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Your session ended. Sign in again to continue.";
+      } else if (!apps) {
+        initialFailure = error instanceof RequestError ? error.message : "Check your connection and try again.";
       } else {
         report(error);
       }
@@ -177,8 +182,13 @@
         <h2>{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
         <a class="row min-h-11" href="/catalog"><Plus size={16}/>Add integration</a>
       </div>
+    {:else if initialFailure}
+      <div role="alert" class="stack justify-items-start">
+        <p>Couldn’t load your apps. {initialFailure}</p>
+        <Button variant="outline" onclick={() => {initialFailure = ""; void refresh()}}>Retry loading apps</Button>
+      </div>
     {:else}
-      <p>Loading apps…</p>
+      <LoadingRows label="Loading apps…"/>
     {/if}
     {#if (apps?.length ?? 0) > 5 || filter}
       <label class="find-app"><Search size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></label>

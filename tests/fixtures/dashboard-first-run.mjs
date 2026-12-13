@@ -107,7 +107,13 @@ try {
     await filter.fill("ledger.list");
     const rows = page.locator("#run-list > li");
     assert.equal(await rows.count(), 1);
+    await page.route("**/api/activity/*", route => route.fulfill({ status: 503 }), { times: 1 });
     await rows.getByText("Inspect trace", { exact: true }).click();
+    await rows.getByRole("alert").waitFor();
+    await byButton("Retry trace").press("Enter");
+    await rows.getByText(/^Build |^No detailed trace/).waitFor();
+    assert.equal(await rows.getByRole("alert").count(), 0);
+    assert.ok(await rows.locator("summary").evaluate(node => node === document.activeElement));
     await rows.getByText(/Run ID/).waitFor();
     await filter.fill("ledger");
     assert.equal(await rows.locator("details[open]").count(), 1);
@@ -116,9 +122,13 @@ try {
     assert.equal(await rows.locator("details[open]").count(), 0);
     await filter.fill("missing-tool");
     await byButton("Clear filter").click();
+    assert.ok(await filter.evaluate(node => node === document.activeElement));
     await rows.getByText("ledger.record", { exact: true }).waitFor();
     await byButton("Toggle navigation").click();
+    await page.keyboard.press("Tab");
+    assert.ok(await page.locator("#account-links a").first().evaluate(node => node === document.activeElement));
     await page.keyboard.press("Escape");
+    assert.ok(await byButton("Toggle navigation").evaluate(node => node === document.activeElement));
     assert.equal(await page.locator("#menu").getAttribute("aria-expanded"), "false");
     await byLink("Connections").click();
     await byButton("Manage clients").click();

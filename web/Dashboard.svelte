@@ -16,15 +16,18 @@
   const view = review ? "approvals" : params.get("view");
   const inbox = "/connection?view=approvals";
   const request = path === "/connection" && params.has("request");
-  const links = [
+  const primary = [
     ["/apps", "Apps", Blocks], ["/automations", "Automations", CalendarClock],
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
     [inbox, "Approvals", ListChecks],
+  ] as const;
+  const personal = [
     ["/connection?view=members", "Members & groups", Users],
     ["/connection?view=profile", "Your profile", CircleUserRound],
   ] as const;
   const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
-  const nav = $derived(links.filter(([url]) => session.operator || !url.endsWith("=members")));
+  const accountLinks = $derived(session.operator ? personal : [personal[1]]);
+  const nav = $derived([...primary, ...accountLinks]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));
   const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
@@ -51,6 +54,9 @@
   let sso = $state(false);
   let busy = $state(false);
   let menu = $state(false);
+  function dismiss(event: Event) {
+    if (menu && event.target instanceof Element && !event.target.closest("#preferences")) menu = false;
+  }
   let ready = $state(false);
 
   async function connect() {
@@ -147,7 +153,7 @@
 </script>
 
 <svelte:head><title>{title} · Runtap</title></svelte:head>
-<svelte:window onhashchange={connect} onkeydown={e => {
+<svelte:window onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (menu && e.key === "Escape") {
     menu = false;
     document.getElementById("menu")?.focus();
@@ -165,16 +171,22 @@
       <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
     </a>
     {#if session.user}
-      <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
-        {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
-      </Button>
-      <nav class:expanded={menu} id="navigation" aria-label="Workspace">
-        {#each nav as [href, label, Icon]}
-          <a {href} title={label} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
+      <nav id="navigation" aria-label="Workspace">
+        {#snippet link([href,label,Icon]: typeof nav[number])}
+          <a {href} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} aria-current={current?.[0] === href ? "page" : undefined}>
             <Icon size={16} strokeWidth={1.8}/><span>{label}</span>
             {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
           </a>
-        {/each}
+        {/snippet}
+        {#each primary as item}{@render link(item)}{/each}
+        <div id="preferences">
+          <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="account-links" onclick={() => menu = !menu}>
+            {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
+          </Button>
+          <div id="account-links">
+            {#each accountLinks as item}{@render link(item)}{/each}
+          </div>
+        </div>
       </nav>
       {#if session.instance?.hosted && session.operator}<Release/>{/if}
     {/if}

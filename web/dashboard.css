@@ -98,6 +98,9 @@
   }
 }
 @layer components {
+  .empty-state {display:grid;gap:10px;justify-items:center;text-align:center;padding:32px 8px;color:var(--color-subtle)}
+  .empty-state h2 {font-size:16px;color:var(--color-ink)}
+  .empty-state p {max-width:38ch}
   .muted, .quiet {color:var(--color-subtle)}
   .panel {background:white; border:1px solid var(--color-border); border-radius:10px; box-shadow:var(--shadow-xs); padding:16px}
   .panel:where(form,.stack,.flex) > * {margin-top:0}
@@ -137,7 +140,8 @@
     .shell:not(.guest) .rail {display:grid;grid-template-rows:auto 1fr auto;align-items:start;gap:16px;padding:14px 10px 48px;width:auto;min-height:100%}
     .brand {padding-left:7px}
     #navigation {display:flex;flex-direction:column;align-items:stretch;align-self:stretch;flex-wrap:nowrap}
-    #navigation a:is(#members-link,[href$="approvals"] + [href$="profile"]) {margin-top:auto}
+    #preferences {margin-top:auto}
+    #account-links {display:grid;gap:3px}
     #navigation a[href$="approvals"] {margin-top:6px}
     #workspace {margin-block:0}
     #message.quiet {position:fixed;bottom:0;left:0;width:calc(var(--rail) - 1px);background:var(--color-paper);padding:12px 14px}
@@ -194,15 +198,22 @@
     #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 165); color:var(--color-ink); text-decoration:none}
   }
   @media (max-width:960px) {
-    .rail {gap:0;padding-top:6px}
+    .rail {gap:0;padding-top:6px;position:relative}
     #instance-name {max-width:29vw}
     #navigation {flex-basis:100%;min-width:0;padding-bottom:6px}
     #navigation {display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between;gap:0}
     #navigation a {padding:0 4px;justify-content:center;gap:4px;font-size:clamp(12px,3.55vw,14px)}
     #navigation a svg {display:none}
-    #navigation a[href$="approvals"] {position:absolute;top:7px;right:calc(4% + 52px);padding-inline:8px;font-size:14px}
-    #navigation a:nth-child(n+6) {grid-column:span 2}
-    #navigation:not(.expanded) a:nth-child(n+6) {display:none}
+    #navigation a[href$="approvals"] {position:absolute;top:6px;right:48px;padding-inline:8px;font-size:14px}
+    #preferences {position:absolute;top:6px;right:0}
+    #menu[aria-expanded=false] + #account-links {display:none}
+    #account-links {
+      position:absolute;z-index:2;right:0;top:calc(100% + var(--control) + 10px);
+      width:210px;padding:4px;background:white;border-radius:10px;
+      box-shadow:var(--lift),0 8px 24px #18181b14
+    }
+    #account-links a {justify-content:start;padding-inline:10px;gap:10px;min-height:44px;font-size:14px}
+    #account-links a svg {display:block}
     #workspace {padding-top:14px; width:92%}
     #message.quiet {width:1px;height:1px;clip-path:inset(50%)}
     .app-heading h2 {font-size:22px}

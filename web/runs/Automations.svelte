@@ -2,8 +2,9 @@
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import NativeSelect from "../ui/native-select.svelte";
-  import Input from "../ui/input.svelte";
-  import { CalendarClock, ChevronRight, CircleAlert, Pause, Play, RefreshCw } from "@lucide/svelte";
+  import ListToolbar from "../ui/ListToolbar.svelte";
+  import LoadingRows from "../ui/LoadingRows.svelte";
+  import { CalendarClock, ChevronRight, CircleAlert, Pause, Play } from "@lucide/svelte";
   import { api, appPath, appUrl } from "../api";
   import { displayName } from "../apps/Field.svelte";
   import type { App } from "../apps/model";
@@ -70,6 +71,7 @@
       return {...row, action, label: action + " " + row.schedule + " " + row.owner, duplicate: counts.get(row.key)! > 1};
     });
   }, rows => document.hidden ? undefined : compact || rows.length >= 200 ? 60000 : 15000);
+  let toolbar = $state<ListToolbar>();
   let filter = $state("");
   let limit = $state(40);
   const items = $derived(schedules.loadError ? [] : schedules.data ?? []);
@@ -104,26 +106,23 @@
   {/if}
 {:else}
   <section aria-label="Recurring schedules">
-    <div class="actions">
-      {#if items.length}
-        <Input type="search" aria-label="Find a schedule" placeholder="Search by app, tool or day" bind:value={filter} oninput={() => limit = 40} />
-        <NativeSelect aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
-          <option value="">All automations ({items.length})</option>
-          <option value="attention">Needs attention ({attention})</option>
-          <option value="paused">Paused ({paused})</option>
-        </NativeSelect>
-      {/if}
-      <Button variant="outline" size="icon" onclick={schedules.load} disabled={schedules.loading} aria-label="Refresh automations"><RefreshCw size={16}/></Button>
-    </div>
+    <ListToolbar bind:this={toolbar} bind:value={filter} label="Find a schedule" placeholder="Search by app, tool or day"
+      refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
+      <NativeSelect aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
+        <option value="">All automations{items.length ? " (" + items.length + ")" : ""}</option>
+        <option value="attention">Needs attention ({attention})</option>
+        <option value="paused">Paused ({paused})</option>
+      </NativeSelect>
+    </ListToolbar>
     {#if schedules.loadError}
       <p role="alert">Couldn’t load schedules. {schedules.loadError}</p>
     {:else if !schedules.data}
-      <p role="status">Loading schedules…</p>
+      <LoadingRows label="Loading schedules…"/>
     {:else if !items.length}
-      <Card>
+      <Card class="empty-state stack">
         <CalendarClock size={22}/>
         <h2>No recurring work yet</h2>
-        <p>Ask your agent to save a weekly report, or choose a tool in an app and schedule it from Runs.</p>
+        <p>Ask your agent for a weekly report, or open a tool and choose “Schedule this tool”.</p>
         <Button variant="outline" href="/apps">Browse apps</Button>
       </Card>
     {:else}
@@ -151,7 +150,7 @@
             {/if}
           </li>
         {:else}
-          <li>No matching automations. <Button variant="ghost" onclick={() => {filter = ""; statusFilter = ""}}>Clear filters</Button></li>
+          <li class="empty-state"><h2>No matching automations.</h2><Button variant="outline" onclick={() => {filter = ""; statusFilter = ""; toolbar?.focus()}}>Clear filters</Button></li>
         {/each}
       </ul>
       {#if limit < visible.length}<Button variant="outline" onclick={() => limit += 40}>Show more schedules</Button>{/if}
@@ -161,10 +160,8 @@
 
 <style>
   section {display:grid; gap:10px}
-  .actions :global(input) {flex:1 1 16rem}
-  .actions :global([data-slot="native-select-wrapper"]) {width:auto;flex:auto;max-width:16rem}
-  li {display:flex;align-items:center;gap:12px}
-  li :global(button) {min-width:104px;box-shadow:none;color:var(--color-subtle)}
+  li:not(.empty-state) {display:flex;align-items:center;gap:12px}
+  li:not(.empty-state) :global(button) {min-width:104px;box-shadow:none;color:var(--color-subtle)}
   .rule {flex:1;min-width:0}
   @media(min-width:621px){ .rule:only-child {margin-right:116px} }
   .summary,.rule {display:flex;align-items:center;gap:12px;padding:14px;border-radius:12px;font-variant-numeric:tabular-nums}
@@ -178,10 +175,9 @@
   .when strong {justify-content:flex-end}
   .attention {color:#92400e}
   @media(max-width:620px){
-    .actions :global([data-slot="native-select-wrapper"]) {max-width:none}
     li {gap:8px;padding:8px 0}
-    li :global(button) {min-width:62px;padding:0;font-size:13px}
-    li :global(button) :global(svg) {display:none}
+    li:not(.empty-state) :global(button) {min-width:62px;padding:0;font-size:13px}
+    li:not(.empty-state) :global(button) :global(svg) {display:none}
     .rule {grid-template-columns:minmax(0,1fr) auto;padding:0;gap:4px}
     .rule > :global(svg) {grid-column:2;grid-row:1/3;color:var(--color-subtle)}
     .when {text-align:left}

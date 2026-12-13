@@ -3,7 +3,9 @@
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onDestroy } from "svelte";
-  import { RefreshCw } from "@lucide/svelte";
+  import ListToolbar from "./ui/ListToolbar.svelte";
+  import LoadingRows from "./ui/LoadingRows.svelte";
+  import { Activity, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "./api";
   import { session } from "./session.svelte";
 
@@ -40,17 +42,19 @@
     const text = [row.app + "." + row.tool, row.outcome, row.source, origins[row.source], row.id].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   }));
-  let traces = $state<Record<string,Trace|null>>({});
+  let toolbar = $state<ListToolbar>();
+  let traces = $state<Record<string,Trace | null | "loading" | {error:string}>>({});
   let search = $state(new URLSearchParams());
   let generation = 0;
   const endpoint = $derived(diagnostics ? "/api/instance/diagnostics/"+signal : instance ? "/api/instance/activity" : "/api/activity");
 
-  function fail(e:unknown, current:number) {
+  function fail(e:unknown, current:number, id?:string) {
     if (generation !== current) return;
     if ((instance || diagnostics) && e instanceof RequestError && [401,403].includes(e.status)) {
       records = [];
       location.replace("/activity");
-    } else status = errorMessage(e);
+    } else if (id) traces[id] = {error:errorMessage(e)};
+    else status = errorMessage(e);
   }
 
   async function load(event?:Event) {
@@ -77,14 +81,22 @@
       fail(e,current);
     } finally { if (current === generation) pending = false; }
   }
-  async function inspect(id:string, open:boolean) {
-    if (!open || Object.hasOwn(traces,id)) return;
+  async function inspect(id:string) {
+    if (traces[id] === "loading") return;
+    traces[id] = "loading";
     const current = generation;
     try {
       const result = await api<{trace:Trace|null}>(endpoint+"/"+encodeURIComponent(id));
       if (current === generation) traces[id] = result.trace;
-    } catch (e) { fail(e,current); }
+    } catch (e) { fail(e,current,id); }
   }
+  const constrained = $derived(["reference","app","caller","outcome","request_span"].some(key => search.has(key)));
+  function broaden() {
+    if (constrained) reference = request_span = app = caller = outcome = "";
+    else hours = "168";
+    void load();
+  }
+
   function related(row:Diagnostic) {
     const params = new URLSearchParams({reference:row.run_id ?? row.trace_id,hours:search.get("hours") ?? "1"});
     if (!search.has("reference")) {
@@ -129,48 +141,62 @@
     </form>
   {/if}
   {#if !instance && !diagnostics}
-    <div class="actions">
-      {#if records.length}
-        <Input type="search" aria-label="Filter recent runs" placeholder="Search recent runs" bind:value={filter} />
-        <NativeSelect aria-label="Run outcome" bind:value={outcome}>
-          <option value="">Recent runs ({records.length})</option>
-          <option value="failed">Failed ({failures})</option>
-          <option value="completed">Completed</option>
-          <option value="cancelled">Cancelled</option>
-        </NativeSelect>
-      {/if}
-      <Button variant="outline" size="icon" id="refresh-activity" aria-label="Refresh activity" onclick={load} disabled={pending}><RefreshCw size={16}/></Button>
-    </div>
+    <ListToolbar bind:this={toolbar} bind:value={filter} label="Filter recent runs" placeholder="Search runs by app, tool or source"
+      id="refresh-activity" refreshLabel="Refresh activity" refresh={load} busy={pending}>
+      <NativeSelect aria-label="Run outcome" bind:value={outcome}>
+        <option value="">Recent runs{records.length ? " (" + records.length + ")" : ""}</option>
+        <option value="failed">Failed ({failures})</option>
+        <option value="completed">Completed</option>
+        <option value="cancelled">Cancelled</option>
+      </NativeSelect>
+    </ListToolbar>
   {/if}
   <p role="status" id="activity-status">{status}</p>
   {#key records}
-    <ul class="panel" id="run-list" aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
+    <ul class="panel" id="run-list" aria-busy={pending} aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
       {#each visible as row (row)}
         <li>
           {#if "tool" in row}
             {@const trace = traces[row.id]}
-            <details ontoggle={e => inspect(row.id,e.currentTarget.open)}>
+            <details ontoggle={e => {
+              if (e.currentTarget.open && trace === undefined) void inspect(row.id);
+            }}>
               <summary class="run-line">
-                <span class="operation"><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
+                <span class="operation">
+                  {#if row.outcome === "completed"}<CircleCheck size={16} class="success"/>
+                  {:else if row.outcome === "failed"}<CircleX size={16} class="failed"/>
+                  {:else}<CircleMinus size={16}/>{/if}
+                  <span><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
+                </span>
                 <small>{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
                 <small>{when.format(row.started_at)}</small>
-                <span class="inspect">Inspect trace</span>
+                <span class="inspect">Inspect trace <ChevronDown size={15}/></span>
               </summary>
-              <p>{new Date(row.started_at).toLocaleString()} · {row.duration_ms} ms</p>
-              <p>Run ID · <code>{row.id}</code></p>
-              {#if trace}
-                {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
-                <p>Build {trace.version}</p>
-                {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
-                  {#if value}<p>{label} · {value}</p>{/if}
-                {/each}
-                <ol>
-                  {#each trace.capabilities as span}
-                    <li>{span.operation} · {span.completed ? "completed":"failed"} · {span.duration_ms} ms at +{span.offset_ms} ms</li>
+              <div class="trace">
+                <p>{new Date(row.started_at).toLocaleString()} · {row.duration_ms} ms</p>
+                <p>Run ID · <code>{row.id}</code></p>
+                {#if trace === "loading"}
+                  <p role="status">Loading trace…</p>
+                {:else if trace && "error" in trace}
+                  <p role="alert">Couldn’t load this trace. {trace.error}</p>
+                  <Button variant="outline" onclick={event => {
+                    event.currentTarget.closest("details")?.querySelector("summary")?.focus({preventScroll:true});
+                    void inspect(row.id);
+                  }}>Retry trace</Button>
+                {:else if trace}
+                  {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
+                  <p>Build {trace.version}</p>
+                  {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
+                    {#if value}<p>{label} · {value}</p>{/if}
                   {/each}
-                  {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
-                </ol>
-              {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
+                  <ol>
+                    {#each trace.capabilities as span}
+                      <li>{span.operation} · {span.completed ? "completed":"failed"} · {span.duration_ms} ms at +{span.offset_ms} ms</li>
+                    {/each}
+                    {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
+                  </ol>
+                {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
+              </div>
             </details>
           {:else}
             {#if "method" in row}
@@ -186,11 +212,29 @@
           {/if}
         </li>
       {:else}
-        {#if pending}<li>Loading activity…</li>
-        {:else if unavailable}<li>Activity could not load. Check the connection and try again.</li>
-        {:else if records.length}<li>No matching runs. <Button variant="ghost" onclick={() => {filter = ""; outcome = ""}}>Clear filter</Button></li>
-        {:else}<li id="empty-activity">{diagnostics ? "No diagnostic records match these filters." : instance ? "No tool runs match these filters." : "No tool runs yet."}
-          {#if !instance && !diagnostics}<p class="mt-2"><a href="/apps">Open an app</a> or ask your agent to run a tool. You’ll see what ran and whether it worked.</p>{/if}</li>{/if}
+        <li class="empty-state">
+          {#if pending}
+            <LoadingRows label="Loading activity…"/>
+          {:else if unavailable}
+            <h2>Activity could not load</h2>
+            <Button variant="outline" onclick={load}>Try again</Button>
+          {:else if records.length}
+            <SearchX size={22}/>
+            <h2>No matching runs</h2>
+            <Button variant="outline" onclick={() => {filter = ""; outcome = ""; toolbar?.focus()}}>Clear filter</Button>
+          {:else if instance || diagnostics}
+            <SearchX size={22}/>
+            <h2>{search.has("reference") ? "No match for this reference" : diagnostics ? "No diagnostic records in this range" : "No runs in this range"}</h2>
+            {#if constrained || search.get("hours") !== "168"}
+              <Button variant="outline" onclick={broaden}>{constrained ? "Clear filters" : "Show last 7 days"}</Button>
+            {/if}
+          {:else}
+            <Activity size={22}/>
+            <h2>No tool runs yet</h2>
+            <p>Run a tool or ask your agent to try one. You’ll see the result and timing here.</p>
+            <Button variant="outline" href="/apps">Open an app</Button>
+          {/if}
+        </li>
       {/each}
     </ul>
   {/key}
@@ -200,29 +244,35 @@
   #activity-views {gap:16px;border-bottom:1px solid var(--color-line)}
   #activity-views a {display:flex;align-items:center;min-height:var(--control);color:var(--color-subtle);font-size:14px}
   #activity-views a[aria-current] {color:var(--accent);box-shadow:inset 0 -2px}
-  .actions :global(input) {flex:1 1 16rem}
-  .actions :global([data-slot="native-select-wrapper"]) {width:auto;flex:auto;max-width:16rem}
-  #run-list > li:first-child {border-top:none;padding-top:0}
-  #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
-  #run-list small {color:var(--color-subtle);font-size:13px}
+  #run-list > li:first-child {border-top:none}
+  #run-list > li:not(.empty-state):first-child {padding-top:0}
   #activity-status:empty {display:none}
   #run-list:has(.run-line) {padding:0;box-shadow:none}
   #run-list > li:has(.run-line) {padding:0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:9px 0;font-weight:450;font-variant-numeric:tabular-nums}
-  .operation strong {font-weight:600}
-  details[open] {padding-bottom:18px}
-  details[open] p {font-size:14px;margin-top:6px}
+  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:12px 16px;font-weight:450}
+  #run-list > li:first-child .run-line {border-radius:9px 9px 0 0}
+  #run-list > li:last-child details:not([open]) .run-line {border-bottom-left-radius:9px;border-bottom-right-radius:9px}
   .run-line::before {display:none}
-  .inspect {color:var(--accent);font-size:13px}
-  details[open] .inspect {text-decoration:underline}
+  .operation,.inspect {display:flex;align-items:center;gap:8px;min-width:0}
+  .operation strong {font-weight:600}
+  .inspect {color:var(--color-subtle);font-size:13px;justify-content:end}
+  .run-line:focus-visible {outline-offset:-3px}
+  details[open] .run-line {background:var(--color-paper)}
+  details[open] .inspect :global(svg) {transform:rotate(180deg)}
+  .trace {margin:0;padding:14px 16px;border-top:1px solid var(--color-line);display:grid;gap:6px;justify-items:start}
+  .trace p {max-width:100%}
+  .trace li {padding-block:3px}
+  @media(hover:hover) {
+    .run-line:hover {background:var(--color-paper);color:var(--color-ink)}
+    .run-line:hover .inspect {color:var(--accent)}
+  }
   @media(max-width:800px) {
-    .actions :global([data-slot="native-select-wrapper"]) {max-width:none}
-    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:9px 0}
+    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:12px}
     .run-line > small:last-of-type {grid-column:2;grid-row:1;text-align:right}
-    .inspect {text-align:right}
+    .run-line > small:first-of-type {padding-left:24px}
   }
   .outcome {font-weight:550}
-  .success {color:#116446}
-  .failed {color:#a12738}
-  #empty-activity {padding-block:26px;text-align:center}
+  .operation :global(.success) {color:#116446}
+  .operation :global(.failed) {color:#a12738}
+  .empty-state:has(:global([role=status])) {display:block;padding:0}
 </style>

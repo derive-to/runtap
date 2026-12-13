@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoadingRows from "../ui/LoadingRows.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
@@ -103,6 +104,9 @@
     {/each}
   </div>
   {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
+  {#if !loadError && app.active && !manifest && (pane === "runs" || (pane === "tools" && !toolVersion))}
+    <LoadingRows label={pane === "runs" ? "Loading runs…" : "Loading tools…"}/>
+  {/if}
   {#if toolVersion}
     <div hidden={pane !== "tools"}>
       {#if stale}
