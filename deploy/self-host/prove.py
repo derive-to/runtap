@@ -264,6 +264,7 @@ def prove(data):
     deployment = data / "instance"
     recovered = data / "recovered"
     backup = data / "backup.tgz"
+    previous_backup = data / "previous.tgz"
     apparmor = os.environ.get("RUNTAP_TEST_APPARMOR") == "1"
 
     def operator(*args, bundle=None, capture=False, check=True, **options):
@@ -332,6 +333,9 @@ def prove(data):
         assert tool("ledger.record", {"message": message}) == {"saved": message, "id": 1}
         assert tool("ledger.list", {}) == RECORD
         print(f"Completed the first Ledger MCP task in {time.monotonic() - started:.3f}s", flush=True)
+        if PREVIOUS:
+            operator("backup", str(previous_backup))
+            edge.ready()
         operator("upgrade", bundle=release)
         initial_id = old_id
         old_id = compose("ps", "-q", "runtap", capture=True).strip()
@@ -375,7 +379,9 @@ def prove(data):
         assert scheduled["state"] == "pending"
         operator("upgrade")
         assert not pending.is_symlink()
-        assert operator("status", capture=True).stdout.startswith("Installed " + version)
+        status = operator("status", capture=True).stdout
+        assert status.startswith("Installed " + version)
+        assert not re.search(r"runtap:[a-f0-9]{64}", status)
         print("PASS real interrupted upgrade, refused different image and backup, resumed without extraction", flush=True)
         assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
@@ -428,6 +434,8 @@ def prove(data):
         assert refusal.returncode != 0 and "release matching" in refusal.stderr
         assert not deployment.exists()
         operator("restore", str(backup), bundle=release)
+        status = operator("status", capture=True).stdout
+        assert f"Run {deployment}/runtap-host start." in status
         refusal = operator("restore", str(backup), bundle=release, capture=True, check=False)
         assert refusal.returncode != 0 and "Data directory already exists" in refusal.stderr
         operator("start")
@@ -440,6 +448,15 @@ def prove(data):
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "completed"
         edge.sign_in()
         print("PASS private backup resumes service and restores TLS trust, vault, operator sign-in and session, OAuth grant, app rows and job history to a new directory", flush=True)
+        if PREVIOUS:
+            operator("stop")
+            deployment = data / "rollback"
+            operator("restore", str(previous_backup), bundle=baseline)
+            operator("start")
+            edge.ready()
+            assert "Running " + initial_version in operator("status", capture=True).stdout
+            assert edge.tools(token)("ledger.list", {}) == RECORD
+            print("PASS rollback to the previous image and backup with the original grant and exact rows", flush=True)
     except Exception:
         if (deployment / "runtap-host").is_file():
             compose("logs", "--tail", "20")

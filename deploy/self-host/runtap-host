@@ -240,12 +240,15 @@ case "$1" in
         container=$(compose ps -q runtap)
         if [[ -n $container ]]; then
           engine inspect --format 'Running {{index .Config.Labels "org.opencontainers.image.version"}}' "$container"
+        elif [[ ! -L $pending ]]; then
+          printf 'Daemon stopped. Run %s start.\n' "$current"
         fi
         if [[ -L $pending ]]; then
           load_control "$pending"
           printf 'Upgrade interrupted. Run %s upgrade to finish installing %s.\n' "$current" "$(<"$control/VERSION")"
         fi
-        compose ps --all
+        engine ps --all --filter "label=com.docker.compose.project=$project" \
+          --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
         ;;
       start) start ;;
       invite) compose exec -T runtap runtap operator-invite ;;

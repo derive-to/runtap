@@ -33,7 +33,8 @@ sudo env RUNTAP_TEST_HTTP_PORT=18080 RUNTAP_TEST_HTTPS_PORT=18443 \
 
 To prove an upgrade between builds, also set `RUNTAP_TEST_PREVIOUS` to the
 absolute path of another extracted Linux release's `Runtap` directory. The proof
-installs it first, then verifies a new image and version with the same grant and data.
+installs it first, takes a backup, verifies a new image with the same grant and
+data, and finally restores the earlier image and original records.
 
 Omit the release variable for a standalone source build without the independent
 catalog. Both paths load the AppArmor profile on hosts that use it. Run the [Linux runner proof](runner/README.md) on the Docker host.
