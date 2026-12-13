@@ -49,7 +49,7 @@
   }
 
   function explore(tool: string) {
-    onPane("tools", {tool});
+    onPane("tools", {tool, purpose: tool === requestedTool ? purpose : ""});
   }
 
   async function loadManifest(digest = version) {
@@ -133,7 +133,7 @@
   {#if toolVersion}
     <div hidden={pane !== "tools"}>
       {#if stale}
-        <p role="status">A new version is active. Reload tools to use it. This clears your current input and result.</p>
+        <p role="status">A new version is active. Reload tools to use it. This clears all tool drafts and the current result.</p>
         <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
       {/if}
       {#if requestedTool && !toolVersion.tools.some(tool => tool.name === requestedTool)}
@@ -145,7 +145,7 @@
         {#key toolVersion.digest}
           {#await import("./Tools.svelte") then { default: Tools }}
             <Tools {app} selected={requestedTool || toolVersion.initial} onSelect={explore}
-              connections={stale ? undefined : manifest?.connections} onAccess={connect}
+              connections={stale ? undefined : manifest?.connections} onAccess={access ? connect : undefined}
               digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true}
               {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
           {/await}
@@ -166,7 +166,8 @@
     {/if}
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
-      <Access {app} {manifest} selected={purpose} onSelect={connect} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
+      {@const slot = manifest?.tools.find(tool => tool.name === requestedTool)?.network?.accounts[0]}
+      <Access {app} {manifest} selected={purpose || slot || ""} onSelect={connect} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}

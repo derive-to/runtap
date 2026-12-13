@@ -133,8 +133,8 @@
     finally { pending = false; }
   }
 
-  function toolUrl(id: string, tool: string) {
-    return appUrl(id) + "&" + new URLSearchParams({ view: "tools", tool });
+  function toolUrl(id: string, tool: string, view = "tools") {
+    return appUrl(id) + "&" + new URLSearchParams({ view, tool });
   }
 
   async function choose(entry: CatalogEntry, { app, tool, conflict = false }: {
@@ -282,7 +282,7 @@
               {#if !matches.length || search.trim()}
                 <p class="wrap-anywhere text-sm leading-5 text-muted-foreground">{entry.description}</p>
               {/if}
-              {#if tool && !matches.length}<Badge variant="secondary" class="max-w-full wrap-anywhere">{tool}</Badge>{/if}
+              {#if tool}<Badge variant="secondary" class="max-w-full wrap-anywhere">{tool}</Badge>{/if}
               {#if matches.length}
                 <details class="group/options">
                   <summary class="absolute right-2 top-3 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted" aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
@@ -297,14 +297,13 @@
                     <div class="installation flex flex-wrap items-center justify-between gap-1 py-2 first:pt-0 last:pb-0">
                       {#if tool}
                         {@const label = displayName(tool)}
-                        <Button variant="outline" size="sm" class="wrap-anywhere" href={toolUrl(app.id, tool)} aria-label={label + " · " + app.id}>
+                        <Button variant="outline" size="sm" class="w-full wrap-anywhere" href={toolUrl(app.id, tool)} aria-label={label + " · " + app.id}>
                           {label}{matches.length > 1 || app.id !== entry.id ? " · " + app.id : ""} <ArrowUpRight/>
                         </Button>
-                      {:else}
-                        <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
-                        {#if connection?.total}
-                          <Button size="sm" variant={needsAccount ? "outline" : "ghost"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
-                        {/if}
+                      {/if}
+                      <Button variant={tool || needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
+                      {#if connection?.total}
+                        <Button size="sm" variant={!tool && needsAccount ? "outline" : "ghost"} href={tool ? toolUrl(app.id, tool, "access") : appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
                       {/if}
                       {#if app.catalog && newer(entry.release,app.catalog.release)}
                         <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { app, tool })}>Review update</Button>

@@ -24,8 +24,8 @@ export function searchCatalog(entries: CatalogEntry[], query: string) {
   if (!phrase) return [];
   const terms = [...new Set(phrase.split(" ").map(term => term === "email" ? "mail" : term))];
   const hits = entries.flatMap(entry => {
-    const key = text.includes("_") && exactTool(entry.capabilities ?? [], text);
-    if (key) return [{entry, tool: key, rank: 1}];
+    const key = exactTool(entry.capabilities ?? [], text);
+    if (key && text.includes("_")) return [{entry, tool: key, rank: 1}];
     const title = words(entry.title);
     const id = words(entry.id);
     const description = words(entry.description);
@@ -36,16 +36,20 @@ export function searchCatalog(entries: CatalogEntry[], query: string) {
       if (tools.some(tool => contains(tool.label, term))) required.push(term);
       else if (!description.includes(term)) return [];
     }
-    const matches = tools.filter(tool => required.every(term => contains(tool.label, term)));
-    const taskName = task.join(" ");
-    if (required.length && !matches.length && !description.includes(taskName)) return [];
-    const exact = matches.filter(tool => tool.label === taskName);
-    const tool = required.length && matches.length === 1 ? matches[0]
-      : exact.length === 1 ? exact[0] : undefined;
+    let matches = tools.filter(tool => required.every(term => contains(tool.label, term)));
+    if (required.length && !matches.length) {
+      if (!description.includes(task.join(" "))) return [];
+      matches = tools.filter(tool => contains(tool.label, required[0]));
+    }
+    const exact = matches.filter(tool => tool.label === phrase);
+    const named = exact.length ? exact : matches.filter(tool =>
+      id + " " + tool.label === phrase || title + " " + tool.label === phrase);
+    const choices = named.length ? named : matches;
+    const tool = required.length ? key ?? (choices.length === 1 ? choices[0].name : undefined) : undefined;
     const rank = title === phrase || id === phrase ? 0
-      : matches.some(tool => tool.label === phrase) || title.startsWith(phrase) || id.startsWith(phrase) ? 2
+      : exact.length || title.startsWith(phrase) || id.startsWith(phrase) ? 2
       : matches.some(tool => tool.label.includes(phrase)) || description.includes(phrase) ? 3 : 4;
-    return [{entry, tool: tool?.name, rank}];
+    return [{entry, tool, rank}];
   });
   const exact = hits.some(hit => hit.rank === 1);
   return hits.filter(hit => !exact || hit.rank <= 1)

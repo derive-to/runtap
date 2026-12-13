@@ -24,10 +24,13 @@
     | { state: "complete"; result: unknown; approvedInput?: string };
 
   let { app, tools, selected, onSelect, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
-    selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess: (purpose: string) => void;
+    selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess?: (purpose: string) => void;
     app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
   } = $props();
   const connection = $derived(connections?.[selected]);
+  const accountAction = $derived(connection === "connect" ? "Connect account"
+    : connection === "reconnect" ? "Reconnect account"
+    : connection === "may_use" ? "Check account links" : undefined);
   let copied = $state(false);
   let error = $state("");
   let announcement = $state("");
@@ -211,8 +214,8 @@
         {#each choices as choice (choice.name)}<option value={choice.name}>{choice.label}</option>{/each}
       </NativeSelect>
       <small class="tool-description -mt-1 text-[13px]">{tool.readOnly ? "Read only" : "May write"}{tool.description ? " · " + tool.description : ""}</small>
-      {#if connection === "connect" || connection === "reconnect"}
-        <Button type="button" variant="outline" onclick={() => onAccess(tool?.network?.accounts[0] ?? "")}>{connection === "reconnect" ? "Reconnect account" : "Connect account"}</Button>
+      {#if accountAction && onAccess}
+        <Button type="button" variant="outline" onclick={() => onAccess?.(tool?.network?.accounts[0] ?? "")}>{accountAction}</Button>
       {/if}
       <div id="tool-fields">
         {#each tools.filter(item => item.name === selected || drafts.has(item.name)) as item (item.name)}
@@ -235,8 +238,8 @@
           {#if /account|credential|oauth/i.test(error)}
             {#if connection === "shared"}
               <p>Ask an app editor to check the shared account.</p>
-            {:else if connection !== "connect" && connection !== "reconnect" && connection !== "no_account"}
-              <Button variant="link" onclick={() => onAccess(tool?.network?.accounts[0] ?? "")}>Check account links</Button>
+            {:else if !accountAction && onAccess && connection !== "no_account"}
+              <Button variant="link" onclick={() => onAccess?.(tool?.network?.accounts[0] ?? "")}>Check account links</Button>
             {/if}
           {/if}
           <a href="/activity">View activity</a>
