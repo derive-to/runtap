@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -43,6 +44,7 @@ pub(crate) struct File {
     dirty: Blocks,
     readonly: bool,
     stale: bool,
+    image: Option<Arc<super::host::Image>>,
 }
 
 impl Vfs for Store {
@@ -77,7 +79,7 @@ impl Vfs for Store {
             .ok_or_else(|| ErrorKind::NotFound.into())
         })?;
         let bytes = row.get::<_, i64>(1) as u64;
-        Ok(File {
+        let mut file = File {
             store: self.clone(),
             id: row.get(0),
             bytes,
@@ -88,7 +90,13 @@ impl Vfs for Store {
             dirty: Blocks::new(),
             readonly: opts.access == OpenAccess::Read,
             stale: false,
-        })
+            image: None,
+        };
+        if name == "host.sqlite" {
+            file.begin()?;
+            file.rollback()?;
+        }
+        Ok(file)
     }
 
     fn exists(&self, db: &str) -> io::Result<bool> {
@@ -117,7 +125,7 @@ impl Vfs for Store {
 
 impl File {
     fn begin(&mut self) -> io::Result<()> {
-        let (client, bytes) = wait(async {
+        let (client, bytes, image) = wait(async {
             let client = self.store.client().await?;
             let start = async {
                 client
@@ -127,20 +135,46 @@ impl File {
                     .await?;
                 client
                     .query_one(
-                        "SELECT bytes FROM runtap.databases WHERE id=$1",
+                        "SELECT bytes,host_revision,name FROM runtap.databases WHERE id=$1",
                         &[&self.id],
                     )
                     .await
             }
             .await;
             match start {
-                Ok(row) => Ok((client, row.get::<_, i64>(0) as u64)),
+                Ok(row) => {
+                    let mut bytes = row.get::<_, i64>(0) as u64;
+                    let mut image = None;
+                    if row.get::<_, &str>(2) == "host.sqlite" {
+                        let result = match row.get::<_, Option<i64>>(1) {
+                            Some(revision) => {
+                                self.store
+                                    .host
+                                    .image(&client, &self.store.profile, revision)
+                                    .await
+                            }
+                            None => Err(failure("Missing host configuration")),
+                        };
+                        match result {
+                            Ok(state) => {
+                                bytes = state.data.len() as u64;
+                                image = Some(state);
+                            }
+                            Err(err) => {
+                                drop(Client::take(client));
+                                return Err(err);
+                            }
+                        }
+                    }
+                    Ok((client, bytes, image))
+                }
                 Err(err) => {
                     drop(Client::take(client));
                     Err(failure(err))
                 }
             }
         })?;
+        self.image = image;
         self.client = Some(client);
         self.bytes = bytes;
         self.readable = bytes;
@@ -160,6 +194,13 @@ impl File {
     fn block(&mut self, n: i64) -> io::Result<&[u8]> {
         if let Some(data) = self.dirty.get(&n) {
             return Ok(data);
+        }
+        if let Some(image) = &self.image {
+            let start = n as usize * BLOCK;
+            return image
+                .data
+                .get(start..start + BLOCK)
+                .ok_or_else(|| ErrorKind::InvalidData.into());
         }
         if !self.cache.contains_key(&n) {
             if self.cache.len() >= 128 {
@@ -285,6 +326,26 @@ impl DatabaseHandle for File {
         self.writable()?;
         let db = self.client.take().ok_or_else(|| failure("transaction"))?;
         let result = wait(async {
+            if let Some(image) = &self.image {
+                let mut data = image.data.clone();
+                data.truncate(self.readable as usize);
+                data.resize(self.bytes as usize, 0);
+                for (n, block) in std::mem::take(&mut self.dirty) {
+                    let offset = n as usize * BLOCK;
+                    data.get_mut(offset..offset + BLOCK)
+                        .ok_or_else(|| failure("host page"))?
+                        .copy_from_slice(&block);
+                }
+                let next = self
+                    .store
+                    .host
+                    .commit(&db, &self.store.profile, self.id, image, data)
+                    .await?;
+                db.batch_execute("COMMIT").await.map_err(failure)?;
+                self.store.host.remember(next.clone());
+                self.image = Some(next);
+                return Ok(());
+            }
             let size = self.bytes as i64;
             db.execute(
                 "DELETE FROM runtap.pages WHERE database_id=$1 AND block >= $2",

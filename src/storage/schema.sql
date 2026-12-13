@@ -9,7 +9,7 @@ BEGIN
 END $$;
 CREATE TABLE IF NOT EXISTS runtap.profiles (
     id text PRIMARY KEY,
-    version integer NOT NULL CHECK (version = 1)
+    version integer NOT NULL CHECK (version IN (1,2))
 );
 CREATE TABLE IF NOT EXISTS runtap.databases (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -26,4 +26,18 @@ CREATE TABLE IF NOT EXISTS runtap.pages (
     block bigint NOT NULL CHECK (block >= 0),
     data bytea NOT NULL CHECK (octet_length(data) = 4096),
     PRIMARY KEY (database_id, block)
+);
+-- Old binaries accept only version 1. Upgrade the constraint once so they
+-- cannot mistake a migrated host for an empty SQLite database.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='runtap.databases'::regclass
+                   AND attname='host_revision' AND NOT attisdropped) THEN
+        ALTER TABLE runtap.databases ADD COLUMN host_revision bigint;
+        ALTER TABLE runtap.profiles DROP CONSTRAINT profiles_version_check;
+        ALTER TABLE runtap.profiles ADD CONSTRAINT profiles_version_check CHECK (version IN (1,2));
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS runtap.config_migrations (
+    version integer PRIMARY KEY CHECK (version > 0)
 );

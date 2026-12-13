@@ -118,7 +118,26 @@ first interactively, then as a scheduled job.
 
 The [storage adapter](src/storage/mod.rs) selects a backend before opening a profile.
 Without a database URL the existing files, WAL and SQLite locking stay in use.
-For Postgres, [the virtual filesystem](src/storage/pages.rs) maps a logical database
+For Postgres, [the host adapter](src/storage/host.rs) stores configuration in
+[native tables](src/storage/config_v1.sql). The profile scopes each primary
+and foreign key. The adapter restores the access engine's in-memory SQLite
+image from those rows. A revision check refreshes it after another process
+commits. An in-memory change counter per table includes trigger cascades.
+For one change to a simple key, the adapter looks up that row directly.
+For a bulk change, key rename or composite key, it compares the touched
+table. The revision and all changed rows commit before the cache advances.
+Native host tables remain private to the host. App SQL cannot select them.
+
+Each active process needs enough memory for the host image and its working
+copies. Measure memory and write latency with representative account and
+session counts before large deployments. The adapter escapes legacy text
+containing NUL or starting with `~runtap:hex:` with that prefix and hexadecimal UTF-8.
+
+Append native schema changes to the migration list in `host.rs` when the
+host schema changes. The catalog version is shared by all profiles. Each
+profile separately records whether it still needs the one-time page import.
+
+For other databases, [the virtual filesystem](src/storage/pages.rs) maps a logical database
 to a row in `runtap.databases` and its 4 KiB blocks to `runtap.pages`.
 The profile ID scopes database names. App SQL never becomes server SQL.
 

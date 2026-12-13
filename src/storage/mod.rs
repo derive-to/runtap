@@ -1,5 +1,6 @@
-//! One daemon serves one profile. SQLite remains the app SQL engine. Its durable
-//! pages live either on the local filesystem or in a Postgres schema.
+//! One daemon serves one profile. Postgres stores native host configuration
+//! and durable app pages. Standalone profiles keep their existing SQLite files.
+mod host;
 mod pages;
 pub(crate) mod tables;
 
@@ -8,7 +9,7 @@ use std::{
     future::Future,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -37,6 +38,7 @@ pub(crate) struct Store {
     root: PathBuf,
     profile: String,
     pool: Pool,
+    host: Arc<host::Host>,
 }
 
 fn failure(_: impl std::fmt::Display) -> io::Error {
@@ -129,6 +131,7 @@ impl Store {
             root: root.to_owned(),
             profile,
             pool,
+            host: Arc::new(host::Host::new()?),
         })
     }
 
@@ -306,17 +309,33 @@ pub(crate) fn configure(profile: &Profile, initialize: bool, migrate: bool) -> R
     let store = if marker.try_exists()? {
         let store = Store::init(root, fs::read_to_string(marker)?, url)?;
         let found = wait(async {
-            let db = store.client().await?;
-            let Some(row) = db.query_opt(
-                "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='runtap.databases'::regclass
-                  AND attname='reporting' AND NOT attisdropped)
-                 FROM runtap.profiles WHERE id=$1 AND version=1",
-                &[&store.profile],
-            ).await.map_err(failure)? else { return Ok(false) };
-            if !row.get::<_, bool>(0) {
-                db.batch_execute(include_str!("schema.sql"))
-                    .await
-                    .map_err(failure)?;
+            let mut db = store.client().await?;
+            let Some(row) = db
+                .query_opt(
+                    "SELECT version FROM runtap.profiles WHERE id=$1",
+                    &[&store.profile],
+                )
+                .await
+                .map_err(failure)?
+            else {
+                return Ok(false);
+            };
+            match row.get::<_, i32>(0) {
+                2 => host::check_schema(&mut db).await?,
+                1 if initialize => {
+                    let tx = db.transaction().await.map_err(failure)?;
+                    tx.batch_execute(include_str!("schema.sql"))
+                        .await
+                        .map_err(failure)?;
+                    host::migrate(&store, &tx).await?;
+                    tx.commit().await.map_err(failure)?;
+                }
+                1 => {
+                    return Err(io::Error::other(
+                        "Start the Runtap host to migrate its configuration.",
+                    ));
+                }
+                _ => return Ok(false),
             }
             Ok(true)
         })?;
@@ -367,6 +386,7 @@ pub(crate) fn configure(profile: &Profile, initialize: bool, migrate: bool) -> R
                     return Err(failure("duplicate"));
                 }
             }
+            host::migrate(&store, &tx).await?;
             tx.commit().await.map_err(failure)
         })?;
         profile.write_durable(MARKER, store.profile.as_bytes())?;

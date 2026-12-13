@@ -194,8 +194,37 @@ cannot restore a Postgres profile. Restore matching copies before starting.
 To roll back to SQLite, restore the complete pre-migration backup.
 Changes made after that backup will not be present.
 
-Postgres stores SQLite pages for the host and apps. Existing SQL, migrations
-and app isolation stay intact. Access app records through Runtap.
+### Integration configuration
+
+With Postgres selected, Runtap stores the host configuration in native tables.
+The host upgrades an existing Postgres profile during startup. Before the first
+upgrade, stop the old host and back up the database, profile and vault together.
+Allow the Runtap role to create and alter tables in its schema. The upgrade
+compares every imported host row with a fresh read before removing the old
+host pages. A failed transaction leaves the previous host data in place.
+
+Check the profile version and count the remaining host pages with this query.
+
+```sql
+SELECT p.version, d.host_revision, count(b.block) AS host_pages
+FROM runtap.profiles p
+JOIN runtap.databases d ON d.profile = p.id AND d.name = 'host.sqlite'
+LEFT JOIN runtap.pages b ON b.database_id = d.id
+GROUP BY p.id, p.version, d.host_revision;
+```
+
+For every upgraded profile, expect version 2, a positive revision and zero
+host pages. Other profiles upgrade when their hosts start. A prior binary
+cannot open version 2. To roll back, restore the matching pre-upgrade backup.
+
+Use Runtap for all configuration writes. Its access engine maintains an
+in-memory working copy and checks the revision on each transaction. Direct SQL
+writes can leave this copy stale. Keep host tables private. They include
+account details, grant hashes and encrypted secrets. Keep the vault key
+outside Postgres. Losing that key prevents decryption.
+
+The app databases and the job, event and activity stores still use SQLite pages.
+Access app records through Runtap.
 Use the optional reporting tables below for direct SQL joins.
 Use a nearby database. Large writes use memory for dirty pages and rollback data.
 

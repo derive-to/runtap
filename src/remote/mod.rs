@@ -1,6 +1,7 @@
 mod client;
 mod oauth;
 mod registry;
+pub(crate) use registry::SCHEMA as HOST_SCHEMA;
 #[cfg(test)]
 mod tests;
 pub(crate) mod web;

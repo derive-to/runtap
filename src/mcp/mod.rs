@@ -1,4 +1,5 @@
 mod approvals;
+pub(crate) use approvals::SCHEMA as HOST_SCHEMA;
 mod events;
 mod form_input;
 mod workspace;
