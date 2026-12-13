@@ -179,7 +179,7 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
         .without_approval()
         .unwrap();
     runtime.invoke_prepared(reviewed).await.unwrap();
-    drop(claim);
+    let prior_claim = claim;
     let stale = queue(&store, &runtime, "notes", &first, "save", "stale", 500);
 
     let second = deploy(
@@ -251,6 +251,25 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
         State::Uncertain
     );
     scheduler.stop().await;
+    assert!(
+        InvocationTransaction::receipt(&apps, "notes", &first.digest, &replayed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.mark_dispatched(&prior_claim, now_millis()),
+        Err(crate::jobs::JobError::Conflict)
+    ));
+    assert!(matches!(
+        store.complete(&prior_claim, &json!("late"), now_millis()),
+        Err(crate::jobs::JobError::Conflict)
+    ));
+    assert_eq!(store.recover(now_millis()).unwrap().queued, 0);
+    assert!(store.claim_due(now_millis()).unwrap().is_none());
+    assert_eq!(
+        store.get(&replayed).unwrap().result.unwrap()["note"],
+        "replayed"
+    );
 
     let records = apps
         .with_data("notes", &second.digest, |db| {
@@ -317,6 +336,12 @@ async fn restoring_job_storage_finishes_pending_results_without_repeating_writes
         State::Completed
     );
     scheduler.stop().await;
+    assert!(receipt().is_none());
+    assert!(
+        InvocationTransaction::receipt(&apps, "notes", &version.digest, &next)
+            .unwrap()
+            .is_none()
+    );
     let rows = apps
         .with_data("notes", &version.digest, |db| {
             query::query(db, "SELECT note FROM records ORDER BY rowid", &[])

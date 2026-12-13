@@ -245,7 +245,16 @@ async fn execute(
     persist_transition(&stop, (store, claim), move |(store, claim)| {
         let now = now_millis();
         match &result {
-            Ok(value) => store.complete(claim, value, now),
+            Ok(value) => {
+                store.complete(claim, value, now)?;
+                if effect == Effect::Local
+                    && let Err(error) = runtime.release_receipt(&claim.job().summary)
+                    && !error.busy()
+                {
+                    eprintln!("runtap: could not reclaim completed job receipt");
+                }
+                Ok(())
+            }
             Err(error) => match known_failure(effect, error) {
                 Some(reason) => store.fail_known(claim, reason, now),
                 None if effect == Effect::Local => store.defer_local(claim, now),

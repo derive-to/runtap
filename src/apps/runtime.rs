@@ -697,6 +697,16 @@ impl AppRuntime {
         Ok(reviewed)
     }
 
+    pub(crate) fn release_receipt(&self, job: &JobSummary) -> super::Result<()> {
+        self.apps
+            .connect(&job.app_id, false, std::time::Duration::ZERO)?
+            .execute(
+                "DELETE FROM __runtap_job_receipts WHERE job=?1 AND version=?2",
+                [&job.id, &job.version],
+            )?;
+        Ok(())
+    }
+
     pub(crate) fn prepare_job(&self, job: &Job) -> Result<ScheduledInvocation> {
         let summary = &job.summary;
         if summary.effect == Effect::Local
