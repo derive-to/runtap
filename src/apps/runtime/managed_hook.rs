@@ -201,7 +201,7 @@ impl AppRuntime {
                     .as_u64()
                     .is_some_and(|status| (200..300).contains(&status));
                 if accepted {
-                    return context.commit(result).await;
+                    return Ok(context.commit(result).await?.value);
                 }
             }
             Ok(result)

@@ -15,6 +15,24 @@ const MAX_RECORDS: i64 = 2_000;
 pub(super) const MAX_EVENTS: usize = 16;
 pub(super) const MAX_EVENT_BYTES: usize = 16 * 1024;
 
+pub(crate) type EventAccounts = BTreeSet<EventAccountBinding>;
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ToolOutput {
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sources: EventAccounts,
+}
+
+impl From<Value> for ToolOutput {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            sources: EventAccounts::new(),
+        }
+    }
+}
+
 pub(super) struct PendingEvent {
     pub name: String,
     pub payload: String,
@@ -62,6 +80,7 @@ impl Occurrences<'_> {
         }
         let time = now_millis();
         let accounts = serde_json::to_string(self.accounts)?;
+        let personal = self.accounts.iter().any(|source| source.personal);
         let origin = match self.source {
             EventSource::Tool(name) => std::borrow::Cow::Borrowed(name),
             EventSource::ManagedWebhook(name) => {
@@ -74,7 +93,7 @@ impl Occurrences<'_> {
                 "INSERT INTO __runtap_app_events(id,tool,version,name,subject,accounts,time,payload,filters)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
-                    id, origin.as_ref(), self.version, event.name, self.subject.filter(|_| !event.shared),
+                    id, origin.as_ref(), self.version, event.name, self.subject.filter(|_| personal || !event.shared),
                     accounts, time, event.payload, event.filters.as_deref().unwrap_or("{}"),
                 ],
             )?;
@@ -205,7 +224,7 @@ mod tests {
                 InvocationTransaction::begin(&store, app, version, Mode::Active(None)).unwrap();
             transaction
                 .finish(
-                    Some(&Value::Null),
+                    Some(&Value::Null.into()),
                     Some(Occurrences {
                         source: EventSource::Tool("write"),
                         version,

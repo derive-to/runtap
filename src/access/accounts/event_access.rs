@@ -11,8 +11,9 @@ use crate::access::{
     users::user_active,
 };
 
-#[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct EventAccountBinding {
+    pub app: String,
     pub account: String,
     pub slot: String,
     pub personal: bool,
@@ -133,15 +134,19 @@ fn app_event_epoch(
     app: &str,
     event: &str,
 ) -> Result<i64> {
+    if !can_receive_from(db, actor, app)? {
+        return Err(AccountError::Forbidden);
+    }
+    event_scope_epoch(db, actor, app, event)
+}
+
+fn can_receive_from(db: &Connection, actor: &AuthorizedAgent, app: &str) -> Result<bool> {
     let scoped: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_tool_scope WHERE grant_id=?1 AND app=?2)",
         params![actor.grant_id(), app],
         |row| row.get(0),
     )?;
-    if !scoped || !can_use(db, app, actor.principal().subject(), false)? {
-        return Err(AccountError::Forbidden);
-    }
-    event_scope_epoch(db, actor, app, event)
+    Ok(scoped && can_use(db, app, actor.principal().subject(), false)?)
 }
 
 fn event_scope_epoch(
@@ -172,7 +177,12 @@ fn check_event_accounts(
 ) -> Result<bool> {
     let member = recipient.principal().subject();
     for binding in bindings {
-        if binding.personal && !account_policy::agent_can_use(db, recipient, app, &binding.account)?
+        let source = &binding.app;
+        if source != app && !can_receive_from(db, recipient, source)? {
+            return Ok(false);
+        }
+        if binding.personal
+            && !account_policy::agent_can_use(db, recipient, source, &binding.account)?
         {
             return Ok(false);
         }
@@ -181,14 +191,14 @@ fn check_event_accounts(
             .query_row(
                 "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
              WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
-                params![app, binding.slot, binding.account, subject],
+                params![source, binding.slot, binding.account, subject],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
         let Some(owner) = owner.filter(|owner| !binding.personal || owner == member) else {
             return Ok(false);
         };
-        if !can_use(db, app, &owner, !binding.personal)? {
+        if !can_use(db, source, &owner, !binding.personal)? {
             return Ok(false);
         }
     }

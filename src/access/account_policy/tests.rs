@@ -160,6 +160,7 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
         }
     );
     let event = std::collections::BTreeSet::from([EventAccountBinding {
+        app: tools[0].app.clone(),
         account: selected.id.clone(),
         slot: PERSONAL.name.into(),
         personal: true,

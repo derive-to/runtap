@@ -1,9 +1,12 @@
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
 
-use super::{AppData, AppStore, Result, StoreError, events::Occurrences, require_active, sql};
+use super::{
+    AppData, AppStore, Result, StoreError,
+    events::{Occurrences, ToolOutput},
+    require_active, sql,
+};
 
 struct Transaction {
     db: Connection,
@@ -55,7 +58,7 @@ impl InvocationTransaction {
         app: &str,
         version: &str,
         job: &str,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<ToolOutput>> {
         let db = store.app(app)?;
         let result: Option<String> = db
             .query_row(
@@ -113,7 +116,7 @@ impl InvocationTransaction {
 
     pub(super) fn finish(
         &self,
-        result: Option<&Value>,
+        result: Option<&ToolOutput>,
         events: Option<Occurrences<'_>>,
     ) -> Result<()> {
         let transaction = self.lock()?.take();
@@ -139,7 +142,7 @@ impl InvocationTransaction {
 mod tests {
     use super::*;
     use crate::apps::{Build, SourceFile};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn stage(store: &AppStore, artifact: u8) -> String {
         let revision = store
@@ -194,7 +197,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(count(), 0);
-        snapshot.finish(Some(&Value::Null), None).unwrap();
+        snapshot.finish(Some(&Value::Null.into()), None).unwrap();
         assert_eq!(
             store
                 .with_data("notes", &version, |db| db
@@ -249,7 +252,9 @@ mod tests {
                 .sql(|db| db.execute("DELETE FROM __runtap_job_receipts", []))
                 .is_err()
         );
-        completed.finish(Some(&json!({"id": 1})), None).unwrap();
+        completed
+            .finish(Some(&json!({"id": 1}).into()), None)
+            .unwrap();
         let second = stage(&store, 2);
         store.activate("notes", &second).unwrap();
         drop(store);
@@ -257,7 +262,7 @@ mod tests {
         let reopened = AppStore::open(dir.path()).unwrap();
         assert_eq!(
             InvocationTransaction::receipt(&reopened, "notes", &first, "completed").unwrap(),
-            Some(json!({"id": 1}))
+            Some(json!({"id": 1}).into())
         );
         assert_eq!(
             InvocationTransaction::receipt(&reopened, "other", &first, "completed").unwrap(),
@@ -311,7 +316,7 @@ mod tests {
         );
         assert!(
             transaction
-                .finish(Some(&json!("must not commit")), None)
+                .finish(Some(&json!("must not commit").into()), None)
                 .is_err()
         );
         assert_eq!(

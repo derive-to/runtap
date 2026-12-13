@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ApprovalBindings, Claim, Job, JobError, JobStore, Result, RunIdentity, Schedule, State,
-    insert_job, now_millis, payload,
+    ApprovalBindings, Claim, EventAccounts, Job, JobError, JobStore, Result, RunIdentity, Schedule,
+    State, insert_job, now_millis, payload,
 };
 
 pub(super) const SCHEMA: &str = "
@@ -51,6 +51,7 @@ pub(crate) const MAX_STEPS: usize = 128;
 pub(crate) const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct AuthoredStart {
+    pub sources: EventAccounts,
     pub target: Schedule,
     pub identity: RunIdentity,
     pub key: Option<String>,
@@ -61,6 +62,8 @@ pub(crate) struct AuthoredStart {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AuthoredRun {
+    #[serde(skip)]
+    pub sources: EventAccounts,
     pub id: String,
     pub app: String,
     pub workflow: String,
@@ -122,7 +125,11 @@ pub(crate) struct AuthoredState {
 pub(super) enum Progress {
     Review(Value),
     Completed(Value),
-    Checkpoint { due: i64, receipt: Value },
+    Checkpoint {
+        due: i64,
+        receipt: Value,
+        sources: EventAccounts,
+    },
     Retry(i64),
     Fail(&'static str),
     Uncertain,
@@ -135,6 +142,7 @@ impl JobStore {
         active: bool,
     ) -> Result<AuthoredRun> {
         let AuthoredStart {
+            sources,
             target,
             identity,
             key,
@@ -160,7 +168,7 @@ impl JobStore {
             ).optional()?
         {
             let job = self.get_from(&tx, &id)?;
-            if job.summary.tool != target.tool || job.input != target.input || job.selected_accounts != selected_accounts {
+            if job.summary.tool != target.tool || job.input != target.input || job.selected_accounts != selected_accounts || !sources.is_subset(&job.sources) {
                 return Err(JobError::ScheduleConflict("This key already names a different workflow request."));
             }
             return self.read_authored(&tx, job);
@@ -173,7 +181,7 @@ impl JobStore {
             &target,
             now,
             false,
-            super::Origin::Authored(&identity),
+            super::Origin::Authored(&identity, &sources),
             selected_accounts.as_ref(),
         )?;
         tx.execute(
@@ -322,6 +330,7 @@ impl JobStore {
             State::Uncertain => "uncertain",
         };
         Ok(AuthoredRun {
+            sources: job.sources,
             id: job.summary.id,
             app: job.summary.app_id,
             workflow: job.summary.tool,
@@ -435,8 +444,12 @@ impl JobStore {
                 Progress::Review(action) if !stopped => (Some(super::random_id::<16>()?), Some(payload(action)?)),
                 _ => (None, None),
             };
+            let sources = match progress {
+                Progress::Checkpoint {sources, ..} if *sources != claim.job.sources => super::encode_sources(sources)?,
+                _ => None,
+            };
             if tx.execute(
-                "UPDATE scheduled_jobs SET state=?3, due_at=?4,
+                "UPDATE scheduled_jobs SET state=?3, due_at=?4,source_accounts=coalesce(?7,source_accounts),
                     claimed_at=NULL, dispatched_at=NULL,
                     finished_at=CASE WHEN ?3 IN ('pending','awaiting_approval') THEN NULL ELSE ?4 END,
                     approved_at=CASE WHEN ?6 THEN approved_at END,
@@ -449,7 +462,7 @@ impl JobStore {
                     claim.generation,
                     if stopped { "cancelled" } else { state },
                     if stopped { now_millis() } else { due },
-                    if stopped { None } else { result }, retry
+                    if stopped { None } else { result }, retry, sources
                 ],
             )? != 1
             {

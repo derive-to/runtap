@@ -1,4 +1,5 @@
 pub(crate) mod web;
+use crate::apps::events::EventAccounts;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,7 +46,7 @@ const MAX_PAYLOAD_DEPTH: usize = 96;
 const LOCAL_RETRY_DELAY_MS: i64 = 1000;
 const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
-    approval_bindings,subject,grant_id,workflow,selected_accounts,
+    approval_bindings,subject,grant_id,workflow,selected_accounts,source_accounts,
     (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope";
 const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
 const CANCEL_JOB: &str =
@@ -222,6 +223,7 @@ pub struct Job {
     pub(crate) automatic_approval: bool,
     pub(crate) approval_bindings: Option<ApprovalBindings>,
     pub(crate) selected_accounts: Option<ApprovalBindings>,
+    pub(crate) sources: EventAccounts,
 }
 
 impl Job {
@@ -240,6 +242,7 @@ impl Job {
             automatic_approval: false,
             approval_bindings: crate::sqlite::optional_json(row, 15)?,
             selected_accounts: crate::sqlite::optional_json(row, 19)?,
+            sources: crate::sqlite::optional_json(row, 20)?.unwrap_or_default(),
         })
     }
 }
@@ -346,6 +349,7 @@ impl JobStore {
                 approved_at INTEGER,
                 approval_bindings TEXT CHECK(json_type(approval_bindings)='object'),
                 selected_accounts TEXT CHECK(json_type(selected_accounts)='object'),
+                source_accounts TEXT CHECK(json_type(source_accounts)='array'),
                 deferrals INTEGER NOT NULL DEFAULT 0 CHECK(deferrals >= 0),
                 result_omitted INTEGER NOT NULL DEFAULT 0 CHECK(result_omitted IN (0,1)),
                 CHECK((workflow IS NULL) = (ordinal IS NULL)),
@@ -565,6 +569,16 @@ impl JobStore {
     }
 
     pub fn complete(&self, claim: &Claim, result: &Value, now: i64) -> Result<()> {
+        self.complete_with_sources(claim, result, &claim.job.sources, now)
+    }
+
+    fn complete_with_sources(
+        &self,
+        claim: &Claim,
+        result: &Value,
+        sources: &EventAccounts,
+        now: i64,
+    ) -> Result<()> {
         let encoded = match payload(result) {
             Ok(encoded) => Some(encoded),
             Err(JobError::Invalid(_)) => None,
@@ -583,6 +597,7 @@ impl JobStore {
                 tx,
                 &claim.job.summary.id,
                 (!omitted).then_some(result),
+                sources,
                 now,
             )
         })
@@ -789,12 +804,18 @@ impl JobStore {
 
 enum Origin<'a> {
     Direct(&'a RunIdentity),
-    Authored(&'a RunIdentity),
+    Authored(&'a RunIdentity, &'a EventAccounts),
     Step {
         workflow: &'a str,
         ordinal: usize,
         bindings: Option<String>,
     },
+}
+
+fn encode_sources(sources: &EventAccounts) -> Result<Option<String>> {
+    Ok((!sources.is_empty())
+        .then(|| serde_json::to_string(sources))
+        .transpose()?)
 }
 
 fn insert_job(
@@ -805,11 +826,15 @@ fn insert_job(
     origin: Origin<'_>,
     selected_accounts: Option<&ApprovalBindings>,
 ) -> Result<JobSummary> {
+    let sources = match &origin {
+        Origin::Authored(_, sources) => encode_sources(sources)?,
+        _ => None,
+    };
     let (subject, grant, workflow, ordinal, bindings) = match origin {
         Origin::Direct(RunIdentity::Workflow { .. }) => {
             return Err(JobError::Invalid("detached workflow identity"));
         }
-        Origin::Direct(identity) | Origin::Authored(identity) => {
+        Origin::Direct(identity) | Origin::Authored(identity, _) => {
             let grant = match identity {
                 RunIdentity::Agent { grant, .. } => Some(grant),
                 _ => None,
@@ -830,8 +855,8 @@ fn insert_job(
     };
     Ok(db.query_row(
         &format!(
-            "INSERT INTO scheduled_jobs(id,app_id,version,tool,effect,due_at,created_at,state,input,workflow,ordinal,pending_inputs,subject,grant_id,selected_accounts)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) RETURNING {SUMMARY_FIELDS}"
+            "INSERT INTO scheduled_jobs(id,app_id,version,tool,effect,due_at,created_at,state,input,workflow,ordinal,pending_inputs,subject,grant_id,selected_accounts,source_accounts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) RETURNING {SUMMARY_FIELDS}"
         ),
         params![
             random_id::<16>()?,
@@ -843,7 +868,7 @@ fn insert_job(
             now,
             state,
             input, workflow, ordinal, bindings, subject, grant,
-            selected_accounts.map(serde_json::to_string).transpose()?,
+            selected_accounts.map(serde_json::to_string).transpose()?, sources,
         ],
         JobSummary::from_row,
     )?)

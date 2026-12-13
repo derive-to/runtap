@@ -329,8 +329,9 @@ async fn restoring_job_storage_finishes_pending_results_without_repeating_writes
     assert_eq!(store.get(&first).unwrap().summary.state, State::Dispatched);
     assert_eq!(store.get(&next).unwrap().summary.state, State::Pending);
     let received = receipt().unwrap();
+    assert!(received.sources.is_empty());
     db.execute_batch("DROP TRIGGER reject_completion").unwrap();
-    assert_eq!(terminal(&store, &first).await.result, Some(received));
+    assert_eq!(terminal(&store, &first).await.result, Some(received.value));
     assert_eq!(
         terminal(&store, &next).await.summary.state,
         State::Completed
@@ -627,7 +628,7 @@ async fn event_tools_take_the_writer_only_for_effects_and_commit_them_together()
         .sql(|db| db.execute("INSERT INTO records VALUES ('later')", []))
         .unwrap();
     assert_eq!(count().await.unwrap(), json!(2));
-    writer.finish(Some(&json!({})), None).unwrap();
+    writer.finish(Some(&json!({}).into()), None).unwrap();
     assert_eq!(count().await.unwrap(), json!(3));
 }
 
@@ -690,7 +691,7 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
         .unwrap()
         .into_inner()
         .unwrap()
-        .finish(Some(&child), None)
+        .finish(Some(&child.clone().into()), None)
         .unwrap();
     context.transaction_mode = Mode::Active(None);
     context.confirm().unwrap();

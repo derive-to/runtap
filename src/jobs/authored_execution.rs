@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    apps::runtime::{AppRuntime, InvocationError, StepAccess},
+    apps::{
+        events::ToolOutput,
+        runtime::{AppRuntime, InvocationError, StepAccess},
+    },
     runner::RunnerError,
 };
 
@@ -197,10 +200,20 @@ async fn advance(
             hex::encode(Sha256::digest(name.as_bytes()))
         )
     };
-    let checkpoint = |name: &str, kind: &str, output: Value, due: i64| {
+    let checkpoint = |name: &str,
+                      kind: &str,
+                      ToolOutput {
+                          value: output,
+                          sources,
+                      },
+                      due: i64| {
         let receipt = json!({"step":{"name":name,"kind":kind},"output":output});
         if fits(&receipt, &spec.history) {
-            Progress::Checkpoint { due, receipt }
+            Progress::Checkpoint {
+                due,
+                receipt,
+                sources,
+            }
         } else {
             Progress::Fail("checkpoint size")
         }
@@ -286,7 +299,7 @@ async fn advance(
                 Some(wait) => checkpoint(
                     &name,
                     "sleep",
-                    Value::Null,
+                    Value::Null.into(),
                     now_millis().saturating_add(wait as i64),
                 ),
                 None => Progress::Fail("sleep duration"),
@@ -297,7 +310,7 @@ async fn advance(
             if timestamp < 0 || timestamp.saturating_sub(now) > MAX_INTERVAL as i64 {
                 return Progress::Fail("sleep timestamp");
             }
-            return checkpoint(&name, "sleepUntil", Value::Null, timestamp.max(now));
+            return checkpoint(&name, "sleepUntil", Value::Null.into(), timestamp.max(now));
         }
         Step::External { options } => {
             if !options.valid() {
@@ -312,7 +325,7 @@ async fn advance(
             return match output {
                 Ok(Ok(reply)) => match serde_json::from_value::<ExternalReply>(reply) {
                     Ok(ExternalReply::Complete { output }) => {
-                        checkpoint(&name, "external", output, now_millis())
+                        checkpoint(&name, "external", output.into(), now_millis())
                     }
                     Ok(ExternalReply::Failed { .. })
                         if store.authored_in_flight(claim).unwrap_or(true) =>

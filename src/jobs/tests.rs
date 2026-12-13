@@ -1110,6 +1110,7 @@ fn authored_child_preserves_the_source_selection_and_key_scope_after_restart() {
         let child = store
             .start_authored(
                 AuthoredStart {
+                    sources: Default::default(),
                     target,
                     identity: step.identity.clone(),
                     key: Some("ticket".into()),
@@ -1820,6 +1821,7 @@ fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
     for restart in [true, false] {
         let (_dir, store) = temp_store();
         let request = authored::AuthoredStart {
+            sources: Default::default(),
             target: schedule(now_millis(), Effect::Local),
             identity: RunIdentity::App,
             origin_tool: None,

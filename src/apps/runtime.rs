@@ -34,7 +34,10 @@ use crate::{
 
 use super::{
     AppData, AppStore, Build, StoreError, Version,
-    events::{EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents},
+    events::{
+        EventAccounts, EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent,
+        PendingEvents, ToolOutput,
+    },
     manifest, query,
     transaction::{InvocationTransaction, Mode},
 };
@@ -202,6 +205,7 @@ pub struct AppRuntime {
 }
 
 pub(crate) struct PreparedInvocation {
+    sources: EventAccounts,
     app: String,
     version: String,
     tool_index: usize,
@@ -316,7 +320,7 @@ impl InvocationReview {
 }
 
 pub(crate) enum ScheduledInvocation<T = PreparedInvocation> {
-    Replayed(Value),
+    Replayed(ToolOutput),
     Ready(Box<T>),
 }
 
@@ -777,6 +781,7 @@ impl AppRuntime {
             }
         }
         prepared.approved_bindings = job.approval_bindings.clone();
+        prepared.sources = job.sources.clone();
         Ok(ScheduledInvocation::Ready(Box::new(prepared)))
     }
 
@@ -879,6 +884,7 @@ impl AppRuntime {
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
         validate_tool_input(&tool_definition.input, &input)?;
         Ok(PreparedInvocation {
+            sources: EventAccounts::new(),
             app,
             version,
             tool_index,
@@ -896,6 +902,13 @@ impl AppRuntime {
     }
 
     pub(crate) async fn invoke_prepared(&self, reviewed: ReviewedInvocation) -> Result<Value> {
+        Ok(self.invoke_with_sources(reviewed).await?.value)
+    }
+
+    pub(crate) async fn invoke_with_sources(
+        &self,
+        reviewed: ReviewedInvocation,
+    ) -> Result<ToolOutput> {
         let invocation = &reviewed.invocation;
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
@@ -931,8 +944,9 @@ impl AppRuntime {
             deadline,
         }: ReviewedInvocation,
         trace: Option<TraceRecorder>,
-    ) -> Result<Value> {
+    ) -> Result<ToolOutput> {
         let PreparedInvocation {
+            sources,
             app,
             version,
             tool_index,
@@ -964,6 +978,10 @@ impl AppRuntime {
             Mode::Active(receipt_key)
         };
         let context = Arc::new(ApplicationContext {
+            events: Mutex::new(PendingEvents {
+                accounts: sources,
+                ..Default::default()
+            }),
             transaction,
             transaction_mode,
             approved_bindings,
@@ -1008,8 +1026,14 @@ impl AppRuntime {
             None => run.await,
         };
         let outcome = match result {
-            Ok(value) if context.transaction.is_some() => context.clone().commit(value).await,
-            Ok(value) => context.confirm().map(|()| value),
+            Ok(value)
+                if context.transaction.is_some()
+                    || matches!(context.caller, InvokeAs::ScheduledWorkflow { .. })
+                    || matches!(context.authority, ExecutionAuthority::Workflow(_)) =>
+            {
+                context.clone().commit(value).await
+            }
+            Ok(value) => context.confirm().map(|()| value.into()),
             Err(error) => Err(error),
         };
         if external_job && outcome.is_err() && context.effect_started.load(Ordering::Acquire) {
@@ -1284,6 +1308,28 @@ fn review_slots<'a>(
         .collect()
 }
 
+fn bind_sources(
+    sources: &mut EventAccounts,
+    app: &str,
+    manifest: &Manifest,
+    bindings: &ApprovalBindings,
+) -> Result<()> {
+    for (key, account) in bindings {
+        let slot = key.split_once('/').map_or(key.as_str(), |(slot, _)| slot);
+        let declaration = manifest
+            .accounts
+            .get(slot)
+            .ok_or(InvocationError::Forbidden)?;
+        sources.insert(EventAccountBinding {
+            app: app.into(),
+            slot: slot.into(),
+            account: account.clone(),
+            personal: declaration.scope == AccountScope::Personal,
+        });
+    }
+    Ok(())
+}
+
 struct ApplicationContext {
     runtime: AppRuntime,
     app: String,
@@ -1373,7 +1419,7 @@ impl ApplicationContext {
         }
     }
 
-    async fn commit(self: Arc<Self>, value: Value) -> Result<Value> {
+    async fn commit(self: Arc<Self>, value: Value) -> Result<ToolOutput> {
         let mut events = std::mem::take(
             &mut *self
                 .events
@@ -1385,7 +1431,10 @@ impl ApplicationContext {
             && events.records.is_empty()
         {
             self.confirm()?;
-            return Ok(value);
+            return Ok(ToolOutput {
+                value,
+                sources: events.accounts,
+            });
         }
         let transaction = self
             .data_transaction()
@@ -1393,24 +1442,14 @@ impl ApplicationContext {
             .ok_or(StoreError::Invalid("app commit"))?;
         tokio::task::spawn_blocking(move || {
             self.confirm()?;
-            if !events.records.is_empty() && !matches!(self.authority, ExecutionAuthority::Active) {
+            if !events.records.is_empty()
+                && matches!(self.authority, ExecutionAuthority::ManagedWebhook(_))
+            {
                 let origin = self
                     .approved_bindings
                     .as_ref()
                     .ok_or(InvocationError::Forbidden)?;
-                for (key, account) in origin {
-                    let slot = key.split_once('/').map_or(key.as_str(), |(slot, _)| slot);
-                    let declaration = self
-                        .manifest
-                        .accounts
-                        .get(slot)
-                        .ok_or(InvocationError::Forbidden)?;
-                    events.accounts.insert(EventAccountBinding {
-                        slot: slot.to_owned(),
-                        account: account.clone(),
-                        personal: declaration.scope == AccountScope::Personal,
-                    });
-                }
+                bind_sources(&mut events.accounts, &self.app, &self.manifest, origin)?;
             }
             let source: EventSource<&str> =
                 if matches!(self.authority, ExecutionAuthority::ManagedWebhook(_)) {
@@ -1418,15 +1457,19 @@ impl ApplicationContext {
                 } else {
                     EventSource::Tool(&self.tool)
                 };
+            let output = ToolOutput {
+                value,
+                sources: events.accounts,
+            };
             let occurrences = Occurrences {
                 source,
                 version: &self.version,
                 subject: self.caller.principal().map(Principal::subject),
-                accounts: &events.accounts,
+                accounts: &output.sources,
                 events: &events.records,
             };
-            transaction.finish(Some(&value), Some(occurrences))?;
-            Ok(value)
+            transaction.finish(Some(&output), Some(occurrences))?;
+            Ok(output)
         })
         .await
         .map_err(|_| StoreError::Invalid("app commit"))?
@@ -1638,7 +1681,9 @@ impl ApplicationContext {
     }
 
     fn track_accounts(&self, slot: &Slot<'_>, ids: &[String]) -> Result<()> {
-        if self.manifest.events.is_empty() || !matches!(self.authority, ExecutionAuthority::Active)
+        if !matches!(self.authority, ExecutionAuthority::Active)
+            || (self.manifest.events.is_empty()
+                && !matches!(self.caller, InvokeAs::ScheduledWorkflow { .. }))
         {
             return Ok(());
         }
@@ -1649,6 +1694,7 @@ impl ApplicationContext {
         events
             .accounts
             .extend(ids.iter().map(|account| EventAccountBinding {
+                app: self.app.clone(),
                 slot: slot.name.to_owned(),
                 account: account.clone(),
                 personal: slot.scope == SlotScope::Personal,

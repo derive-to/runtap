@@ -250,13 +250,13 @@ async fn execute(
     };
     let result = match invocation {
         ScheduledInvocation::Replayed(result) => Ok(result),
-        ScheduledInvocation::Ready(prepared) => runtime.invoke_prepared(*prepared).await,
+        ScheduledInvocation::Ready(prepared) => runtime.invoke_with_sources(*prepared).await,
     };
     persist_transition(&stop, (store, claim), move |(store, claim)| {
         let now = now_millis();
         match &result {
-            Ok(value) => {
-                store.complete(claim, value, now)?;
+            Ok(output) => {
+                store.complete_with_sources(claim, &output.value, &output.sources, now)?;
                 if effect == Effect::Local
                     && let Err(error) = runtime.release_receipt(&claim.job().summary)
                     && !error.busy()

@@ -263,6 +263,7 @@ pub(super) fn resolve_next_input(
     db: &Connection,
     predecessor: &str,
     result: Option<&Value>,
+    sources: &super::EventAccounts,
     now: i64,
 ) -> Result<()> {
     let next: Option<(String, Value, String)> = db
@@ -284,8 +285,8 @@ pub(super) fn resolve_next_input(
     let resolved = result.and_then(|result| bind_previous(input, result, bindings));
     if let Some(input) = resolved {
         db.execute(
-            "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL WHERE id=?1",
-            params![id, input],
+            "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL,source_accounts=?3 WHERE id=?1",
+            params![id, input, super::encode_sources(sources)?],
         )?;
     } else {
         db.execute(

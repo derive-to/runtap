@@ -19,7 +19,7 @@ pub(crate) enum StepAccess {
 #[derive(Clone)]
 pub(super) struct WorkflowLease {
     store: JobStore,
-    claim: Claim,
+    claim: Arc<Claim>,
     access: StepAccess,
     origin_tool: Option<String>,
     external_key: Option<String>,
@@ -173,6 +173,7 @@ impl AppRuntime {
             Some(actor),
             None,
             input,
+            EventAccounts::new(),
             None,
             None,
         )
@@ -189,6 +190,7 @@ impl AppRuntime {
         actor: Option<&Principal>,
         origin_tool: Option<&str>,
         request: AuthoredStartInput,
+        mut sources: EventAccounts,
         approval: Option<&WorkflowApproval>,
         transaction: Option<&InvocationTransaction>,
     ) -> Result<AuthoredRun> {
@@ -210,10 +212,12 @@ impl AppRuntime {
                     if let Some(review) = approval {
                         review.check(&bindings, &credentials)?;
                     }
+                    bind_sources(&mut sources, app, manifest, &bindings)?;
                     let due_at = now_millis();
                     store
                         .start_authored(
                             AuthoredStart {
+                                sources,
                                 target: Schedule {
                                     app_id: app.into(),
                                     version: version.into(),
@@ -293,7 +297,11 @@ impl AppRuntime {
         Ok(caller)
     }
 
-    pub(crate) async fn authored_receipt(&self, job: &Job, key: String) -> Result<Option<Value>> {
+    pub(crate) async fn authored_receipt(
+        &self,
+        job: &Job,
+        key: String,
+    ) -> Result<Option<ToolOutput>> {
         let app = job.summary.app_id.clone();
         let version = job.summary.version.clone();
         let store = self.apps.clone();
@@ -314,7 +322,7 @@ impl AppRuntime {
         let build = Arc::new(self.workerd_build(&summary.app_id, &summary.version)?);
         let lease = WorkflowLease {
             store,
-            claim,
+            claim: Arc::new(claim),
             access: StepAccess::External,
             origin_tool: spec.access.origin_tool.clone(),
             external_key: None,
@@ -405,7 +413,7 @@ impl AuthoredExecution {
         access: StepAccess,
         key: String,
         timeout: std::time::Duration,
-    ) -> Result<Value> {
+    ) -> Result<ToolOutput> {
         let job = self.lease.claim.job();
         let summary = &job.summary;
         let tool_index = self
@@ -433,6 +441,7 @@ impl AuthoredExecution {
             workflow.confirm(&self.runtime, &caller, &summary.app_id)?;
         }
         let prepared = PreparedInvocation {
+            sources: job.sources.clone(),
             app: summary.app_id.clone(),
             version: summary.version.clone(),
             tool_index,
@@ -455,7 +464,7 @@ impl AuthoredExecution {
             review.without_approval()?
         };
         reviewed.deadline = Some(deadline);
-        self.runtime.invoke_prepared(reviewed).await
+        self.runtime.invoke_with_sources(reviewed).await
     }
 }
 
@@ -488,7 +497,16 @@ impl ApplicationContext {
         };
         let caller = self.caller.clone();
         let read_only = self.read_only;
-        tokio::task::spawn_blocking(move || {
+        let inherited = if matches!(action, WorkflowAction::Start { .. }) {
+            self.events
+                .lock()
+                .map_err(|_| StoreError::Invalid("event buffer"))?
+                .accounts
+                .clone()
+        } else {
+            EventAccounts::new()
+        };
+        let response = tokio::task::spawn_blocking(move || {
             let can_read = match &caller {
                 InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => {
                     let accounts = &runtime.accounts;
@@ -527,16 +545,18 @@ impl ApplicationContext {
                 }
                 _ => false,
             };
-            let encode = |run: AuthoredRun| {
+            let encode = |run: AuthoredRun| -> Result<ToolOutput> {
                 if !can_read {
                     return Ok(json!({
                         "id": run.id, "app": run.app, "workflow": run.workflow,
                         "version": run.version, "status": run.status, "created_at": run.created_at
-                    }));
+                    })
+                    .into());
                 }
-                serde_json::to_value(run)
-                    .map_err(StoreError::from)
-                    .map_err(Into::into)
+                Ok(ToolOutput {
+                    value: serde_json::to_value(&run).map_err(StoreError::from)?,
+                    sources: run.sources,
+                })
             };
             match action {
                 WorkflowAction::Start {
@@ -559,6 +579,7 @@ impl ApplicationContext {
                             input,
                             key: Some(key),
                         },
+                        inherited,
                         approval.as_ref(),
                         transaction.as_deref(),
                     )?)
@@ -570,11 +591,13 @@ impl ApplicationContext {
                 WorkflowAction::List { input } => {
                     let input: AuthoredListInput =
                         serde_json::from_value(input).map_err(StoreError::from)?;
-                    Ok(serde_json::to_value(
-                        jobs.authored_page(&app, input, visible)
-                            .map_err(workflow_error)?,
-                    )
-                    .map_err(StoreError::from)?)
+                    let page = jobs
+                        .authored_page(&app, input, visible)
+                        .map_err(workflow_error)?;
+                    Ok(ToolOutput {
+                        value: serde_json::to_value(&page).map_err(StoreError::from)?,
+                        sources: page.items.into_iter().flat_map(|run| run.sources).collect(),
+                    })
                 }
                 WorkflowAction::Terminate { run } if !read_only => encode(
                     jobs.terminate_authored(&app, &run, visible)
@@ -584,7 +607,15 @@ impl ApplicationContext {
             }
         })
         .await
-        .map_err(|_| StoreError::Invalid("workflow control"))?
+        .map_err(|_| StoreError::Invalid("workflow control"))??;
+        if !response.sources.is_empty() {
+            self.events
+                .lock()
+                .map_err(|_| StoreError::Invalid("event buffer"))?
+                .accounts
+                .extend(response.sources);
+        }
+        Ok(response.value)
     }
 }
 
