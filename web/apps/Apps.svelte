@@ -26,6 +26,7 @@
   let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
   let purpose = $state(params.get("purpose") ?? "");
+  let tool = $state(params.get("tool") ?? "");
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
   let creating = $state(false);
@@ -98,6 +99,7 @@
     const params = new URLSearchParams(location.search);
     selected = params.get("app");
     purpose = params.get("purpose") ?? "";
+    tool = params.get("tool") ?? "";
     pane = params.get("view") ?? (params.has("run") ? "runs" : "");
     expandSchedule = false;
     visible();
@@ -116,6 +118,7 @@
   function selectApp(id: string, view = "") {
     selected = id;
     purpose = "";
+    tool = "";
     pane = view;
     expandSchedule = false;
     const url = new URL(appUrl(id), location.origin);
@@ -146,13 +149,16 @@
     }
   }
 
-  function changePane(view: string, detail?: { run?: string; purpose?: string }) {
+  function changePane(view: string, detail?: { run?: string; purpose?: string; tool?: string }) {
     pane = view;
     purpose = detail?.purpose ?? purpose;
+    tool = detail?.tool ?? tool;
     const url = new URL(location.href);
     url.searchParams.set("view", view);
     if (view === "access" && purpose) url.searchParams.set("purpose", purpose);
     else url.searchParams.delete("purpose");
+    if (tool && (view === "tools" || view === "access")) url.searchParams.set("tool", tool);
+    else url.searchParams.delete("tool");
     if (view !== "runs" || detail?.run) {
       url.searchParams.delete("schedule");
       url.searchParams.delete("run");
@@ -260,7 +266,7 @@
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} requestedTool={tool} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

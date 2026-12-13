@@ -4,7 +4,8 @@
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, tick } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { api, appPath, errorMessage, RequestError } from "../api";
   import { type App, type Manifest, type Tool, labelsFor } from "./model";
   import { approvalPath, followApproval, type Review } from "../approval";
@@ -22,17 +23,17 @@
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
     | { state: "complete"; result: unknown; approvedInput?: string };
 
-  let { app, tools, initial, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
-    initial?: string; connections?: Manifest["connections"]; onAccess: (purpose: string) => void;
+  let { app, tools, selected, onSelect, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
+    selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess: (purpose: string) => void;
     app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
   } = $props();
-  let selected = $state(untrack(() => tools.find(tool => tool.name === initial)?.name ?? tools[0]?.name ?? ""));
   const connection = $derived(connections?.[selected]);
   let copied = $state(false);
   let error = $state("");
   let announcement = $state("");
   let run = $state<Run>({ state: "idle" });
-  let input = $state<ToolInput>();
+  const drafts = new SvelteSet<string>();
+  const inputs = new Map<string, ToolInput>();
   let reviewHeading = $state<HTMLHeadingElement>();
   let operation: AbortController | undefined;
   const tool = $derived(tools.find(tool => tool.name === selected));
@@ -59,7 +60,7 @@
 
   function readInput() {
     if (locked) throw new Error("Finish the current run before scheduling another.");
-    return input?.read();
+    return inputs.get(selected)?.read();
   }
 
   function cancel() {
@@ -76,7 +77,7 @@
     if (name === selected) return;
     onTouch();
     cancel();
-    selected = name;
+    onSelect(name);
     run = { state: "idle" };
     announcement = error = "";
   }
@@ -96,6 +97,7 @@
   }
 
   function finish(result: unknown, approvedInput?: string) {
+    drafts.delete(selected);
     copied = false;
     run = { state: "complete", result, approvedInput };
     announcement = "Run completed. The response is available below the tool form.";
@@ -212,7 +214,17 @@
       {#if connection === "connect" || connection === "reconnect"}
         <Button type="button" variant="outline" onclick={() => onAccess(tool?.network?.accounts[0] ?? "")}>{connection === "reconnect" ? "Reconnect account" : "Connect account"}</Button>
       {/if}
-      <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
+      <div id="tool-fields">
+        {#each tools.filter(item => item.name === selected || drafts.has(item.name)) as item (item.name)}
+          <div hidden={item.name !== selected} oninput={() => drafts.add(item.name)}>
+            <ToolInput schema={item.input} disabled={locked || item.name !== selected}
+              bind:this={() => inputs.get(item.name), component => {
+                if (component) inputs.set(item.name, component);
+                else inputs.delete(item.name);
+              }}/>
+          </div>
+        {/each}
+      </div>
       <Button type="submit" id="run-tool-button" class="mt-1 max-sm:w-full" disabled={locked || stale}>{#if pending}<LoaderCircle class="motion-safe:animate-spin"/>{:else}<Play fill="currentColor"/>{/if}{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</Button>
       {#if run.state === "unknown"}
         <Button variant="outline" type="button" onclick={run.retry}>Check run status</Button>

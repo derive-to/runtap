@@ -12,9 +12,10 @@
   import type { App, Manifest } from "./model";
 
   let {
-    app, entry, apps, requestedPane, purpose, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, entry, apps, requestedPane, requestedTool, purpose, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; entry?: CatalogEntry; apps: App[]; requestedPane: string; expandSchedule: boolean; purpose:string; onPane: (pane: string, detail?: {purpose:string}) => void; onRefresh: () => Promise<boolean>;
+    app: App; entry?: CatalogEntry; apps: App[]; requestedPane: string; requestedTool: string; expandSchedule: boolean;
+    purpose: string; onPane: (pane: string, detail?: {purpose?: string; tool?: string}) => void; onRefresh: () => Promise<boolean>;
     onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
@@ -24,7 +25,7 @@
   const switchLabel = $derived(app.integration ? "Switch integration" : "Switch app");
   const title = $derived(app.name ?? manifest?.name ?? app.id);
   const version = $derived(app.active?.digest);
-  let toolVersion = $state<{digest:string; tools:Manifest["tools"]}>();
+  let toolVersion = $state<{digest: string; tools: Manifest["tools"]; initial: string}>();
   let touched = $state(false);
   const stale = $derived(toolVersion && toolVersion.digest !== version);
   let load: AbortController | undefined;
@@ -42,18 +43,13 @@
     overview ? "access" : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
   const preferred = $derived(app.integration && manifest?.tools.find(tool =>
     tool.readOnly && manifest?.connections?.[tool.name] === "no_account"));
-  let initialTool = $state("");
 
   function connect(purpose: string) {
     onPane("access", {purpose});
   }
 
-  function explore(name:string) {
-    if (!touched) {
-      initialTool=name;
-      toolVersion=undefined;
-    }
-    onPane("tools");
+  function explore(tool: string) {
+    onPane("tools", {tool});
   }
 
   async function loadManifest(digest = version) {
@@ -90,7 +86,8 @@
   $effect(() => { const digest = version; untrack(() => void loadManifest(digest)); });
   $effect(() => {
     if (pane === "tools" && version && manifest && !touched) {
-      toolVersion = {digest:version, tools:manifest.tools};
+      const initial = (preferred && preferred.name) || manifest.tools[0]?.name || "";
+      toolVersion = {digest: version, tools: manifest.tools, initial};
     }
   });
   onDestroy(() => scope.abort());
@@ -139,11 +136,21 @@
         <p role="status">A new version is active. Reload tools to use it. This clears your current input and result.</p>
         <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
       {/if}
-      {#key toolVersion.digest}
-      {#await import("./Tools.svelte") then { default: Tools }}
-        <Tools {app} initial={initialTool || (preferred && preferred.name) || undefined} connections={stale ? undefined : manifest?.connections} onAccess={connect} digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true} {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
-      {/await}
-      {/key}
+      {#if requestedTool && !toolVersion.tools.some(tool => tool.name === requestedTool)}
+        <p role="status">This tool is unavailable in the installed version.</p>
+        {#if toolVersion.tools.length}
+          <Button variant="outline" onclick={() => explore("")}>Browse tools</Button>
+        {/if}
+      {:else}
+        {#key toolVersion.digest}
+          {#await import("./Tools.svelte") then { default: Tools }}
+            <Tools {app} selected={requestedTool || toolVersion.initial} onSelect={explore}
+              connections={stale ? undefined : manifest?.connections} onAccess={connect}
+              digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true}
+              {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
+          {/await}
+        {/key}
+      {/if}
     </div>
   {/if}
   {#if pane === "runs" && manifest}

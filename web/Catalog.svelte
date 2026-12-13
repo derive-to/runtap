@@ -26,7 +26,7 @@
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "./api";
   import { session } from "./session.svelte";
-  import type { App, Manifest, Version } from "./apps/model";
+  import { displayName, type App, type Manifest, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
   import ActivationReview from "./apps/ActivationReview.svelte";
 
@@ -60,6 +60,8 @@
   let current = $state<App>();
   let preview = $state<Preview>();
   let review = $state<Review>();
+  let requestedTool = $state<string>();
+  const reviewedTool = $derived(preview?.tools.find(tool => tool.name === requestedTool));
   let entries = $state<CatalogEntry[]>([]);
   let installed = $state<Installation[]>([]);
   let pending = $state(false);
@@ -125,17 +127,24 @@
         const conflict = !source && params.has("install");
         const requested = conflict ? params.get("install") : source === "local" && params.get("review");
         const entry = list.find(e => e.id === requested);
-        if (entry) await choose(entry, undefined, conflict);
+        if (entry) await choose(entry, { conflict, tool: params.get("tool") ?? undefined });
       }
     } catch (e) { failure = errorMessage(e); }
     finally { pending = false; }
   }
 
-  async function choose(entry: CatalogEntry, app?: App, conflict = false) {
+  function toolUrl(id: string, tool: string) {
+    return appUrl(id) + "&" + new URLSearchParams({ view: "tools", tool });
+  }
+
+  async function choose(entry: CatalogEntry, { app, tool, conflict = false }: {
+    app?: App; tool?: string; conflict?: boolean;
+  }) {
     failure = "";
     trigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     issue = "";
     selected = entry;
+    requestedTool = tool;
     current = app;
     id = app?.id ?? entry.id;
     editId = !app && (conflict || installed.some(item => item.id === id));
@@ -172,7 +181,7 @@
         heading?.focus();
       } else {
         const connect = !current && preview && Object.keys(preview.accounts).length && !preview.publicOrigins?.length;
-        location.assign(appUrl(id) + (connect ? "&view=access" : ""));
+        location.assign(reviewedTool ? toolUrl(id, reviewedTool.name) : appUrl(id) + (connect ? "&view=access" : ""));
       }
     } catch (e) {
       review = undefined;
@@ -194,6 +203,7 @@
     if (params.has("review") || params.has("install")) {
       params.delete("review");
       params.delete("install");
+      params.delete("tool");
       history.replaceState(null, "", "/catalog");
     }
     if (trigger?.isConnected && trigger !== document.body) trigger.focus();
@@ -266,31 +276,37 @@
                   <Badge class="mr-9" variant="secondary">Installed</Badge>
                 {:else}
                   <span class="w-5" aria-hidden="true"></span>
-                  <Button variant="ghost" size="icon" class="absolute inset-0 size-full items-start justify-end rounded-xl p-4 pt-6 text-muted-foreground hover:bg-transparent" disabled={pending} onclick={() => choose(entry)} aria-label={"Install " + entry.title} title={"Install " + entry.title}><Plus/></Button>
+                  <Button variant="ghost" size="icon" class="absolute inset-0 size-full items-start justify-end rounded-xl p-4 pt-6 text-muted-foreground hover:bg-transparent" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={"Install " + entry.title} title={"Install " + entry.title}><Plus/></Button>
                 {/if}
               </div>
               {#if !matches.length || search.trim()}
                 <p class="wrap-anywhere text-sm leading-5 text-muted-foreground">{entry.description}</p>
               {/if}
-              {#if tool}<Badge variant="secondary" class="max-w-full">{tool}</Badge>{/if}
+              {#if tool && !matches.length}<Badge variant="secondary" class="max-w-full wrap-anywhere">{tool}</Badge>{/if}
               {#if matches.length}
                 <details class="group/options">
                   <summary class="absolute right-2 top-3 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted" aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
                   {#if !search.trim()}<p class="wrap-anywhere text-sm text-muted-foreground">{entry.description}</p>{/if}
                   {#each matches as app (app.id)}<small class="block">{app.id} · v{app.catalog?.release}</small>{/each}
-                  <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry)} aria-label={"Install another " + entry.title}>Install another</Button>
+                  <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={"Install another " + entry.title}>Install another</Button>
                 </details>
                 <div class="mt-auto [&>.installation+.installation]:border-t">
                   {#each matches as app (app.id)}
                     {@const connection = app.connection}
                     {@const needsAccount = connection && (connection.linked < connection.total || connection.reconnect > 0)}
                     <div class="installation flex flex-wrap items-center justify-between gap-1 pt-2 first:pt-0">
-                      <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
-                      {#if connection?.total}
-                        <Button size="sm" variant={needsAccount ? "outline" : "ghost"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
+                      {#if tool}
+                        <Button variant="outline" size="sm" class="wrap-anywhere" href={toolUrl(app.id, tool)}>
+                          {displayName(tool)}{matches.length > 1 || app.id !== entry.id ? " · " + app.id : ""} <ArrowUpRight/>
+                        </Button>
+                      {:else}
+                        <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
+                        {#if connection?.total}
+                          <Button size="sm" variant={needsAccount ? "outline" : "ghost"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
+                        {/if}
                       {/if}
                       {#if app.catalog && newer(entry.release,app.catalog.release)}
-                        <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry,app)}>Review update</Button>
+                        <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { app, tool })}>Review update</Button>
                       {/if}
                     </div>
                   {/each}
@@ -324,6 +340,11 @@
         <Badge variant="secondary">{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</Badge>
       </h2>
       <p>{selected.onboarding ?? selected.description}</p>
+      {#if reviewedTool}
+        <p class="text-sm wrap-anywhere">Opens <strong>{displayName(reviewedTool.name)}</strong> after {current ? "the update" : "installation"}. You decide when to run it.</p>
+      {:else if requestedTool && preview}
+        <p role="status">This tool is unavailable in this version.</p>
+      {/if}
       {#if !current && !review && feed === "local" && /^[a-zA-Z0-9_-]+$/.test(selected.id)}
         <details>
           <summary>Explore with your agent</summary>

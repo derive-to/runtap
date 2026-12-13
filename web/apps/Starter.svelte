@@ -86,7 +86,7 @@
           {@const matches = searchCatalog(entries, query)}
           <div class="grid gap-x-4 md:grid-cols-2">
             {#each matches.slice(0,6) as {entry, tool} (entry.id)}
-              <Button variant="ghost" class="h-auto w-full justify-start gap-3 px-2 py-2.5 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
+              <Button variant="ghost" class="h-auto w-full justify-start gap-3 px-2 py-2.5 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id, ...(tool && { tool }) })}>
                 <Mark {entry} compact/>
                 <span class="min-w-0 flex-1">
                   <span class="font-medium">{entry.title}</span>

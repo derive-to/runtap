@@ -36,17 +36,15 @@ export function searchCatalog(entries: CatalogEntry[], query: string) {
       if (tools.some(tool => contains(tool.label, term))) required.push(term);
       else if (!description.includes(term)) return [];
     }
-    let matches = tools.filter(tool => required.every(term => contains(tool.label, term)));
-    if (required.length && !matches.length) {
-      if (!description.includes(task.join(" "))) return [];
-      matches = tools.filter(tool => contains(tool.label, required[0]));
-    }
-    const exact = matches.find(tool => tool.label === phrase);
-    const partial = matches.find(tool => tool.label.includes(phrase));
-    const tool = exact ?? partial ?? (required.length && matches.length === 1 ? matches[0] : undefined);
+    const matches = tools.filter(tool => required.every(term => contains(tool.label, term)));
+    const taskName = task.join(" ");
+    if (required.length && !matches.length && !description.includes(taskName)) return [];
+    const exact = matches.filter(tool => tool.label === taskName);
+    const tool = required.length && matches.length === 1 ? matches[0]
+      : exact.length === 1 ? exact[0] : undefined;
     const rank = title === phrase || id === phrase ? 0
-      : exact || title.startsWith(phrase) || id.startsWith(phrase) ? 2
-      : partial || description.includes(phrase) ? 3 : 4;
+      : matches.some(tool => tool.label === phrase) || title.startsWith(phrase) || id.startsWith(phrase) ? 2
+      : matches.some(tool => tool.label.includes(phrase)) || description.includes(phrase) ? 3 : 4;
     return [{entry, tool: tool?.name, rank}];
   });
   const exact = hits.some(hit => hit.rank === 1);
