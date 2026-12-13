@@ -147,6 +147,7 @@
   }
 
   async function removed(app: App, providerCleanup: number) {
+    apps = apps?.filter(item => item.id !== app.id);
     selected = null;
     pane = "";
     history.replaceState(null, "", "/apps");

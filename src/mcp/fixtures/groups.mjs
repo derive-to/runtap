@@ -266,6 +266,7 @@ try {
   assert.deepEqual(await (await api(member, origin, "/api/apps", "GET")).json(), []);
   await member.bringToFront();
   await member.getByText(/You no longer have access to ledger/).waitFor({ timeout: 8000 });
+  assert.equal(await member.locator("#app-workspace").count(), 0);
   assert.equal(await member.getByRole("button", { name: "ledger", exact: true }).count(), 0);
   assert.equal(await member.getByRole("button", { name: "Run tool", exact: true }).isVisible(), false);
   await screenshot(member, "member-access-removed");

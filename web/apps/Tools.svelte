@@ -224,6 +224,7 @@
       {#if run.state === "review"}
         <section id="tool-approval" class="run-feedback">
           <h3 id="tool-approval-title" tabindex="-1" bind:this={reviewHeading}>Review tool request</h3>
+          <p class="text-sm"><bdi>{app.id}.{tool.name}</bdi></p>
           <ActionPreview exact={run.proposal.input_json} input={run.proposal.input} destinations={run.proposal.destinations} />
           <details><summary>Exact JSON</summary><pre id="tool-proposed-input">{run.proposal.input_json}</pre></details>
           <div class="actions">

@@ -3,7 +3,7 @@
   import { api, appPath, appUrl } from "../api";
   import { displayName } from "../apps/Field.svelte";
   import type { App } from "../apps/model";
-  import { cadence, type Schedule } from "./cadence";
+  import { cadence, weekdayTerms, type Schedule } from "./cadence";
   import { panel } from "./panel.svelte";
 
   let { compact = false, apps }: { compact?: boolean; apps?: App[] } = $props();
@@ -34,8 +34,7 @@
     ]);
     const byId = new Map(directory.map(app => [app.id, app]));
     const identities = new Map<string,string>();
-    const labels = new Set<string>();
-    const duplicates = new Set<string>();
+    const counts = new Map<string, number>();
     const rows = rules.flatMap(rule => {
       const app = byId.get(rule.app_id);
       if (!app) return [];
@@ -55,17 +54,16 @@
       const owner = rule.run_as === "personal" ? "Personal" : app.editable ? "Shared" : "Shared · View only";
       const other = identities.get(action);
       identities.set(action, other && other !== tools ? "" : other ?? tools);
-      const label = action + " " + schedule + " " + owner;
-      const search = [app.name, app.id, label, tools, issue, rule.last_state, rule.id,
+      const key = tools + " " + schedule + " " + owner;
+      const search = [app.name, app.id, key, action, weekdayTerms(rule), issue, rule.last_state, rule.id,
         rule.manually_paused ? "paused" : ""].join(" ").toLowerCase();
-      if (labels.has(label)) duplicates.add(label);
-      labels.add(label);
-      return [{ rule, app, issue, action, schedule, tools, retired, owner, search, label }];
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return [{ rule, app, issue, action, schedule, tools, retired, owner, search, key }];
     }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue) || Number(a.rule.paused) - Number(b.rule.paused)
       || (a.rule.next_due ?? Infinity) - (b.rule.next_due ?? Infinity));
     return rows.map(row => {
       const action = identities.get(row.action) ? row.action : row.tools;
-      return {...row, action, label: action + " " + row.schedule + " " + row.owner, duplicate: duplicates.has(row.label)};
+      return {...row, action, label: action + " " + row.schedule + " " + row.owner, duplicate: counts.get(row.key)! > 1};
     });
   }, rows => document.hidden ? undefined : compact || rows.length >= 200 ? 60000 : 15000);
   let filter = $state("");
@@ -75,10 +73,7 @@
   const paused = $derived(items.filter(item => item.rule.manually_paused).length);
   let statusFilter = $state("");
   const terms = $derived(filter.trim().toLowerCase().split(/\s+/));
-  const visible = $derived(items.filter(item => terms.every(term =>
-    /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/.test(term)
-      ? item.schedule.toLowerCase().includes("every " + term.slice(0,3)) || item.search.includes(term)
-      : item.search.includes(term)) &&
+  const visible = $derived(items.filter(item => terms.every(term => item.search.includes(term)) &&
     (!statusFilter || (statusFilter === "attention" ? item.issue : item.rule.manually_paused))));
 
   function toggle(rule: Rule) {

@@ -117,6 +117,11 @@ try {
   assert.ok(saved.files.some(file => file.path === binaryFile.path && file.base64 === binaryFile.base64));
   await page.goto(origin + "/apps?app=notes");
   await page.getByRole("heading", { name: "Ledger", ...exact }).waitFor();
+  await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
+  await page.getByLabel("Switch app", exact).selectOption("notes-clone");
+  await page.locator(".switcher small").filter({hasText: /^notes-clone$/}).waitFor();
+  await page.getByLabel("Switch app", exact).selectOption("notes");
+  await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
   await page.getByRole("button", { name: "Deployments", ...exact }).click();
   await page.getByRole("button", { name: "Make a copy", ...exact }).waitFor();
   await page.getByLabel("Switch app", exact).selectOption("draft");

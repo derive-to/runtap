@@ -15,6 +15,7 @@
 
   let manifest = $state<Manifest>();
   let loadError = $state(false);
+  const title = $derived(app.name ?? manifest?.name ?? app.id);
   const version = $derived(app.active?.digest);
   let toolVersion = $state<{digest:string; tools:Manifest["tools"]}>();
   let touched = $state(false);
@@ -73,10 +74,11 @@
 <div id="app-workspace" class="app-workspace">
   <div class="app-heading">
     <div class="switcher">
-      <h2 id="app-detail-title" tabindex="-1">{app.name ?? manifest?.name ?? app.id}</h2>
+      <h2 id="app-detail-title" tabindex="-1">{title}</h2>
+      {#if title.toLowerCase() !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}
         <ChevronsUpDown size={17}/>
-        <select aria-label="Switch app" value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
+        <select aria-label="Switch app" title="Switch app" value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
           {#each apps as item (item.id)}
             <option value={item.id}>{item.name && item.name !== item.id ? item.name + " · " : ""}{item.id}</option>
           {/each}

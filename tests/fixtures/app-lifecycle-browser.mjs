@@ -165,7 +165,7 @@ try {
   await page.getByRole("button", { name: "Confirm delete app" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Runtime Board", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
   await page.getByText("Remove 1 remaining webhook registration in the provider settings.", { exact:false }).waitFor();
   assert.equal((await api("/api/apps/board")).status, 404);
   assert.equal((await api(new URL(hook.callback).pathname, "POST", {}, { Origin:origin })).status, 410);
