@@ -150,8 +150,14 @@ impl WorkflowRequest {
                 })
             })
             .collect::<Vec<_>>();
-        json!({"schedule":rule.id,"name":rule.name,"version":rule.version,"run_as":rule.run_as,
-            "cadence":rule.cadence,"steps":steps})
+        let mut plan = json!(rule.cadence);
+        if matches!(rule.cadence, super::Cadence::Interval { .. }) {
+            plan["due_at"] = json!(rule.next_due);
+        }
+        plan["name"] = json!(rule.name);
+        plan["run_as"] = json!(rule.run_as);
+        plan["steps"] = Value::Array(steps);
+        plan
     }
 
     pub(super) fn review(

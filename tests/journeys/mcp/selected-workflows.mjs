@@ -503,6 +503,13 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.equal(await digestRow.getByRole("button", { name: "Review run input" }).count(), 0);
   assert.equal(await digestRow.getByRole("button", { name: "Run now" }).count(), 0);
   await digestRow.getByText("Blocked", { exact: true }).waitFor();
+  const saved = await api(path + "/schedules/" + digest.id);
+  assert.deepEqual(Object.keys(saved).sort(), ["plan", "plan_json"]);
+  assert.deepEqual(saved.plan.steps.map(step => step.tool), ["readInbox", "archive"]);
+  await digestRow.getByText("View plan", { exact: true }).click();
+  await digestRow.getByRole("button", { name: "Copy saved plan" }).waitFor();
+  assert.equal(await shownPlan.count(), 2);
+  assert.doesNotMatch(await shownPlan.nth(0).innerText(), /Work|Travel/);
   if (evidence) await digestRow.screenshot({ path: evidence + "/selected-steps-changed.png" });
   await digestRow.getByRole("button", { name: "Cancel schedule" }).click();
   await digestRow.getByRole("button", { name: "Confirm cancellation" }).click();

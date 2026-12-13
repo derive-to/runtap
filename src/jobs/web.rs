@@ -419,11 +419,22 @@ pub(crate) async fn workspace_schedules(
 
 async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
     item_scope(request, |scope, id| {
-        let (access, rule) = scope.schedule(id)?;
+        let (access, mut rule) = scope.schedule(id)?;
         if rule.cancelled_at.is_some()
             || !visible_schedule(&scope, &rule, scope.shared).map_err(job_error)?
         {
             return Err(ApiError::not_found());
+        }
+        let retired =
+            mark_retired(scope.state, &mut BTreeMap::new(), &mut rule).map_err(job_error)?;
+        rule.show_accounts(&mut Selections::new(scope.state, scope.actor))
+            .map_err(job_error)?;
+        if retired || rule.account_changed {
+            let db = scope.store.connect(false).map_err(job_error)?;
+            let plan = access.plan(&db).map_err(job_error)?.schedule_plan(&rule);
+            let plan_json =
+                serde_json::to_string_pretty(&plan).map_err(|_| ApiError::internal())?;
+            return Ok(Json(json!({"plan":plan,"plan_json":plan_json})));
         }
         with_schedule_execution(&scope, &access, &rule, ScheduleUse::Inspect, |plan| {
             Ok(Json(plan))

@@ -16,7 +16,7 @@
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
   import WorkflowPlan from "./WorkflowPlan.svelte";
-  import PlanPreview, { type Workflow } from "./PlanPreview.svelte";
+  import PlanPreview, { type Workflow, type SavedPlan } from "./PlanPreview.svelte";
   import { accountUrl, type AccountIssue, type PlanPosition, planLabel, recovery, workflowRuns } from "./workflows";
   import { panel } from "./panel.svelte";
 
@@ -34,6 +34,7 @@
   const dueJob = (state: string | null) => state === "pending" || state === "claimed" || state === "dispatched";
   const busy = (s: Schedule) => dueJob(s.last_state) || s.last_state === "awaiting_approval";
   const current = (s: Schedule) => s.version === app.active?.digest && !s.steps?.some(step => step.retired);
+  const ready = (s: Schedule) => current(s) && !s.account_changed;
   const query = new URLSearchParams(location.search);
   const selected = query.get("schedule");
   const target = query.get("run");
@@ -222,14 +223,14 @@
   {@const path = schedulePath(s)}
   {@const pending = mutating(path)}
   {@const paused = fromDeclared ? s.paused : s.manually_paused}
-  {@const ready = current(s) && !s.account_changed}
+  {@const canRun = ready(s)}
   <div class="actions">
     {#if s.steps && cancelling === path}
       <Button variant="outline" type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</Button>
       <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</Button>
     {:else}
-      {#if !s.suspended && (!paused || (!session.user?.restoring && (fromDeclared || ready)))}
-        {#if !session.user?.restoring && (fromDeclared || (ready && !paused && !busy(s)))}
+      {#if !s.suspended && (!paused || (!session.user?.restoring && (fromDeclared || canRun)))}
+        {#if !session.user?.restoring && (fromDeclared || (canRun && !paused && !busy(s)))}
           <Button variant="outline" type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</Button>
         {/if}
         <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</Button>
@@ -240,25 +241,25 @@
 {/snippet}
 
 {#snippet plan(s: Schedule)}
-  {#if current(s) && !s.account_changed}
-    <details class="mt-2 text-sm" open={openPlan === s.id} ontoggle={event => {
-      if (event.currentTarget.open) openPlan = s.id;
-      else if (openPlan === s.id) openPlan = "";
-    }}>
-      <summary>View plan</summary>
-      {#if openPlan === s.id}
-        <div class="mt-3 grid min-w-0 gap-4 wrap-anywhere">
-          {#await api<Workflow>(openPath)}
+  <details class="mt-2 text-sm" open={openPlan === s.id} ontoggle={event => {
+    if (event.currentTarget.open) openPlan = s.id;
+    else if (openPlan === s.id) openPlan = "";
+  }}>
+    <summary>View plan</summary>
+    {#if openPlan === s.id}
+      <div class="mt-3 grid min-w-0 gap-4 wrap-anywhere">
+        {#key ready(s)}
+          {#await api<Workflow | SavedPlan>(openPath)}
             <p class="muted" role="status">Loading plan…</p>
           {:then workflow}
             <PlanPreview {workflow}/>
           {:catch error}
             <p role="status">{errorMessage(error)}</p>
           {/await}
-        </div>
-      {/if}
-    </details>
-  {/if}
+        {/key}
+      </div>
+    {/if}
+  </details>
 {/snippet}
 
 {#snippet runLabel(job: Job, date: Date)}

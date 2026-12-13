@@ -11,6 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { authoredChildren } from "./authored-children.mjs";
+import { planRecovery } from "./plan-recovery.mjs";
 import { selectedWorkflows } from "./selected-workflows.mjs";
 
 const binary = resolve(process.argv[2]);
@@ -120,6 +121,7 @@ try {
   assert.deepEqual(notes.map(note => note.message), [input.message]);
   console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
   await checkReceiptRecovery(app);
+  await planRecovery({ page, origin, call });
   await selectedWorkflows({ page, origin, call, restart: async () => {
     await stop();
     await start();
