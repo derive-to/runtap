@@ -125,7 +125,9 @@ try {
   await page.goto(origin + "/apps?app=board&view=deployments");
   const deployment = page.waitForResponse(response => response.url().endsWith("/api/apps/board/deploy"));
   await page.getByRole("button", { name: "Deploy revision" }).click();
-  assert.equal((await deployment).status(), 202);
+  const deployed = await deployment;
+  assert.equal(deployed.status(), 202);
+  const pageBuild = (await deployed.json()).review.version.digest;
   await page.locator("#activation-review").getByText(/Paused schedules \(1\).*restore/i).waitFor();
   await page.getByRole("button", { name: "Confirm activation" }).click();
   await page.getByText("Build activated.", { exact: true }).waitFor();
@@ -143,6 +145,49 @@ try {
   assert.equal(resumed.version, updated.version);
   assert.equal(resumed.paused, false);
   console.log("PASS a page update warns about paused schedules and Runs identifies the build that restores them.");
+
+  const owner = "/api/apps/reserved-name";
+  const source = await json(owner + "/source", "PUT", { files: updated.files.filter(file => file.path === "app.ts") }, 200);
+  await json(owner + "/deploy", "POST", { revision: source.revision }, 200);
+  const plan = await json(owner + "/workflows", "POST", {
+    run_as: "personal", due_at: Date.now() + 3600000, every_seconds: 3600,
+    steps: [
+      { app_id: "board", tool: "status", input: {}, approval_required: true },
+      { tool: "status", input: {} },
+    ],
+  }, 201);
+  const runNow = owner + "/schedules/" + plan.id + "/run";
+  const waiting = await json(runNow, "POST", undefined, 202);
+  assert.equal(waiting.state, "awaiting_approval");
+  assert.equal(waiting.version, updated.version);
+  const job = "/api/apps/board/jobs/" + waiting.id;
+  const approval = await json(job + "/approval", "GET", undefined, 200);
+  const { review } = await json("/api/apps/board/active", "POST", { digest: pageBuild }, 202);
+  assert.equal(review.continues_schedules, true);
+  assert.equal(review.affected.jobs.sample[0].id, waiting.id);
+  await json("/api/apps/board/activation-review", "POST", { token: review.token }, 200);
+  assert.equal((await api(job + "/approval", "GET")).status, 409);
+  assert.equal((await api(job + "/approve", "POST", { token: approval.token })).status, 409);
+  assert.equal((await api(runNow, "POST")).status, 409);
+  await page.goto(origin + "/apps?app=reserved-name&view=runs&schedule=" + plan.id);
+  const workflow = page.locator("#schedule-" + plan.id);
+  const inspect = workflow.getByRole("button", { name: "Review run input" });
+  const skip = workflow.getByRole("button", { name: "Skip this run" });
+  await skip.waitFor();
+  assert.equal(await inspect.count(), 0);
+  await workflow.getByText("Restore build " + updated.version.slice(0, 8), { exact: false }).waitFor();
+  await skip.click();
+  const rerun = page.waitForResponse(response => response.url().endsWith(runNow));
+  await workflow.getByRole("button", { name: "Run now" }).click();
+  const current = await (await rerun).json();
+  assert.equal(current.version, pageBuild);
+  assert.equal((await json(job, "GET", undefined, 200)).job.state, "cancelled");
+  const next = page.waitForResponse(response => response.url().endsWith("/jobs/" + current.id + "/approval"));
+  await inspect.click();
+  assert.equal((await next).status(), 200);
+  await workflow.getByRole("button", { name: "Approve step" }).waitFor();
+  assert.equal((await api(owner + "/schedules/" + plan.id, "DELETE")).status, 204);
+  console.log("PASS a page update keeps the old workflow step pinned and lets the owner skip it and review the next run.");
 
   await json("/api/apps", "POST", { id: "retry-board" }, 201);
   const blockedFile = join(profile, "apps", "retry-board.sqlite3-journal");
