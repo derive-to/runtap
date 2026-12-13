@@ -165,7 +165,13 @@ the step's `idempotencyKey` as its `Idempotency-Key` header.
 Set `{ retries: { limit, delay, backoff }, timeout }` on a step to retry known failures.
 Throw `NonRetryableError` to stop retries. A run with an unknown provider write
 outcome needs inspection because Runtap cannot confirm delivery.
-Steps that require interactive approval fail before invocation.
+
+If a query or mutation needs approval, a personal or agent run waits. Open
+**Approvals** or choose **Review step** in **Runs** to inspect the exact input,
+accounts and destinations. Approval continues that step. Declining stops the run.
+In the SDK, a waiting run has a `review` with the step’s tool and review ID only
+when it needs a decision. App-wide runs have no named approver and stop before
+calling a tool that requires review.
 
 Use `ctx.workflows.get({ run })`, `ctx.workflows.list({ workflow, limit, cursor })` and
 `ctx.workflows.terminate({ run })` to manage authorized runs. A start key identifies the
