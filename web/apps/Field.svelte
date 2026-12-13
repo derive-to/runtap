@@ -61,14 +61,19 @@
     return value;
   }
 
+  function editArray(next: typeof entries) {
+    entries = next;
+    arrayList?.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
   async function append() {
-    entries.push({ key: sequence++, value: undefined });
+    editArray([...entries, { key: sequence++, value: undefined }]);
     await tick();
     arrayList?.lastElementChild?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
   }
 
   function remove(key: number) {
-    entries = entries.filter(row => row.key !== key);
+    editArray(entries.filter(row => row.key !== key));
     add?.focus();
   }
 </script>
