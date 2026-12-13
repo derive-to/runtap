@@ -22,6 +22,38 @@ use super::{
     web::{job_scope, submit_workflow},
 };
 
+impl super::JobStore {
+    pub(crate) fn saved_plan(&self, app: &str, id: &str) -> rusqlite::Result<Option<Value>> {
+        use rusqlite::OptionalExtension;
+        let db = crate::sqlite::connect(&self.database, false)?;
+        if let Some(schedule) = db
+            .query_row(
+                "SELECT name,next_due FROM recurring_schedules WHERE id=?1 AND app_id=?2",
+                [id, app],
+                |row| {
+                    Ok(json!({
+                        "id": id, "name": row.get::<_, Option<String>>(0)?,
+                        "next_due": row.get::<_, Option<i64>>(1)?
+                    }))
+                },
+            )
+            .optional()?
+        {
+            return Ok(Some(schedule));
+        }
+        let mut jobs = db.prepare(
+            "SELECT j.id,j.app_id FROM workflows AS w JOIN scheduled_jobs AS j ON j.workflow=w.id
+             WHERE w.id=?1 AND w.app_id=?2 ORDER BY j.ordinal",
+        )?;
+        let steps = jobs
+            .query_map([id, app], |row| {
+                Ok(json!({ "id":row.get::<_, String>(0)?, "app_id":row.get::<_, String>(1)? }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((!steps.is_empty()).then(|| json!({"id":id,"steps":steps})))
+    }
+}
+
 pub(crate) async fn review_workflow(
     state: &HostState,
     agent: &AuthorizedAgent,
@@ -43,11 +75,12 @@ pub(crate) async fn activate_workflow(
     agent: &AuthorizedAgent,
     app: &str,
     review: Value,
+    id: String,
 ) -> Reply<Value> {
     WorkflowReview {
         agent: agent.clone(),
         plan: review["plan"].clone(),
-        expected: Some(review),
+        expected: Some((id, review)),
     }
     .submit(state, actor, app)
     .await
@@ -56,10 +89,14 @@ pub(crate) async fn activate_workflow(
 pub(super) struct WorkflowReview {
     pub(super) agent: AuthorizedAgent,
     plan: Value,
-    expected: Option<Value>,
+    expected: Option<(String, Value)>,
 }
 
 impl WorkflowReview {
+    pub(super) fn approved_id(&self) -> Option<String> {
+        self.expected.as_ref().map(|(id, _)| id.clone())
+    }
+
     async fn submit(self, state: &HostState, actor: &Principal, app: &str) -> Reply<Value> {
         if !matches!(self.plan["run_as"].as_str(), Some("personal" | "app")) {
             return Err(ApiError(
@@ -167,7 +204,7 @@ impl WorkflowReview {
         review["token"] = json!(hex::encode(Sha256::digest(bytes)));
         match self.expected {
             None => Ok(Some(review)),
-            Some(expected) if expected == review => Ok(None),
+            Some((_, expected)) if expected == review => Ok(None),
             Some(_) => Err(ApiError(
                 StatusCode::CONFLICT,
                 "Workflow changed. Review the current apps and accounts again.",
@@ -324,7 +361,16 @@ mod tests {
             .authenticate_agent(grant.token(), audience, Transport::Http)
             .unwrap();
         let preview = |plan| review_workflow(&host, &agent, "tracker", plan);
-        let activate = |review| activate_workflow(&host, &actor, &agent, "tracker", review);
+        let activate = |review| {
+            activate_workflow(
+                &host,
+                &actor,
+                &agent,
+                "tracker",
+                review,
+                super::super::random_id::<16>().unwrap(),
+            )
+        };
         let no_interactive_access = || {
             assert!(accounts.agent_tools(&agent).unwrap().is_empty());
             for id in ["tracker", "outbox"] {
@@ -339,9 +385,16 @@ mod tests {
         no_interactive_access();
         let unauthorized = preview(plan.clone()).await.ok().unwrap();
         assert!(
-            activate_workflow(&host, &owner, &agent, "tracker", unauthorized)
-                .await
-                .is_err()
+            activate_workflow(
+                &host,
+                &owner,
+                &agent,
+                "tracker",
+                unauthorized,
+                super::super::random_id::<16>().unwrap()
+            )
+            .await
+            .is_err()
         );
         let mut wrong = plan.clone();
         wrong.as_object_mut().unwrap().remove("run_as");
@@ -508,10 +561,17 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        let personal = activate_workflow(&host, &actor, &agent, "outbox", member)
-            .await
-            .ok()
-            .unwrap();
+        let personal = activate_workflow(
+            &host,
+            &actor,
+            &agent,
+            "outbox",
+            member,
+            super::super::random_id::<16>().unwrap(),
+        )
+        .await
+        .ok()
+        .unwrap();
         let series = personal["id"].as_str().unwrap();
         assert_eq!(
             workspace_schedules(&host, &agent, "outbox")

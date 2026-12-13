@@ -1181,14 +1181,14 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
         };
         let plan = jobs
             .create_workflow(
-                WorkflowRequest {
-                    app_id: "inbox".into(),
-                    owner: Some(WorkflowOwner {
+                WorkflowRequest::new(
+                    "inbox".into(),
+                    steps,
+                    Some(WorkflowOwner {
                         subject: editor.subject().into(),
                         personal: true,
                     }),
-                    steps,
-                },
+                ),
                 now,
             )
             .unwrap();

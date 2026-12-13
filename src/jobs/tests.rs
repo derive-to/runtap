@@ -275,10 +275,9 @@ fn committed_job_can_retry_a_temporary_failure_reading_its_receipt() {
 }
 
 fn workflow_request(effect: Effect, requires_approval: bool) -> WorkflowRequest {
-    WorkflowRequest {
-        app_id: "ledger".into(),
-        owner: None,
-        steps: ["first", "second"]
+    WorkflowRequest::new(
+        "ledger".into(),
+        ["first", "second"]
             .into_iter()
             .map(|tool| WorkflowStep {
                 selected_accounts: None,
@@ -291,7 +290,8 @@ fn workflow_request(effect: Effect, requires_approval: bool) -> WorkflowRequest 
                 from_previous: Default::default(),
             })
             .collect(),
-    }
+        None,
+    )
 }
 
 #[test]
@@ -1693,14 +1693,14 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
     .collect();
     store
         .schedule_workflow(
-            WorkflowRequest {
-                app_id: "digest".into(),
+            WorkflowRequest::new(
+                "digest".into(),
                 steps,
-                owner: Some(WorkflowOwner {
+                Some(WorkflowOwner {
                     subject: "operator".into(),
                     personal: true,
                 }),
-            },
+            ),
             VERSION,
             Cadence::Interval {
                 every_seconds: 604800,

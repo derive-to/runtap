@@ -555,14 +555,14 @@ async fn shared_sql_handoff_rechecks_source_access_after_restart() {
     let jobs = JobStore::open(root.path().join("jobs.sqlite")).unwrap();
     let plan = jobs
         .create_workflow(
-            WorkflowRequest {
-                app_id: "records".into(),
+            WorkflowRequest::new(
+                "records".into(),
                 steps,
-                owner: Some(WorkflowOwner {
+                Some(WorkflowOwner {
                     subject: owner.subject().into(),
                     personal: true,
                 }),
-            },
+            ),
             now,
         )
         .unwrap();

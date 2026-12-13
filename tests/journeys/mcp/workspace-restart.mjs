@@ -119,6 +119,7 @@ try {
   const { notes } = await call("runtap_query", { tool: app + ".list" });
   assert.deepEqual(notes.map(note => note.message), [input.message]);
   console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
+  await checkReceiptRecovery(app);
   await selectedWorkflows({ page, origin, call, restart: async () => {
     await stop();
     await start();
@@ -213,6 +214,56 @@ function setExpiry(proposal, at) {
   } finally {
     db.close();
   }
+}
+
+async function checkReceiptRecovery(app) {
+  const request = extra => call("runtap_request", {action: "workflow", app, plan: {
+    run_as: "personal", due_at: Date.now() + 3_600_000, steps: [{ tool: "list", input: {} }], ...extra,
+  }});
+  const approve = proposal => page.request.post(origin + "/api/mcp/requests/" + proposal.request_id,
+    {headers: {origin}, data: {approve: true}});
+  const status = proposal => call("runtap_status", {request_id: proposal.request_id});
+  const db = new DatabaseSync(join(home, "profile", "host.sqlite"));
+  const jobs = new DatabaseSync(join(home, "profile", "jobs.sqlite"));
+  const once = await request({});
+  const weekly = await request({name: "Archive reviews", every_seconds: 604800});
+  const failed = await request({name: "Uncommitted", every_seconds: 3600});
+  let first, saved;
+  try {
+    db.exec(`CREATE TRIGGER interrupt_receipt BEFORE UPDATE ON workspace_requests
+        WHEN OLD.receipt->>'status'='applying' BEGIN SELECT RAISE(FAIL, 'interrupted'); END`);
+    for (const proposal of [once, weekly]) assert.equal((await approve(proposal)).status(), 500);
+    jobs.exec(`CREATE TRIGGER interrupt_schedule BEFORE INSERT ON recurring_schedules
+        BEGIN SELECT RAISE(FAIL, 'interrupted'); END`);
+    assert.equal((await approve(failed)).status(), 500);
+    const [job] = jobs.prepare("SELECT id,workflow FROM scheduled_jobs WHERE app_id=?").all(app);
+    first = job;
+    [saved] = jobs.prepare("SELECT id FROM recurring_schedules WHERE app_id=?").all(app);
+    for (const proposal of [once, weekly, failed]) assert.equal((await status(proposal)).status, "applying");
+    await stop();
+    db.exec("DROP TRIGGER interrupt_receipt");
+    jobs.exec("DROP TRIGGER interrupt_schedule");
+  } finally {
+    db.close();
+    jobs.close();
+  }
+  await start();
+  const work = await status(once);
+  const rule = await status(weekly);
+  assert.equal(work.status, "approved");
+  assert.equal(work.id, first.workflow);
+  assert.equal(work.job, first.id);
+  assert.equal(rule.status, "approved");
+  assert.equal(rule.schedule, saved.id);
+  assert.equal(rule.name, "Archive reviews");
+  assert.equal((await status(failed)).status, "failed");
+  for (const proposal of [once, weekly, failed]) assert.equal((await approve(proposal)).status(), 409);
+  await page.goto(weekly.approval_url);
+  assert.equal(await page.getByRole("link", {name: "View schedule"}).getAttribute("href"),
+    "/apps?app=" + app + "&view=runs&schedule=" + saved.id);
+  const all = await page.request.get(origin + "/api/apps/" + app + "/schedules");
+  assert.deepEqual((await all.json()).map(rule => rule.id), [saved.id]);
+  console.log("PASS interrupted automation receipts reconcile the committed run and schedule, reject the uncommitted request and never replay.");
 }
 
 async function checkDeadlines(app) {

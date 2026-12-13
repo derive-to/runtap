@@ -457,6 +457,7 @@ impl Workspace {
 
     async fn apply(
         &self,
+        request_id: &str,
         reviewer: &Principal,
         actor: &AuthorizedAgent,
         change: Change,
@@ -510,19 +511,16 @@ impl Workspace {
             }
             Change::Workflow => {
                 let workflow = &review["workflow"];
-                let run =
-                    crate::jobs::activate_workflow(host, reviewer, actor, app, workflow.clone())
-                        .await?;
-                let mut receipt = json!({
-                    "id":run["id"], "name":run["name"], "next_due":run["next_due"],
-                });
-                let job = if run.get("next_due").is_some() {
-                    receipt["schedule"] = run["id"].clone();
-                    None
-                } else {
-                    run["steps"].get(0)
-                };
-                return Ok(self.work_receipt(app, receipt, job, &run["steps"]));
+                let run = crate::jobs::activate_workflow(
+                    host,
+                    reviewer,
+                    actor,
+                    app,
+                    workflow.clone(),
+                    work_id(request_id),
+                )
+                .await?;
+                return Ok(self.plan_receipt(app, &run));
             }
         };
         let linked = host
@@ -560,6 +558,52 @@ impl Workspace {
         Ok(receipt)
     }
 
+    pub(crate) fn recover_plans(&self) -> rusqlite::Result<()> {
+        let Some(jobs) = &self.host.jobs else {
+            return Ok(());
+        };
+        let db = self
+            .approvals
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let plans = db
+            .prepare(
+                "SELECT id,review->>'app' FROM workspace_requests
+                 WHERE receipt->>'status'='uncertain' AND review->>'action'='workflow'",
+            )?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (request, app) in plans {
+            let receipt = match jobs.saved_plan(&app, &work_id(&request))? {
+                Some(run) => self.plan_receipt(&app, &run),
+                None => {
+                    json!({"status":"failed","error":"Runtap stopped before creating this automation. Ask your agent to try again."})
+                }
+            };
+            db.execute(
+                "UPDATE workspace_requests SET receipt=?2 WHERE id=?1",
+                params![request, receipt.to_string()],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn plan_receipt(&self, app: &str, run: &Value) -> Value {
+        let mut receipt = json!({
+            "id":run["id"], "name":run["name"], "next_due":run["next_due"],
+        });
+        let job = if run.get("next_due").is_some() {
+            receipt["schedule"] = run["id"].clone();
+            None
+        } else {
+            run["steps"].get(0)
+        };
+        self.work_receipt(app, receipt, job, &run["steps"])
+    }
+
     fn work_receipt(
         &self,
         app: &str,
@@ -583,6 +627,10 @@ impl Workspace {
         }
         receipt
     }
+}
+
+fn work_id(request: &str) -> String {
+    hex::encode(&crate::access::digest(request.as_bytes())[..16])
 }
 
 fn internal(_: rusqlite::Error) -> ApiError {
@@ -709,7 +757,7 @@ async fn decide(
     tokio::spawn(async move {
         let reviewer = user.clone().reviewing(&request.actor);
         let receipt = ws
-            .apply(&reviewer, &request.actor, change, &request.review)
+            .apply(&id, &reviewer, &request.actor, change, &request.review)
             .await
             .unwrap_or_else(|e| json!({"status":"failed","error":e.1}));
         let changed = ws

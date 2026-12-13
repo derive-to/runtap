@@ -233,7 +233,7 @@ impl JobStore {
             .any(|s| s.target.effect == Effect::External);
         let owner = request.owner.as_ref();
         let (created_by, created_via) = origin.unzip();
-        let id = random_id::<16>()?;
+        let id = request.approved_id.map_or_else(random_id::<16>, Ok)?;
         let effect = if external {
             Effect::External
         } else {
@@ -615,14 +615,14 @@ impl ScheduleAccess<'_> {
                 from_previous: Default::default(),
             }]
         };
-        Ok(WorkflowRequest {
-            app_id: self.app.into(),
+        Ok(WorkflowRequest::new(
+            self.app.into(),
             steps,
-            owner: row.subject.map(|subject| WorkflowOwner {
+            row.subject.map(|subject| WorkflowOwner {
                 subject,
                 personal: row.personal.unwrap_or(true),
             }),
-        })
+        ))
     }
 
     fn require_active(&self, rule: &RecurringSchedule) -> Result<()> {
@@ -682,15 +682,7 @@ fn due_versions(row: &Row<'_>, now: i64) -> Result<std::collections::BTreeMap<St
     if owner.is_none() && personal {
         return Err(JobError::Invalid("workflow owner"));
     }
-    validate_plan(
-        &WorkflowRequest {
-            app_id,
-            steps,
-            owner,
-        },
-        &version,
-        now,
-    )
+    validate_plan(&WorkflowRequest::new(app_id, steps, owner), &version, now)
 }
 
 pub(super) fn due_query(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
@@ -801,13 +793,12 @@ impl Occurrence {
             for step in &mut self.steps {
                 step.target.due_at = self.target.due_at;
             }
-            let mut workflow = WorkflowRequest {
-                app_id: self.target.app_id,
-                steps: self.steps,
-                owner: self
-                    .subject
+            let mut workflow = WorkflowRequest::new(
+                self.target.app_id,
+                self.steps,
+                self.subject
                     .map(|subject| WorkflowOwner { subject, personal }),
-            }
+            )
             .insert(db, now)?;
             let anchor = workflow
                 .steps

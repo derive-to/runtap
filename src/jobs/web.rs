@@ -1104,14 +1104,11 @@ pub(super) fn submit_workflow(
             "Choose an app used in the workflow as its owner.",
         ));
     }
-    let mut request = WorkflowRequest {
-        app_id: app.into(),
-        steps,
-        owner: scoped.then(|| WorkflowOwner {
-            subject: actor.subject().into(),
-            personal,
-        }),
-    };
+    let owner = scoped.then(|| WorkflowOwner {
+        subject: actor.subject().into(),
+        personal,
+    });
+    let mut request = WorkflowRequest::new(app.into(), steps, owner);
     let root = if cadence.is_some() {
         if !targets.contains_key(app) {
             targets.insert(app.into(), active_target(state, app)?);
@@ -1150,6 +1147,7 @@ pub(super) fn submit_workflow(
     scope.with_pins(pins, !personal, &slots, workspace, None, |links| {
         if let Some(review) = review {
             request.select_accounts(&targets, &slots, &links)?;
+            request.approved_id = review.approved_id();
             if let Some(preview) =
                 review.check(actor, &request, &targets, &slots, links.accounts)?
             {
@@ -1720,14 +1718,14 @@ mod tests {
             });
             id = store
                 .schedule_workflow(
-                    WorkflowRequest {
-                        app_id: "digest".into(),
-                        steps: steps.into(),
-                        owner: Some(WorkflowOwner {
+                    WorkflowRequest::new(
+                        "digest".into(),
+                        steps.into(),
+                        Some(WorkflowOwner {
                             subject: editor.subject().into(),
                             personal: false,
                         }),
-                    },
+                    ),
                     &version,
                     Cadence::Interval { every_seconds: 60 },
                     Some("Weekly review"),

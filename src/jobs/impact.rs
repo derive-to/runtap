@@ -238,14 +238,14 @@ mod tests {
             })
             .collect();
             jobs.schedule_workflow(
-                WorkflowRequest {
-                    app_id: "dashboard".into(),
-                    owner: Some(WorkflowOwner {
+                WorkflowRequest::new(
+                    "dashboard".into(),
+                    steps,
+                    Some(WorkflowOwner {
                         subject: "member".into(),
                         personal: true,
                     }),
-                    steps,
-                },
+                ),
                 &owner_version,
                 Cadence::Interval { every_seconds: 60 },
                 None,

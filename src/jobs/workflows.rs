@@ -34,6 +34,7 @@ pub(super) const SCHEMA: &str = "
 pub(super) const MAX_STEPS: usize = 16;
 
 pub struct WorkflowRequest {
+    pub(super) approved_id: Option<String>,
     pub app_id: String,
     pub steps: Vec<WorkflowStep>,
     pub owner: Option<WorkflowOwner>,
@@ -80,6 +81,15 @@ pub struct Workflow {
 }
 
 impl WorkflowRequest {
+    pub fn new(app_id: String, steps: Vec<WorkflowStep>, owner: Option<WorkflowOwner>) -> Self {
+        Self {
+            app_id,
+            steps,
+            owner,
+            approved_id: None,
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if !(1..=MAX_STEPS).contains(&self.steps.len()) {
             return Err(JobError::Invalid("workflow step count"));
@@ -100,7 +110,7 @@ impl WorkflowRequest {
 
     pub(super) fn insert(self, tx: &Connection, now: i64) -> Result<Workflow> {
         self.validate()?;
-        let id = random_id::<16>()?;
+        let id = self.approved_id.map_or_else(random_id::<16>, Ok)?;
         let owner = self.owner.as_ref();
         tx.execute(
             "INSERT INTO workflows (id,app_id,created_at,subject,personal) VALUES (?1,?2,?3,?4,?5)",
