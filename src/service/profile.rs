@@ -170,8 +170,9 @@ impl Profile {
         self.inspect(origin, false)
     }
 
-    pub fn check_deployment(&self, origin: &str) -> Result<()> {
-        if !self.inspect(Some(origin), true)? {
+    pub fn check_deployment(&self, origin: &str, retry_install: bool) -> Result<()> {
+        super::hosted_authority(origin)?;
+        if !self.inspect(Some(origin), true)? && !retry_install {
             return Err("No initialized Runtap profile. Check the data directory or restore a complete backup.".into());
         }
         Ok(())

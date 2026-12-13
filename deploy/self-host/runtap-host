@@ -130,7 +130,7 @@ check_profile() {
   origin=$(compose config | sed -n 's/^ *RUNTAP_ORIGIN: //p')
   engine run --rm --pull=never --network=none --read-only --cap-drop=ALL \
     --volume "$1/profile:/profile:ro" --volume "$1/vault.key:/vault.key:ro" \
-    --env RUNTAP_VAULT_KEY_FILE=/vault.key "$image" --profile /profile host --origin "$origin" --check
+    --env RUNTAP_VAULT_KEY_FILE=/vault.key "$image" --profile /profile host --origin "$origin" --check "${@:2}"
 }
 
 stop_and_check() {
@@ -280,7 +280,12 @@ case "$1" in
           --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
         ;;
       start)
-        if [[ ! -e $data/installing ]]; then check_profile "$data"; fi
+        container=$(compose ps --status running --status restarting -q runtap)
+        if [[ -f $data/installing && -z $container ]]; then
+          check_profile "$data" --retry-install
+        else
+          check_profile "$data"
+        fi
         start
         ;;
       invite) compose exec -T runtap runtap operator-invite ;;

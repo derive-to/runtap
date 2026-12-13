@@ -98,6 +98,8 @@ enum Command {
         /// Verify a saved profile and its HTTPS origin without starting the service
         #[arg(long)]
         check: bool,
+        #[arg(long, hide = true, requires = "check")]
+        retry_install: bool,
         #[arg(long, default_value = "0.0.0.0:8080")]
         bind: SocketAddrV4,
     },
@@ -153,6 +155,7 @@ fn run(cli: Cli) -> Result<()> {
             origin,
             bind,
             check: false,
+            ..
         } => (bind, Some(origin)),
         _ => return client(cli),
     };
@@ -253,8 +256,9 @@ async fn client(cli: Cli) -> Result<()> {
         Command::Host {
             origin,
             check: true,
+            retry_install,
             ..
-        } => profile.check_deployment(&origin),
+        } => profile.check_deployment(&origin, retry_install),
         Command::Host { .. } | Command::Serve { .. } => unreachable!("daemon command"),
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
