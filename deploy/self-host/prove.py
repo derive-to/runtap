@@ -264,6 +264,7 @@ def prove(data):
     deployment = data / "instance"
     recovered = data / "recovered"
     backup = data / "backup.tgz"
+    stale = data / "pending.tgz"
     previous_backup = data / "previous.tgz"
     apparmor = os.environ.get("RUNTAP_TEST_APPARMOR") == "1"
 
@@ -471,6 +472,9 @@ def prove(data):
         ]}
         _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "pending"
+        operator("backup", str(stale))
+        edge.ready()
+        tool = edge.tools(token)
         edge.queue_recovery(deployment / "profile")
         expires = time.monotonic() + max(0, due / 1000 - time.time()) + 16
         while time.monotonic() < expires:
@@ -503,6 +507,47 @@ def prove(data):
         print(f"Backup to healthy HTTPS in {time.monotonic()-began:.3f}s for {backup.stat().st_size} bytes", flush=True)
         assert edge.tools(token)("ledger.list", {}) == expected
         operator("stop")
+        migration = data / "migration.tgz"
+        operator("backup", str(migration))
+        assert not compose("ps", "-aq", capture=True).strip()
+        print("PASS backup after stop leaves the migration source offline", flush=True)
+
+        deployment = data / "stale"
+        operator("restore", str(stale), bundle=release)
+        operator("start")
+        edge.ready()
+        edge.request("GET", "/ready", 503)
+        original_session = edge.session
+        edge.sign_in()
+        _, user = edge.request("GET", "/api/session", 200, headers=edge.session)
+        assert user["restoring"] is True
+        edge.request("POST", MCP, 503, data={})
+        edge.request("POST", "/api/apps/ledger/tools/record", 503, headers=edge.session, data={})
+        edge.request("POST", "/webhooks/example", 503, data={})
+        edge.request("GET", "/api/webhooks/ledger/example", 503)
+        edge.request("POST", "/api/webhooks/ledger/example", 503, data={})
+        refusal = operator("upgrade", bundle=release, capture=True, check=False)
+        assert refusal.returncode != 0 and "resume-restored" in refusal.stderr, refusal
+        operator("stop")
+        operator("start")
+        edge.ready()
+        edge.request("GET", "/ready", 503)
+        assert "resume-restored" in operator("status", capture=True).stdout
+        path = "/api/apps/ledger/jobs/" + scheduled["id"]
+        _, result = edge.request("GET", path, 200, headers=edge.session)
+        assert result["job"]["state"] == "pending"
+        edge.request("DELETE", path, 401, headers={"Origin": ORIGIN})
+        edge.request("DELETE", path, 204, headers=edge.session)
+        operator("resume-restored")
+        edge.ready()
+        edge.request("GET", "/ready", 204)
+        _, result = edge.request("GET", path, 200, headers=edge.session)
+        assert result["job"]["state"] == "cancelled"
+        assert edge.tools(token)("ledger.list", {}) == RECORD
+        print("PASS stale restored work stays pending across restart until cancelled before resume", flush=True)
+        operator("stop")
+        edge.session = original_session
+
         deployment = recovered
         assert not deployment.exists()
         refusal = operator("restore", str(backup), bundle=wrong, capture=True, check=False)
@@ -527,6 +572,7 @@ def prove(data):
         refusal = operator("restore", str(backup), bundle=release, capture=True, check=False)
         assert refusal.returncode != 0 and "Data directory already exists" in refusal.stderr
         refuse_empty_profile("start")
+        refuse_empty_profile("resume-restored")
         assert not compose("ps", "-aq", "runtap", capture=True).strip()
         print("PASS start refused an empty restored profile before creating a container", flush=True)
         operator("start")
@@ -534,16 +580,29 @@ def prove(data):
         assert compose("ps", "-q", "runtap", capture=True).strip() != new_id
         _, user = edge.request("GET", "/api/session", 200, headers=edge.session)
         assert user["role"] == "operator"
+        assert user["restoring"] is True
+        operator("resume-restored")
+        edge.ready()
+        edge.request("GET", "/ready", 204)
         assert edge.tools(token)("ledger.list", {}) == expected
         _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "completed"
         edge.sign_in()
         print("PASS private backup resumes service and restores TLS trust, vault, operator sign-in and session, OAuth grant, app rows and job history to a new directory", flush=True)
+        operator("stop")
+        deployment = data / "migrated"
+        operator("restore", str(migration), bundle=release)
+        operator("resume-restored")
+        edge.ready()
+        assert edge.tools(token)("ledger.list", {}) == expected
+        print("PASS explicit cutover from a stopped source keeps the completed job and records", flush=True)
         if PREVIOUS:
             operator("stop")
             deployment = data / "rollback"
             operator("restore", str(previous_backup), bundle=baseline)
             operator("start")
+            if "resume-restored" in operator("status", capture=True).stdout:
+                operator("resume-restored")
             edge.ready()
             assert "Running " + initial_version in operator("status", capture=True).stdout
             assert edge.tools(token)("ledger.list", {}) == RECORD
