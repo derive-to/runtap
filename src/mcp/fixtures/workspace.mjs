@@ -5,14 +5,14 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   const page = await context.newPage();
   const app = "teamlog";
   const request = (action, data) => call("runtap_request", { action, app, ...data });
-  async function approve(client, proposal, name) {
+  async function approve(client, proposal, name, expectedApp = app) {
     await page.goto(proposal.approval_url);
     const button = page.getByRole("button", { name: "Approve request" });
     await button.waitFor();
     if (["workflow", "workflow-only", "pause", "cancel"].includes(name)) {
       await page.getByRole("heading", { name: /Monday team check-in/ }).waitFor();
     }
-    assert.ok((await page.locator("body").innerText()).includes(app));
+    assert.ok((await page.locator("body").innerText()).includes(expectedApp));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (evidence) await page.screenshot({path:join(evidence, name + ".png"), fullPage:true});
     await button.press("Enter");
@@ -132,6 +132,73 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await page.getByRole("link", { name: "Integrations", exact: true }).click();
   await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
+  await accountHints(page, call, next, approve);
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");
+}
+
+async function accountHints(page, owner, other, approve) {
+  const app = "weekly";
+  const origin = new URL(page.url()).origin;
+  const provider = "https://runtap-account-fixture.invalid";
+  const files = {"app.ts":`
+    import { defineApp } from "@runtap/sdk";
+    const read = {
+      readOnly: true, input: {type:"object"},
+      async run({sql}) { return (await sql.query("SELECT 17 AS total"))[0]; }
+    };
+    export default defineApp({
+      name:"Weekly summary",
+      accounts: {
+        work: {scope:"personal", origin:"${provider}"},
+        second: {scope:"personal", origin:"${provider}"},
+        team: {scope:"app", origin:"${provider}"}
+      },
+      tools: {
+        stats: read,
+        privateStats: {...read, network:{accounts:["work"]}},
+        sharedStats: {...read, network:{accounts:["team"]}},
+        optionalStats: {...read, network:{accounts:["work","second"]}}
+      }
+    });
+  `};
+  const tools = ["stats","privateStats","sharedStats","optionalStats"];
+  const setup = await owner("runtap_request",{action:"deploy",app,files,tools});
+  const deployed = await approve(owner,setup,"mixed-authority",app);
+  const inspect = (call,tool) => call("runtap_read",{topic:"app",app,tool});
+  const before = await inspect(other, "privateStats");
+  assert.equal(before.account, "may_use");
+  assert.equal(before.setup_url, undefined);
+  const absent = await inspect(owner, "privateStats");
+  assert.equal(absent.account, "unavailable");
+  assert.equal(absent.connection_url, undefined);
+  assert.equal(new URL(absent.setup_url).origin,origin);
+  const shared = await inspect(owner, "sharedStats");
+  assert.equal(shared.account, "shared");
+  assert.equal(shared.setup_url,undefined);
+  const request = async (path, data, method="POST") => {
+    const response = await page.request.fetch(origin + "/api/" + path, {method,headers:{origin},data});
+    assert.ok(response.ok(), path + " returned " + response.status());
+    if (response.status() !== 204) return response.json();
+  };
+  const secretName = "Budget planning";
+  const account = await request("accounts",{origin:provider,label:secretName,token:"fixture"});
+  for(const name of ["work","team"]) {
+    await request("apps/" + app + "/accounts/" + name, {account:account.id, version:deployed.version, expected_link:""}, "PUT");
+  }
+  assert.deepEqual(await inspect(other, "privateStats"), before);
+  assert.deepEqual(await inspect(owner, "sharedStats"), shared);
+  const linked = await inspect(owner, "privateStats");
+  assert.equal(linked.account, "connected");
+  for (const response of [before,absent,shared,linked]) {
+    const data = JSON.stringify(response);
+    assert.ok(!data.includes(account.id) && !data.includes(secretName));
+  }
+  for(const tool of ["stats","optionalStats"]) {
+    const hint = await inspect(owner,tool);
+    assert.equal(hint.account,"may_use");
+    assert.equal(hint.setup_url,undefined);
+    assert.deepEqual(await owner("runtap_query",{tool:app+"."+tool}),{total:17});
+  }
+  console.log("PASS mixed apps can read local data without all accounts. Unauthorized discovery and shared account responses are identical before and after linking.");
 }
