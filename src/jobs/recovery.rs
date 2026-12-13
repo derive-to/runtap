@@ -66,7 +66,8 @@ impl<'db> Revocation<'db> {
                 "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
                  WHERE finished_at IS NULL AND dispatched_at IS NULL AND state<>'dispatched'
                    AND (subject IN (SELECT value FROM json_each(?1))
-                     OR workflow IN (SELECT id FROM workflows WHERE subject IN (SELECT value FROM json_each(?1))))",
+                     OR workflow IN (SELECT w.id FROM workflows AS w
+                        WHERE w.subject IN (SELECT value FROM json_each(?1))))",
             )?,
             hooks: db.prepare(
                 "UPDATE managed_webhooks SET status='removal_required'
