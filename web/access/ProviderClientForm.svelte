@@ -10,7 +10,7 @@
   import Label from "../ui/label.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import ClientCredentials from "./ClientCredentials.svelte";
-  import { registry, type ProviderClient, type Audience } from "./provider-client";
+  import { registry, type ProviderClient, type ClientAccess, type Audience } from "./provider-client";
 
   let { editing, guide, matches, onSelect, onSaved, onCancel }: {
     editing?: ProviderClient;
@@ -25,32 +25,41 @@
   const preset = untrack(() => guide);
   const server = preset?.server;
   const redirect = preset?.redirect_uri ?? initial?.redirect_uri;
-  const primary = initial?.resource ?? preset?.origin ?? "";
-  const origins = new Set(initial?.additional_origins);
-  if (preset) {
-    origins.add(preset.origin);
-    if (preset.profile_endpoint) origins.add(new URL(preset.profile_endpoint).origin);
-    origins.delete(primary);
+  function draft(entry?: ClientAccess) {
+    return {
+      resource: entry?.resource ?? "",
+      profile: entry?.profile_origin ?? "",
+      scopes: entry?.scopes.join(" ") ?? "",
+      audience: entry?.audience.type ?? "private" as Audience["type"],
+      groups: entry?.audience.type === "groups" ? [...entry.audience.groups] : [],
+    };
   }
-  const permissions = new Set([...(initial?.scopes ?? []), ...(preset?.scopes ?? [])]);
+
+  const saved = initial?.access.map(draft) ?? [];
+  const profile = preset?.profile_endpoint ? new URL(preset.profile_endpoint).origin : "";
+  const requested = preset && {
+    ...draft(), resource: preset.origin, scopes: preset.scopes.join(" "), profile: profile === preset.origin ? "" : profile,
+  };
+  const existing = requested ? saved.findIndex(item =>
+    item.resource === requested.resource && item.profile === requested.profile && item.scopes === requested.scopes) : -1;
+  const guided = existing < 0 ? saved.length : existing;
+  if (requested && existing < 0) saved.push(requested);
+  let entries = $state(saved.length ? saved : [draft()]);
   let label = $state(initial?.label ?? (server ? new URL(server.authorizationEndpoint).hostname : ""));
   let authority = $state("issuer");
   let issuer = $state("");
   let authorizationEndpoint = $state("");
   let tokenEndpoint = $state("");
-  let resource = $state(primary);
-  let additionalOrigins = $state([...origins].join(" "));
-  let scopes = $state([...permissions].join(" "));
   let clientId = $state(initial?.client_id ?? "");
   let authentication = $state(initial?.authentication ?? preset?.client_authentication ?? "none");
   let secret = $state("");
-  let audience = $state<Audience["type"]>(initial?.audience.type ?? "private");
-  let groupIds = $state<string[]>(initial?.audience.type === "groups" ? [...initial.audience.groups] : []);
   let groups = $state<{ id: string; name: string }[]>();
   let saving = $state(false);
   let status = $state("");
   let groupError = $state("");
   const extending = !!initial && !!preset;
+  const incomplete = $derived(entries.some(item =>
+    item.audience === "groups" && (!groups || !item.groups.length)));
 
   async function loadGroups() {
     groupError = "";
@@ -74,11 +83,12 @@
     if (saving) return;
     saving = true;
     status = "";
-    const list = (value: string) => value.trim().split(/\s+/).filter(Boolean);
     const client = {
-      additional_origins: list(additionalOrigins),
-      scopes: list(scopes),
-      audience: audience === "groups" ? { type: audience, groups: groupIds } : { type: audience },
+      access: entries.map(item => ({
+        resource: item.resource.trim(), profile_origin: item.profile.trim() || null,
+        scopes: item.scopes.trim().split(/\s+/).filter(Boolean),
+        audience: item.audience === "groups" ? { type: item.audience, groups: item.groups } : { type: item.audience },
+      })),
       ...(!extending && { label: label.trim(), client_id: clientId.trim(), authentication,
         client_secret: authentication === "none" ? (initial ? "" : undefined) : secret || undefined }),
     };
@@ -86,7 +96,7 @@
       if (initial) {
         await api(registry + "/" + encodeURIComponent(initial.id), "PATCH", { ...client, revision: initial.revision });
       } else {
-        await api(registry, "POST", { server: declaration(), reviewed_callback: redirect, client: { ...client, resource } });
+        await api(registry, "POST", { server: declaration(), reviewed_callback: redirect, client });
       }
       await onSaved();
     } catch (error) {
@@ -101,7 +111,7 @@
       {#if matches.length}
         <Label for="provider-client-reuse">Provider setup</Label>
         <NativeSelect id="provider-client-reuse" value={initial?.id ?? ""} onchange={event => onSelect(matches.find(client => client.id === event.currentTarget.value))}>
-          {#each matches as match (match.id)}<option value={match.id}>{match.label} · {match.resource}</option>{/each}
+          {#each matches as match (match.id)}<option value={match.id}>{match.label} · {match.client_id}</option>{/each}
           <option value="">Use a new provider app</option>
         </NativeSelect>
       {/if}
@@ -115,9 +125,6 @@
             {#if preset.profile_endpoint}<dt>Identity check</dt><dd>{preset.profile_endpoint}</dd>{/if}
           </dl>
         </details>
-        <p class="mt-1 font-medium">{extending ? "Access after saving" : "Allowed destinations and permissions"}</p>
-        <p>{[primary, ...origins].join(", ")}</p>
-        <p>{[...permissions].join(", ") || "Provider defaults"}</p>
       </div>
     {/if}
     {#if redirect}
@@ -147,47 +154,70 @@
           <Input id="provider-client-token" type="url" required bind:value={tokenEndpoint} />
         {/if}
       {/if}
-      <Label for="provider-client-resource">Approved API origin</Label>
-      <Input id="provider-client-resource" type="url" required readonly={!!initial} bind:value={resource} />
-      <Label for="provider-client-origins">Additional API and profile origins, separated by spaces</Label>
-      <Input id="provider-client-origins" bind:value={additionalOrigins} />
-      <Label for="provider-client-scopes">Approved scopes, separated by spaces</Label>
-      <Input id="provider-client-scopes" bind:value={scopes} />
     {/if}
     {#if !extending}
       <ClientCredentials id="provider-client" bind:clientId bind:secret bind:authentication
         savedSecret={!!initial && initial.authentication !== "none"}/>
     {/if}
-    {#if session.operator}
-      <Label for="provider-client-audience">Who can connect</Label>
-      <NativeSelect id="provider-client-audience" bind:value={audience}>
-        <option value="private">Only me</option><option value="groups">Selected groups</option><option value="everyone">Everyone</option>
-      </NativeSelect>
-      {#if audience === "groups"}
-        <fieldset class="space-y-2">
-          <legend class="sr-only">Allowed groups</legend>
-          {#if groupError}
-            <p role="status">{groupError}</p>
-            <Button type="button" variant="outline" onclick={loadGroups}>Retry loading groups</Button>
-          {:else if !groups}
-            <p>Loading groups…</p>
-          {:else if !groups.length}
-            <p><a href="/connection?view=members">Create a group</a> before sharing this setup.</p>
+    {#each entries as item, i}
+      {#if !preset || i === guided}
+        {@const prefix = "provider-access-" + i}
+        <fieldset class="grid min-w-0 gap-2 border-t pt-3">
+          {#if preset}
+            <div class="grid gap-1 text-sm wrap-anywhere">
+              <p class="font-medium">Access to {item.resource}</p>
+              <p>{item.scopes.replaceAll(" ", ", ") || "Provider defaults"}</p>
+              {#if item.profile}<p>Verify identity at {item.profile}</p>{/if}
+              {#if extending && existing < 0}
+                <p class="text-muted-foreground">Other permissions and groups stay unchanged.</p>
+              {/if}
+            </div>
           {:else}
-            {#each groups as group (group.id)}
-              <Label><Checkbox value={group.id} bind:group={groupIds}/>{group.name}</Label>
-            {/each}
+            <Label for={prefix + "-resource"}>Approved API origin</Label>
+            <Input id={prefix + "-resource"} type="url" required bind:value={item.resource} />
+            <Label for={prefix + "-profile"}>Identity check origin, if different</Label>
+            <Input id={prefix + "-profile"} type="url" bind:value={item.profile} />
+            <Label for={prefix + "-scopes"}>Approved scopes, separated by spaces</Label>
+            <Input id={prefix + "-scopes"} bind:value={item.scopes} placeholder="Provider defaults" />
+          {/if}
+          {#if session.operator}
+            <Label for={prefix + "-audience"}>Who can connect</Label>
+            <NativeSelect id={prefix + "-audience"} bind:value={item.audience}>
+              <option value="private">Only me</option><option value="groups">Selected groups</option><option value="everyone">Everyone</option>
+            </NativeSelect>
+            {#if item.audience === "groups"}
+              {#if groupError}
+                <p role="status">{groupError}</p>
+                <Button type="button" variant="outline" onclick={loadGroups}>Retry loading groups</Button>
+              {:else if !groups}
+                <p>Loading groups…</p>
+              {:else if !groups.length}
+                <p><a href="/connection?view=members">Create a group</a> before sharing this setup.</p>
+              {:else}
+                {#each groups as group (group.id)}
+                  <Label><Checkbox value={group.id} bind:group={item.groups}/>{group.name}</Label>
+                {/each}
+              {/if}
+              {#if session.user?.role === "admin"}<p class="text-sm text-muted-foreground">Only the operator can change membership in groups with provider access.</p>{/if}
+            {/if}
+          {/if}
+          {#if !preset && entries.length > 1}
+            <Button class="justify-self-start" variant="ghost" type="button" onclick={() => entries.splice(i, 1)}>Remove access</Button>
           {/if}
         </fieldset>
-        {#if session.user?.role === "admin"}<p class="text-sm text-muted-foreground">Only the operator can change membership in groups with provider access.</p>{/if}
       {/if}
+    {/each}
+    {#if !preset && entries.length < 16}
+      <Button variant="outline" class="justify-self-start" type="button" onclick={() => entries.push(draft())}>Add another permission set</Button>
+    {/if}
+    {#if session.operator}
       <p class="text-sm leading-relaxed text-muted-foreground">Compatible apps can request these permissions. Each person signs in to their own account. {initial ? "Removing access blocks new connections and reconnections. Existing accounts keep their access." : "This doesn’t share any accounts."}</p>
     {/if}
     {#if initial && !extending}
       <p class="text-sm text-muted-foreground">Existing accounts still use the original client credentials. Reconnect them before retiring those credentials at the provider.</p>
     {/if}
     <div class="actions">
-      <Button type="submit" id="save-provider-client" disabled={saving || (audience === "groups" && (!groups || !groupIds.length))}>{saving ? "Saving…" : preset ? "Save setup" : "Save OAuth client"}</Button>
+      <Button type="submit" id="save-provider-client" disabled={saving || incomplete || entries.length > 16}>{saving ? "Saving…" : preset ? "Save setup" : "Save OAuth client"}</Button>
       <Button variant="outline" type="button" disabled={saving} onclick={onCancel}>Cancel</Button>
     </div>
   </fieldset>

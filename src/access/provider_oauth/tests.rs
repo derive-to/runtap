@@ -521,13 +521,14 @@ async fn reviewed_registration_https_fixture() {
     }
     let options = |url| host.request(Method::GET, url, Some(member), ORIGIN, Value::Null);
     let callback = options(access).await.1["redirect_uri"].clone();
+    let reports = json!({"resource":origin,"scopes":["work:read"],"audience":{"type":"everyone"}});
+    let archive = json!({"resource":related,"profile_origin":origin,"scopes":["work:read","work:write"],"audience":{"type":"everyone"}});
     let mut registration = json!({
         "server": {"issuer": issuer.as_str()},
         "reviewed_callback": "https://runtap.test/wrong",
         "client": {
             "label":"Team", "client_id":"custom-client", "client_secret":"custom-fixture-secret",
-            "authentication":"client_secret_basic","resource":origin,
-            "scopes":["work:read"],"audience":{"type":"everyone"}
+            "authentication":"client_secret_basic","access":[reports]
         },
     });
     assert_eq!(
@@ -548,19 +549,22 @@ async fn reviewed_registration_https_fixture() {
         "client_secret",
         "audience",
         "scopes",
-        "additional_origins",
+        "access",
+        "profile_origin",
+        "resource",
     ] {
         assert!(offered.get(field).is_none());
     }
     assert_eq!(options(extra).await.1["clients"], json!([]));
     let edit = |login, patch| host.request(Method::PATCH, &item, Some(login), ORIGIN, patch);
-    let extend =
-        json!({"revision":1,"additional_origins":[related],"scopes":["work:read","work:write"]});
+    let extend = json!({"revision":1,"access":[reports,archive]});
     assert_eq!(edit(member, extend.clone()).await.0, StatusCode::NOT_FOUND);
     for invalid in [
-        json!({"revision":1,"additional_origins":["http://other.test"]}),
-        json!({"revision":1,"scopes":["not a scope"]}),
-        json!({"revision":1,"additional_origins":vec![&related;17]}),
+        json!({"revision":1,"access":[]}),
+        json!({"revision":1,"access":[{"resource":"http://other.test"}]}),
+        json!({"revision":1,"access":[{"resource":origin,"profile_origin":"http://other.test"}]}),
+        json!({"revision":1,"access":[{"resource":origin,"scopes":["not a scope"]}]}),
+        json!({"revision":1,"access":vec![&reports;17]}),
     ] {
         assert_eq!(edit(owner, invalid).await.0, StatusCode::BAD_REQUEST);
     }
@@ -590,10 +594,34 @@ async fn reviewed_registration_https_fixture() {
         let status = host.authorize(&path, member, body).await.0;
         assert_eq!((visible, status), (0, StatusCode::NOT_FOUND), "{denied}");
     }
-    let contract = json!({"revision":2,"additional_origins":[]});
+    let contract = json!({"revision":2,"access":[reports,
+        {"resource":related,"profile_origin":origin,"audience":{"type":"everyone"}}
+    ]});
     assert_eq!(edit(owner, contract).await.0, StatusCode::OK);
     assert_eq!(options(extra).await.1["clients"], json!([]));
     assert_eq!(options(access).await.1["clients"][0]["revision"], 3);
+    assert_eq!(
+        options("/api/apps/defaults/accounts/work/authorize")
+            .await
+            .1["clients"][0]["revision"],
+        3
+    );
+    let narrow = json!({"revision":3,"access":[
+        {"resource":related,"scopes":["work:read","work:write"],"audience":{"type":"everyone"}},
+        {"resource":related,"profile_origin":origin,"scopes":["work:read"],"audience":{"type":"everyone"}},
+        {"resource":related,"profile_origin":origin,"scopes":["work:write"],"audience":{"type":"everyone"}},
+        {"resource":related,"profile_origin":origin,"scopes":["work:read","work:write"]}
+    ]});
+    assert_eq!(edit(owner, narrow).await.0, StatusCode::OK);
+    let body = json!({"label":"Work","client":{"id":id,"revision":4}});
+    for path in [access, extra] {
+        assert_eq!(options(path).await.1["clients"], json!([]));
+        assert_eq!(
+            host.authorize(path, member, body.clone()).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(host.authorize(extra, owner, body).await.0, StatusCode::OK);
     assert!(host.accounts.list(&member.principal).unwrap().is_empty());
 }
 
@@ -664,8 +692,10 @@ async fn custom_https_fixture() {
         "client": {
             "label": "Fixture OAuth", "client_id": "custom-client",
             "client_secret": "custom-fixture-secret", "authentication": "client_secret_basic",
-            "resource": resource, "scopes": ["work:read"],
-            "audience": {"type":"groups", "groups":[group]},
+            "access":[
+                {"resource":resource,"scopes":["work:read"],"audience":{"type":"groups","groups":[group]}},
+                {"resource":"https://other.example.com","scopes":["work:read"],"audience":{"type":"everyone"}}
+            ],
         }
     });
     let clients = "/api/provider-oauth/clients";
@@ -1591,7 +1621,8 @@ async fn verify_automatic_and_machine(host: &HostFixture, base: &Url) {
         panic!("one private automatic client per user");
     };
     assert_eq!(client["automatic"], true);
-    assert_eq!(client["audience"]["type"], "private");
+    assert_eq!(client["access"].as_array().unwrap().len(), 1);
+    assert_eq!(client["access"][0]["audience"]["type"], "private");
     let id = client["id"].as_str().unwrap();
     assert_eq!(
         host.request(
@@ -1928,9 +1959,11 @@ async fn scoped_identity_https_fixture() {
             json!({
                 "server": {"issuer": base.join("tenant").unwrap().as_str()},
                 "client": {
-                    "label": "Reports client", "client_id": "public-custom", "resource": origin,
-                    "additional_origins": [related],
-                    "scopes": ["work:read", "work:write", "offline"],
+                    "label": "Reports client", "client_id": "public-custom",
+                    "access": [
+                      {"resource":origin,"scopes":["work:read","work:write","offline"]},
+                      {"resource":related,"profile_origin":origin,"scopes":["work:read","work:write","offline"]}
+                    ],
                 }
             }),
         )

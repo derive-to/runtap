@@ -166,7 +166,7 @@ pub(super) struct CustomAccountSave<'a> {
     pub(super) app: &'a str,
     pub(super) slot: Slot<'a>,
     pub(super) target: OAuthSaveTarget<'a>,
-    pub(super) client_revision: Option<(&'a str, i64)>,
+    pub(super) client_revision: Option<(&'a str, i64, &'a provider_clients::ClientAccess)>,
     pub(super) family: &'a str,
     pub(super) identity: &'a str,
 }
@@ -1243,8 +1243,8 @@ impl Accounts {
                     save.linked.unwrap_or_default(),
                 )?;
             }
-            if let Some((id, revision)) = save.client_revision {
-                provider_clients::check_client_use(tx, actor, id, revision)?;
+            if let Some((id, revision, request)) = save.client_revision {
+                provider_clients::check_client_use(tx, actor, id, revision, request)?;
             }
             let mut account = match save.target {
                 OAuthSaveTarget::New(label) => {

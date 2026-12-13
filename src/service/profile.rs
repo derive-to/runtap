@@ -8,7 +8,7 @@ use std::{
 
 use super::{Connection, Error, Result};
 
-const PROFILE_FORMAT: &str = "runtap/4\n";
+const PROFILE_FORMAT: &str = "runtap/5\n";
 const INITIALIZING: &str = "initializing\n";
 const STORES: [&str; 5] = [
     "host.sqlite",
@@ -237,6 +237,15 @@ impl Profile {
                     ("apps", "app,owner"),
                     ("remote_connectors", "app,url"),
                     ("provider_accounts", "id,owner,ciphertext"),
+                    (
+                        "provider_oauth_clients",
+                        "id,owner,ciphertext,revision,automatic",
+                    ),
+                    (
+                        "provider_oauth_client_access",
+                        "id,client,resource,profile_origin,scopes,audience",
+                    ),
+                    ("provider_oauth_client_groups", "access,group_id"),
                     ("agent_grants", "id,subject,expires_at"),
                 ],
             )?;

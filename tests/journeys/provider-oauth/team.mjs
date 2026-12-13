@@ -109,10 +109,11 @@ export async function teamConsent(origin, admin, alice, morgan) {
   const registry = await read(admin, "provider-oauth/clients");
   assert.equal(registry.clients.length, 1);
   const registration = registry.clients[0];
-  assert.equal(registration.audience.type, "groups");
+  assert.equal(registration.access.length, 1);
+  assert.equal(registration.access[0].audience.type, "groups");
   assert.equal(registration.redirect_uri, callback);
-  assert.deepEqual(registration.scopes, ["work:read"]);
-  assert.deepEqual(registration.additional_origins, []);
+  assert.deepEqual(registration.access[0].scopes, ["work:read"]);
+  assert.equal(registration.access[0].profile_origin, null);
   assert.deepEqual(await read(admin, "accounts"), []);
   assert.equal(await read(admin, "apps/team-inbox/accounts/work"), null);
 

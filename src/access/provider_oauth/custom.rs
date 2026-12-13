@@ -19,7 +19,7 @@ use crate::{
         accounts::{
             CustomAccountSave, OAuthSaveTarget,
             provider_clients::{
-                Audience, Authentication, ClientSummary, CreateClient, validate_client_id,
+                Audience, Authentication, ClientAccess, CreateClient, validate_client_id,
             },
         },
         web::slot_for,
@@ -152,20 +152,20 @@ pub(super) async fn options(
             accounts: reusable_accounts,
         }
     } else {
-        let clients = state.accounts.provider_clients(
-            actor,
-            Some((&server, &account.slot.origin, &declaration.scopes)),
-        )?;
+        let clients = state
+            .accounts
+            .provider_clients(actor, Some((&server, &account.requested_access()?)))?;
         let mut eligible = Vec::new();
         for client in clients {
-            if (!client.automatic || declaration.allowed_origins.len() <= 1)
-                && saved_client_profile_is_trusted(&account, &server, Some(&client))?
-            {
+            if !client.automatic || declaration.allowed_origins.is_empty() {
                 eligible.push(ClientChoice {
                     id: client.id,
                     label: client.label,
                     revision: client.revision,
-                    personal: matches!(client.audience, Audience::Private),
+                    personal: client
+                        .access
+                        .iter()
+                        .all(|entry| matches!(entry.audience, Audience::Private)),
                 });
             }
         }
@@ -175,8 +175,7 @@ pub(super) async fn options(
             clients: eligible,
             accounts: reusable_accounts,
             scopes: declaration.scopes.clone(),
-            automatic: saved_client_profile_is_trusted(&account, &server, None)?
-                && declaration.allowed_origins.len() <= 1
+            automatic: declaration.allowed_origins.is_empty()
                 && discovery.registration_endpoint.is_some()
                 && same_origin(&server, &account.slot.origin)?,
             server,
@@ -384,9 +383,7 @@ impl ProviderOAuth {
                 (client, client_id)
             }
             Choice::Automatic(Automatic { automatic: true }) => {
-                if declaration.allowed_origins.len() > 1
-                    || !saved_client_profile_is_trusted(&account, &server, None)?
-                {
+                if !declaration.allowed_origins.is_empty() {
                     return Err(Error::Rejected);
                 }
                 let id = self
@@ -481,10 +478,7 @@ impl ProviderOAuth {
             .map_err(|_| Error::Busy)?;
         if let Some(client) = state
             .accounts
-            .provider_clients(
-                actor,
-                Some((server, &account.slot.origin, &declaration.scopes)),
-            )?
+            .provider_clients(actor, Some((server, &account.requested_access()?)))?
             .into_iter()
             .find(|client| client.automatic && client.can_manage)
         {
@@ -550,10 +544,7 @@ impl ProviderOAuth {
                     client_id,
                     client_secret: None,
                     authentication: token_endpoint_auth_method,
-                    audience: Audience::Private,
-                    resource: account.slot.origin.clone(),
-                    additional_origins: Vec::new(),
-                    scopes: declaration.scopes.clone(),
+                    access: vec![account.requested_access()?],
                 },
                 true,
             )?
@@ -595,20 +586,15 @@ impl ProviderOAuth {
         let _operation = self.lock_consent(&flow.target).await?;
         let _permit = self.exchanges.try_acquire().map_err(|_| Error::Busy)?;
         let slot = slot_for(&pending.slot, &context.slot);
+        let request = context.requested_access()?;
         let (client_revision, client) = match &pending.client {
             PendingClient::Saved { id, revision, .. } => {
-                let record = accounts.provider_client(
-                    actor,
-                    id,
-                    &pending.server,
-                    &context.slot.origin,
-                    &declaration.scopes,
-                )?;
+                let record = accounts.provider_client(actor, id, &pending.server, &request)?;
                 if record.summary.revision != *revision {
                     return Err(Error::State);
                 }
                 (
-                    Some((id.as_str(), *revision)),
+                    Some((id.as_str(), *revision, &request)),
                     ClientCredential {
                         client_id: record.summary.client_id,
                         client_secret: record.secret.as_ref().map(|secret| secret.to_string()),
@@ -661,7 +647,7 @@ impl ProviderOAuth {
         context: &AppAccount,
         target: Target,
         bundle: TokenBundle,
-        client_revision: Option<(&str, i64)>,
+        client_revision: Option<(&str, i64, &ClientAccess)>,
     ) -> Result<Account> {
         let accounts = &state.accounts;
         let slot = slot_for(&context.name, &context.slot);
@@ -700,29 +686,24 @@ impl ProviderOAuth {
     }
 }
 
-fn saved_client_profile_is_trusted(
-    account: &AppAccount,
-    server: &Server,
-    client: Option<&ClientSummary>,
-) -> Result<bool> {
-    let Some(profile) = &account.declaration()?.profile_endpoint else {
-        return Ok(true);
-    };
-    let origin = endpoint(profile)?.origin();
-    for trusted in [&account.slot.origin, &server.issuer, &server.token_endpoint]
-        .into_iter()
-        .chain(client.into_iter().map(|client| &client.resource))
-        .chain(
-            client
-                .into_iter()
-                .flat_map(|client| &client.additional_origins),
-        )
-    {
-        if origin == endpoint(trusted)?.origin() {
-            return Ok(true);
-        }
+impl AppAccount {
+    fn requested_access(&self) -> Result<ClientAccess> {
+        let declaration = self.declaration()?;
+        let resource = &self.slot.origin;
+        let profile_origin = declaration
+            .profile_endpoint
+            .as_deref()
+            .map(endpoint)
+            .transpose()?
+            .map(|url| url.origin().ascii_serialization())
+            .filter(|origin| origin != resource);
+        Ok(ClientAccess {
+            resource: resource.clone(),
+            profile_origin,
+            scopes: declaration.scopes.clone(),
+            audience: Audience::Private,
+        })
     }
-    Ok(false)
 }
 
 fn saved_client(
@@ -732,16 +713,10 @@ fn saved_client(
     server: &Server,
     id: &str,
 ) -> Result<(PendingClient, String)> {
-    let record = state.accounts.provider_client(
-        actor,
-        id,
-        server,
-        &account.slot.origin,
-        &account.declaration()?.scopes,
-    )?;
-    if !saved_client_profile_is_trusted(account, server, Some(&record.summary))?
-        || (record.summary.automatic && account.declaration()?.allowed_origins.len() > 1)
-    {
+    let record = state
+        .accounts
+        .provider_client(actor, id, server, &account.requested_access()?)?;
+    if record.summary.automatic && !account.declaration()?.allowed_origins.is_empty() {
         return Err(AccountError::Forbidden.into());
     }
     Ok((

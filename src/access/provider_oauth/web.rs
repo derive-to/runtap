@@ -16,7 +16,7 @@ use crate::{
 
 use crate::access::{
     AccountError,
-    accounts::provider_clients::{ClientSummary, CreateClient, EditClient},
+    accounts::provider_clients::{ClientAccess, ClientSummary, CreateClient, EditClient},
 };
 
 use super::{
@@ -64,12 +64,13 @@ struct Registration {
     reviewed_callback: Option<String>,
 }
 
-fn normalize_origins(origins: &mut [String]) -> Reply<()> {
-    if origins.len() > 16 {
-        return Err(AccountError::Invalid.into());
-    }
-    for origin in origins {
-        *origin = resource(origin)?;
+fn normalize_access(access: &mut [ClientAccess]) -> Reply<()> {
+    for entry in access {
+        entry.resource = resource(&entry.resource)?;
+        if let Some(origin) = &entry.profile_origin {
+            let origin = resource(origin)?;
+            entry.profile_origin = (origin != entry.resource).then_some(origin);
+        }
     }
     Ok(())
 }
@@ -82,12 +83,7 @@ async fn register(
     if actor.browser_session.is_none() {
         return Err(AccountError::Forbidden.into());
     }
-    input.client.resource = resource(&input.client.resource)?;
-    normalize_origins(&mut input.client.additional_origins)?;
-    input
-        .client
-        .additional_origins
-        .retain(|origin| origin != &input.client.resource);
+    normalize_access(&mut input.client.access)?;
     let server = state
         .accounts
         .provider_oauth
@@ -117,8 +113,8 @@ async fn edit(
     Path(id): Path<String>,
     Json(mut input): Json<EditClient>,
 ) -> Reply<Json<ClientSummary>> {
-    if let Some(origins) = &mut input.additional_origins {
-        normalize_origins(origins)?;
+    if let Some(access) = &mut input.access {
+        normalize_access(access)?;
     }
     let client = state
         .accounts

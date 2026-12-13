@@ -82,7 +82,8 @@ impl Users {
              (SELECT count(*) FROM agent_grants WHERE subject=?1 AND expires_at>?2),
              (SELECT count(DISTINCT p.id) FROM provider_accounts p JOIN account_links l
                  ON p.id=l.account WHERE p.owner=?1 AND l.subject=''),
-             (SELECT count(*) FROM provider_oauth_clients WHERE owner=?1 AND audience<>'private'),
+             (SELECT count(*) FROM provider_oauth_clients WHERE owner=?1
+                AND id IN (SELECT client FROM provider_oauth_client_access WHERE audience<>'private')),
              (SELECT json_group_array(id) FROM provider_accounts WHERE owner=?1)
              FROM hosted_users WHERE id=?1 AND operator=0 AND revoked_at IS NULL",
             params![subject, crate::access::grants::now()],

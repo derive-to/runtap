@@ -21,8 +21,7 @@
   let status = $state("");
   let removing = $state("");
   const heading = $derived(session.operator ? "Provider setup" : "Advanced connection settings");
-  const matches = $derived(clients.filter(c => !c.automatic && c.redirect_uri === guide?.redirect_uri
-    && (c.scopes.length > 0) === (guide.scopes.length > 0)));
+  const matches = $derived(clients.filter(c => !c.automatic && c.redirect_uri === guide?.redirect_uri));
 
   async function load() {
     failure = false;
@@ -92,7 +91,9 @@
                 <code class="wrap-anywhere">{client.redirect_uri}</code>
               </details>
             {/if}
-            <p class="text-sm wrap-anywhere text-muted-foreground">{client.automatic ? "Automatic · " : ""}{client.audience.type === "private" ? "Only you" : client.audience.type === "groups" ? "Selected groups" : "Everyone"} · {client.resource}</p>
+            {#each client.access as use}
+              <p class="text-sm wrap-anywhere text-muted-foreground">{client.automatic ? "Automatic · " : ""}{use.audience.type === "private" ? "Only you" : use.audience.type === "groups" ? "Selected groups" : "Everyone"} · {use.resource}</p>
+            {/each}
           </div>
           <div class="actions">
             {#if !client.automatic}
