@@ -29,6 +29,16 @@ account. Declare each slot's personal or app scope and HTTPS origin. Use
 Broker responses expose `ok`, `status`, `headers`, `text()`, and `json()`.
 Check and narrow JSON response data before using it.
 
+When an app uses several accounts, give each a short, distinct purpose
+such as `purpose: "Read mail"` or `purpose: "Send messages"` (up to 96
+characters). The dashboard uses this label to help people choose. The
+host checks the actual origin, scopes and tool permissions independently.
+
+The workspace administrator can save a provider setup and make it
+available to selected groups or everyone. Each person still grants their
+own consent. Use `scope: "personal"` for this pattern. Use `scope: "app"`
+only when an editor will link one identity for everyone using the app.
+
 For OAuth, set `oauth.clientAuthentication` to the method recommended by
 the provider for a manual client. Use `client_secret_basic` for HTTP Basic,
 `client_secret_post` for the request body or `none` for a public client.
@@ -45,7 +55,8 @@ connection check in the dashboard. Check the result of one authenticated
 GET or HEAD through the broker. Return `{ displayName }` when the provider
 identifies the signed-in account. The linked account's owner can see and
 rerun the recorded check. Connection failures leave the link available
-for the owner to reconnect.
+for the owner to reconnect or replace. Reconnection requires a stable
+provider identity.
 
 Set `readOnly: true` on tools that only read data. MCP clients receive the
 published declaration as `annotations.readOnlyHint`. The host blocks SQL writes,

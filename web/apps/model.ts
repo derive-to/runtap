@@ -15,6 +15,7 @@ export type App = {
 export type Connection = "no_account" | "may_use" | "shared" | "connected" | "choose" | "connect" | "reconnect";
 export type Tool = { network?: { accounts: string[] }; name: string; description?: string; input: unknown; readOnly?: boolean };
 export type Slot = {
+  purpose?: string;
   authorization?: string;
   scope: "app" | "personal";
   origin: string;

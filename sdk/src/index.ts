@@ -60,6 +60,7 @@ export interface OAuthAccount {
 }
 
 export interface AccountSlot {
+  readonly purpose?: string;
   readonly scope: AccountScope;
   readonly origin: string;
   readonly authorization?: "Bearer" | "Bot" | `path:${string}`;

@@ -10,6 +10,8 @@ const caller = { kind: "user", id: "local-operator" } as const;
 test("author metadata publishes requirements, migrations, skills and schemas without code", () => {
   const inspected = JSON.parse(JSON.stringify(inspectApp(ledger)));
   assert.equal(inspected.accounts.mail.scope, "personal");
+  assert.equal(inspected.accounts.mail.purpose, "Read mail");
+  assert.equal("purpose" in inspected.accounts.alerts, false);
   assert.equal(inspected.accounts.alerts.scope, "app");
   assert.deepEqual(inspected.publicOrigins, ["https://public.example.test"]);
   assert.match(inspected.migrations[0], /^create table notes/);

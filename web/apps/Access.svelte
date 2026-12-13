@@ -16,10 +16,13 @@
   let sharing = $state(false);
   const slots = $derived(Object.entries(manifest?.accounts ?? {}).filter(([, slot]) => slot.scope === "personal" || app.editable));
   const names = $derived(labelsFor(slots.map(([key]) => key)));
-  function purposeLabel(name: string, scope: string) {
-    const kind = scope === "app" ? "Shared" : "Personal";
+  const mixed = $derived(slots.some(([, slot]) => slot.scope !== slots[0][1].scope));
+  const labels = $derived(labelsFor(slots.map(([key]) => key), slots.map(([, slot], i) => {
+    const kind = slot.scope === "app" ? "Shared" : "Personal";
+    const name = slot.purpose ?? names[i];
+    if (slot.purpose && !mixed) return name;
     return name === kind ? kind + " account" : name + " · " + kind;
-  }
+  })));
   const tool = $derived(manifest?.tools.find(item => item.name === requestedTool));
   const purposes = $derived(tool ? tool.network?.accounts ?? Object.keys(manifest?.accounts ?? {}) : []);
   const target = $derived(selected || (purposes.length === 1 ? purposes[0] : undefined));
@@ -32,8 +35,8 @@
   <Label for="slot-name">Account purpose</Label>
   <NativeSelect id="slot-name" required {value} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>
     {#if !value}<option value="" disabled>Choose an account purpose</option>{/if}
-    {#each slots as [name, definition], i (name)}
-      {#if value || purposes.includes(name)}<option value={name}>{purposeLabel(names[i], definition.scope)}</option>{/if}
+    {#each slots as [name], i (name)}
+      {#if value || purposes.includes(name)}<option value={name}>{labels[i]}</option>{/if}
     {/each}
   </NativeSelect>
 {/snippet}
@@ -55,7 +58,7 @@
         setup={app.integration ? setup : undefined} definition={slot[1]} bind:locked {onChanged} {onError}>
         {#if slots.length > 1}
           {@render picker(slot[0])}
-          {#if purpose.length}
+          {#if purpose.length && !slot[1].purpose}
             <small>{purpose.slice(0,3).map(tool => displayName(tool.name)).join(" · ")}{purpose.length > 3 ? " +" + (purpose.length - 3) : ""}</small>
           {/if}
         {/if}

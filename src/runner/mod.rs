@@ -206,6 +206,8 @@ pub trait Capabilities: Send + Sync {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSlot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     pub scope: AccountScope,
     pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -966,6 +968,12 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
         || !manifest.accounts.iter().all(|(name, account)| {
             valid_name(name)
                 && broker::is_origin(&account.origin)
+                && account.purpose.as_deref().is_none_or(|purpose| {
+                    !purpose.is_empty()
+                        && purpose.trim() == purpose
+                        && purpose.chars().count() <= 96
+                        && !purpose.chars().any(char::is_control)
+                })
                 && match account.authorization.as_deref() {
                     None | Some("Bearer") => true,
                     Some("Bot") => account.oauth.is_none(),
@@ -1014,6 +1022,22 @@ mod tool_network_tests {
                 {"name":"all","input":true}
             ]
         })).unwrap()
+    }
+
+    #[test]
+    fn custom_account_purpose_is_short_display_text() {
+        let mut manifest = mixed();
+        for (text, valid) in [
+            ("Read mail", true),
+            ("", false),
+            (" Read", false),
+            ("Send\nmail", false),
+            (&"中".repeat(96), true),
+            (&"a".repeat(97), false),
+        ] {
+            manifest.accounts.get_mut("reader").unwrap().purpose = Some(text.to_owned());
+            assert_eq!(validate_manifest(&manifest).is_ok(), valid);
+        }
     }
 
     #[test]
