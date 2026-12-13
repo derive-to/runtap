@@ -33,6 +33,7 @@ if [ -n "${RUNTAP_PROVIDER_BROWSER_NODE:-}" ]; then
 fi
 if [ -n "${RUNTAP_TEST_ASSETS:-}" ]; then
   cargo test --locked --lib access::provider_oauth::tests::recovery::shared_setup_recovery -- --ignored --nocapture
+  cargo test --locked --lib apps::runtime::tests::weekly_read_recovers_at_the_next_occurrence -- --ignored --nocapture
   cargo test --locked --lib apps::runtime::tests::access_lost_during_provider_write_cannot_be_reported_as_a_denied_job -- --ignored --nocapture
   cargo test --locked --lib apps::runtime::tests::caught_provider_disconnect_does_not_confirm_a_workflow_write -- --ignored --nocapture
   cargo test --locked --lib access::provider_oauth::tests::account_slots_and_health_https_fixture -- --ignored --nocapture

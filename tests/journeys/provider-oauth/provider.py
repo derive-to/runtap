@@ -79,6 +79,11 @@ class Provider(BaseHTTPRequestHandler):
                     "authorization_response_iss_parameter_supported": True,
                 })
                 return
+            if url.path == "/weekly":
+                attempt = REQUESTS.get("weekly", 0) + 1
+                REQUESTS["weekly"] = attempt
+                self.reply({"attempt": attempt}, 429 if attempt == 1 else 200)
+                return
             if url.path == "/account-health":
                 authorization = self.headers.get("Authorization", "")
                 known = {"Owner-A", "Owner-B", "Member", "Browser"}

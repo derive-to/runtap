@@ -317,11 +317,11 @@ fn known_failure(effect: Effect, error: &InvocationError) -> Option<Failure> {
         | InvocationError::Store(StoreError::StaleVersion | StoreError::NotFound(_)) => {
             Some(Failure::VersionUnavailable)
         }
-        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::Deadline)
-            if effect == Effect::Local =>
-        {
+        InvocationError::Uncertain => None,
+        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::Deadline) => {
             Some(Failure::InvocationFailed)
         }
+        _ if effect == Effect::External => Some(Failure::InvocationFailed),
         _ => None,
     }
 }

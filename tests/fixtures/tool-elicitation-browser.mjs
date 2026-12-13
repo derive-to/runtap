@@ -116,6 +116,46 @@ try {
       await page.getByRole("button", { name: "form-tool", exact: true }).click();
     }
   }
+  const interactive = `
+    import {defineApp} from "@runtap/sdk";
+    const input = {type:"object"};
+    const ask = ctx => ctx.elicit({mode:"form",message:"Save the summary?", requestedSchema:{
+      type:"object", properties:{summary:{type:"string"}}, required:["summary"]
+    }});
+    export default defineApp({
+      events:{saved:{payload:input}},
+      migrations:["CREATE TABLE notes (text TEXT NOT NULL)"],
+      tools:{
+        prepare:{input,async run(ctx) {
+          const answer=await ask(ctx);
+          if(answer.action!=="accept")return answer;
+          await ctx.sql.execute("INSERT INTO notes VALUES (?)",[answer.content.summary]);
+          await ctx.emit("saved",answer.content);
+          const again=await ask(ctx).catch(error=>error.reason);
+          return {again,rows:await ctx.sql.query("SELECT text FROM notes ORDER BY rowid")};
+        }},
+        other:{input,run:({sql})=>sql.execute("INSERT INTO notes VALUES ('concurrent')")}
+      }
+    });
+  `;
+  const notes = "/api/apps/notes";
+  await request("POST", "/api/apps", { id: "notes" }, 201);
+  const candidate = await request("PUT", notes + "/source", {
+    files: [{ path: "app.ts", base64: Buffer.from(interactive).toString("base64") }],
+  }, 200);
+  await request("POST", notes + "/deploy", candidate, 200);
+  await page.goto(origin + "/apps?app=notes&tool=prepare");
+  await tool.getByLabel("Tool", {exact:true}).selectOption("prepare");
+  await tool.getByRole("button", { name: "Run tool", exact: true }).click();
+  await readyForm();
+  await request("POST", notes + "/tools/other", {}, 200);
+  await input.getByLabel("summary", {exact:true}).fill("approved");
+  await input.getByRole("button", {name:"Continue",exact:true}).click();
+  await tool.getByRole("heading", {name:"Run completed",exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), {
+    again:"unavailable", rows:[{text:"concurrent"},{text:"approved"}],
+  });
+  console.log("PASS event app asks before SQL, a parallel write finishes, and no prompt can hold the transaction");
   assert.deepEqual(errors, []);
   console.log("PASS Chromium answered live tool forms and browser-approved calls, rejected replay, and did not restart or repeat an interrupted invocation");
 } finally {

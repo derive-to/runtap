@@ -351,11 +351,7 @@ async fn restoring_job_storage_finishes_pending_results_without_repeating_writes
     assert_eq!(rows, json!([{"note":"first"},{"note":"next"}]));
 }
 
-#[tokio::test]
-#[ignore = "Requires approved runner assets and the local HTTPS provider fixture"]
-async fn access_lost_during_provider_write_cannot_be_reported_as_a_denied_job() {
-    let dir = tempfile::tempdir().unwrap();
-    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+fn provider_fixture() -> (String, PublicHttp) {
     let port: u16 = env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
         .parse()
@@ -366,6 +362,99 @@ async fn access_lost_during_provider_write_cannot_be_reported_as_a_denied_job() 
         ([127, 0, 0, 1], port).into(),
         reqwest::Certificate::from_pem(&ca).unwrap(),
     );
+    (provider, http)
+}
+
+#[tokio::test]
+#[ignore = "Requires approved runner assets and the local HTTPS provider fixture"]
+async fn weekly_read_recovers_at_the_next_occurrence() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let (provider, http) = provider_fixture();
+    let apps = AppStore::open(dir.path()).unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    apps.create("reports").unwrap();
+    accounts.register_app("reports", &owner).unwrap();
+    let runtime =
+        AppRuntime::with_client(Path::new(&assets), apps.clone(), accounts, http).unwrap();
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        export default defineApp({
+            publicOrigins: ["PROVIDER"],
+            events: { posted: { payload:{type:"object"} } },
+            tools: {
+                report: { input: {type:"object"}, readOnly: true, async run({http}) {
+                    const reply = await http.fetch("PROVIDER/weekly");
+                    if (!reply.ok) throw new Error("Cannot fetch report");
+                    return reply.json();
+                } }
+            }
+        });
+    "#
+    .replace("PROVIDER", &provider);
+    let version = deploy(&runtime, &owner, "reports", &source).await;
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    let now = now_millis();
+    let schedule = Schedule {
+        app_id: "reports".into(),
+        version: version.digest.clone(),
+        tool: "report".into(),
+        effect: runtime
+            .scheduled_effect("reports", &version.digest, "report")
+            .unwrap(),
+        due_at: now,
+        input: json!({}),
+    };
+    assert_eq!(schedule.effect, Effect::External);
+    let week = 7 * 86400;
+    let rule = store.create_recurring(schedule, week, false, now).unwrap();
+    let scheduler = Scheduler::spawn(store.clone(), runtime.clone()).unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(job) = store.list(Some("reports"), 1).unwrap().first() {
+                break terminal(&store, &job.id).await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    scheduler.stop().await;
+    let series = store.list_recurring("reports", 1).unwrap().remove(0);
+    assert_eq!(series.id, rule.id);
+    assert_eq!(
+        (first.summary.state, first.failure, series.suspended),
+        (State::Failed, Some(Failure::InvocationFailed), false)
+    );
+    let next = now + i64::from(week) * 1000;
+    assert_eq!(series.next_due, Some(next));
+    let claim = store.claim_due(next).unwrap().unwrap();
+    assert_ne!(claim.job().summary.id, first.summary.id);
+    let ScheduledInvocation::Ready(prepared) = runtime.prepare_job(claim.job()).unwrap() else {
+        panic!("fresh report required");
+    };
+    let call = runtime.admit_job(*prepared, false).await.unwrap();
+    store.mark_dispatched(&claim, next).unwrap();
+    let writer =
+        InvocationTransaction::begin(&apps, "reports", &version.digest, Mode::Active(None))
+            .unwrap();
+    let result = runtime.invoke_prepared(call).await.unwrap();
+    drop(writer);
+    assert_eq!(result, json!({"attempt":2}));
+    store.complete(&claim, &result, next).unwrap();
+    assert_eq!(
+        store.list_recurring("reports", 1).unwrap()[0].last_state,
+        Some(State::Completed)
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires approved runner assets and the local HTTPS provider fixture"]
+async fn access_lost_during_provider_write_cannot_be_reported_as_a_denied_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let (provider, http) = provider_fixture();
     let client = http.client();
     let writes = || async {
         let reply = client
@@ -1138,12 +1227,13 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
         if tool == "later" {
             let child = last.result.unwrap();
             child_id = child["id"].clone();
+            let id = child["id"].as_str().unwrap();
+            let state = terminal(&jobs, id).await.summary.state;
             assert_eq!(
-                terminal(&jobs, child["id"].as_str().unwrap())
-                    .await
-                    .summary
-                    .state,
-                State::Completed
+                state,
+                State::Completed,
+                "child outcome: {:?}",
+                jobs.authored_run("reports", id, |_| true).unwrap().error
             );
         }
         scheduler.stop().await;
@@ -1217,16 +1307,7 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
 async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     let dir = tempfile::tempdir().unwrap();
     let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
-    let port: u16 = env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let ca = std::fs::read(env::var_os("RUNTAP_PROVIDER_FIXTURE_CA").unwrap()).unwrap();
-    let provider = format!("https://remote.runtap.test:{port}");
-    let http = PublicHttp::fixture(
-        ([127, 0, 0, 1], port).into(),
-        reqwest::Certificate::from_pem(&ca).unwrap(),
-    );
+    let (provider, http) = provider_fixture();
     let client = http.client();
     let apps = AppStore::open(dir.path()).unwrap();
     let accounts = Arc::new(Accounts::open(dir.path()).unwrap());

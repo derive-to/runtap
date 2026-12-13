@@ -2,7 +2,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Instant,
 };
@@ -1013,11 +1013,7 @@ impl AppRuntime {
                 receipt: receipt_key,
                 migrations: manifest.migrations.len(),
             }
-        } else if transaction.is_some()
-            && receipt_key.is_none()
-            && tool.read_only
-            && effect(manifest, tool, caller.principal().is_some()) == Effect::Local
-        {
+        } else if transaction.is_some() && receipt_key.is_none() && tool.read_only {
             Mode::Snapshot
         } else {
             Mode::Active(receipt_key)
@@ -1074,7 +1070,7 @@ impl AppRuntime {
         let result = match deadline {
             Some(at) => tokio::time::timeout_at(at, run)
                 .await
-                .map_err(|_| RunnerError::Deadline)?,
+                .unwrap_or(Err(RunnerError::Deadline.into())),
             None => run.await,
         };
         let outcome = match result {
@@ -1426,7 +1422,7 @@ impl ExecutionAuthority {
 struct FormInput {
     delivery: Arc<dyn FormDelivery>,
     clock: FormClock,
-    count: AtomicUsize,
+    remaining: tokio::sync::Mutex<u8>,
 }
 
 impl FormInput {
@@ -1434,7 +1430,7 @@ impl FormInput {
         Self {
             delivery,
             clock: FormClock::default(),
-            count: AtomicUsize::new(0),
+            remaining: tokio::sync::Mutex::new(4),
         }
     }
 }
@@ -1529,6 +1525,9 @@ impl ApplicationContext {
                 accounts: &output.sources,
                 events: &events.records,
             };
+            if !self.read_only {
+                self.effect_started.store(true, Ordering::Release);
+            }
             transaction.finish(Some(&output), Some(occurrences))?;
             Ok(output)
         })
@@ -1584,10 +1583,9 @@ impl ApplicationContext {
                 if self.transaction.is_some()
                     && matches!(
                         request,
-                        CapabilityRequest::Fetch { .. }
-                            | CapabilityRequest::Workflow {
-                                action: crate::runner::WorkflowAction::Terminate { .. }
-                            }
+                        CapabilityRequest::Workflow {
+                            action: crate::runner::WorkflowAction::Terminate { .. }
+                        }
                     ) =>
             {
                 self.data_transaction().await?;
@@ -1604,15 +1602,13 @@ impl ApplicationContext {
                 filters,
             } => self.emit(name, payload, filters),
             CapabilityRequest::SqlExecute { statement, params } => {
-                let result = self
-                    .sql(TransactionBehavior::Immediate, move |data| {
-                        query::execute(data, &statement, &params)
-                    })
-                    .await?;
                 if self.transaction.is_none() {
                     self.effect_started.store(true, Ordering::Release);
                 }
-                Ok(result)
+                self.sql(TransactionBehavior::Immediate, move |data| {
+                    query::execute(data, &statement, &params)
+                })
+                .await
             }
             CapabilityRequest::SqlQuery { statement, params } => {
                 self.sql(TransactionBehavior::Deferred, move |data| {
@@ -1643,16 +1639,14 @@ impl ApplicationContext {
             }
             CapabilityRequest::Fetch { via, url, init } => self.fetch(via, &url, init).await,
             CapabilityRequest::Workflow { action } => {
-                let mutation = matches!(
+                if matches!(
                     action,
                     crate::runner::WorkflowAction::Start { .. }
                         | crate::runner::WorkflowAction::Terminate { .. }
-                );
-                let result = self.workflow_control(action).await?;
-                if mutation {
+                ) {
                     self.effect_started.store(true, Ordering::Release);
                 }
-                Ok(result)
+                self.workflow_control(action).await
             }
             CapabilityRequest::Elicit { .. } => unreachable!(),
             _ => Err(InvocationError::Forbidden),
@@ -1663,9 +1657,13 @@ impl ApplicationContext {
         let Some(input) = &self.input else {
             return FormError::Unavailable.reply();
         };
-        if self.transaction.is_some() || input.count.fetch_add(1, Ordering::Relaxed) >= 4 {
+        let Ok(mut remaining) = input.remaining.try_lock() else {
+            return FormError::Unavailable.reply();
+        };
+        if *remaining == 0 {
             return FormError::Unavailable.reply();
         }
+        *remaining -= 1;
         let prompt = match Prompt::parse(form) {
             Ok(prompt) => prompt,
             Err(error) => return error.reply(),
@@ -1778,6 +1776,9 @@ impl ApplicationContext {
         };
         let opened = cell
             .get_or_try_init(|| async {
+                if let Some(input) = &self.input {
+                    *input.remaining.lock().await = 0;
+                }
                 let store = self.runtime.apps.clone();
                 let app = self.app.clone();
                 let version = self.version.clone();
@@ -1850,6 +1851,20 @@ impl ApplicationContext {
         init: Option<FetchOptions>,
     ) -> Result<Value> {
         let mut url = Url::parse(url).map_err(|_| NetworkError::Destination)?;
+        let init = init.unwrap_or(FetchOptions {
+            method: None,
+            headers: None,
+            body: None,
+        });
+        let method = Method::from_bytes(init.method.as_deref().unwrap_or("GET").as_bytes())
+            .map_err(|_| NetworkError::Destination)?;
+        if !method.is_safe()
+            && self.transaction.is_some()
+            && matches!(self.authority, ExecutionAuthority::Active)
+        {
+            self.data_transaction().await?;
+            self.confirm()?;
+        }
         let (origin, scheme, account) = match &via {
             Destination::Public => {
                 let origin = self
@@ -1916,13 +1931,6 @@ impl ApplicationContext {
             }
         };
         let approved = Url::parse(origin).map_err(|_| NetworkError::Destination)?;
-        let init = init.unwrap_or(FetchOptions {
-            method: None,
-            headers: None,
-            body: None,
-        });
-        let method = Method::from_bytes(init.method.as_deref().unwrap_or("GET").as_bytes())
-            .map_err(|_| NetworkError::Destination)?;
         let mut headers = HeaderMap::new();
         for (name, value) in init.headers.unwrap_or_default() {
             let name =
