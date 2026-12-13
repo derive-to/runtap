@@ -365,6 +365,7 @@ impl JobStore {
             CREATE UNIQUE INDEX IF NOT EXISTS workflow_order ON scheduled_jobs(workflow,ordinal)
             WHERE workflow IS NOT NULL;
             CREATE INDEX IF NOT EXISTS scheduled_jobs_recent ON scheduled_jobs(app_id,created_at DESC,id);
+            CREATE INDEX IF NOT EXISTS scheduled_jobs_visible ON scheduled_jobs(app_id,finished_at IS NULL,created_at,id);
             CREATE INDEX IF NOT EXISTS scheduled_jobs_unfinished ON scheduled_jobs(subject,workflow)
             WHERE finished_at IS NULL;
             CREATE INDEX IF NOT EXISTS scheduled_jobs_review ON scheduled_jobs(created_at,id)

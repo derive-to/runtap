@@ -977,7 +977,7 @@ fn newer_history_keeps_pending_work_visible_and_cancellable() {
         .unwrap();
 
     let list = store
-        .visible_jobs("ledger", &owner, &accounts, true)
+        .visible_jobs("ledger", &owner, &accounts, true, Default::default())
         .unwrap();
     assert_eq!(list.len(), 100);
     assert_eq!(list[0].id, pending.id);
@@ -987,6 +987,38 @@ fn newer_history_keeps_pending_work_visible_and_cancellable() {
         store.get(&pending.id).unwrap().summary.state,
         State::Cancelled
     );
+}
+
+#[test]
+fn pending_pages_keep_tied_jobs_reachable_after_an_insertion() {
+    let (dir, store) = temp_store();
+    let accounts = crate::access::Accounts::open(dir.path()).unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    accounts.register_app("ledger", &owner).unwrap();
+    let mut ids =
+        [500, 600].map(|due| store.schedule(schedule(due, Effect::Local), 10).unwrap().id);
+    let list = |page| {
+        store
+            .visible_jobs("ledger", &owner, &accounts, true, page)
+            .unwrap()
+    };
+    let first = list(identity::JobList {
+        limit: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(first.len(), 1);
+    store.schedule(schedule(700, Effect::Local), 11).unwrap();
+    let rest = list(identity::JobList {
+        limit: Some(10),
+        unfinished: Some(true),
+        created_at: Some(first[0].created_at),
+        id: Some(first[0].id.clone()),
+    });
+    assert_eq!(rest.len(), 1);
+    let mut seen = [first[0].id.clone(), rest[0].id.clone()];
+    seen.sort();
+    ids.sort();
+    assert_eq!(seen, ids);
 }
 
 #[test]
@@ -1038,13 +1070,13 @@ fn a_scheduled_agent_can_only_read_its_exact_live_grant_jobs() {
     let other = crate::access::users::fixture_principal(dir.path(), "other");
     assert_eq!(
         store
-            .visible_jobs("ledger", &other, &accounts, true)
+            .visible_jobs("ledger", &other, &accounts, true, Default::default())
             .unwrap(),
         [shared]
     );
     assert_eq!(
         store
-            .visible_jobs("ledger", &owner, &accounts, false)
+            .visible_jobs("ledger", &owner, &accounts, false, Default::default())
             .unwrap(),
         std::slice::from_ref(&created)
     );
@@ -1108,7 +1140,7 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
     assert_waiting(&workflow.steps[1]);
     assert_waiting(&store.get(second).unwrap().summary);
     let list = store
-        .visible_jobs("ledger", &owner, &accounts, true)
+        .visible_jobs("ledger", &owner, &accounts, true, Default::default())
         .unwrap();
     assert_waiting(list.iter().find(|job| &job.id == second).unwrap());
     assert!(matches!(
@@ -1285,7 +1317,7 @@ fn revoking_upstream_access_hides_cross_app_workflow_steps_from_its_owner() {
     );
     assert_eq!(
         store
-            .visible_jobs("handoff", &editor, &accounts, true)
+            .visible_jobs("handoff", &editor, &accounts, true, Default::default())
             .unwrap()
             .len(),
         1
@@ -1308,7 +1340,7 @@ fn revoking_upstream_access_hides_cross_app_workflow_steps_from_its_owner() {
     );
     assert!(
         store
-            .visible_jobs("handoff", &editor, &accounts, true)
+            .visible_jobs("handoff", &editor, &accounts, true, Default::default())
             .unwrap()
             .is_empty()
     );
@@ -1348,7 +1380,7 @@ fn a_private_recurring_rule_preserves_its_subject_and_hides_each_occurrence() {
     assert_eq!(first.job().identity, private);
     assert!(
         store
-            .visible_jobs("ledger", &editor, &accounts, true)
+            .visible_jobs("ledger", &editor, &accounts, true, Default::default())
             .unwrap()
             .is_empty()
     );

@@ -138,6 +138,15 @@ impl RunIdentity {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JobList {
+    pub limit: Option<u32>,
+    pub unfinished: Option<bool>,
+    pub created_at: Option<i64>,
+    pub id: Option<String>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct MemberWork {
     schedules: u32,
@@ -246,20 +255,40 @@ impl JobStore {
         actor: &Principal,
         accounts: &Accounts,
         shared: bool,
+        page: JobList,
     ) -> Result<Vec<JobSummary>> {
+        let limit = page.limit.unwrap_or(100);
+        if !(1..=100).contains(&limit) {
+            return Err(JobError::Invalid("job page limit"));
+        }
+        if !matches!(
+            (page.unfinished, page.created_at, &page.id),
+            (None, None, None) | (Some(_), Some(_), Some(_))
+        ) {
+            return Err(JobError::Invalid("job cursor"));
+        }
         let db = self.connect(false)?;
         let mut rows = db.prepare(&format!(
             "SELECT {SUMMARY_FIELDS},
                     workflow
              FROM scheduled_jobs WHERE app_id=?1
+               AND (?4 IS NULL OR (finished_at IS NULL,created_at,id) < (?4,?5,?6))
                AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)
                AND coalesce(
                  subject=?2,
                  (SELECT subject=?2 FROM workflows WHERE id=scheduled_jobs.workflow), ?3
-             ) ORDER BY created_at DESC,id"
+             ) ORDER BY (finished_at IS NULL) DESC,created_at DESC,id DESC"
         ))?;
         let mut visible = Vec::new();
-        for candidate in rows.query_map(params![app, actor.subject(), shared], |row| {
+        let args = params![
+            app,
+            actor.subject(),
+            shared,
+            page.unfinished,
+            page.created_at,
+            page.id
+        ];
+        for candidate in rows.query_map(args, |row| {
             Ok((
                 JobSummary::from_row(row)?,
                 row.get::<_, Option<String>>("workflow")?,
@@ -272,7 +301,7 @@ impl JobStore {
                 continue;
             }
             visible.push(summary);
-            if visible.len() == 100 {
+            if visible.len() == limit as usize {
                 break;
             }
         }

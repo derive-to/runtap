@@ -7,7 +7,7 @@
   import Button from "../ui/button.svelte";
   import { cadence, type Cadence, type Schedule } from "./cadence";
   import { ChevronDown, Plus } from "@lucide/svelte";
-  import { api, appPath, RequestError } from "../api";
+  import { api, appPath, RequestError, runsUrl } from "../api";
   import { displayName, type App, type Manifest } from "../apps/model";
   import Approval from "./Approval.svelte";
   import ActionPreview from "../ActionPreview.svelte";
@@ -22,7 +22,10 @@
     app: App; manifest: Manifest; onSchedule: () => void; onPermissionError: () => void;
   } = $props();
 
-  type Job = AccountIssue & { waiting_for_input?: true; id: string; version: string; tool: string; state: string; due_at: number };
+  type Job = AccountIssue & {
+    waiting_for_input?: true; id: string; version: string; tool: string; state: string;
+    due_at: number; created_at: number; finished_at: number | null;
+  };
   type Declared = { name: string; version: string; tool: string; input: unknown; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
@@ -44,9 +47,20 @@
     return Number.isFinite(due) ? Math.min(60_000, Math.max(1000, due - Date.now())) : undefined;
   }
 
+  const pageSize = 20;
+  let cursors = $state<string[]>([]);
+  let cancelledRun = $state("");
   const jobs = panel(async get => {
-    const rows = await get<Job[]>(base + "/jobs");
-    if (target && /^[a-f0-9]{32}$/.test(target) && rows.length === 100 && !rows.some(job => job.id === target)) {
+    const cursor = cursors.at(-1);
+    const query = new URLSearchParams(cursor);
+    query.set("limit", String(pageSize + 1));
+    const page = await get<Job[]>(base + "/jobs?" + query);
+    const rows = page.slice(0, pageSize);
+    const last = rows.at(-1);
+    const next = last && page.length > pageSize ? new URLSearchParams({
+      unfinished: String(last.finished_at === null), created_at: String(last.created_at), id: last.id,
+    }).toString() : undefined;
+    if (!cursor && target && /^[a-f0-9]{32}$/.test(target) && next && !rows.some(job => job.id === target)) {
       try {
         const { job } = await get<{job: Job}>(base + "/jobs/" + target);
         rows.unshift(job);
@@ -54,8 +68,19 @@
         if (!(error instanceof RequestError && [403, 404].includes(error.status))) throw error;
       }
     }
-    return rows;
-  }, rows => nextRefresh(rows.filter(job => dueJob(job.state) || job.waiting_for_input).map(job => job.waiting_for_input ? Date.now() + 4000 : job.due_at)), recheckPermissions);
+    return { rows, next, cursor };
+  }, ({rows}) => nextRefresh(rows.filter(job => dueJob(job.state) || job.waiting_for_input).map(job => job.waiting_for_input ? Date.now() + 4000 : job.due_at)), recheckPermissions);
+
+  const jobPage = $derived(jobs.data?.cursor === cursors.at(-1) ? jobs.data : undefined);
+  const paged = $derived(cursors.length > 0 || !!jobPage?.next);
+
+  async function changePage(next?: string) {
+    cancelledRun = "";
+    if (next) cursors.push(next);
+    else cursors.pop();
+    await jobs.load();
+    document.getElementById("scheduled-runs-title")?.focus();
+  }
 
   const workflows = workflowRuns(() => base, recheckPermissions);
 
@@ -88,20 +113,25 @@
   const history = $derived(workflows.data?.filter(run => !pinned.has(run.id)) ?? []);
   const inWorkflow = $derived(new Set(workflows.data?.flatMap(run =>
     app.editable || pinned.has(run.id) ? run.steps.map(step => step.id) : [])));
-  const jobRows = $derived((jobs.data ?? []).filter(job =>
+  const jobRows = $derived((jobPage?.rows ?? []).filter(job =>
     job.id === target || job.version !== app.active?.digest || job.state !== "awaiting_approval" || !inWorkflow.has(job.id)
   ).sort((left, right) =>
     Number(right.id === target) - Number(left.id === target) ||
     Number(right.state === "awaiting_approval") - Number(left.state === "awaiting_approval")));
   const standalone = $derived(new Set(jobRows.filter(job => job.state === "awaiting_approval").map(job => job.id)));
 
-  const singleList = $derived(app.editable && !target && jobs.data && !jobs.status && !jobRows.length && history.length > 0);
+  const singleList = $derived(app.editable && !target && jobPage && !jobs.status && !paged && !jobRows.length && history.length > 0);
 
-  function cancelRun(path: string) {
-    void jobs.change(async () => {
+  async function cancelRun(path: string, id: string) {
+    cancelledRun = "";
+    await jobs.change(async () => {
       await api(path, "DELETE");
+      cancelledRun = id;
       await Promise.all([workflows.load(), recurring.load(), declared.load()]);
     }, path);
+    if (document.activeElement === document.body) {
+      (document.getElementById("run-" + id) ?? document.getElementById("scheduled-runs-title"))?.focus();
+    }
   }
 
   let focused = false;
@@ -221,8 +251,20 @@
       <h3 id="scheduled-runs-title" tabindex="-1">Scheduled runs</h3>
       {@render scheduleAction()}
     </div>
-    {@render readFeedback(jobs, "scheduled runs", !jobs.data)}
-    {#if jobs.data?.length === 0}<p id="no-scheduled-runs" class="muted">No scheduled runs yet.</p>{/if}
+    {@render readFeedback(jobs, "scheduled runs", !jobPage)}
+    {#if paged}
+      <div class="actions">
+        <Button variant="outline" aria-label="Previous page" disabled={!cursors.length || jobs.loading} onclick={() => changePage()}>Previous</Button>
+        <span class="muted" role="status">Page {cursors.length + 1}</span>
+        <Button variant="outline" aria-label="Next page" disabled={!jobPage?.next || jobs.loading} onclick={() => changePage(jobPage?.next)}>Next</Button>
+      </div>
+    {/if}
+    {#if cancelledRun && jobPage && !jobRows.some(job => job.id === cancelledRun)}
+      <p role="status">Run cancelled. <a href={runsUrl(app.id, cancelledRun)}>View run</a></p>
+    {/if}
+    {#if jobPage?.rows.length === 0}
+      <p id="no-scheduled-runs" class="muted">{cursors.length ? "No more scheduled runs." : "No scheduled runs yet."}</p>
+    {/if}
     <ul id="jobs" aria-label="Scheduled runs">
       {#each jobRows as job (job.id)}
         {@const path = base + "/jobs/" + encodeURIComponent(job.id)}
@@ -243,7 +285,7 @@
             <div class="run-row">{@render runLabel(job, date)}</div>
             {#if waiting && current && !job.account_change && !job.waiting_for_input}
               <Approval {path} reload={refreshRuns} kind="run">
-                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
+                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path, job.id)}>Cancel run</Button>
               </Approval>
             {:else if waiting || job.state === "pending"}
               {#if !current}
@@ -257,7 +299,7 @@
                 {#if current && job.account_change === "relink" && job.account_purpose}
                   <Button href={accountUrl(app.id, job.account_purpose)}><span>Relink <bdi>{job.current_label}</bdi></span></Button>
                 {/if}
-                <Button variant={job.account_change === "relink" ? "ghost" : "outline"} type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
+                <Button variant={job.account_change === "relink" ? "ghost" : "outline"} type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path, job.id)}>Cancel run</Button>
               </div>
             {/if}
           {/if}
@@ -268,7 +310,7 @@
 {/snippet}
 
 <div class="stack" data-app-pane="runs">
-  {#if target && jobs.data && !jobs.data.some(job => job.id === target)}
+  {#if target && !cursors.length && jobPage && !jobPage.rows.some(job => job.id === target)}
     <p role="status">This run is unavailable. Check your access or open a more recent run.</p>
   {/if}
   {#if selected && !target && recurring.data && declared.data && !recurringRows.some(s => s.id === selected) && !declaredIds.has(selected)}

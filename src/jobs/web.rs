@@ -81,11 +81,20 @@ pub(crate) fn routes() -> Router<HostState> {
         )
 }
 
-async fn list(request: JobRequest) -> Reply<Json<Vec<JobSummary>>> {
-    job_scope(request, |scope| {
+async fn list(
+    request: JobRequest,
+    Query(page): Query<super::identity::JobList>,
+) -> Reply<Json<Vec<JobSummary>>> {
+    job_scope(request, move |scope| {
         let mut jobs = scope
             .store
-            .visible_jobs(scope.app, scope.actor, &scope.state.accounts, scope.shared)
+            .visible_jobs(
+                scope.app,
+                scope.actor,
+                &scope.state.accounts,
+                scope.shared,
+                page,
+            )
             .map_err(job_error)?;
         scope.check_waiting(&mut jobs)?;
         Ok(Json(jobs))
