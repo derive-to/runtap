@@ -306,17 +306,41 @@ fn listing(
     })
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DirectoryEntry {
+    Available(Box<Listing>),
+    Unavailable {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        unavailable: bool,
+    },
+}
+
 async fn list(
     State(state): State<HostState>,
     actor: Principal,
     Query(options): Query<ListOptions>,
-) -> Reply<Json<Vec<Listing>>> {
+) -> Reply<Json<Vec<DirectoryEntry>>> {
     blocking(move || {
         let mut apps = Vec::new();
         for access in state.accounts.native_apps(&actor)? {
+            let id = access.id.clone();
+            let name = access.name.clone();
             match listing(&state, &actor, &options, access) {
-                Ok(app) => apps.push(app),
+                Ok(app) => apps.push(DirectoryEntry::Available(Box::new(app))),
                 Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
+                Err(ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE,
+                    _,
+                )) if !options.connections => {
+                    apps.push(DirectoryEntry::Unavailable {
+                        id,
+                        name,
+                        unavailable: true,
+                    });
+                }
                 Err(error) => return Err(error),
             }
         }

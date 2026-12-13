@@ -1,4 +1,5 @@
 export type Version = { digest: string; source_revision: string; created_at?: number; git_commit?: string };
+export type UnavailableApp = { id: string; name?: string; unavailable: true };
 export type App = {
   page?: boolean;
   integration?: boolean;

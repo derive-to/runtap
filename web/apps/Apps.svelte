@@ -14,12 +14,12 @@
   import Mark from "../catalog/Mark.svelte";
   import Starter from "./Starter.svelte";
   import Workspace from "./Workspace.svelte";
-  import type { App } from "./model";
+  import type { App, UnavailableApp } from "./model";
 
   const params = new URLSearchParams(location.search);
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
-  let apps = $state<App[]>();
+  let apps = $state<(App | UnavailableApp)[]>();
   let initialFailure = $state("");
   let lost = $state<string>();
   let selected = $state(params.get("app"));
@@ -34,18 +34,25 @@
   let resumePending = false;
   let generation = 0;
   let latest: Promise<boolean>;
-  const app = $derived(apps?.find(item => item.id === selected));
 
-  const directory = $derived(apps?.filter(item => !item.integration) ?? []);
+  const available = $derived(apps?.filter((item): item is App => !("unavailable" in item)) ?? []);
+  const unavailable = $derived(apps?.filter(item => "unavailable" in item) ?? []);
+  const app = $derived(available.find(item => item.id === selected));
+  const outage = $derived(unavailable.find(item => item.id === selected));
+  const directory = $derived(available.filter(item => !item.integration));
+  const appCount = $derived(directory.length + unavailable.length);
   $effect(() => {
     session.integrationOpen = !!app?.integration;
     return () => { session.integrationOpen = false; };
   });
 
   const entryFor = localCatalog(() => app ? [app] : directory);
+  const matches = (...values: (string | undefined)[]) =>
+    values.some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()));
   const visibleApps = $derived(directory.filter(item =>
-    [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
+    matches(item.name, item.id, entryFor(item)?.title)
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
+  const visibleUnavailable = $derived(unavailable.filter(item => matches(item.name, item.id)));
 
   function refresh() {
     latest = readApps(++generation);
@@ -55,7 +62,7 @@
   async function readApps(request: number): Promise<boolean> {
     if (signal.aborted) return false;
     try {
-      const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
+      const current = await api<(App | UnavailableApp)[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
       if (signal.aborted) return false;
       if (request !== generation) return latest;
       if (document.hidden && apps) return false;
@@ -70,7 +77,7 @@
       if (next || !selected) lost = undefined;
       if (previous && !next) {
         lost = previous.id;
-      } else if (previous && next && (previous.editable !== next.editable || previous.owned !== next.owned)) {
+      } else if (previous && next && !("unavailable" in next) && (previous.editable !== next.editable || previous.owned !== next.owned)) {
         session.message = `Your permissions for ${next.id} changed.`;
       }
       return true;
@@ -201,12 +208,17 @@
 
 <svelte:document onvisibilitychange={resume} />
 <svelte:window onpageshow={event => { if (event.persisted) resume(); }} onpopstate={navigate} />
+{#snippet unavailableMessage(item: UnavailableApp)}
+  <bdi>{item.name ? item.name + " (" + item.id + ")" : item.id}</bdi> is temporarily unavailable.
+{/snippet}
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
   {#if selected && apps && !app}
     <section class="grid max-w-md justify-items-start gap-2 py-4" role="status">
       <h2>App unavailable</h2>
-      <p class="text-sm leading-relaxed text-muted-foreground">
-        {#if lost === selected}
+      <p class="wrap-anywhere text-sm leading-relaxed text-muted-foreground">
+        {#if outage}
+          {@render unavailableMessage(outage)}
+        {:else if lost === selected}
           You no longer have access to {selected}. Ask the app owner if you need access again.
         {:else}
           Check which account you’re signed in with or ask the owner to share the app with you.
@@ -218,7 +230,7 @@
   <aside class="grid gap-4" aria-label="App directory">
     {#if apps}
       {#if apps.length}<AutomationSummary/>{/if}
-      {#if !directory.length}<Starter integrationCount={apps.length}/>{/if}
+      {#if !appCount}<Starter integrationCount={apps.length}/>{/if}
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">
         <p>Couldn’t load your apps. {initialFailure}</p>
@@ -227,7 +239,7 @@
     {:else}
       <LoadingRows label="Loading apps…"/>
     {/if}
-    {#if directory.length > 5 || filter}
+    {#if appCount > 5 || filter}
       <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></Label>
     {/if}
     <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
@@ -255,11 +267,14 @@
           {/if}
         </li>
       {/each}
+      {#each visibleUnavailable as item (item.id)}
+        <li class="wrap-anywhere px-2 py-4 text-sm text-muted-foreground"><p role="status">{@render unavailableMessage(item)}</p></li>
+      {/each}
     </ul>
-    {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
+    {#if filter && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options" class="group w-full max-w-sm">
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
-      {#if directory.length || !apps?.length}
+      {#if appCount || !apps?.length}
         <div class="my-3 rounded-lg bg-muted/60 p-4">
           <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
         </div>
@@ -277,7 +292,7 @@
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} {resumed} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} requestedTool={tool} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} {resumed} entry={entryFor(app)} apps={app.integration ? available.filter(item => item.integration) : directory} requestedPane={pane} requestedTool={tool} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}
