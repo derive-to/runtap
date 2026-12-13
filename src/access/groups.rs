@@ -172,7 +172,20 @@ impl Accounts {
     pub(super) fn remove_group(&self, actor: &Principal, id: &str) -> Result<()> {
         self.write(|tx| {
             require_group_manager(tx, actor, id)?;
+            tx.execute(
+                "UPDATE provider_oauth_clients SET revision=revision+1 WHERE id IN (
+                    SELECT client FROM provider_oauth_client_access a
+                    JOIN provider_oauth_client_groups g ON a.id=g.access WHERE g.group_id=?1
+                )",
+                [id],
+            )?;
             if tx.execute("DELETE FROM access_groups WHERE id=?1", [id])? != 0 {
+                tx.execute(
+                    "UPDATE provider_oauth_client_access SET audience='private'
+                     WHERE audience='groups' AND NOT EXISTS (
+                         SELECT 1 FROM provider_oauth_client_groups WHERE access=provider_oauth_client_access.id
+                     )", [],
+                )?;
                 prune_access(tx, None, None)?;
             }
             Ok(())

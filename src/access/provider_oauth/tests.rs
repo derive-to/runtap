@@ -569,6 +569,61 @@ async fn administrators_can_share_their_setup_but_only_the_operator_manages_prot
     );
 }
 
+#[tokio::test]
+async fn removing_a_group_retires_only_its_last_permission_and_invalidates_open_forms() {
+    let host = HostFixture::open(PublicHttp::new().unwrap(), None);
+    let owner = &host.owner;
+    let group = |name| host.post("/api/groups", owner, json!({"name": name}));
+    let a = group("Research").await.1["id"].as_str().unwrap().to_owned();
+    let b = group("Reporting").await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = "/api/provider-oauth/clients";
+    let setup = json!({
+        "server":{"authorizationEndpoint":"https://accounts.example.com/authorize","tokenEndpoint":"https://accounts.example.com/token"},
+        "client":{"label":"Work","client_id":"test-admin","access":[
+            {"resource":"https://a.example.com","audience":{"type":"groups","groups":[a]}},
+            {"resource":"https://b.example.com","audience":{"type":"groups","groups":[a,b]}},
+            {"resource":"https://c.example.com","audience":{"type":"everyone"}}
+        ]}
+    });
+    let (status, created) = host.post(path, owner, setup).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let endpoint = format!("{path}/{}", created["id"].as_str().unwrap());
+    let patch = |body| host.request(Method::PATCH, &endpoint, Some(owner), ORIGIN, body);
+    let remove = host
+        .request(
+            Method::DELETE,
+            &format!("/api/groups/{a}"),
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(remove.0, StatusCode::NO_CONTENT, "{remove:?}");
+    let listed = host
+        .request(Method::GET, path, Some(owner), ORIGIN, Value::Null)
+        .await
+        .1;
+    let updated = &listed["clients"][0];
+    assert_eq!(updated["revision"], 2, "{updated}");
+    let access = &updated["access"];
+    assert_eq!(access[0]["audience"], json!({"type":"private"}));
+    assert_eq!(access[1]["audience"], json!({"type":"groups","groups":[b]}));
+    assert_eq!(access[2]["audience"], json!({"type":"everyone"}));
+    assert_eq!(
+        patch(json!({"revision":1,"access":created["access"]}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        patch(json!({"revision":2,"access":access})).await.0,
+        StatusCode::OK
+    );
+}
+
 fn provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
