@@ -94,7 +94,7 @@ async function checkResultAccess({ api, authorize }) {
   console.log("PASS SDK controls honor separate scheduling and run-read grants on lookup, list, replay and termination.");
 }
 
-async function checkResultPolicy({ api, authorize, owner, page, origin }, work, home) {
+async function checkResultPolicy({ api, authorize, owner, page }, work, home) {
   const app = sourceApp;
   const { client, client_id, select } = await authorize("Mailbox reader", {
     app_tools: [{ app, mode: "all" }], permissions: { schedule: true, read: true },
@@ -112,7 +112,7 @@ async function checkResultPolicy({ api, authorize, owner, page, origin }, work, 
     const job = "apps/" + app + "/jobs/" + review.run.id;
     await owner(job + "/approval", "GET", undefined, 404);
     const grant = (await api("mcp/grants")).find(item => item.client_id === client_id);
-    await page.goto(new URL(review.approval_page, origin).href);
+    await page.goto(review.approval_url);
     const row = page.locator("#run-" + review.run.id);
     await row.getByRole("button", { name: "Review run input" }).click();
     await row.getByRole("button", { name: "Approve run" }).waitFor();
@@ -225,7 +225,7 @@ export async function authoredChildren({ browser, page, origin, profileDatabase 
       await owner(base + "/members/" + invite.id, "PUT", { role: "user" });
     }
     const session = dashboardSession(member, origin);
-    await checkLineage({ ...session, owner, page: member, origin }, invite.id);
+    await checkLineage({ ...session, owner, page: member }, invite.id);
     await checkResultAccess(session);
     await blockedChild(member, session, origin, profileDatabase);
   } finally {

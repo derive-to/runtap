@@ -7,14 +7,14 @@
   import { onMount, tick } from "svelte";
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
   import { expireRequests, report, session, refreshAt, refreshInbox } from "../session.svelte";
-  import { approvalPath as path, followApproval } from "../approval";
+  import { approvalGrants, approvalPath as path, followApproval, requestedBy } from "../approval";
   import { planLabel } from "../runs/workflows";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
   import DecisionDeadline from "./DecisionDeadline.svelte";
+  import type { Grant } from "./client-scope";
   import ToolPrompt from "../apps/ToolPrompt.svelte";
 
-  type Grant = { id: string; client?: string; transport: string };
   let grants = $state<Grant[]>([]);
   type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
   let approvals = $state<Approval[]>([]);
@@ -30,20 +30,13 @@
   const requested = new URLSearchParams(location.search).get("approval");
   let generation = 0;
   let controller: AbortController | undefined;
-  function requestedBy(id: string) {
-    if (id === "CLI" || id === "Dashboard") return id;
-    const grant = grants.find(item => item.id === id);
-    return (grant?.client || grant?.transport.toUpperCase() || "Agent") + " · " + id.slice(0, 12);
-  }
 
   async function load() {
     const current = ++generation;
     const user = session.user;
     if (!user) return;
     void refreshInbox();
-    void api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.timeout(5000))
-      .catch(() => [])
-      .then(items => { if (current === generation) grants = items; });
+    void approvalGrants().then(items => { if (current === generation) grants = items; });
     const listed = await api<Approval[]>("/api/mcp/approvals?" + new URLSearchParams({subject:user.subject})).catch(error => {
       if (current !== generation || user !== session.user) return;
       if (!(error instanceof RequestError && error.status === 401)) throw error;
@@ -198,7 +191,7 @@
       {#each approvals as approval (approval.id)}
         <li id={`approval-${approval.id}`} tabindex="-1" class="grid scroll-my-4 gap-3 rounded-sm focus:outline-offset-4">
           <p class="flex flex-wrap items-center gap-2"><strong>{approval.app}.{approval.tool}</strong><Badge variant="secondary">{approval.state === "waiting" ? "Needs review" : approval.state}</Badge></p>
-          <p class="-mt-2 text-[13px] text-muted-foreground"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
+          <p class="-mt-2 text-[13px] text-muted-foreground"><bdi>{requestedBy(approval.requester, grants)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
           {#if approval.state === "waiting"}
             {@const editable = isRecord(approval.input) && !needsExact(approval.input) ? approval.input : undefined}
             {@const draft = editable ? parseDraft(drafts[approval.id]) : undefined}

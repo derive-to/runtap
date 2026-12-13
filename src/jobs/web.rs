@@ -988,6 +988,8 @@ struct ApprovalDecision {
 
 #[derive(Serialize)]
 struct ApprovalReview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requester: Option<String>,
     token: String,
     input: Value,
     input_json: String,
@@ -1043,6 +1045,10 @@ fn with_job_review<T>(
                 serde_json::to_string_pretty(&input).map_err(|_| ApiError::internal())?;
             review(
                 ApprovalReview {
+                    requester: match &job.identity {
+                        RunIdentity::Agent { grant, .. } => Some(grant.clone()),
+                        _ => None,
+                    },
                     token,
                     input,
                     input_json,
