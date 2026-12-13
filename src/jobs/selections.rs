@@ -38,7 +38,10 @@ pub(crate) struct AccountIssue {
 pub(super) struct BlockedStep {
     app: String,
     tool: String,
-    change: AccountChange,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change: Option<AccountChange>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    version_unavailable: bool,
 }
 
 type AppLinks = BTreeMap<(String, String), String>;
@@ -129,15 +132,30 @@ impl<'a> Selections<'a> {
         let mut rows = query.query([id])?;
         while let Some(row) = rows.next()? {
             let app: String = row.get(0)?;
-            if let Some(change) = self.change(&app, &crate::sqlite::json(row, 2)?)? {
+            let (issue, version_unavailable) =
+                self.review_issue(&app, &crate::sqlite::json(row, 2)?)?;
+            if issue.is_some() || version_unavailable {
                 return Ok(Some(BlockedStep {
                     app,
                     tool: row.get(1)?,
-                    change,
+                    change: issue.map(|issue| issue.account_change),
+                    version_unavailable,
                 }));
             }
         }
         Ok(None)
+    }
+
+    fn review_issue(
+        &mut self,
+        app: &str,
+        pins: &ApprovalBindings,
+    ) -> Result<(Option<AccountIssue>, bool)> {
+        match self.issue(app, pins) {
+            Ok(issue) => Ok((issue, false)),
+            Err(JobError::Rejected(Failure::VersionUnavailable)) => Ok((None, true)),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn change(
@@ -212,12 +230,8 @@ pub(crate) fn review_contexts<'a>(
     let mut selections = Selections::new(state, actor);
     while let Some(row) = rows.next()? {
         let pins = crate::sqlite::optional_json::<ApprovalBindings>(row, 2)?.unwrap_or_default();
-        let (issue, version_unavailable) = match selections.issue(&row.get::<_, String>(1)?, &pins)
-        {
-            Ok(issue) => (issue, false),
-            Err(JobError::Rejected(Failure::VersionUnavailable)) => (None, true),
-            Err(error) => return Err(error),
-        };
+        let (issue, version_unavailable) =
+            selections.review_issue(&row.get::<_, String>(1)?, &pins)?;
         let total = row.get(4)?;
         let name: Option<String> = row.get(5)?;
         let plan = if total > 1 || name.is_some() {

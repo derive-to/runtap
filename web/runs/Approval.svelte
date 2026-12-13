@@ -5,6 +5,7 @@
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { api, errorMessage } from "../api";
   import { isRecord } from "../apps/model";
+  import type { AccountChange } from "./workflows";
 
   let { path, reload, kind = "plan", multiple = false, children }: {
     path: string; reload: () => Promise<void>; kind?: "plan" | "run" | "step"; multiple?: boolean; children?: Snippet;
@@ -12,7 +13,7 @@
   const step = $derived(multiple || kind === "step");
   type Proposal = Destinations & {
     input: unknown; input_json: string; token: string;
-    blocked_step?: { app: string; tool: string; change: "replace" | "relink" };
+    blocked_step?: { app: string; tool: string } & ({ change: AccountChange } | { version_unavailable: true });
   };
   let proposal = $state.raw<Proposal>();
   let heading = $state<HTMLHeadingElement>();
@@ -72,7 +73,12 @@
       {#if proposal.blocked_step}
         {@const blocked = proposal.blocked_step}
         <p role="status" class="text-sm font-medium">
-          A later step, <bdi>{blocked.app}.{blocked.tool}</bdi>, {blocked.change === "replace" ? "needs a new approval" : "needs its original account link"}.
+          A later step, <bdi>{blocked.app}.{blocked.tool}</bdi>,
+          {#if "version_unavailable" in blocked}
+            can’t run while its app is unavailable.
+          {:else}
+            {blocked.change === "replace" ? "needs a new approval" : "needs its original account link"}.
+          {/if}
           This step can still run.
         </p>
       {/if}
