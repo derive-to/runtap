@@ -137,6 +137,7 @@ pub(crate) struct WorkflowAccess {
 pub(crate) struct AuthoredState {
     pub access: WorkflowAccess,
     pub(super) unfinished_step: Option<String>,
+    pub(super) stopped: bool,
     pub attempts: u32,
     pub history: Vec<Value>,
     pub(super) remaining_bytes: usize,
@@ -160,6 +161,7 @@ pub(super) enum Progress {
     },
     Retry(i64),
     Defer(Deferral),
+    Stopped,
     Fail(&'static str),
     Uncertain,
 }
@@ -351,11 +353,11 @@ impl JobStore {
             .optional()?
             .ok_or(JobError::NotFound)?;
         let status = match job.summary.state {
+            State::Dispatched if stopped && in_flight => "uncertain",
+            State::Pending | State::Claimed | State::Dispatched if stopped => "terminated",
             State::Pending if job.summary.due_at > now_millis() => "waiting",
             State::AwaitingApproval => "waiting",
             State::Pending => "queued",
-            State::Dispatched if stopped && in_flight => "uncertain",
-            State::Claimed | State::Dispatched if stopped => "terminated",
             State::Claimed | State::Dispatched => "running",
             State::Completed => "complete",
             State::Cancelled => "terminated",
@@ -382,13 +384,13 @@ impl JobStore {
         claim: &Claim,
     ) -> Result<Option<AuthoredState>> {
         let id = &claim.job.summary.id;
-        let Some((access, attempts, review, step)) = db
+        let Some((access, attempts, review, step, stopped)) = db
             .query_row(
-                "SELECT origin_tool,bindings,attempts,review,current_step FROM authored_workflow_runs WHERE job=?1",
+                "SELECT origin_tool,bindings,attempts,review,current_step,stopped FROM authored_workflow_runs WHERE job=?1",
                 [id],
                 |row| {
                     let access = WorkflowAccess { origin_tool: row.get(0)?, bindings: crate::sqlite::json(row, 1)? };
-                    Ok((access, row.get(2)?, crate::sqlite::optional_json(row, 3)?, row.get::<_,Option<String>>(4)?))
+                    Ok((access, row.get(2)?, crate::sqlite::optional_json(row, 3)?, row.get::<_,Option<String>>(4)?, row.get(5)?))
                 },
             )
             .optional()?
@@ -410,6 +412,7 @@ impl JobStore {
             unfinished_step: step
                 .filter(|name| history.last().is_none_or(|r| r["step"]["name"] != *name)),
             attempts,
+            stopped,
             history,
             remaining_bytes,
             review,
@@ -484,6 +487,7 @@ impl JobStore {
                 Progress::Completed(output) => {
                     ("completed", now_millis(), Some(payload(output)?), None)
                 }
+                Progress::Stopped => ("cancelled", now_millis(), None, None),
                 Progress::Fail(reason) => ("failed", now_millis(), None, Some(*reason)),
                 Progress::Uncertain => ("uncertain", now_millis(), None, Some("external outcome unknown")),
             };

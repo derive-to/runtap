@@ -253,6 +253,9 @@ async fn advance(
             Err(_) => return Progress::Fail("mutation receipt unavailable"),
         }
     }
+    if spec.stopped {
+        return Progress::Stopped;
+    }
     let execution = match runtime.authored_execution(store.clone(), claim.clone(), spec) {
         Ok(execution) => execution,
         Err(error) => return Progress::Fail(reason(&error)),

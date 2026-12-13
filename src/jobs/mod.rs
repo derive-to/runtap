@@ -729,7 +729,7 @@ impl JobStore {
             )?;
             tx.execute(
                 "UPDATE scheduled_jobs SET state='cancelled', finished_at=?1, generation=generation+1
-             WHERE state IN ('claimed','dispatched') AND id IN (
+             WHERE state='claimed' AND dispatched_at IS NULL AND id IN (
                  SELECT job FROM authored_workflow_runs WHERE stopped=1 AND in_flight=0)",
                 [now],
             )?;
