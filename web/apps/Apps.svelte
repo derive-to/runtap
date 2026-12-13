@@ -183,7 +183,7 @@
       <h2 class="sr-only">{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
       <div class="flex items-center justify-between gap-2">
         <Automations compact {apps}/>
-        <Button class="ml-auto max-sm:px-2" variant="outline" href="/catalog" title="Add integration"><Plus/><span>Add<span class="max-sm:sr-only"> integration</span></span></Button>
+        <Button class="ml-auto max-sm:px-2" variant="outline" href="/catalog" title="Add integration"><Plus/><span>Add<span class="max-sm:sr-only">{" integration"}</span></span></Button>
       </div>
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">

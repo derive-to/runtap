@@ -66,7 +66,7 @@
         <Icon class="size-5" aria-hidden="true"/>
         <span class="min-w-0">
           Connect {agent}
-          <small class="block font-normal" id={methodId}>{agent === "Claude Desktop" ? hosted ? "Custom connector" : "Local configuration" : "Terminal command"}</small>
+          <small class="block font-normal" id={methodId}>{agent === "Claude Code" ? "CLI and Code tab" : agent === "Claude Desktop" ? "Chat tab" : "Terminal command"}</small>
         </span>
         {#if selected === agent}<Check class="ml-auto" aria-hidden="true"/>{:else}<ChevronRight class="ml-auto text-muted-foreground" aria-hidden="true"/>{/if}
       </Button>

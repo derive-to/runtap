@@ -12,7 +12,9 @@ In Codex, you can allow just `runtap_request` for the session. It submits propos
 
 ### Claude Desktop
 
-Choose **Connect Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
+For the **Code** tab on the same computer, use **Connect Claude Code** above. [Local sessions share MCP settings with the CLI](https://code.claude.com/docs/en/desktop#shared-configuration), so you only need to set it up once.
+
+For the **Chat** tab, choose **Connect Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
 
 On a Mac running Runtap locally, choose **Connect agent over stdio** and select **Claude Desktop**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
 
