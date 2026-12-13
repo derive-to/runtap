@@ -8,6 +8,7 @@ export HOME
 mkdir "$HOME"
 cli="$HOME/.local/bin/runtap"
 cleanup() {
+    if [ -L "$cli" ]; then chflags -h nouchg "$cli"; fi
     if [ -x "$cli" ]; then
         "$cli" stop >/dev/null
         "$cli" --profile second stop >/dev/null
@@ -43,6 +44,13 @@ grep 'launcher directory permissions' error
 test "$status" = "$("$cli" status)"
 test "$original" = "$(readlink "$cli")"
 echo 'PASS read-only launcher folder refused without interrupting the daemon'
+chflags -h uchg "$cli"
+if ./install >output 2>error; then exit 1; fi
+chflags -h nouchg "$cli"
+grep 'Unlock the launcher' error
+test "$status" = "$("$cli" status)"
+test "$original" = "$(readlink "$cli")"
+echo 'PASS locked launcher refused without interrupting the daemon'
 "$cli" stop
 ./install >/dev/null
 test "$original" = "$(readlink "$cli")"

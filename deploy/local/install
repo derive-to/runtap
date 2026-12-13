@@ -50,6 +50,12 @@ if [ -e "$target" ] || [ -L "$target" ]; then
         echo "Move the existing $target aside before installing." >&2
         exit 1
     fi
+    flags=$(stat -f '%Sf' "$target")
+    case "$flags" in
+        *uchg*|*schg*|*uappnd*|*sappnd*)
+            echo "Unlock the launcher at $target before changing the installation." >&2
+            exit 1 ;;
+    esac
 fi
 if [ "${1-}" = --uninstall ]; then
     ps -axww -o comm= > "$stage/processes"
