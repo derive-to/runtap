@@ -62,6 +62,14 @@ async function privateCatalogInstall(operator, member) {
     await api(operator, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
     assert.deepEqual(await search(), before);
     assert.equal((await call("runtap_read", { topic: "app", app: "ledger" })).installed, false);
+    const contested = await access();
+    const first = (await (await api(member, request(contested.request_id))).json()).review;
+    assert.equal(first.app, "ledger-2");
+    await api(operator, "/api/apps", "POST", { id: "marker" }, 201);
+    await api(operator, "/api/apps/marker/name", "PATCH", { name: first.app.toUpperCase() }, 204);
+    assert.equal((await decide(contested.request_id)).status, "failed");
+    assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
+
     const proposal = await access();
     assert.equal(proposal.status, "pending");
     assert.deepEqual(await access(), proposal);
@@ -69,10 +77,16 @@ async function privateCatalogInstall(operator, member) {
     assert.equal(review.action, "install");
     assert.equal(review.entry, "ledger");
     assert.notEqual(review.app, "ledger");
+    assert.notEqual(review.app, first.app);
+    await api(operator, "/api/apps/marker", "DELETE");
+    await api(member, "/api/catalog/install", "POST", {
+      entry: "ledger", id: first.app, reviewed: review.manifest.reviewed,
+    }, 409);
     const approved = await decide(proposal.request_id);
     assert.equal(approved.status, "approved", approved.error);
     assert.equal(approved.app, review.app);
     assert.deepEqual((await search()).granted, [{ app: review.app, tool: "list" }]);
+    assert.equal((await call("runtap_read", { topic: "app", app: "ledger", tool: "ledger.list" })).app, review.app);
     assert.equal((await access()).already_granted, true);
     assert.deepEqual(await call("runtap_query", { tool: review.app + ".list" }), { notes: [] });
     assert.deepEqual((await (await api(operator, "/api/apps")).json()).map(app => app.id), ["ledger"]);
