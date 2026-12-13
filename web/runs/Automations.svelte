@@ -165,7 +165,7 @@
   .rule {flex:1;min-width:0}
   @media(min-width:621px){ .rule:only-child {margin-right:116px} }
   .summary,.rule {display:flex;align-items:center;gap:12px;padding:14px;border-radius:12px;font-variant-numeric:tabular-nums}
-  .summary {background:#edf6f2;font-size:14px}
+  .summary {background:var(--color-secondary);font-size:14px}
   .rule {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,35%) auto;color:var(--color-ink);padding:8px;overflow-wrap:anywhere}
   @media(hover:hover) { .rule:hover {text-decoration:none;background:var(--color-paper)} }
   .rule strong {display:flex;align-items:center;gap:6px;font-weight:580}
@@ -173,7 +173,7 @@
   li + li {border-top:1px solid var(--color-line)}
   .when {text-align:right;font-size:14px}
   .when strong {justify-content:flex-end}
-  .attention {color:#92400e}
+  .attention {color:var(--color-foreground)}
   @media(max-width:620px){
     li {gap:8px;padding:8px 0}
     li:not(.empty-state) :global(button) {min-width:62px;padding:0;font-size:13px}

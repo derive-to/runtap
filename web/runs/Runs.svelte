@@ -293,7 +293,7 @@
   .run-summary :is(time, span) { font-size: 13px; }
   .run-state { background: var(--color-paper); border-radius: 6px; color: var(--color-subtle); padding: 3px 8px; width: fit-content; font-size: 13px; display: block; }
   .run-state::first-letter { text-transform: uppercase; }
-  .run-state.review { background: oklch(96% .05 85); color: oklch(40% .089 63); }
+  .run-state.review { background: var(--color-secondary); color: var(--color-foreground); box-shadow: var(--lift); }
   .run-state.positive { background: oklch(96% .035 159); color: oklch(39% .082 159); }
   .run-state.problem { background: oklch(96% .027 27); color: oklch(43% .12 24); }
   .run-row :global(.actions) { justify-content: flex-end; gap: 6px; }

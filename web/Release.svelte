@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { CircleArrowUp } from "@lucide/svelte";
   import Button from "./ui/button.svelte";
   import { api } from "./api";
   type Release = { current: string; available: string; notes?: string };
@@ -9,7 +10,7 @@
 {#await release then update}
   {#if update}
     <aside id="release-notice">
-      <Button variant="outline" id="open-release-notice" onclick={() => dialog.showModal()}>How to update to v{update.available}</Button>
+      <Button variant="outline" id="open-release-notice" title={`How to update to v${update.available}`} onclick={() => dialog.showModal()}><CircleArrowUp/><span>How to update to v{update.available}</span></Button>
     </aside>
     <dialog id="release-dialog" bind:this={dialog} aria-labelledby="release-dialog-title">
       <h2 id="release-dialog-title">How to update Runtap</h2>

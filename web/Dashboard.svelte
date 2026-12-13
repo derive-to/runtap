@@ -5,7 +5,7 @@
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, Blocks, Cable, CircleUserRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
+  import { CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeft, ChevronRight } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -17,7 +17,7 @@
   const inbox = "/connection?view=approvals";
   const request = path === "/connection" && params.has("request");
   const primary = [
-    ["/apps", "Apps", Blocks], ["/automations", "Automations", CalendarClock],
+    ["/apps", "Apps", LayoutGrid], ["/automations", "Automations", CalendarClock],
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
     [inbox, "Approvals", ListChecks],
   ] as const;
@@ -51,6 +51,19 @@
   let issued = $state("");
   let sso = $state(false);
   let busy = $state(false);
+  function sidebarPreference() {
+    try { return localStorage.getItem("runtap.sidebar") === "compact"; }
+    catch { return false; }
+  }
+
+  let dismissed = $state(false);
+  let compact = $state(sidebarPreference());
+  function toggleSidebar() {
+    compact = !compact;
+    try { localStorage.setItem("runtap.sidebar", compact ? "compact" : "expanded"); }
+    catch { return; }
+  }
+
   let menu = $state(false);
   function dismiss(event: Event) {
     if (menu && event.target instanceof Element && !event.target.closest("#preferences")) menu = false;
@@ -152,28 +165,54 @@
 
 <svelte:head><title>{title} · Runtap</title></svelte:head>
 <svelte:window onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
-  if (menu && e.key === "Escape") {
+  if (e.key !== "Escape") return;
+  dismissed = true;
+  if (menu) {
     menu = false;
     document.getElementById("menu")?.focus();
   }
 }}/>
-<div class="shell" class:guest={!session.user}>
+<div class="shell" class:compact={compact && !!session.user} class:guest={!session.user}>
   <a class="skip-link" href="#workspace" onclick={e => {e.preventDefault(); document.getElementById("workspace")?.focus()}}>Skip to content</a>
   <header class="bar"><div class="rail">
-    <a class="brand" href="/">
-      {#if session.instance?.icon_version != null}
-        <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="24" height="24">
-      {:else}
-        <img id="brand-mark" src={mark} width="26" height="26" alt="">
+    <div class="workspace-brand">
+      <a class="brand" href="/" aria-label={session.instance?.name ?? "Runtap"} title={session.instance?.name ?? "Runtap"}>
+        {#if session.instance?.icon_version != null}
+          <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="30" height="30">
+        {:else}
+          <img id="brand-mark" src={mark} width="30" height="30" alt="">
+        {/if}
+        <span class="brand-copy">
+          <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
+          {#if session.user}<small>{session.instance?.hosted ? "Hosted workspace" : "Local workspace"}</small>{/if}
+        </span>
+      </a>
+      {#if session.user}
+        {@const action = compact ? "Expand sidebar" : "Collapse sidebar"}
+        <Button id="sidebar-toggle" size="icon" variant="ghost" title={action} aria-label={action}
+          aria-expanded={!compact} aria-controls="navigation" onclick={toggleSidebar}>
+          <PanelLeft/>
+        </Button>
       {/if}
-      <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
-    </a>
+    </div>
     {#if session.user}
-      <nav id="navigation" aria-label="Workspace">
+      <nav id="navigation" class:dismissed aria-label="Workspace">
         {#snippet link([href,label,Icon]: typeof nav[number])}
-          <a {href} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} aria-current={current?.[0] === href ? "page" : undefined}>
-            <Icon size={16} strokeWidth={1.8}/><span>{label}</span>
-            {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
+          <a {href} onpointerenter={() => dismissed = false} onfocus={() => dismissed = false}
+            aria-label={href === inbox && count ? label + ", " + count + " pending" : label}
+            class:profile={href === profileLink[0]} aria-current={current?.[0] === href ? "page" : undefined}>
+            {#if href === profileLink[0] && session.user}
+              <span class="avatar" aria-hidden="true">{Array.from(session.user.label.trim())[0]?.toUpperCase()}</span>
+              <span class="profile-copy">
+                <bdi>{session.user.label}</bdi>
+                <small>{label}</small>
+              </span>
+              <ChevronRight size={15}/>
+            {:else}
+              <Icon size={17} strokeWidth={1.75}/>
+              <span class="nav-label">{label}</span>
+              {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
+            {/if}
           </a>
         {/snippet}
         {#each primary as item}{@render link(item)}{/each}
