@@ -48,9 +48,10 @@
           <p>Existing jobs and webhooks stay on the previous build and may stop working.</p>
         {/if}
       {:else}
-        <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
         {#if review.migrations && review.affected.jobs.count}
-          <p>Workflows started on the current build will stop before their next database operation. Let them finish before applying this change.</p>
+          <p>This update can interrupt work on the current and earlier builds. Workflows will stop at their next database operation. Let them finish before updating.</p>
+        {:else}
+          <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
         {/if}
       {/if}
       <ul id="affected-work" aria-label="Affected work">{@render work(review.affected, "affected", review.continues_schedules)}</ul>

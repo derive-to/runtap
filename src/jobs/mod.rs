@@ -34,6 +34,7 @@ pub(crate) use authored::{
 };
 pub use cadence::Cadence;
 pub use identity::{RunIdentity, RunMode};
+pub(crate) use impact::DeploymentKind;
 pub use impact::{AffectedTool, AffectedWork, DeploymentImpact};
 pub use recurring::RecurringSchedule;
 pub use scheduler::Scheduler;

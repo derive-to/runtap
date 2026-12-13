@@ -491,7 +491,7 @@ async fn update_workflow_schema(host: &Host, waiting: &Value, changed: bool) {
     .await;
 }
 
-async fn wake_delayed_step(workflow: &str, changed: bool) -> (Value, Value) {
+async fn wake_delayed_step(workflow: &str, changed: bool, intermediate: bool) -> (Value, Value) {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
     let host = Host::start(&profile).await;
@@ -502,6 +502,9 @@ async fn wake_delayed_step(workflow: &str, changed: bool) -> (Value, Value) {
         r["status"] == "waiting" && r["step"] == "wait"
     })
     .await;
+    if intermediate {
+        update_workflow_schema(&host, &waiting, false).await;
+    }
     update_workflow_schema(&host, &waiting, changed).await;
     drop(host.daemon);
     assert_eq!(
@@ -529,9 +532,9 @@ async fn wake_delayed_step(workflow: &str, changed: bool) -> (Value, Value) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn delayed_query_cannot_hide_a_schema_change() {
-    let (unchanged, _) = wake_delayed_step("delayedRead", false).await;
+    let (unchanged, _) = wake_delayed_step("delayedRead", false, false).await;
     assert_eq!(unchanged["output"], json!({"rows":[]}));
-    let (changed, _) = wake_delayed_step("delayedRead", true).await;
+    let (changed, _) = wake_delayed_step("delayedRead", true, false).await;
     assert_eq!(changed["error"], "app schema changed", "{changed}");
     assert_eq!(changed["step"], "read");
 }
@@ -539,8 +542,8 @@ async fn delayed_query_cannot_hide_a_schema_change() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn delayed_mutation_keeps_the_reviewed_schema_after_activation() {
-    for changed in [false, true] {
-        let (outcome, total) = wake_delayed_step("delayed", changed).await;
+    for (changed, intermediate) in [(false, false), (true, false), (true, true)] {
+        let (outcome, total) = wake_delayed_step("delayed", changed, intermediate).await;
         if changed {
             assert_eq!(total["total"], 0, "{outcome}");
             assert_eq!(outcome["error"], "app schema changed");

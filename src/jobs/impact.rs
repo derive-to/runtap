@@ -9,6 +9,25 @@ use super::{
 
 const SAMPLE_SIZE: usize = 12;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DeploymentKind {
+    Build,
+    Migration,
+    PageUpdate,
+}
+
+impl DeploymentKind {
+    pub(crate) fn for_review(migrations: usize, continues_schedules: bool) -> Self {
+        if migrations > 0 {
+            Self::Migration
+        } else if continues_schedules {
+            Self::PageUpdate
+        } else {
+            Self::Build
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentImpact {
     pub fingerprint: String,
@@ -38,7 +57,7 @@ impl DeploymentImpact {
 impl JobStore {
     pub fn deployment_impact(&self, app: &str, version: &str) -> Result<DeploymentImpact> {
         let db = self.connect(false)?;
-        read_impact(&db, app, version)
+        read_impact(&db, app, version, false)
     }
 
     pub(crate) fn recover_page_schedules(&self, app: &str, old: &str, next: &str) -> Result<()> {
@@ -50,13 +69,14 @@ impl JobStore {
         app: &str,
         old: &str,
         next: &str,
-        continues_schedules: bool,
+        change: DeploymentKind,
         decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> std::result::Result<T, E>,
     ) -> Result<std::result::Result<T, E>> {
         let mut db = self.connect(false)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let affected = read_impact(&tx, app, old)?;
-        let resumed = read_impact(&tx, app, next)?;
+        let affected = read_impact(&tx, app, old, change == DeploymentKind::Migration)?;
+        let resumed = read_impact(&tx, app, next, false)?;
+        let continues_schedules = change == DeploymentKind::PageUpdate;
         if continues_schedules {
             move_schedule_pins(&tx, app, old, next)?;
         }
@@ -106,10 +126,18 @@ fn move_schedule_pins(db: &Connection, app: &str, old: &str, next: &str) -> Resu
     Ok(())
 }
 
-fn read_impact(db: &Connection, app: &str, version: &str) -> Result<DeploymentImpact> {
+fn read_impact(
+    db: &Connection,
+    app: &str,
+    version: &str,
+    migrates: bool,
+) -> Result<DeploymentImpact> {
     let mut query = db.prepare(&format!(
             "SELECT 'job' AS kind,id,tool FROM scheduled_jobs
-             WHERE app_id=?1 AND version=?2 AND state IN ('awaiting_approval','pending','claimed','dispatched')
+             WHERE app_id=?1 AND state IN ('awaiting_approval','pending','claimed','dispatched')
+               AND (version=?2 OR (?3 AND EXISTS (
+                 SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id
+               )))
              UNION ALL
              SELECT 'schedule',series.id,series.tool FROM {JOIN}
              WHERE {RESUMABLE} AND {PINNED}
@@ -121,7 +149,7 @@ fn read_impact(db: &Connection, app: &str, version: &str) -> Result<DeploymentIm
              WHERE app=?1 AND version=?2 AND status NOT IN ('stopped','removal_required','removing','remove_failed')
              ORDER BY kind,id",
         ))?;
-    let mut rows = query.query(params![app, version])?;
+    let mut rows = query.query(params![app, version, migrates])?;
     let mut impact = DeploymentImpact::default();
     let mut hash = Sha256::new();
     for field in ["runtap-deployment-impact-v1", app, version] {
@@ -225,7 +253,7 @@ mod tests {
         let cancelled = workflow(&old);
         jobs.cancel_recurring("dashboard", &cancelled, 11).unwrap();
         let stale = workflow(&owner_version);
-        jobs.with_deployment_impact("notes", &old, &next, true, |a, _| {
+        jobs.with_deployment_impact("notes", &old, &next, DeploymentKind::PageUpdate, |a, _| {
             assert_eq!(a.schedules.count, 1);
             Ok::<_, ()>(())
         })

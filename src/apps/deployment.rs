@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     access::{Accounts, Principal},
-    jobs::{DeploymentImpact, JobStore},
+    jobs::{DeploymentImpact, DeploymentKind, JobStore},
 };
 
 use super::{
@@ -104,7 +104,7 @@ struct StoredReview {
     digest: String,
     affected: String,
     resumes: String,
-    continues_schedules: bool,
+    kind: DeploymentKind,
 }
 
 impl AppStore {
@@ -207,8 +207,9 @@ impl AppStore {
         let plan = MigrationPlan::deserialize(&manifest)?;
         let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
         let migrations = hashes.len() - applied;
+        let kind = DeploymentKind::for_review(migrations, false);
         publish(editor, id, || {
-            with_impact(jobs, id, &active, digest, false, |affected, resumes| {
+            with_impact(jobs, id, &active, digest, kind, |affected, resumes| {
                 let outcome = if changes.is_empty()
                     && migrations == 0
                     && !affected.has_work()
@@ -227,14 +228,14 @@ impl AppStore {
                         let record = StoredReview {
                             base,
                             digest: digest.to_owned(),
-                            continues_schedules,
+                            kind: DeploymentKind::for_review(migrations, continues_schedules),
                             affected: affected.fingerprint.clone(),
                             resumes: resumes.fingerprint.clone(),
                         };
                         tx.execute(
                             "INSERT INTO __runtap_activation_review(id,token,actor,review)
-                     VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
-                     token=excluded.token,actor=excluded.actor,review=excluded.review",
+                             VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
+                             token=excluded.token,actor=excluded.actor,review=excluded.review",
                             params![token, actor, serde_json::to_string(&record)?],
                         )?;
                         Some(token)
@@ -283,7 +284,7 @@ impl AppStore {
         if review.base.active.is_none() {
             return Err(StoreError::StaleReview);
         }
-        let continuing = review.continues_schedules;
+        let continuing = review.kind == DeploymentKind::PageUpdate;
         let version = review.commit(id, tx, &gate, jobs, editor)?;
         if continuing {
             clear_predecessor(&db, &version.digest);
@@ -319,12 +320,18 @@ impl AppStore {
             .query_map([revision,active], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         removed.retain(|path| !files.contains_key(path));
+        let migrations = hashes.len() - applied;
         let (affected, resumes) = if active == version.digest {
             Default::default()
         } else {
-            with_impact(Some(jobs), id, active, &version.digest, false, |a, b| {
-                Ok((a, b))
-            })?
+            with_impact(
+                Some(jobs),
+                id,
+                active,
+                &version.digest,
+                DeploymentKind::for_review(migrations, false),
+                |a, b| Ok((a, b)),
+            )?
         };
         let continues_schedules = affected.schedules.count > 0
             && page_update(
@@ -344,7 +351,7 @@ impl AppStore {
                 changes,
                 affected,
                 resumes,
-                migrations: hashes.len() - applied,
+                migrations,
                 continues_schedules,
             },
         })
@@ -413,11 +420,14 @@ impl ReviewedUpdate {
         let review = StoredReview {
             base: self.base,
             digest: version.digest,
-            continues_schedules: self.activation.continues_schedules,
+            kind: DeploymentKind::for_review(
+                self.activation.migrations,
+                self.activation.continues_schedules,
+            ),
             affected: self.activation.affected.fingerprint,
             resumes: self.activation.resumes.fingerprint,
         };
-        let continuing = review.continues_schedules;
+        let continuing = review.kind == DeploymentKind::PageUpdate;
         let version = review.commit(
             id,
             tx,
@@ -495,11 +505,13 @@ impl StoredReview {
                 Ok(version)
             });
         }
-        if self.continues_schedules && !stored_page_update(&tx, active, &self.digest)? {
+        if self.kind == DeploymentKind::PageUpdate
+            && !stored_page_update(&tx, active, &self.digest)?
+        {
             return Err(StoreError::StaleReview);
         }
         let version = activate(&tx, gate, &self.digest)?;
-        if self.continues_schedules {
+        if self.kind == DeploymentKind::PageUpdate {
             tx.execute(
                 "UPDATE __runtap_app SET schedule_predecessor=?1 WHERE id=1",
                 [active],
@@ -511,7 +523,7 @@ impl StoredReview {
                 id,
                 active,
                 &self.digest,
-                self.continues_schedules,
+                self.kind,
                 |affected, resumes| {
                     if affected.fingerprint != self.affected || resumes.fingerprint != self.resumes
                     {
@@ -600,12 +612,12 @@ fn with_impact<T>(
     app: &str,
     active: &str,
     candidate: &str,
-    continues_schedules: bool,
+    kind: DeploymentKind,
     decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> Result<T>,
 ) -> Result<T> {
     if let Some(jobs) = jobs {
         return jobs
-            .with_deployment_impact(app, active, candidate, continues_schedules, decide)
+            .with_deployment_impact(app, active, candidate, kind, decide)
             .map_err(|e| match e {
                 crate::jobs::JobError::ScheduleConflict(reason) => {
                     StoreError::ScheduleConflict(reason)
