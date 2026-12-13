@@ -161,15 +161,31 @@ impl<'a> Selections<'a> {
     }
 }
 
-pub(crate) fn blocked_reviews<'a>(
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct PlanPosition {
+    step: u32,
+    total: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ReviewContext {
+    #[serde(flatten)]
+    pub(crate) issue: Option<AccountIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) plan: Option<PlanPosition>,
+}
+
+pub(crate) fn review_contexts<'a>(
     state: &HostState,
     actor: &Principal,
     ids: impl Iterator<Item = &'a str>,
-) -> Result<BTreeMap<String, AccountIssue>> {
+) -> Result<BTreeMap<String, ReviewContext>> {
     let ids = ids.collect::<Vec<_>>();
-    let mut changes = BTreeMap::new();
+    let mut contexts = BTreeMap::new();
     if ids.is_empty() {
-        return Ok(changes);
+        return Ok(contexts);
     }
     let db = state
         .jobs
@@ -177,19 +193,38 @@ pub(crate) fn blocked_reviews<'a>(
         .ok_or(JobError::ExecutorStopped)?
         .connect(false)?;
     let mut query = db.prepare(
-        "SELECT target.value, job.app_id, job.selected_accounts
+        "SELECT target.value, job.app_id, job.selected_accounts, job.ordinal,
+                (SELECT count(*) FROM scheduled_jobs WHERE workflow=job.workflow),
+                (SELECT series.name FROM recurring_schedules AS series JOIN scheduled_jobs AS anchor
+                 ON anchor.id=series.last_job WHERE series.app_id=flow.app_id AND anchor.workflow=job.workflow)
          FROM json_each(?1) AS target
          LEFT JOIN authored_workflow_runs AS step ON step.review_id=target.value
          JOIN scheduled_jobs AS job ON job.id=coalesce(step.job,target.value)
-         WHERE job.state IN ('awaiting_approval','pending') AND job.selected_accounts IS NOT NULL",
+         LEFT JOIN workflows AS flow ON flow.id=job.workflow
+         WHERE job.state IN ('awaiting_approval','pending')
+           AND (job.selected_accounts IS NOT NULL OR job.workflow IS NOT NULL)",
     )?;
     let mut rows = query.query([serde_json::to_string(&ids)?])?;
     let mut selections = Selections::new(state, actor);
     while let Some(row) = rows.next()? {
-        let app: String = row.get(1)?;
-        if let Some(change) = selections.issue(&app, &crate::sqlite::json(row, 2)?)? {
-            changes.insert(row.get(0)?, change);
+        let issue = match crate::sqlite::optional_json::<ApprovalBindings>(row, 2)? {
+            Some(pins) => selections.issue(&row.get::<_, String>(1)?, &pins)?,
+            None => None,
+        };
+        let total = row.get(4)?;
+        let name: Option<String> = row.get(5)?;
+        let plan = if total > 1 || name.is_some() {
+            Some(PlanPosition {
+                step: row.get::<_, u32>(3)? + 1,
+                total,
+                name,
+            })
+        } else {
+            None
+        };
+        if issue.is_some() || plan.is_some() {
+            contexts.insert(row.get(0)?, ReviewContext { issue, plan });
         }
     }
-    Ok(changes)
+    Ok(contexts)
 }

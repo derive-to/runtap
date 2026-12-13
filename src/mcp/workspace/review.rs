@@ -744,15 +744,20 @@ async fn pending(
             .jobs()?
             .pending_reviews(&user, &ws.host.accounts)
             .map_err(|_| ApiError::internal())?;
-        let changes = crate::jobs::selections::blocked_reviews(
+        let contexts = crate::jobs::selections::review_contexts(
             &ws.host,
             &user,
             jobs.iter().filter_map(|job| job["id"].as_str()),
         )
         .map_err(|_| ApiError::internal())?;
         for job in &mut jobs {
-            if let Some(change) = job["id"].as_str().and_then(|id| changes.get(id)) {
-                job["account_change"] = json!(change.account_change);
+            if let Some(context) = job["id"].as_str().and_then(|id| contexts.get(id)) {
+                if let Some(issue) = &context.issue {
+                    job["account_change"] = json!(issue.account_change);
+                }
+                if let Some(plan) = &context.plan {
+                    job["plan"] = json!(plan);
+                }
             }
         }
         let tools =

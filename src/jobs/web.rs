@@ -29,7 +29,7 @@ use super::{
     cadence::CronTiming,
     now_millis,
     recurring::ScheduleAccess,
-    selections::{AccountChange, BlockedStep, Selections, blocked_reviews},
+    selections::{AccountChange, BlockedStep, Selections, review_contexts},
     workflows::MAX_STEPS,
 };
 
@@ -1514,9 +1514,11 @@ impl JobScope<'_> {
         let ids = runs
             .iter()
             .filter_map(|run| run.review.as_ref().map(|review| review.id.as_str()));
-        let mut changes = blocked_reviews(self.state, self.actor, ids).map_err(job_error)?;
+        let mut contexts = review_contexts(self.state, self.actor, ids).map_err(job_error)?;
         for review in runs.iter_mut().filter_map(|run| run.review.as_mut()) {
-            review.account_issue = changes.remove(&review.id);
+            review.account_issue = contexts
+                .remove(&review.id)
+                .and_then(|context| context.issue);
         }
         Ok(())
     }
@@ -1531,14 +1533,14 @@ impl JobScope<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        let mut changes = blocked_reviews(
+        let mut contexts = review_contexts(
             self.state,
             self.actor,
             waiting.iter().map(|job| job.id.as_str()),
         )
         .map_err(job_error)?;
         for job in waiting {
-            job.account_issue = changes.remove(&job.id);
+            job.review = contexts.remove(&job.id);
         }
         Ok(())
     }

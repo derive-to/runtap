@@ -193,7 +193,7 @@ pub struct JobSummary {
     pub dispatched_at: Option<i64>,
     pub finished_at: Option<i64>,
     #[serde(flatten)]
-    account_issue: Option<selections::AccountIssue>,
+    review: Option<selections::ReviewContext>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     waiting_for_input: bool,
 }
@@ -215,7 +215,7 @@ impl JobSummary {
             claimed_at: row.get(8)?,
             dispatched_at: row.get(9)?,
             finished_at: row.get(10)?,
-            account_issue: None,
+            review: None,
         })
     }
 }

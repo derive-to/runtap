@@ -73,7 +73,8 @@ const READY: &str = "(last.id IS NULL OR last.state IN ('completed','cancelled',
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
-    coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration)";
+    coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration),
+    CASE WHEN series.declaration IS NOT NULL AND series.subject IS NOT NULL THEN series.automatic END";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -102,6 +103,8 @@ pub struct RecurringSchedule {
     #[serde(flatten)]
     pub cadence: Cadence,
     pub approval_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_approval: Option<bool>,
     pub next_due: Option<i64>,
     pub created_at: i64,
     pub cancelled_at: Option<i64>,
@@ -191,6 +194,7 @@ impl RecurringSchedule {
             last_workflow: row.get(15)?,
             declaration: row.get(16)?,
             name: row.get(17)?,
+            automatic_approval: row.get(18)?,
             last_state,
             last_failure,
             run_as: if row.get(12)? {

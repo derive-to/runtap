@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { dashboardSession } from "./dashboard.mjs";
 
 export async function selectedWorkflows({ page, origin, restart, call }) {
+  const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
   const app = "inbox";
   const service = "https://runtap-account-fixture.invalid";
   const { api, authorize } = dashboardSession(page, origin);
@@ -77,7 +78,6 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     await page.goto(proposal.approval_url);
     await page.getByText(/Only the personal accounts shown/).waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-    const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
     if (screenshot) await page.getByRole("heading", { name: "Work report · Hourly", exact: true }).waitFor();
     if (evidence && screenshot) await page.screenshot({ path: evidence + "/" + screenshot + ".png", fullPage: true });
     await page.getByRole("button", { name: "Approve request", exact: true }).click();
@@ -267,6 +267,20 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     ],
   );
   assert.equal((await api("automations?id=" + digest.id))[0].issue, "Review required");
+  await page.goto(origin + "/connection?view=approvals");
+  const waitingJob = page.locator('a[href$="run=' + reviewed.last_job + '"]');
+  await waitingJob.waitFor();
+  assert.match(await waitingJob.innerText(), /Archive digest.*Step 1 of 2/s);
+  if (evidence) await page.screenshot({path: evidence + "/selected-inbox.png", fullPage: true});
+  await waitingJob.click();
+  const waitingRow = page.locator("#run-" + reviewed.last_job);
+  await waitingRow.getByRole("button", { name: "Review run input" }).click();
+  await waitingRow.getByText("Prepared input").waitFor();
+  assert.match(await waitingRow.innerText(), /Archive digest.*Step 1 of 2/s);
+  assert.match(await waitingRow.innerText(), /Cancelling also stops the remaining steps/);
+  assert.match(await waitingRow.innerText(), /Work/);
+  if (evidence) await waitingRow.screenshot({path: evidence + "/selected-decision.png"});
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   const dashboard = origin + "/apps?app=" + app + "&view=runs&schedule=" + digest.id;
   const digestRow = page.locator("#schedule-" + digest.id);
   await page.goto(dashboard);
@@ -275,7 +289,6 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.match(await shown.nth(0).innerText(), /Work/);
   assert.match(await shown.nth(1).innerText(), /Archive/);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-  const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
   if (evidence) await digestRow.screenshot({ path: evidence + "/selected-steps.png" });
   const selected = (await api(path + "/schedules")).find((rule) => rule.id === series.id);
   assert.equal(selected.selected_accounts, true);
@@ -419,6 +432,7 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const gateRow = page.locator("#run-" + gate[0].id);
   await gateRow.getByRole("button", { name: "Review run input" }).click();
   await gateRow.getByText("Prepared input").waitFor();
+  assert.match(await gateRow.innerText(), /Step 1 of 2/);
   assert.match(await gateRow.innerText(), /A later step.*report.*needs a new approval/);
   assert.match(await gateRow.innerText(), /This step can still run/);
   if (evidence) await gateRow.screenshot({path: evidence + "/later-step.png"});

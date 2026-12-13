@@ -1,6 +1,12 @@
 import { appUrl } from "../api";
 import { panel } from "./panel.svelte";
 
+export type PlanPosition = { name?: string; step: number; total: number };
+
+export function planLabel({name, step, total}: PlanPosition) {
+  return [name, total > 1 ? `Step ${step} of ${total}` : ""].filter(Boolean).join(" · ");
+}
+
 export type AccountChange = "relink" | "replace";
 export type AccountIssue = { account_change?: AccountChange; account_purpose?: string; current_label?: string };
 export const accountUrl = (app: string, purpose: string) =>

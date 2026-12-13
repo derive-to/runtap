@@ -15,7 +15,7 @@
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
   import WorkflowPlan from "./WorkflowPlan.svelte";
-  import { accountUrl, type AccountIssue, recovery, workflowRuns } from "./workflows";
+  import { accountUrl, type AccountIssue, type PlanPosition, planLabel, recovery, workflowRuns } from "./workflows";
   import { panel } from "./panel.svelte";
 
   let { app, manifest, onSchedule, onPermissionError }: {
@@ -23,7 +23,7 @@
   } = $props();
 
   type Job = AccountIssue & {
-    waiting_for_input?: true; id: string; version: string; tool: string; state: string;
+    plan?: PlanPosition; waiting_for_input?: true; id: string; version: string; tool: string; state: string;
     due_at: number; created_at: number; finished_at: number | null;
   };
   type Declared = { name: string; version: string; tool: string; input: unknown; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
@@ -233,6 +233,7 @@
 
 {#snippet runLabel(job: Job, date: Date)}
   <span class="grid gap-0.5 text-left">
+    {#if job.plan}<bdi class="text-[13px] text-muted-foreground">{planLabel(job.plan)}</bdi>{/if}
     <strong title={job.tool}>{displayName(job.tool)}</strong>
     <time class="text-[13px] font-normal text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
   </span>
@@ -283,6 +284,9 @@
             {@const waiting = job.state === "awaiting_approval"}
             {@const current = job.version === app.active?.digest}
             <div class="run-row">{@render runLabel(job, date)}</div>
+            {#if job.plan && job.plan.step < job.plan.total && (waiting || job.state === "pending")}
+              <p class="mt-1 text-sm text-muted-foreground">Cancelling also stops the remaining steps in this run.</p>
+            {/if}
             {#if waiting && current && !job.account_change && !job.waiting_for_input}
               <Approval {path} reload={refreshRuns} kind="run">
                 <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path, job.id)}>Cancel run</Button>
@@ -362,6 +366,9 @@
               <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
                 <strong>{d.name}</strong>
                 <span class="muted">{d.tool} · {cadence(d.cadence)} · {d.run_as === "app" ? "App schedule" : "Your schedule"}</span>
+                {#if d.schedule?.automatic_approval !== undefined}
+                  <span class="text-sm">{d.schedule.automatic_approval ? "Runs without asking for approval" : "Browser approvals"}</span>
+                {/if}
                 {#if d.schedule && scheduleDetail(d.schedule)}<span class="muted">{scheduleDetail(d.schedule)}</span>{/if}
               </div>
               <RunState state={d.schedule ? scheduleState(d.schedule) : "Not enabled"}/>
@@ -380,6 +387,9 @@
               <div class="mt-3 grid gap-3">
                 <h4>Proposed input</h4>
                 <ActionPreview input={d.input} exact={JSON.stringify(d.input, null, 2)}/>
+                {#if d.run_as === "personal" && review.mode === "automatic"}
+                  <p class="text-sm">Each run can use your linked accounts without asking you to approve it first.</p>
+                {/if}
                 <div class="actions schedule-enable">
                   {#if d.run_as === "personal"}
                     <NativeSelect aria-label={"Approval mode for " + d.name} bind:value={review.mode}>

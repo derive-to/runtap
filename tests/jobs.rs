@@ -2539,6 +2539,15 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
             StatusCode::CREATED,
         )
         .await;
+        assert_eq!(rule["automatic_approval"], !browser);
+        let settings = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+        let saved = settings
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap();
+        assert_eq!(saved["schedule"]["automatic_approval"], !browser);
         assert_eq!(
             host.admin(Method::POST, &format!("{path}/enable"), Some(body))
                 .await

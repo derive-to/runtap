@@ -8,6 +8,7 @@
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
   import { expireRequests, report, session, refreshAt, refreshInbox } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
+  import { planLabel } from "../runs/workflows";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
   import DecisionDeadline from "./DecisionDeadline.svelte";
@@ -161,8 +162,9 @@
         {#each session.inbox.jobs as job (job.id)}
           <li><Button variant="ghost" class="h-auto min-h-12 w-full justify-between px-1 text-left" href={job.workflow ? workflowUrl(job.app, job.workflow.id) : runsUrl(job.app, job.id)}>
             <span class="grid min-w-0 gap-0.5 whitespace-normal wrap-anywhere">
-              {#if job.workflow}<bdi>{job.workflow.step}</bdi>{/if}
-              <bdi class={job.workflow ? "text-[13px] font-normal text-muted-foreground" : ""}>{job.app}.{job.tool}</bdi>
+              {#if job.workflow}<bdi>{job.workflow.step}</bdi>
+              {:else if job.plan}<bdi>{planLabel(job.plan)}</bdi>{/if}
+              <bdi class={job.workflow || job.plan ? "text-[13px] font-normal text-muted-foreground" : ""}>{job.app}.{job.tool}</bdi>
             </span>
             <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{job.account_change ? "Blocked" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
           </Button></li>
