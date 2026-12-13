@@ -1,6 +1,8 @@
 pub(crate) mod web;
 use crate::access::ResultSources;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Statement, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -283,6 +285,42 @@ impl Claim {
 pub struct Recovered {
     pub queued: usize,
     pub uncertain: usize,
+}
+
+struct QueueRecovery<'db> {
+    registration: Statement<'db>,
+    removal: Statement<'db>,
+    cancel: Statement<'db>,
+    authored: Statement<'db>,
+    requeue: Statement<'db>,
+    external: Statement<'db>,
+}
+
+impl<'db> QueueRecovery<'db> {
+    fn prepare(db: &'db Connection) -> rusqlite::Result<Self> {
+        Ok(Self {
+            registration: db.prepare("UPDATE managed_webhooks SET status='register_failed' WHERE status='registering'")?,
+            removal: db.prepare("UPDATE managed_webhooks SET status='remove_failed' WHERE status='removing'")?,
+            cancel: db.prepare(
+                "UPDATE scheduled_jobs SET state='cancelled', finished_at=?1, generation=generation+1
+                 WHERE state='claimed' AND dispatched_at IS NULL AND id IN (
+                     SELECT job FROM authored_workflow_runs WHERE stopped=1 AND dispatch IS NULL)",
+            )?,
+            authored: db.prepare(
+                "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
+                 WHERE state='dispatched' AND id IN (
+                     SELECT job FROM authored_workflow_runs WHERE dispatch='external')",
+            )?,
+            requeue: db.prepare(
+                "UPDATE scheduled_jobs SET state='pending', claimed_at=NULL, generation=generation+1
+                 WHERE state='claimed' OR (state='dispatched' AND effect='local')",
+            )?,
+            external: db.prepare(
+                "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
+                 WHERE state='dispatched' AND effect='external'",
+            )?,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -723,33 +761,13 @@ impl JobStore {
     /// Recover only after obtaining exclusive daemon ownership.
     pub fn recover(&self, now: i64) -> Result<Recovered> {
         self.write(|tx| {
-            tx.execute_batch(
-                "UPDATE managed_webhooks SET status='register_failed' WHERE status='registering';
-             UPDATE managed_webhooks SET status='remove_failed' WHERE status='removing';",
-            )?;
-            tx.execute(
-                "UPDATE scheduled_jobs SET state='cancelled', finished_at=?1, generation=generation+1
-             WHERE state='claimed' AND dispatched_at IS NULL AND id IN (
-                 SELECT job FROM authored_workflow_runs WHERE stopped=1 AND dispatch IS NULL)",
-                [now],
-            )?;
-            let uncertain_authored = tx.execute(
-                "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
-             WHERE state='dispatched' AND id IN (
-                 SELECT job FROM authored_workflow_runs WHERE dispatch='external')",
-                [now],
-            )?;
-            let queued = tx.execute(
-                "UPDATE scheduled_jobs SET state='pending', claimed_at=NULL,
-                                       generation=generation+1
-             WHERE state='claimed' OR (state='dispatched' AND effect='local')",
-                [],
-            )?;
-            let uncertain = tx.execute(
-                "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
-             WHERE state='dispatched' AND effect='external'",
-                [now],
-            )?;
+            let mut recovery = QueueRecovery::prepare(tx)?;
+            recovery.registration.execute([])?;
+            recovery.removal.execute([])?;
+            recovery.cancel.execute([now])?;
+            let uncertain_authored = recovery.authored.execute([now])?;
+            let queued = recovery.requeue.execute([])?;
+            let uncertain = recovery.external.execute([now])?;
             Ok(Recovered {
                 queued,
                 uncertain: uncertain + uncertain_authored,

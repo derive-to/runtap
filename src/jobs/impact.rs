@@ -61,6 +61,7 @@ impl JobStore {
     }
 
     pub(crate) fn check_queue(db: &Connection) -> Result<()> {
+        super::QueueRecovery::prepare(db)?;
         db.prepare(&format!(
             "SELECT {} FROM scheduled_jobs LIMIT 1",
             super::FIELDS
