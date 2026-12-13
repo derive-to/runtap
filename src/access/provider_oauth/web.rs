@@ -98,7 +98,7 @@ async fn register(
         .reviewed_callback
         .is_some_and(|url| url != server.callback(state.origin()))
     {
-        return Err(Error::ConfigurationChanged.into());
+        return Err(Error::EndpointsChanged.into());
     }
     let client = state
         .accounts
@@ -195,6 +195,10 @@ impl From<Error> for ApiError {
             Error::Unconfigured => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "This provider has not been configured on this HTTPS instance.",
+            ),
+            Error::EndpointsChanged => Self(
+                StatusCode::CONFLICT,
+                "The provider setup changed. Reopen the integration and review the current endpoints before connecting.",
             ),
             Error::ConfigurationChanged => Self(
                 StatusCode::CONFLICT,

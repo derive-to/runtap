@@ -331,7 +331,10 @@ impl ProviderOAuth {
             )
             .await?;
         if account.review_key(&discovery) != input.configuration {
-            return Err(Error::ConfigurationChanged);
+            return Err(match input.client {
+                Choice::Entered(_) => Error::EndpointsChanged,
+                _ => Error::ConfigurationChanged,
+            });
         }
         let server = discovery.server;
         if machine {
