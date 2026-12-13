@@ -408,3 +408,81 @@ async fn unreadable_destination_does_not_hold_completed_writes_or_starve_other_j
         assert_eq!(notes, json!({"notes":[{"id":1,"message":app}]}));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn recurring_handoff_waits_for_all_manifests_before_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    ledger(&host).await;
+    deploy(&host, POLICY).await;
+    let path = "/api/apps/ledger/workflows";
+    let plan = json!({"due_at":runtap::jobs::now_millis()+3600000, "every_seconds":3600,"steps":[
+        {"tool":"record","input":{"message":"source"}},
+        {"app_id":"policy","tool":"report","input":{},"from_previous":{"amount":"/id"}}
+    ]});
+    let rule = value(
+        host.admin(Method::POST, path, Some(plan)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let destination = rusqlite::Connection::open(profile.join("apps/policy.sqlite3")).unwrap();
+    destination
+        .execute_batch("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable")
+        .unwrap();
+    let queue = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+    let jobs = "/api/apps/ledger/jobs";
+    for due in [1, 3600001] {
+        assert_eq!(
+            queue
+                .execute(
+                    "UPDATE recurring_schedules SET next_due=?2 WHERE id=?1",
+                    rusqlite::params![rule["id"].as_str().unwrap(), due]
+                )
+                .unwrap(),
+            1
+        );
+        let heartbeat = value(
+            host.admin(
+                Method::POST,
+                jobs,
+                Some(json!({"tool":"list","input":{},"due_at":due+1})),
+            )
+            .await,
+            StatusCode::CREATED,
+        )
+        .await;
+        wait_job(&host, jobs, &heartbeat["id"]).await;
+        let runs = value(host.admin(Method::GET, path, None).await, StatusCode::OK).await;
+        assert_eq!(runs, json!([]));
+        let list = host
+            .admin(Method::POST, "/api/apps/ledger/tools/list", Some(json!({})))
+            .await;
+        assert_eq!(value(list, StatusCode::OK).await, json!({"notes":[]}));
+    }
+    let rules = value(
+        host.admin(Method::GET, "/api/automations", None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rules[0]["issue"], "Version unavailable");
+    destination
+        .execute_batch("ALTER TABLE __runtap_builds RENAME COLUMN unavailable TO manifest")
+        .unwrap();
+    let done = wait_workflow(&host, path, |runs| {
+        runs[0]["steps"][1]["state"] == "completed"
+    })
+    .await;
+    assert_eq!(done.as_array().unwrap().len(), 1);
+    let list = host
+        .admin(Method::POST, "/api/apps/ledger/tools/list", Some(json!({})))
+        .await;
+    assert_eq!(
+        value(list, StatusCode::OK).await["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
