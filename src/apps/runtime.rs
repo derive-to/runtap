@@ -339,11 +339,6 @@ impl InvocationReview {
     }
 }
 
-pub(crate) enum ScheduledInvocation<T = PreparedInvocation> {
-    Replayed(ToolOutput),
-    Ready(Box<T>),
-}
-
 impl AppRuntime {
     pub(crate) fn isolated_runner(&self) -> Runner {
         self.runner.clone()
@@ -755,6 +750,17 @@ impl AppRuntime {
         Ok(reviewed)
     }
 
+    pub(crate) async fn job_receipt(&self, job: &Job, key: String) -> Result<Option<ToolOutput>> {
+        let app = job.summary.app_id.clone();
+        let version = job.summary.version.clone();
+        let store = self.apps.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            InvocationTransaction::receipt(&store, &app, &version, &key)
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("job receipt"))??)
+    }
+
     pub(crate) fn release_receipt(&self, job: &JobSummary, key: &str) {
         let deleted = self
             .apps
@@ -773,18 +779,8 @@ impl AppRuntime {
         }
     }
 
-    pub(crate) fn prepare_job(&self, job: &Job) -> Result<ScheduledInvocation> {
+    pub(crate) fn prepare_job(&self, job: &Job) -> Result<PreparedInvocation> {
         let summary = &job.summary;
-        if summary.effect == Effect::Local
-            && let Some(result) = InvocationTransaction::receipt(
-                &self.apps,
-                &summary.app_id,
-                &summary.version,
-                &summary.id,
-            )?
-        {
-            return Ok(ScheduledInvocation::Replayed(result));
-        }
         let caller = self.scheduled_caller(job)?;
         let mut prepared = self.prepare(
             summary.app_id.clone(),
@@ -828,7 +824,7 @@ impl AppRuntime {
         }
         prepared.approved_bindings = job.approval_bindings.clone();
         prepared.sources = job.sources.clone();
-        Ok(ScheduledInvocation::Ready(Box::new(prepared)))
+        Ok(prepared)
     }
 
     fn scheduled_caller(&self, job: &Job) -> Result<InvokeAs> {

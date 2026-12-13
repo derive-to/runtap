@@ -10,7 +10,7 @@ use crate::{
     access::AccountError,
     apps::{
         StoreError,
-        runtime::{AppRuntime, InvocationError, ScheduledInvocation},
+        runtime::{AppRuntime, InvocationError},
     },
     runner::RunnerError,
 };
@@ -198,16 +198,25 @@ async fn execute(
     claim: Claim,
     stop: watch::Receiver<bool>,
 ) -> Result<()> {
-    let effect = claim.job().summary.effect;
+    let job = claim.job();
+    let effect = job.summary.effect;
+    if effect == Effect::Local && job.summary.dispatched_at.is_some() {
+        let receipt = runtime.job_receipt(job, job.summary.id.clone()).await;
+        persist_transition(&stop, (store, claim), move |(store, claim)| {
+            let now = now_millis();
+            match &receipt {
+                Ok(saved) => store.reconcile_interrupted(claim, saved.as_ref(), &runtime, now),
+                Err(_) => store.retry_preparation(claim, now),
+            }
+        })
+        .await?;
+        return Ok(());
+    }
     let prepare = runtime.clone();
     let (invocation, claim) =
         blocking(move || Ok((prepare.prepare_job(claim.job()), claim))).await?;
     let invocation = match invocation {
-        Ok(ScheduledInvocation::Ready(prepared)) => runtime
-            .admit_job(*prepared, claim.job().approved())
-            .await
-            .map(|reviewed| ScheduledInvocation::Ready(Box::new(reviewed))),
-        Ok(ScheduledInvocation::Replayed(value)) => Ok(ScheduledInvocation::Replayed(value)),
+        Ok(prepared) => runtime.admit_job(prepared, claim.job().approved()).await,
         Err(error) => Err(error),
     };
     let invocation = match invocation {
@@ -248,10 +257,7 @@ async fn execute(
     let Some((store, claim, Some(invocation))) = dispatched else {
         return Ok(());
     };
-    let result = match invocation {
-        ScheduledInvocation::Replayed(result) => Ok(result),
-        ScheduledInvocation::Ready(prepared) => runtime.invoke_with_sources(*prepared).await,
-    };
+    let result = runtime.invoke_with_sources(invocation).await;
     persist_transition(&stop, (store, claim), move |(store, claim)| {
         let now = now_millis();
         match &result {

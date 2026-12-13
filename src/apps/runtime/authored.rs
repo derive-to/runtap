@@ -540,21 +540,6 @@ impl AppRuntime {
         })
     }
 
-    pub(crate) async fn authored_receipt(
-        &self,
-        job: &Job,
-        key: String,
-    ) -> Result<Option<ToolOutput>> {
-        let app = job.summary.app_id.clone();
-        let version = job.summary.version.clone();
-        let store = self.apps.clone();
-        Ok(tokio::task::spawn_blocking(move || {
-            InvocationTransaction::receipt(&store, &app, &version, &key)
-        })
-        .await
-        .map_err(|_| StoreError::Invalid("workflow receipt"))??)
-    }
-
     pub(crate) fn authored_execution(
         &self,
         store: JobStore,

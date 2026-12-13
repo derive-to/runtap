@@ -258,7 +258,7 @@ pub(super) async fn advance(
         }
     };
     if let Some(name) = &spec.pending_mutation {
-        match runtime.authored_receipt(claim.job(), key(name)).await {
+        match runtime.job_receipt(claim.job(), key(name)).await {
             Ok(Some(output)) => return checkpoint(name, "mutation", output, now_millis()),
             Ok(None) => {}
             Err(_) => return Progress::Defer(Deferral::Receipt),

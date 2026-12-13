@@ -169,11 +169,10 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
     let claim = store.claim_due(now_millis()).unwrap().unwrap();
     assert_eq!(claim.job().summary.id, replayed);
     store.mark_dispatched(&claim, now_millis()).unwrap();
-    let ScheduledInvocation::Ready(prepared) = runtime.prepare_job(claim.job()).unwrap() else {
-        panic!("new job must invoke its app");
-    };
+    assert!(claim.job().summary.dispatched_at.is_none());
+    let prepared = runtime.prepare_job(claim.job()).unwrap();
     let reviewed = runtime
-        .review_invocation(*prepared)
+        .review_invocation(prepared)
         .await
         .unwrap()
         .without_approval()
@@ -431,10 +430,9 @@ async fn weekly_read_recovers_at_the_next_occurrence() {
     assert_eq!(series.next_due, Some(next));
     let claim = store.claim_due(next).unwrap().unwrap();
     assert_ne!(claim.job().summary.id, first.summary.id);
-    let ScheduledInvocation::Ready(prepared) = runtime.prepare_job(claim.job()).unwrap() else {
-        panic!("fresh report required");
-    };
-    let call = runtime.admit_job(*prepared, false).await.unwrap();
+    assert!(claim.job().summary.dispatched_at.is_none());
+    let prepared = runtime.prepare_job(claim.job()).unwrap();
+    let call = runtime.admit_job(prepared, false).await.unwrap();
     store.mark_dispatched(&claim, next).unwrap();
     let writer =
         InvocationTransaction::begin(&apps, "reports", &version.digest, Mode::Active(None))
@@ -1197,13 +1195,10 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
                 let claim = jobs.claim_due(now_millis()).unwrap().unwrap();
                 assert_eq!(claim.job().summary.id, plan.steps[index].id);
                 jobs.mark_dispatched(&claim, now_millis()).unwrap();
-                let ScheduledInvocation::Ready(prepared) =
-                    runtime.prepare_job(claim.job()).unwrap()
-                else {
-                    panic!("expected first invocation");
-                };
+                assert!(claim.job().summary.dispatched_at.is_none());
+                let prepared = runtime.prepare_job(claim.job()).unwrap();
                 let reviewed = runtime
-                    .review_invocation(*prepared)
+                    .review_invocation(prepared)
                     .await
                     .unwrap()
                     .without_approval()

@@ -129,59 +129,72 @@ impl JobStore {
         let db = self.connect(false)?;
         let interrupted = db
             .prepare(
-                "SELECT id, generation,
-                EXISTS(SELECT 1 FROM recurring_schedules
-                    WHERE app_id=j.app_id AND last_job=j.id AND cancelled_at IS NOT NULL)
-                OR EXISTS(SELECT 1 FROM workflows WHERE id=j.workflow AND cancelled_at IS NOT NULL)
-             FROM scheduled_jobs AS j
+                "SELECT id,generation FROM scheduled_jobs
              WHERE state='pending' AND effect='local' AND dispatched_at IS NOT NULL
-               AND NOT EXISTS(SELECT 1 FROM authored_workflow_runs WHERE job=j.id)",
+               AND NOT EXISTS(SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)",
             )?
             .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, generation, stopped) in interrupted {
+        for (id, generation) in interrupted {
             let runtime = runtime.ok_or(JobError::ExecutorStopped)?;
-            let job = self.get_from(&db, &id)?;
+            let claim = Claim {
+                job: self.get_from(&db, &id)?,
+                generation,
+            };
             let receipt = runtime
-                .authored_receipt(&job, id.clone())
+                .job_receipt(&claim.job, id.clone())
                 .await
                 .map_err(|error| {
                     std::io::Error::other(format!(
                         "Cannot verify the receipt for interrupted job {id}: {error}"
                     ))
                 })?;
-            if let Some(output) = receipt {
-                self.transition(
-                    "UPDATE scheduled_jobs SET state='dispatched'
-                     WHERE id=?1 AND generation=?2 AND state='pending'",
-                    params![id, generation],
-                )?;
-                let claim = Claim { job, generation };
-                self.complete_with_sources(
-                    &claim,
-                    &output.value,
-                    &output.sources,
-                    now,
-                    Some(runtime),
-                )?;
-                runtime.release_receipt(&claim.job.summary, &id);
-            } else {
-                self.transition(
-                    "UPDATE scheduled_jobs SET dispatched_at=NULL,
-                        state=CASE WHEN ?3 THEN 'cancelled' ELSE 'pending' END,
-                        finished_at=CASE WHEN ?3 THEN ?4 END
-                     WHERE id=?1 AND generation=?2 AND state='pending'",
-                    params![id, generation, stopped, now],
-                )?;
-            }
+            self.reconcile_interrupted(&claim, receipt.as_ref(), runtime, now)?;
         }
         Ok(())
+    }
+
+    pub(super) fn reconcile_interrupted(
+        &self,
+        claim: &Claim,
+        receipt: Option<&crate::apps::events::ToolOutput>,
+        runtime: &AppRuntime,
+        now: i64,
+    ) -> Result<()> {
+        let job = &claim.job.summary;
+        if let Some(output) = receipt {
+            self.transition(
+                "UPDATE scheduled_jobs SET state='dispatched'
+                 WHERE id=?1 AND generation=?2 AND state IN ('pending','claimed','dispatched')
+                   AND effect='local' AND dispatched_at IS NOT NULL",
+                params![job.id, claim.generation],
+            )?;
+            self.complete_with_sources(claim, &output.value, &output.sources, now, Some(runtime))?;
+            runtime.release_receipt(job, &job.id);
+            return Ok(());
+        }
+        self.write(|tx| {
+            let stopped: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM recurring_schedules
+                    WHERE app_id=?1 AND last_job=?2 AND cancelled_at IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM workflows w JOIN scheduled_jobs j ON j.workflow=w.id
+                    WHERE j.id=?2 AND w.cancelled_at IS NOT NULL)",
+                params![job.app_id, job.id], |row| row.get(0),
+            )?;
+            if tx.execute(
+                "UPDATE scheduled_jobs SET dispatched_at=NULL, claimed_at=NULL, generation=generation+1,
+                    state=CASE WHEN ?3 THEN 'cancelled' ELSE 'pending' END,
+                    finished_at=CASE WHEN ?3 THEN ?4 END
+                 WHERE id=?1 AND generation=?2 AND state IN ('pending','claimed')
+                   AND effect='local' AND dispatched_at IS NOT NULL",
+                params![job.id, claim.generation, stopped, now],
+            )? != 1 {
+                return Err(JobError::Conflict);
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn stop_revoked_work(
