@@ -37,8 +37,13 @@ Check the public URL from another device. Expect HTTP 204. Certificate
 issuance can take a minute.
 
 ```bash
-curl -fsS -o /dev/null -w '%{http_code}\n' --retry 30 --retry-all-errors --retry-delay 2 --retry-max-time 120 https://runtap.example.com/health
+curl -fsS -o /dev/null -w '%{http_code}\n' --retry 30 --retry-all-errors --retry-delay 2 --retry-max-time 120 https://runtap.example.com/ready
 ```
+
+`/health` checks the HTTP process. `/ready` also requires the app runner to
+have started and the scheduler to have read its queue recently. The scheduler
+checks at least every 30 seconds when idle. These checks do not contact providers.
+Test a connected account separately.
 
 On the server, run `sudo /srv/runtap/runtap-host invite`. Open the one-use URL
 privately and save the sign-in key in a password manager.
@@ -100,8 +105,11 @@ sudo /srv/runtap/runtap-host status
 An interrupted upgrade leaves the installed command in place. If status
 shows a pending version, run `sudo /srv/runtap/runtap-host upgrade` to
 finish it. If Docker lost its image, run the upgrade from the matching
-extracted archive. Repeat the public health check, sign in and read the earlier
-Ledger entry. To roll back, restore the pre-upgrade backup with its matching release.
+extracted archive. Runtap stops claiming work and interrupts unanswered forms during shutdown.
+It allows up to 3 seconds for HTTP requests and 17 more for background work.
+Docker allows 25 seconds before forcing a stop. Repeat the public readiness
+check and read the earlier Ledger entry. Check Activity for interrupted work
+before repeating any external action. To roll back, restore the pre-upgrade backup with its matching release.
 
 ## Restore on a fresh server
 

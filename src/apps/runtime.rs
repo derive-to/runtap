@@ -179,6 +179,7 @@ pub struct AppRuntime {
     http: PublicHttp,
     activity: Option<Activity>,
     jobs: Option<crate::jobs::JobStore>,
+    pub(crate) stopping: tokio::sync::watch::Sender<bool>,
 }
 
 pub(crate) struct PreparedInvocation {
@@ -326,6 +327,7 @@ impl AppRuntime {
             http,
             activity: None,
             jobs: None,
+            stopping: tokio::sync::watch::channel(false).0,
         })
     }
 
@@ -1490,13 +1492,18 @@ impl ApplicationContext {
             return FormError::Unavailable.reply();
         };
         let _paused = input.clock.pause();
-        match tokio::time::timeout(INPUT_TIMEOUT, input.delivery.ask(prompt.clone())).await {
-            Ok(Ok(answer)) => match prompt.check(&answer) {
-                Ok(()) => json!(answer),
+        let mut stopping = self.runtime.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stop| *stop) => FormError::Interrupted.reply(),
+            _ = tokio::time::sleep(INPUT_TIMEOUT) => FormError::Interrupted.reply(),
+            response = input.delivery.ask(prompt.clone()) => match response {
+                Ok(answer) => match prompt.check(&answer) {
+                    Ok(()) => json!(answer),
+                    Err(error) => error.reply(),
+                },
                 Err(error) => error.reply(),
             },
-            Ok(Err(error)) => error.reply(),
-            Err(_) => FormError::Interrupted.reply(),
         }
     }
 

@@ -92,16 +92,30 @@ try {
   await tool.getByRole("heading", { name: "Run completed", exact: true }).waitFor();
   assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { action: "decline" });
 
-  await run("collect", "restart");
-  await readyForm();
-  const [stale, abandoned] = await currentForm();
-  daemon.kill("SIGKILL");
-  await exited;
-  await start(page);
-  await request("POST", stale, { prompt_id: abandoned.id, response: { action: "cancel" } }, 404);
-  assert.deepEqual(await request("POST", app + "/tools/records", {}, 200), {
-    records: ["before:browser", "after:browser:reviewed", "before:approved", "before:restart"],
-  });
+  const records = ["before:browser", "after:browser:reviewed", "before:approved"];
+  for (const [label, signal] of [["restart", "SIGKILL"], ["shutdown", "SIGTERM"]]) {
+    await run("collect", label);
+    await readyForm();
+    const [stale, abandoned] = await currentForm();
+    const before = performance.now();
+    const guard = setTimeout(() => daemon.kill("SIGKILL"), 25_000);
+    daemon.kill(signal);
+    const [code, reason] = await exited;
+    clearTimeout(guard);
+    if (signal === "SIGTERM") {
+      assert.equal(reason, null, "SIGTERM exceeded the container grace period");
+      assert.equal(code, 0);
+    }
+    console.log(signal, "with an unanswered prompt stopped in", Math.round(performance.now()-before), "ms");
+    await start(page);
+    await request("POST", stale, { prompt_id: abandoned.id, response: { action: "cancel" } }, 404);
+    records.push("before:" + label);
+    assert.deepEqual(await request("POST", app + "/tools/records", {}, 200), { records });
+    if (signal === "SIGKILL") {
+      await page.getByRole("link", { name: "Apps", exact: true }).click();
+      await page.getByRole("button", { name: "form-tool", exact: true }).click();
+    }
+  }
   assert.deepEqual(errors, []);
   console.log("PASS Chromium answered live tool forms and browser-approved calls, rejected replay, and did not restart or repeat an interrupted invocation");
 } finally {

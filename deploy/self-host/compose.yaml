@@ -59,7 +59,7 @@ services:
     tmpfs:
       - /config:rw,nosuid,nodev,noexec,size=8m,uid=65534,gid=65534,mode=0700
     healthcheck:
-      test: ["CMD-SHELL", 'wget -q -T 3 --header "Host: $${RUNTAP_ORIGIN#https://}" -O /dev/null http://runtap:8080/health']
+      test: ["CMD-SHELL", 'wget -q -T 3 --header "Host: $${RUNTAP_ORIGIN#https://}" -O /dev/null http://runtap:8080/ready']
       start_period: 30s
       start_interval: 1s
       interval: 30s

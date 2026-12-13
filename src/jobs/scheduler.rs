@@ -1,8 +1,8 @@
-use std::{collections::HashSet, future::pending, ops::ControlFlow, time::Duration};
+use std::{collections::HashSet, ops::ControlFlow, time::Duration};
 
 use tokio::{
     sync::watch,
-    task::{JoinHandle, JoinSet, spawn_blocking},
+    task::{JoinSet, spawn_blocking},
     time::{Instant, sleep_until},
 };
 
@@ -20,46 +20,63 @@ use super::{
 };
 
 const MAX_RUNNING: usize = 4;
-const MAX_CLOCK_WAIT: Duration = Duration::from_secs(60);
+const MAX_CLOCK_WAIT: Duration = Duration::from_secs(30);
 const STORE_RETRY: Duration = Duration::from_secs(1);
 
 pub struct Scheduler {
     stop: watch::Sender<bool>,
-    task: Option<JoinHandle<()>>,
+    progress: watch::Receiver<Option<Instant>>,
 }
 
 impl Scheduler {
     /// Start while holding exclusive ownership of the daemon profile.
     pub fn spawn(store: JobStore, runtime: AppRuntime) -> Result<Self> {
         store.recover(now_millis())?;
-        let (stop, signal) = watch::channel(false);
-        let task = tokio::spawn(run(store, runtime, signal));
-        Ok(Self {
-            stop,
-            task: Some(task),
-        })
+        let stop = runtime.stopping.clone();
+        let signal = stop.subscribe();
+        let (pulse, progress) = watch::channel(None);
+        tokio::spawn(run(store, runtime, signal, pulse));
+        Ok(Self { stop, progress })
     }
 
-    pub async fn stop(mut self) {
-        let _ = self.stop.send(true);
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
+    pub(crate) fn ready(&self) -> bool {
+        self.progress.has_changed().is_ok()
+            && !*self.stop.borrow()
+            && self
+                .progress
+                .borrow()
+                .is_some_and(|last| last.elapsed() <= MAX_CLOCK_WAIT * 2)
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    pub async fn stop(&self) {
+        self.request_stop();
+        self.stop.closed().await;
     }
 }
 
 impl Drop for Scheduler {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
+        self.request_stop();
     }
 }
 
-async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<bool>) {
+async fn run(
+    store: JobStore,
+    runtime: AppRuntime,
+    mut stop: watch::Receiver<bool>,
+    pulse: watch::Sender<Option<Instant>>,
+) {
     let mut tasks = JoinSet::new();
     loop {
         let mut check_at = None;
         while tasks.len() < MAX_RUNNING && !*stop.borrow() {
-            let claim = match due_claim(&store, &runtime).await {
+            let due = due_claim(&store, &runtime).await;
+            pulse.send_replace(due.is_ok().then(Instant::now));
+            let claim = match due {
                 Ok(ControlFlow::Continue(ready)) => ready,
                 Ok(ControlFlow::Break(next)) => {
                     check_at = next;
@@ -94,20 +111,13 @@ async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<boo
                 }
             }
             _ = store.changed.notified() => {}
-            _ = wait_to_check(check_at) => {}
+            _ = sleep_until(check_at.unwrap_or_else(|| Instant::now() + MAX_CLOCK_WAIT)) => {}
         }
     }
     while let Some(result) = tasks.join_next().await {
         if !matches!(result, Ok(Ok(()))) {
             eprintln!("runtap: could not finalize scheduled job");
         }
-    }
-}
-
-async fn wait_to_check(when: Option<Instant>) {
-    match when {
-        Some(when) => sleep_until(when).await,
-        None => pending().await,
     }
 }
 

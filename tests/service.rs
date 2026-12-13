@@ -50,13 +50,11 @@ impl Drop for ChildGuard {
 }
 
 fn foreground(path: &Path) -> (ChildGuard, String, String) {
-    let mut process = ChildGuard(
-        command(path)
-            .arg("serve")
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    foreground_command(&mut command(path))
+}
+
+fn foreground_command(command: &mut Command) -> (ChildGuard, String, String) {
+    let mut process = ChildGuard(command.arg("serve").stdout(Stdio::piped()).spawn().unwrap());
     let mut stdout = BufReader::new(process.0.stdout.take().unwrap());
     let mut ready = String::new();
     let mut pairing = String::new();
@@ -141,6 +139,16 @@ fn http(addr: &str, headers: &str, method: &str, path: &str, body: &str) -> Stri
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
     reply
+}
+
+#[test]
+fn http_process_without_app_runner_is_live_but_unready() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut cli = command(&directory.path().join("profile"));
+    let (_daemon, address, _) = foreground_command(cli.env_remove("RUNTAP_RUNNER_ASSETS"));
+    let headers = format!("Host: {}\r\n", address.strip_prefix("http://").unwrap());
+    assert!(http(&address, &headers, "GET", "/health", "").starts_with("HTTP/1.1 204"));
+    assert!(http(&address, &headers, "GET", "/ready", "").starts_with("HTTP/1.1 503"));
 }
 
 #[test]

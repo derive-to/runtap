@@ -47,12 +47,16 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 pub type HostState = Arc<Host>;
 
+const HTTP_DRAIN: Duration = Duration::from_secs(3);
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(20);
+
 pub struct Host {
     _lease: Option<Arc<File>>,
     profile: Profile,
     authority: String,
     origin: String,
     stop: Notify,
+    scheduler: Option<Scheduler>,
     updates: Option<tokio::sync::watch::Receiver<updates::Check>>,
     users: Arc<Users>,
     pairing: Option<Pairing>,
@@ -146,6 +150,7 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
         .route("/activity", get(web::dashboard))
         .route("/assets/{name}", get(web::asset))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/ready", get(readiness))
         .merge(hosted::routes())
         .merge(crate::access::cli::routes())
         .merge(deployment_auth)
@@ -163,6 +168,14 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), host_boundary))
         .with_state(state)
+}
+
+async fn readiness(State(state): State<HostState>) -> StatusCode {
+    if state.scheduler.as_ref().is_some_and(Scheduler::ready) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 
 pub async fn serve(profile: Profile, bind: SocketAddrV4, routes: Router<HostState>) -> Result<()> {
@@ -302,6 +315,7 @@ async fn serve_instance(
         authority,
         origin,
         stop: Notify::new(),
+        scheduler,
         updates,
     });
     let dispatch = Arc::new(PublishedTools::for_host(&state)?);
@@ -366,22 +380,26 @@ async fn serve_instance(
             if let Some(worker) = &update_worker {
                 worker.release_waiters();
             }
-            match timeout(Duration::from_secs(3), &mut service).await {
+            match timeout(HTTP_DRAIN, &mut service).await {
                 Ok(result) => result.map_err(Into::into),
                 Err(_) => Err("Service stopped at the graceful shutdown deadline".into()),
             }
         },
     };
-    if let Some(scheduler) = scheduler {
-        scheduler.stop().await;
-    }
-    if let Some(worker) = update_worker {
-        worker.stop().await;
-    }
-    state.accounts.wait_for_provider_requests().await;
-    if let Some(worker) = trace_export {
-        worker.stop().await;
-    }
+    timeout(SHUTDOWN_BUDGET - HTTP_DRAIN, async {
+        if let Some(scheduler) = &state.scheduler {
+            scheduler.stop().await;
+        }
+        if let Some(worker) = update_worker {
+            worker.stop().await;
+        }
+        state.accounts.wait_for_provider_requests().await;
+        if let Some(worker) = trace_export {
+            worker.stop().await;
+        }
+    })
+    .await
+    .map_err(|_| "Background shutdown deadline reached. Check interrupted runs after restart.")?;
     result
 }
 
@@ -420,6 +438,9 @@ async fn shutdown(state: HostState, mut terminate: signal::unix::Signal) {
         _ = state.stop.notified() => {}
         _ = terminate.recv() => {}
         _ = signal::ctrl_c() => {}
+    }
+    if let Some(scheduler) = &state.scheduler {
+        scheduler.request_stop();
     }
 }
 
@@ -486,6 +507,7 @@ pub(crate) fn hosted_test_state(
             .to_string(),
         origin: origin.into(),
         stop: Notify::new(),
+        scheduler: None,
         updates: None,
     })
 }

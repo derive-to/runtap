@@ -214,7 +214,7 @@ case "$1" in
     publish_data
     printf 'Installed %s in %s. Manage it with %s.\n' "$(<"$control/VERSION")" "$data" "$current"
     start
-    printf 'Check %s/health and run %s invite to sign in.\n' "$2" "$current"
+    printf 'Check %s/ready and run %s invite to sign in.\n' "$2" "$current"
     ;;
   restore)
     [[ $2 == /* && -f $2 ]] || fail 'Specify the absolute path of a Runtap backup archive.'

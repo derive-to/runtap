@@ -19,6 +19,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 RELEASE = os.environ.get("RUNTAP_TEST_RELEASE")
+PREVIOUS = os.environ.get("RUNTAP_TEST_PREVIOUS")
 HTTPS_PORT = int(os.environ.get("RUNTAP_TEST_HTTPS_PORT", "443"))
 HTTP_PORT = int(os.environ.get("RUNTAP_TEST_HTTP_PORT", "80"))
 ORIGIN = "https://localhost" + (f":{HTTPS_PORT}" if HTTPS_PORT != 443 else "")
@@ -80,6 +81,30 @@ class Edge:
             except (OSError, AssertionError, subprocess.CalledProcessError):
                 time.sleep(0.1)
         raise AssertionError("Trusted HTTPS did not become ready")
+
+    def queue_recovery(self, profile):
+        def expect(status, timeout):
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    self.request("GET", "/ready", status)
+                    return
+                except AssertionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.25)
+
+        self.request("GET", "/ready", 204)
+        queue = profile / "jobs.sqlite"
+        mode = queue.stat().st_mode & 0o777
+        try:
+            queue.chmod(0)
+            expect(503, 40)
+            self.request("GET", "/health", 204)
+        finally:
+            queue.chmod(mode)
+        expect(204, 5)
+        print("PASS inaccessible queue changes readiness without losing liveness and recovers in place", flush=True)
 
     def sign_in_and_install(self):
         self.request("GET", "/", 200)
@@ -231,6 +256,11 @@ def release_directory(data):
 
 def prove(data):
     release = release_directory(data)
+    baseline = Path(PREVIOUS).resolve() if PREVIOUS else release
+    version = (release / "VERSION").read_text().strip()
+    initial_version = (baseline / "VERSION").read_text().strip()
+    if PREVIOUS and (not RELEASE or initial_version == version):
+        raise ValueError("Supply two different releases for the upgrade proof.")
     deployment = data / "instance"
     recovered = data / "recovered"
     backup = data / "backup.tgz"
@@ -258,18 +288,17 @@ def prove(data):
     edge = Edge(compose, operator)
     try:
         with tempfile.TemporaryDirectory(dir=data) as extraction:
-            extracted = shutil.copytree(release, Path(extraction) / "Runtap")
+            extracted = shutil.copytree(baseline, Path(extraction) / "Runtap")
             operator("install", ORIGIN, bundle=extracted, RUNTAP_HTTP_PORT=str(HTTP_PORT))
         installed = operator("status", capture=True).stdout
-        version = (release / "VERSION").read_text().strip()
-        assert "Installed " + version in installed
+        assert "Installed " + initial_version in installed
         if RELEASE:
-            assert "Running " + version in installed
+            assert "Running " + initial_version in installed
         print("PASS stable operator commands and installed version after deleting the extraction", flush=True)
         old_id = compose("ps", "--all", "-q", "runtap", capture=True).strip()
         inspect = json.loads(docker("inspect", old_id, capture=True))[0]
         if apparmor:
-            policy = hashlib.sha256((release / "runner/apparmor").read_bytes()).hexdigest()
+            policy = hashlib.sha256((baseline / "runner/apparmor").read_bytes()).hexdigest()
             profile = "runtap-container-" + policy[:16]
             assert inspect["AppArmorProfile"] == profile, {
                 "container_profile": inspect["AppArmorProfile"],
@@ -307,7 +336,12 @@ def prove(data):
         initial_id = old_id
         old_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != initial_id
+        image = json.loads(docker("inspect", old_id, capture=True))[0]["Image"]
+        assert (image != inspect["Image"]) == bool(PREVIOUS)
+        if RELEASE:
+            assert "Running " + version in operator("status", capture=True).stdout
         assert edge.tools(token)("ledger.list", {}) == RECORD
+        print(f"PASS scoped MCP grant and Ledger row after {initial_version} to {version}", flush=True)
         pending = deployment / "upgrade"
         with subprocess.Popen(
             [release / "runtap-host", "upgrade"], start_new_session=True,
@@ -347,7 +381,7 @@ def prove(data):
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != new_id
-        assert json.loads(docker("inspect", new_id, capture=True))[0]["Image"] == inspect["Image"]
+        assert json.loads(docker("inspect", new_id, capture=True))[0]["Image"] == image
         edge.request("GET", "/api/session", 200, headers=edge.session)
         tool = edge.tools(token)
         expected = {"notes": [
@@ -356,6 +390,7 @@ def prove(data):
         ]}
         _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "pending"
+        edge.queue_recovery(deployment / "profile")
         expires = time.monotonic() + max(0, due / 1000 - time.time()) + 16
         while time.monotonic() < expires:
             _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
