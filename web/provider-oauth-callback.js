@@ -5,7 +5,7 @@ const signIn = document.body.hasAttribute("data-sign-in");
 const remote = location.pathname === "/api/remote/oauth/callback";
 const fallback = signIn
   ? "Could not complete sign-in. Start again from Runtap."
-  : "Could not connect your account. Start again from Accounts.";
+  : "Could not connect your account. Start again from Connections → Integrations.";
 
 async function finish() {
   const states = query.getAll("state");

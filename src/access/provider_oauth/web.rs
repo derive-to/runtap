@@ -198,7 +198,7 @@ impl From<Error> for ApiError {
             ),
             Error::ConfigurationChanged => Self(
                 StatusCode::CONFLICT,
-                "The provider configuration or linked account changed. Reopen the integration and review the current endpoints and account.",
+                "The connection changed while you were signing in. Reopen the integration to review your account and try again.",
             ),
             Error::Version => Self(
                 StatusCode::CONFLICT,
@@ -206,7 +206,7 @@ impl From<Error> for ApiError {
             ),
             Error::State => Self(
                 StatusCode::BAD_REQUEST,
-                "Start a new connection from Accounts and finish it in the same browser session.",
+                "Start a new connection from Connections → Integrations and finish it in the same browser session.",
             ),
             Error::UnexpectedPermissions => Self(
                 StatusCode::BAD_REQUEST,
@@ -218,7 +218,7 @@ impl From<Error> for ApiError {
             ),
             Error::Unavailable => Self(
                 StatusCode::BAD_GATEWAY,
-                "The provider is unavailable. Try again from Accounts.",
+                "The provider is unavailable. Try again from Connections → Integrations.",
             ),
             Error::Busy => Self(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -242,7 +242,7 @@ impl From<Error> for ApiError {
             ),
             Error::Account(AccountError::PolicyChanged) => Self(
                 StatusCode::CONFLICT,
-                "The provider client or account changed. Start again with the current settings.",
+                "The connection changed. Reopen the integration and try again.",
             ),
             Error::Account(error) => error.into(),
         }

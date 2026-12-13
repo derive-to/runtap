@@ -87,6 +87,18 @@ async function session(cookie, second = false) {
 try {
   const page = await session(fixture.member ?? fixture.cookie, Boolean(fixture.member));
   if (fixture.automatic) {
+    const callback = fixture.origin + "/api/provider-oauth/custom/callback/" + "a".repeat(64);
+    for (const [query, message] of [
+      ["?code=unused", "Could not connect your account."],
+      ["?state=expired&code=unused", "Start a new connection"],
+    ]) {
+      await page.goto(callback + query);
+      await page.getByRole("status").filter({ hasText: message }).waitFor();
+      assert.equal(page.url(), callback);
+      assert.match(await page.getByRole("status").innerText(), /Connections → Integrations/);
+      await page.getByRole("link", { name: "Return to integrations" }).click();
+      await page.waitForURL(fixture.origin + "/accounts");
+    }
     const { automaticConsent } = await import("./team.mjs");
     await automaticConsent(fixture.origin, page);
   } else if (fixture.members) {
