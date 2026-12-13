@@ -95,6 +95,20 @@ try {
   await api(operator, "/api/instance/activity");
   console.log("PASS an invited Local member signs in independently and cannot access instance administration");
 
+  await operator.reload();
+  const role = operator.getByLabel("Role for Fixture member");
+  await role.waitFor();
+  for (const next of ["admin", "member"]) {
+    const refreshed = operator.waitForResponse(response =>
+      response.url() === origin + "/api/members" && response.request().method() === "GET");
+    await role.selectOption(next);
+    const members = await (await refreshed).json();
+    assert.equal(members.find(item => item.id === memberIdentity.subject).role, next);
+    await operator.locator("#member-list[aria-busy=false] select:enabled").first().waitFor();
+    assert.equal(await role.inputValue(), next);
+  }
+  console.log("PASS the role picker shows the saved role after promotion and demotion");
+
   const operatorAccount = await connectedAccount(operator, "Operator fixture account");
   const memberAccount = await connectedAccount(member, "Member fixture account");
   await api(member, `/api/accounts/${operatorAccount.id}`, "PUT", { label: "Denied" }, 404);
@@ -138,7 +152,15 @@ try {
   const connection = await member.context().newPage();
   await connection.goto(origin + "/connection");
   await connection.getByRole("button", { name: "Scoped tokens" }).click();
-  await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).fill("ledger.record");
+  const picker = connection.locator("#token-setup").getByLabel("Add a tool");
+  await picker.selectOption("record");
+  await picker.locator('option[value="record"]').waitFor({ state: "detached" });
+  assert.equal(await picker.inputValue(), "");
+  assert.equal(await picker.locator("option:checked").innerText(), "Select a tool");
+  const allowed = connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true });
+  assert.equal(await allowed.inputValue(), "ledger.record");
+  await allowed.clear();
+  await allowed.fill("ledger.record");
   const issued = connection.waitForResponse(response => response.url() === origin + "/api/mcp/stdio-grants");
   await button(connection, "Create scoped stdio grant").click();
   const response = await issued;

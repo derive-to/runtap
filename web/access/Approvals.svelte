@@ -173,7 +173,7 @@
             {/if}
             <details open={Object.values(editable).some(value => typeof value !== "string" && typeof value !== "boolean")}>
               <summary>Edit input as JSON</summary>
-              <Textarea rows={5} spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]} />
+              <Textarea class="font-mono field-sizing-fixed" rows={5} spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]} />
             </details>
           {/if}
           <div class="actions">

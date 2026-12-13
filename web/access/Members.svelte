@@ -131,12 +131,13 @@
       <label for="member-label">Name
         <Input id="member-label" required maxlength={96} bind:value={label} />
       </label>
-      <label for="invitation-role">Invitation role
+      <div>
+        <label for="invitation-role">Invitation role</label>
         <NativeSelect id="invitation-role" bind:value={role}>
           <option value="member">Member</option>
           <option value="admin">Admin</option>
         </NativeSelect>
-      </label>
+      </div>
       <Button type="submit" disabled={pending.invite}>Create invitation</Button>
     </div>
     {#if invite}
