@@ -415,12 +415,17 @@ async function verifyAccountEditor(redirect) {
   await checkbox().uncheck();
   await save();
   assert.deepEqual((await settings(client.clientId)).policy, empty);
+  const action = origin + "/connection?grant=" + client.grant.id;
   await assert.rejects(call, error => {
-      assert.equal(error.data?.reason, "account_outside_connection");
-      assert.equal(error.data.action_url, origin + "/connection");
-      assert.ok(error.message.includes(error.data.action_url));
-      return true;
-    });
+    assert.equal(error.data?.reason, "account_outside_connection");
+    assert.equal(error.data.action_url, action);
+    assert.ok(error.message.includes(action));
+    return true;
+  });
+  await browserPage.goto(action);
+  const grant = browserPage.locator("#grant-" + client.grant.id + ":focus");
+  await grant.getByRole("button", { name: "Manage access" }).press("Enter");
+  await browserPage.locator("#client-" + client.clientId + ":focus").waitFor();
   const mode = await editor();
   assert.equal(await mode.inputValue(), "selected");
   assert.equal(await checkbox().isChecked(), false);

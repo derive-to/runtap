@@ -210,7 +210,7 @@ impl Workspace {
             response["setup_url"] = json!(crate::mcp::native::setup_url(origin, app, &name));
             if state == Unavailable && !accounts.workspace_info(actor)?["client"].is_null() {
                 response["connection_url"] =
-                    json!(format!("{origin}/connection?grant={}", actor.grant_id()));
+                    json!(crate::mcp::native::connection_url(origin, actor));
                 response["next"] = json!(
                     "If needed, the user can connect an account at setup_url and select it for this agent at connection_url."
                 );

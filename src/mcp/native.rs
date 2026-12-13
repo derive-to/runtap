@@ -277,6 +277,7 @@ impl super::Mcp {
         forms: Option<Arc<dyn crate::elicitation::FormDelivery>>,
     ) -> Result<ToolOutcome, ErrorData> {
         let query = matches!(invocation, super::Invocation::Query);
+        let report = |error| invocation_error(error, &self.origin, actor, access);
         if crate::remote::connector_id(&access.app) {
             if query {
                 return Err(ErrorData::invalid_params(
@@ -296,13 +297,7 @@ impl super::Mcp {
                         .as_ref()
                         .is_some_and(|data| data["reason"] == "account_outside_connection")
                     {
-                        invocation_error(
-                            InvocationError::Account(
-                                crate::access::AccountError::OutsideConnection,
-                            ),
-                            &self.origin,
-                            access,
-                        )
+                        report(InvocationError::Account(AccountError::OutsideConnection))
                     } else {
                         error
                     }
@@ -322,7 +317,7 @@ impl super::Mcp {
                 None,
             )
             .await
-            .map_err(|error| invocation_error(error, &self.origin, access))?
+            .map_err(report)?
             .with_forms(forms);
         if query && !prepared.proposal().read_only {
             return Err(ErrorData::invalid_params(
@@ -339,7 +334,7 @@ impl super::Mcp {
             .submit(runtime, prepared, program)
             .await
             .map_err(|error| match error {
-                SubmitError::Invocation(error) => invocation_error(error, &self.origin, access),
+                SubmitError::Invocation(error) => report(error),
                 SubmitError::Approval(error) => error,
             })
     }
@@ -349,9 +344,14 @@ pub(super) fn setup_url(origin: &str, app: &str, tool: &str) -> String {
     format!("{origin}/apps?app={app}&view=access&tool={tool}")
 }
 
+pub(super) fn connection_url(origin: &str, actor: &AuthorizedAgent) -> String {
+    format!("{origin}/connection?grant={}", actor.grant_id())
+}
+
 pub(super) fn invocation_error(
     error: InvocationError,
     origin: &str,
+    actor: &AuthorizedAgent,
     access: &ToolAccess,
 ) -> ErrorData {
     if let InvocationError::ProviderStatus {
@@ -390,12 +390,12 @@ pub(super) fn invocation_error(
         ),
         InvocationError::Account(AccountError::MissingLink) => (
             "account_required",
-            "Connect an account and link it to this app in the dashboard.",
+            "This tool needs an account. The user can connect one or select an existing account.",
             true,
         ),
         InvocationError::Account(AccountError::OutsideConnection) => (
             "account_outside_connection",
-            "Allow the linked personal account for this app in the MCP connection settings.",
+            "This agent cannot use the selected account. The user can review it under Manage access → Personal accounts.",
             true,
         ),
         InvocationError::Account(AccountError::Reconnect) => (
@@ -474,7 +474,7 @@ pub(super) fn invocation_error(
         "account_required" | "account_reconnect" => {
             Some(setup_url(origin, &access.app, &access.tool))
         }
-        "account_outside_connection" => Some(format!("{origin}/connection")),
+        "account_outside_connection" => Some(connection_url(origin, actor)),
         _ => None,
     };
     let mut data = json!({"reason": reason});

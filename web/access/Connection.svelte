@@ -159,10 +159,19 @@
   onMount(() => {
     if (!setup) return;
     const refresh = () => void Promise.all([loadClients(), loadGrants(), hosted && loadCliSessions()]).catch(fail);
-    const visible = () => { if (!document.hidden) refresh(); };
+    let frame = 0;
+    function resume() {
+      if (document.hidden || frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; refresh(); });
+    }
     refresh();
-    document.addEventListener("visibilitychange", visible);
-    return () => document.removeEventListener("visibilitychange", visible);
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
   });
 
   function toolSelection(allowed: string) {
