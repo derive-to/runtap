@@ -15,14 +15,14 @@
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
   import WorkflowPlan from "./WorkflowPlan.svelte";
-  import { workflowRuns } from "./workflows";
+  import { type AccountChange, recovery, workflowRuns } from "./workflows";
   import { panel } from "./panel.svelte";
 
   let { app, manifest, onSchedule, onPermissionError }: {
     app: App; manifest: Manifest; onSchedule: () => void; onPermissionError: () => void;
   } = $props();
 
-  type Job = { id: string; version: string; tool: string; state: string; due_at: number };
+  type Job = { account_change?: AccountChange; id: string; version: string; tool: string; state: string; due_at: number };
   type Declared = { name: string; version: string; tool: string; input: unknown; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
@@ -123,7 +123,13 @@
     if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     const blocked = s.steps?.find(step => step.retired);
     if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
-    if (s.account_changed) return "Restore the original account link or cancel this schedule and request a replacement.";
+    if (s.account_changed) {
+      const replacement = s.steps?.some(step => step.accounts?.some(account => account.change === "replace"));
+      const timing = s.next_due !== null && !busy(s) ? "Next " + new Date(s.next_due).toLocaleString() + ". " : "";
+      const blocked = s.steps?.findIndex(step => step.accounts?.some(account => account.change)) ?? -1;
+      const warning = blocked > 0 && (!s.paused || busy(s)) ? "Earlier steps can still run. " : "";
+      return timing + warning + recovery(replacement ? "replace" : "relink", true);
+    }
     if (s.next_due !== null && scheduleState(s) === "Enabled") return `Next ${new Date(s.next_due).toLocaleString()}`;
   }
 
@@ -187,7 +193,7 @@
     <strong>{job.tool}</strong>
     <time class="text-[13px] font-normal text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
   </span>
-  <RunState state={job.state}/>
+  <RunState state={job.account_change ? "Blocked" : job.state}/>
 {/snippet}
 
 {#snippet scheduledRuns()}
@@ -221,8 +227,8 @@
             </div>
           {/if}
           {#if job.state === "awaiting_approval"}
-            {#if job.version !== app.active?.digest}
-              <p>This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
+            {#if job.version !== app.active?.digest || job.account_change}
+              <p>{job.account_change ? recovery(job.account_change) : "This run targets an earlier app version. Cancel it or restore that version before reviewing."}</p>
               <Button variant="outline" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
             {:else}
               <Approval {path} reload={refreshRuns} kind="run">

@@ -3,7 +3,7 @@ import { api, errorMessage, RequestError } from "./api";
 export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; origin: string};
 export type Instance = {version: string; name: string; slug: string; hosted: boolean; icon_version: string | null};
 
-type Inbox = { subject:string; tools: number; jobs: {id:string; app:string; tool:string; workflow?:{id:string; step:string}}[]; requests: {id: string; app: string; action: string; status: "pending" | "uncertain"}[] };
+type Inbox = { subject:string; tools: number; jobs: {id:string; app:string; tool:string; account_change?:string; workflow?:{id:string; step:string}}[]; requests: {id: string; app: string; action: string; status: "pending" | "uncertain"}[] };
 let revision = 0;
 export async function refreshInbox() {
   const identity = session.user;

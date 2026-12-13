@@ -25,7 +25,12 @@ use super::{
     ApprovalBindings, AuthoredListInput, AuthoredPage, AuthoredRun, AuthoredStartInput, Cadence,
     JobError, JobStore, JobSummary, RecurringSchedule, RunIdentity, RunMode, Schedule, Webhook,
     WebhookDelivery, WebhookRequest, WebhookTarget, Workflow, WorkflowOwner, WorkflowRequest,
-    WorkflowStep, cadence::CronTiming, now_millis, recurring::ScheduleAccess, workflows::MAX_STEPS,
+    WorkflowStep,
+    cadence::CronTiming,
+    now_millis,
+    recurring::ScheduleAccess,
+    selections::{AccountChange, Selections, blocked_reviews},
+    workflows::MAX_STEPS,
 };
 
 pub(super) type JobRequest<P = String> = (State<HostState>, Principal, Path<P>);
@@ -78,12 +83,12 @@ pub(crate) fn routes() -> Router<HostState> {
 
 async fn list(request: JobRequest) -> Reply<Json<Vec<JobSummary>>> {
     job_scope(request, |scope| {
-        job_json(scope.store.visible_jobs(
-            scope.app,
-            scope.actor,
-            &scope.state.accounts,
-            scope.shared,
-        ))
+        let mut jobs = scope
+            .store
+            .visible_jobs(scope.app, scope.actor, &scope.state.accounts, scope.shared)
+            .map_err(job_error)?;
+        scope.check_waiting(&mut jobs)?;
+        Ok(Json(jobs))
     })
     .await
 }
@@ -198,7 +203,16 @@ async fn automation_summary(
             summary.total += 1;
             if row.issue.is_some() {
                 summary.attention += 1;
-            } else if let Some(due) = row.rule.next_due {
+            }
+            if !row.retired
+                && matches!(
+                    row.rule.last_state,
+                    None | Some(
+                        super::State::Failed | super::State::Completed | super::State::Cancelled
+                    )
+                )
+                && let Some(due) = row.rule.next_due
+            {
                 summary.next_due = Some(summary.next_due.map_or(due, |current| current.min(due)));
             }
             ControlFlow::Continue(())
@@ -243,7 +257,7 @@ fn visit_automations(
         .collect();
     let mut declarations = BTreeMap::new();
     let mut versions = BTreeMap::new();
-    let mut labels = None;
+    let mut selections = Selections::new(state, actor);
     let select = |mut rule: RecurringSchedule| {
         let Some((editor, name)) = apps.get(&rule.app_id) else {
             return Ok(ControlFlow::Continue(()));
@@ -281,7 +295,7 @@ fn visit_automations(
             step.app_name = name.clone();
         }
         let retired = mark_retired(state, &mut versions, &mut rule)?;
-        rule.show_accounts(&mut labels, &state.accounts, actor)?;
+        rule.show_accounts(&mut selections)?;
         let issue = match rule.last_state {
             Some(Uncertain) => Some("Check the destination before retrying"),
             _ if retired => Some("Version changed"),
@@ -385,12 +399,11 @@ async fn listed_schedules(
             })
             .map_err(job_error)?;
         let mut versions = BTreeMap::new();
-        let mut labels = None;
+        let mut selections = Selections::new(scope.state, scope.actor);
         for rule in &mut schedules {
             mark_retired(scope.state, &mut versions, rule).map_err(job_error)?;
             if show_accounts {
-                rule.show_accounts(&mut labels, &scope.state.accounts, scope.actor)
-                    .map_err(job_error)?;
+                rule.show_accounts(&mut selections).map_err(job_error)?;
             }
         }
         Ok(schedules)
@@ -882,6 +895,14 @@ fn with_job_review<T>(
                 StatusCode::CONFLICT,
                 "The workflow account changed. Restore the original account to review this step, or stop the workflow.",
             ),
+            crate::apps::runtime::InvocationError::Account(crate::access::AccountError::StaleApproval) if let Some(pins) = &job.selected_accounts => {
+                let message = if matches!(Selections::new(state, actor).change(app, pins), Ok(Some(AccountChange::Relink))) {
+                    "Restore the original link before reviewing, or cancel this run."
+                } else {
+                    "The reviewed account changed. Cancel this run and request a new run with the current account."
+                };
+                ApiError(StatusCode::CONFLICT, message)
+            },
             error => ApiError::from(error),
         })?
     };
@@ -896,7 +917,8 @@ fn with_job_review<T>(
 
 async fn read_job(request: JobItem) -> Reply<Json<Value>> {
     item_scope(request, |scope, id| {
-        let job = scope.job(id)?;
+        let mut job = scope.job(id)?;
+        scope.check_waiting([&mut job.summary])?;
         Ok(Json(json!({
             "job":job.summary,"run_as":job.identity.mode(),"result":job.result,
             "result_omitted":job.result_omitted,"failure":job.failure,
@@ -907,11 +929,16 @@ async fn read_job(request: JobItem) -> Reply<Json<Value>> {
 
 async fn workflows(request: JobRequest) -> Reply<Json<Vec<Workflow>>> {
     job_scope(request, |scope| {
-        job_json(scope.store.workflows_matching(
-            scope.app,
-            Some((&scope.state.accounts, scope.actor, scope.shared)),
-            100,
-        ))
+        let mut workflows = scope
+            .store
+            .workflows_matching(
+                scope.app,
+                Some((&scope.state.accounts, scope.actor, scope.shared)),
+                100,
+            )
+            .map_err(job_error)?;
+        scope.check_waiting(workflows.iter_mut().flat_map(|flow| &mut flow.steps))?;
+        Ok(Json(workflows))
     })
     .await
 }
@@ -1131,7 +1158,12 @@ pub(super) fn submit_workflow(
 }
 
 async fn workflow(request: JobItem) -> Reply<Json<Workflow>> {
-    item_scope(request, |scope, id| scope.workflow(id).map(Json)).await
+    item_scope(request, |scope, id| {
+        let mut workflow = scope.workflow(id)?;
+        scope.check_waiting(&mut workflow.steps)?;
+        Ok(Json(workflow))
+    })
+    .await
 }
 
 async fn cancel_workflow(request: JobItem) -> Reply<Json<Workflow>> {
@@ -1445,6 +1477,23 @@ impl JobScope<'_> {
 
     fn can_see_authored(&self, identity: &RunIdentity) -> bool {
         self.visible(identity).unwrap_or(false)
+    }
+
+    fn check_waiting<'a>(&self, jobs: impl IntoIterator<Item = &'a mut JobSummary>) -> Reply<()> {
+        let waiting = jobs
+            .into_iter()
+            .filter(|job| job.state == super::State::AwaitingApproval)
+            .collect::<Vec<_>>();
+        let mut changes = blocked_reviews(
+            self.state,
+            self.actor,
+            waiting.iter().map(|job| job.id.as_str()),
+        )
+        .map_err(job_error)?;
+        for job in waiting {
+            job.account_change = changes.remove(&job.id);
+        }
+        Ok(())
     }
 
     fn job(&self, id: &str) -> Reply<super::Job> {

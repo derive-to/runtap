@@ -25,6 +25,7 @@ mod impact;
 pub(crate) mod managed_hooks;
 mod recurring;
 mod scheduler;
+pub(crate) mod selections;
 mod webhooks;
 mod workflows;
 pub(crate) use authored::{
@@ -187,6 +188,8 @@ pub struct JobSummary {
     pub claimed_at: Option<i64>,
     pub dispatched_at: Option<i64>,
     pub finished_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_change: Option<selections::AccountChange>,
 }
 
 impl JobSummary {
@@ -203,6 +206,7 @@ impl JobSummary {
             claimed_at: row.get(8)?,
             dispatched_at: row.get(9)?,
             finished_at: row.get(10)?,
+            account_change: None,
         })
     }
 }

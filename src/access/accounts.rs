@@ -184,7 +184,7 @@ struct Binding {
     oauth: bool,
 }
 
-pub(crate) type PersonalLabels = BTreeMap<(String, String, String), String>;
+pub(crate) type PersonalLabels = BTreeMap<String, (String, String)>;
 
 fn approval_key(account: &str, token_nonce: Option<&[u8]>) -> String {
     match token_nonce {
@@ -462,25 +462,38 @@ impl Accounts {
 
     pub(crate) fn personal_labels(&self, actor: &Principal) -> Result<PersonalLabels> {
         let db = self.db()?;
+        require_current_session(&db, actor)?;
         let mut query = db.prepare(
-            "SELECT l.app,l.slot,l.account,a.label,CASE WHEN o.account IS NULL THEN a.nonce END
-             FROM account_links l JOIN provider_accounts a ON a.id=l.account
-             LEFT JOIN oauth_account_links o USING(app,slot,subject,account)
-             WHERE l.subject=?1 AND a.owner=?1",
+            "SELECT id, label, CASE WHEN account IS NULL THEN nonce END
+             FROM provider_accounts LEFT JOIN native_oauth_accounts ON account=id
+             WHERE owner=?1",
         )?;
         let labels = query.query_map([actor.subject()], |row| {
-            let account: String = row.get(2)?;
-            let nonce: Option<Vec<u8>> = row.get(4)?;
-            Ok((
-                (
-                    row.get(0)?,
-                    row.get(1)?,
-                    approval_key(&account, nonce.as_deref()),
-                ),
-                row.get(3)?,
-            ))
+            let account: String = row.get(0)?;
+            let nonce: Option<Vec<u8>> = row.get(2)?;
+            let key = approval_key(&account, nonce.as_deref());
+            Ok((account, (row.get(1)?, key)))
         })?;
         Ok(labels.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn personal_links(
+        &self,
+        app: &str,
+        actor: &Principal,
+        manifest: &crate::runner::Manifest,
+    ) -> Result<BTreeMap<(String, String), String>> {
+        let db = self.db()?;
+        let mut links = BTreeMap::new();
+        for (name, declaration) in &manifest.accounts {
+            let slot = Slot::for_account(name, declaration);
+            if slot.scope == SlotScope::Personal {
+                for link in Self::read_bindings(&db, app, Caller::User(actor), &slot, None)? {
+                    links.insert((name.clone(), link.approval_key()), link.label);
+                }
+            }
+        }
+        Ok(links)
     }
 
     pub(crate) fn with_job_access<'a, T>(
@@ -1635,6 +1648,17 @@ mod tests {
         let db = Accounts::open(profile.path()).unwrap();
         unlock(&db);
         assert_eq!(db.linked_account_ids(app, caller, &many).unwrap().len(), 2);
+        let labels = |provider: &str, many: bool| {
+            let manifest = serde_json::from_value(serde_json::json!({
+                "accounts":{"person":{"origin":provider,"scope":"personal","many":many}},
+                "publicOrigins":[], "migrations":[], "skills":{}, "tools":[]
+            }))
+            .unwrap();
+            db.personal_links(app, &owner, &manifest).unwrap()
+        };
+        assert_eq!(labels(PERSONAL.provider, true).len(), 2);
+        assert!(labels(PERSONAL.provider, false).is_empty());
+        assert!(labels("another-provider", true).is_empty());
         assert!(matches!(
             db.resolve(app, caller, &PERSONAL),
             Err(AccountError::MissingLink)
@@ -1646,6 +1670,12 @@ mod tests {
         assert_eq!(db.list(&owner).unwrap().len(), 2);
         assert_eq!(db.linked_account_ids(app, caller, &many).unwrap().len(), 2);
         db.link(app, &owner, &PERSONAL, Some(&second.id)).unwrap();
+        assert_eq!(
+            labels(PERSONAL.provider, false)
+                .into_values()
+                .collect::<Vec<_>>(),
+            ["Second"]
+        );
         assert_eq!(
             db.resolve(app, caller, &PERSONAL).unwrap().broker_secret(),
             b"second"

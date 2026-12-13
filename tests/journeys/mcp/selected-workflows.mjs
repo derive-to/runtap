@@ -287,7 +287,53 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   const gateJob = path + "/jobs/" + gate[0].id;
   const local = await api(gateJob + "/approval");
   assert.deepEqual(local.accounts, []);
+  const reviewJob = path + "/jobs/" + reviewed.last_job;
+  const changedAccount = async (reason) => {
+    const status = (await api("automations?id=" + digest.id))[0];
+    assert.equal(status.account_changed, true);
+    assert.equal(status.steps[0].accounts[0].previous_label, "Work");
+    assert.equal(status.steps[0].accounts[0].change, reason);
+    assert.equal((await api(reviewJob)).job.account_change, reason);
+    assert.equal((await api(path + "/jobs")).find((job) => job.id === delayed).account_change, reason);
+    const flow = (await api(path + "/workflows")).find((run) => run.id === reviewed.last_workflow);
+    assert.equal(flow.steps[0].account_change, reason);
+    assert.equal((await api("mcp/pending")).jobs.find((job) => job.id === delayed).account_change, reason);
+    await page.goto(dashboard);
+    await digestRow.getByRole("button", { name: "Skip this run" }).waitFor();
+    const staleJob = page.locator("#run-" + delayed);
+    await staleJob.getByText("Blocked", { exact: true }).waitFor();
+    assert.equal(await staleJob.getByRole("button", { name: "Review run input" }).count(), 0);
+    const staleActions = page.locator("#job-controls li").filter({ hasText: /^inbox\.(readInbox|report) ·/ });
+    assert.equal(await staleActions.getByRole("button", { name: /^Review/ }).count(), 0);
+    await page.goto(origin + "/connection?view=approvals");
+    const entry = page.locator(`a[href$="run=${delayed}"]`);
+    await entry.getByText("Blocked", { exact: true }).waitFor();
+    await entry.click();
+    await staleJob.getByText("Blocked", { exact: true }).waitFor();
+    await staleJob.getByRole("button", { name: "Cancel run" }).waitFor();
+    assert.equal(await staleJob.getByRole("button", { name: /^Review/ }).count(), 0);
+    if (evidence) await staleJob.screenshot({ path: evidence + "/selected-" + reason + ".png" });
+    await page.goto(origin + "/automations");
+    await page.getByLabel("Find a schedule").fill("Work");
+    await page.getByText("Archive digest", { exact: true }).waitFor();
+    await page
+      .getByRole("link")
+      .filter({ hasText: "Work report" })
+      .getByText(/^Next /)
+      .waitFor();
+    await page.goto(dashboard);
+  };
+  await api(path + "/accounts/inbox", "PUT", { unlink: work });
+  await changedAccount("relink");
+  assert.match((await api(delayedPath + "/approval", "GET", undefined, 409)).error, /Restore the original link/);
+  await digestRow.getByText(/Restore the original account link/).waitFor();
+  await api(path + "/accounts/inbox", "PUT", { account: work });
+  assert.equal((await api(reviewJob)).job.account_change, undefined);
+  assert.equal((await api(delayedPath + "/approval")).token, before.token);
+  assert.equal((await api("automations?id=" + digest.id))[0].issue, "Review required");
+  console.log("PASS unlink and relink restored the exact prior review, stale actions hidden in every entry point.");
   await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
+  await changedAccount("replace");
   const unavailable = (await api("automations?id=" + digest.id))[0];
   assert.equal(unavailable.issue, "Account changed");
   assert.equal(unavailable.account_changed, true);
@@ -295,7 +341,8 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.equal(unavailable.steps[0].accounts[0].label, null);
   assert.equal(unavailable.steps[1].accounts[0].label, "Archive");
   await page.goto(dashboard);
-  await digestRow.getByText(/Restore the original account link/).waitFor();
+  await digestRow.getByText(/Cancel this schedule and request a replacement/).waitFor();
+  assert.doesNotMatch(await digestRow.innerText(), /Restore the original account link/);
   await digestRow.getByRole("button", { name: "Skip this run" }).waitFor();
   assert.equal(await digestRow.getByRole("button", { name: "Review run input" }).count(), 0);
   assert.equal(await digestRow.getByRole("button", { name: "Run now" }).count(), 0);
@@ -310,7 +357,8 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     "PASS owner can identify each step after restart. Waiting approval flags replacement instead of offering a stale action.",
   );
   const blocked = await api(delayedPath + "/approval", "GET", undefined, 409);
-  assert.match(blocked.error, /Restore the original link/);
+  assert.match(blocked.error, /request a new run/);
+  assert.doesNotMatch(blocked.error, /Restore the original link/);
   assert.deepEqual(await api(delayedPath + "/approve", "POST", { token: before.token }, 409), blocked);
   await api(gateJob + "/approve", "POST", { token: local.token });
   assert.deepEqual(await jobResult(gate[0].id), { ready: true });

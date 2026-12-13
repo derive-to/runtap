@@ -3,7 +3,7 @@
   import Button from "../ui/button.svelte";
   import { api, appPath, errorMessage, runsUrl } from "../api";
   import Approval from "./Approval.svelte";
-  import type { PlanStep, Workflow, workflowRuns } from "./workflows";
+  import { recovery, type PlanStep, type Workflow, type workflowRuns } from "./workflows";
 
   let { base, steps, last, occurrence, standalone, runs, refresh }: {
     base: string; steps?: PlanStep[]; last?: string; occurrence?: Workflow; standalone: Set<string>;
@@ -73,7 +73,7 @@
       {@const step = steps?.[index]}
       {@const job = run?.steps[index]}
       {@const waiting = active && index > current}
-      {@const changed = step?.accounts?.some(account => !account.label)}
+      {@const changed = job?.account_change || step?.accounts?.some(account => account.change)}
       <li>
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span><strong>{step?.app_name || item.app_id}</strong> · {item.tool}</span>
@@ -90,12 +90,17 @@
           {/if}
         </div>
         {#each step?.accounts ?? [] as account}
-          <small class="block"><bdi>{account.label ?? "Account changed"}</bdi> · <bdi>{account.slot}</bdi> · {account.hint}</small>
+          {@const label = account.label ?? account.previous_label ?? "Account changed"}
+          <small class="block">
+            <bdi>{label}</bdi>{#if label !== account.slot} · <bdi>{account.slot}</bdi>{/if} · {account.hint}
+            {#if account.change}<span class="text-destructive"> · {account.change === "relink" ? "Check link" : "No longer available"}</span>{/if}
+          </small>
         {/each}
         {#if run && reviewing && !step?.retired && index === current && job}
           {#if standalone.has(job.id)}
             <a href={"#run-" + job.id}>View scheduled run</a>
           {:else if changed}
+            {#if job.account_change && !steps}<p class="muted">{recovery(job.account_change)}</p>{/if}
             {@render skipButton(run.id)}
           {:else}
             {#key job.id}

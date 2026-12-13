@@ -46,7 +46,7 @@
       const other = identities.get(action);
       identities.set(action, {tools: other && other.tools !== tools ? "" : tools, repeated: !!other});
       const key = [rule.name, tools, schedule, owner].join(" ");
-      const accounts = rule.steps?.flatMap(step => step.accounts?.map(account => account.label) ?? []);
+      const accounts = rule.steps?.flatMap(step => step.accounts?.map(account => account.label ?? account.previous_label) ?? []);
       const search = [rule.app_name, rule.app_id, key, action, accounts, weekdayTerms(rule), issue, rule.last_state, rule.id,
         rule.manually_paused ? "paused" : ""].join(" ").toLowerCase();
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -122,7 +122,7 @@
               {#if !leadWithTime}<span class="text-[13px] tabular-nums">{schedule}</span>{/if}
               {#if issue}<Badge variant="outline"><CircleAlert/>{issue}</Badge>{/if}
               {#if rule.manually_paused}<Badge variant="secondary"><Pause/>Paused</Badge>
-              {:else if rule.next_due !== null && !retired && !rule.account_changed && rule.last_state !== "awaiting_approval"}<span class="text-[13px] tabular-nums text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
+              {:else if rule.next_due !== null && !retired && rule.last_state !== "awaiting_approval"}<span class="text-[13px] tabular-nums text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
               {#if !issue && rule.last_state}<small>Last run · {rule.last_state.replaceAll("_"," ")}</small>{/if}
             </div>
             <ChevronRight size={16} class="text-muted-foreground max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1"/>

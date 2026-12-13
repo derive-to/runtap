@@ -1,10 +1,16 @@
 import { panel } from "./panel.svelte";
 
-type Step = { id: string; app_id: string; tool: string; state: string };
+export type AccountChange = "relink" | "replace";
+export function recovery(change: AccountChange, schedule = false) {
+  if (change === "relink") return "Restore the original account link.";
+  return schedule ? "Cancel this schedule and request a replacement." : "Cancel this run and request a new one with the current account.";
+}
+
+type Step = { account_change?: AccountChange; id: string; app_id: string; tool: string; state: string };
 export type Workflow = { id: string; steps: Step[]; state: string; created_at: number };
 export type PlanStep = {
   app_id: string; app_name?: string; tool: string; version: string; retired: boolean; approval_required: boolean;
-  accounts?: {slot: string; label: string | null; hint: string}[];
+  accounts?: {slot: string; label: string | null; previous_label?: string; change?: AccountChange; hint: string}[];
 };
 
 export function workflowRuns(base: () => string, denied: () => void) {

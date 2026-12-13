@@ -3,7 +3,7 @@
 
   let { state }: { state: string } = $props();
   const label = $derived(state.replaceAll("_", " "));
-  const problem = $derived(["failed", "uncertain", "Suspended", "Retired version"].includes(label));
+  const problem = $derived(["failed", "uncertain", "Suspended", "Retired version", "Blocked", "Account changed"].includes(label));
   const success = $derived(["completed", "Enabled"].includes(label));
 </script>
 

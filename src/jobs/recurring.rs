@@ -1,3 +1,4 @@
+use super::selections::{Selections, StepAccount};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Serialize;
 use std::ops::ControlFlow;
@@ -74,13 +75,6 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
     coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration)";
 
-#[derive(Debug, Serialize)]
-struct StepAccount {
-    slot: String,
-    label: Option<String>,
-    hint: String,
-}
-
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -130,31 +124,11 @@ pub struct RecurringSchedule {
 }
 
 impl RecurringSchedule {
-    pub(super) fn show_accounts(
-        &mut self,
-        labels: &mut Option<crate::access::PersonalLabels>,
-        accounts: &crate::access::Accounts,
-        actor: &crate::access::Principal,
-    ) -> Result<()> {
-        if !self.selected_accounts {
-            return Ok(());
-        }
-        let current = match labels {
-            Some(current) => current,
-            None => labels.insert(accounts.personal_labels(actor)?),
-        };
+    pub(super) fn show_accounts(&mut self, selections: &mut Selections<'_>) -> Result<()> {
         for step in &mut self.steps {
-            for (key, pin) in step.selected_accounts.iter().flatten() {
-                let slot = key.split('/').next().unwrap_or(key).to_owned();
-                let label = current
-                    .get(&(step.app_id.clone(), slot.clone(), pin.clone()))
-                    .cloned();
-                self.account_changed |= label.is_none();
-                step.accounts.push(StepAccount {
-                    slot,
-                    label,
-                    hint: pin.chars().take(8).collect(),
-                });
+            if let Some(pins) = &step.selected_accounts {
+                step.accounts = selections.resolve(&step.app_id, pins)?;
+                self.account_changed |= step.accounts.iter().any(|a| a.change.is_some());
             }
         }
         Ok(())

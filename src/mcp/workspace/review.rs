@@ -664,11 +664,22 @@ async fn pending(
         return Err(missing());
     }
     crate::service::api::blocking(move || {
-        let jobs = ws
+        let mut jobs = ws
             .host
             .jobs()?
             .pending_reviews(&user, &ws.host.accounts)
             .map_err(|_| ApiError::internal())?;
+        let changes = crate::jobs::selections::blocked_reviews(
+            &ws.host,
+            &user,
+            jobs.iter().filter_map(|job| job["id"].as_str()),
+        )
+        .map_err(|_| ApiError::internal())?;
+        for job in &mut jobs {
+            if let Some(change) = job["id"].as_str().and_then(|id| changes.get(id)) {
+                job["account_change"] = json!(change);
+            }
+        }
         let tools =
             crate::mcp::approvals::waiting(&approvals, &user).map_err(|_| ApiError::internal())?;
         let requests = ws.pending(&user)?;

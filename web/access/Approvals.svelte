@@ -139,7 +139,7 @@
               {#if job.workflow}<bdi>{job.workflow.step}</bdi>{/if}
               <bdi class={job.workflow ? "text-[13px] font-normal text-muted-foreground" : ""}>{job.app}.{job.tool}</bdi>
             </span>
-            <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">Review <ArrowRight size={15} aria-hidden="true" /></span>
+            <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{job.account_change ? "Blocked" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
           </Button></li>
         {/each}
       </ul>
