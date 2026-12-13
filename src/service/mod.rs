@@ -297,7 +297,9 @@ async fn serve_instance(
     apps.recover_page_updates(&store)?;
     let runtime = runtime.map(|runtime| runtime.with_jobs(Some(store.clone())));
     let scheduler = if restoring {
-        store.recover(crate::jobs::now_millis())?;
+        store
+            .recover_restored(runtime.as_ref(), crate::jobs::now_millis())
+            .await?;
         None
     } else {
         runtime

@@ -1,7 +1,8 @@
 use rusqlite::{Connection, Statement, params};
 use serde::Serialize;
 
-use super::{JobStore, Result};
+use super::{Claim, JobError, JobStore, Result};
+use crate::apps::runtime::AppRuntime;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Recovered {
@@ -117,6 +118,70 @@ impl JobStore {
                 uncertain: uncertain + uncertain_authored,
             })
         })
+    }
+
+    pub(crate) async fn recover_restored(
+        &self,
+        runtime: Option<&AppRuntime>,
+        now: i64,
+    ) -> Result<()> {
+        self.recover(now)?;
+        let db = self.connect(false)?;
+        let interrupted = db
+            .prepare(
+                "SELECT id, generation,
+                EXISTS(SELECT 1 FROM recurring_schedules
+                    WHERE app_id=j.app_id AND last_job=j.id AND cancelled_at IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM workflows WHERE id=j.workflow AND cancelled_at IS NOT NULL)
+             FROM scheduled_jobs AS j
+             WHERE state='pending' AND effect='local' AND dispatched_at IS NOT NULL
+               AND NOT EXISTS(SELECT 1 FROM authored_workflow_runs WHERE job=j.id)",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, generation, stopped) in interrupted {
+            let runtime = runtime.ok_or(JobError::ExecutorStopped)?;
+            let job = self.get_from(&db, &id)?;
+            let receipt = runtime
+                .authored_receipt(&job, id.clone())
+                .await
+                .map_err(|error| {
+                    std::io::Error::other(format!(
+                        "Cannot verify the receipt for interrupted job {id}: {error}"
+                    ))
+                })?;
+            if let Some(output) = receipt {
+                self.transition(
+                    "UPDATE scheduled_jobs SET state='dispatched'
+                     WHERE id=?1 AND generation=?2 AND state='pending'",
+                    params![id, generation],
+                )?;
+                let claim = Claim { job, generation };
+                self.complete_with_sources(
+                    &claim,
+                    &output.value,
+                    &output.sources,
+                    now,
+                    Some(runtime),
+                )?;
+                runtime.release_receipt(&claim.job.summary, &id);
+            } else {
+                self.transition(
+                    "UPDATE scheduled_jobs SET dispatched_at=NULL,
+                        state=CASE WHEN ?3 THEN 'cancelled' ELSE 'pending' END,
+                        finished_at=CASE WHEN ?3 THEN ?4 END
+                     WHERE id=?1 AND generation=?2 AND state='pending'",
+                    params![id, generation, stopped, now],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn stop_revoked_work(
