@@ -114,20 +114,6 @@ impl ConnectionAccountsView {
 }
 
 impl Accounts {
-    pub(crate) fn require_agent_account(
-        &self,
-        agent: &AuthorizedAgent,
-        app: &str,
-        account: &str,
-    ) -> Result<()> {
-        let db = self.db()?;
-        if agent_can_use(&db, agent, app, account)? {
-            Ok(())
-        } else {
-            Err(AccountError::OutsideConnection)
-        }
-    }
-
     pub(crate) fn oauth_account_settings(
         &self,
         actor: &Principal,

@@ -275,6 +275,147 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
 }
 
 #[tokio::test]
+#[ignore = "Requires approved runner assets and the local HTTPS provider fixture"]
+async fn access_lost_during_provider_write_cannot_be_reported_as_a_denied_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let port: u16 = env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ca = std::fs::read(env::var_os("RUNTAP_PROVIDER_FIXTURE_CA").unwrap()).unwrap();
+    let provider = format!("https://remote.runtap.test:{port}");
+    let http = PublicHttp::fixture(
+        ([127, 0, 0, 1], port).into(),
+        reqwest::Certificate::from_pem(&ca).unwrap(),
+    );
+    let client = http.client();
+    let writes = || async {
+        let reply = client
+            .get(format!("{provider}/requests"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&reply).unwrap()["published"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let apps = AppStore::open(dir.path()).unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    accounts
+        .unlock(crate::access::VaultKey::new(zeroize::Zeroizing::new(
+            [2; 32],
+        )))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    let member = crate::access::users::fixture_principal(dir.path(), "member");
+    apps.create("notes").unwrap();
+    accounts.register_app("notes", &owner).unwrap();
+    accounts
+        .set_role("notes", &owner, &member, Some(AppRole::User))
+        .unwrap();
+    let runtime =
+        AppRuntime::with_client(Path::new(&assets), apps, accounts.clone(), http).unwrap();
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        export default defineApp({
+            accounts: {publisher: {scope:"app", origin:"PROVIDER"}},
+            tools: {
+                publish: { input: {type:"object"}, async run(ctx) {
+                    const reply = await ctx.account("publisher").fetch("PROVIDER/test-publish", {method:"POST"});
+                    return {status:reply.status};
+                }},
+            },
+        });
+    "#
+    .replace("PROVIDER", &provider);
+    let version = deploy(&runtime, &owner, "notes", &source).await;
+    let slot = Slot {
+        name: "publisher",
+        provider: &provider,
+        scope: SlotScope::App,
+        many: false,
+    };
+    let connect = || {
+        let account = accounts
+            .create_account(&owner, &provider, "Publisher", b"fixture-token")
+            .unwrap();
+        accounts
+            .link("notes", &owner, &slot, Some(&account.id))
+            .unwrap();
+        account
+    };
+    let account = connect();
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    let schedule = |actor: &Principal| {
+        let now = now_millis();
+        store
+            .schedule_as(
+                Schedule {
+                    app_id: "notes".into(),
+                    version: version.digest.clone(),
+                    tool: "publish".into(),
+                    effect: Effect::External,
+                    due_at: now,
+                    input: json!({}),
+                },
+                now,
+                false,
+                RunIdentity::personal(actor),
+            )
+            .unwrap()
+            .id
+    };
+    let scheduler = Scheduler::spawn(store.clone(), runtime.clone()).unwrap();
+    let prior = writes().await;
+    for (actor, count) in [(&member, 1), (&owner, 2), (&owner, 3)] {
+        let job = schedule(actor);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while writes().await == prior + count - 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if count == 1 {
+            accounts.set_role("notes", &owner, &member, None).unwrap();
+        } else if count == 2 {
+            accounts.revoke(&owner, &account.id).unwrap();
+            connect();
+        } else {
+            deploy(
+                &runtime,
+                &owner,
+                "notes",
+                &source.replace("status:reply.status", "status:reply.status, version:2"),
+            )
+            .await;
+        }
+        client
+            .get(format!("{provider}/release"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let outcome = terminal(&store, &job).await;
+        assert_eq!(outcome.summary.state, State::Uncertain);
+        assert!(outcome.result.is_none());
+        assert_eq!(writes().await, prior + count);
+        if count == 1 {
+            let denied = terminal(&store, &schedule(&member)).await;
+            assert_eq!(denied.failure, Some(Failure::AccessDenied));
+            assert!(denied.summary.dispatched_at.is_none());
+            assert_eq!(writes().await, prior + count);
+        }
+    }
+    scheduler.stop().await;
+}
+
+#[tokio::test]
 #[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
 async fn saturated_runner_does_not_dispatch_an_external_job() {
     let dir = tempfile::tempdir().unwrap();

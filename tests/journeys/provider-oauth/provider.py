@@ -223,6 +223,13 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({}, 200)
             return
         with LOCK:
+            if self.path == "/test-publish":
+                assert self.headers["Authorization"] == "Bearer fixture-token"
+                generation = RELEASED
+                REQUESTS["published"] = REQUESTS.get("published", 0) + 1
+                released = LOCK.wait_for(lambda: RELEASED > generation, timeout=6)
+                self.reply({}, 201 if released else 503)
+                return
             if self.path == "/register/custom":
                 try:
                     assert self.headers["Content-Type"] == "application/json"

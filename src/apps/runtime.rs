@@ -76,6 +76,8 @@ pub enum InvocationError {
     Account(#[from] AccountError),
     #[error("{0}")]
     Runner(#[from] RunnerError),
+    #[error("This run may have made changes. Check the destination before retrying.")]
+    Uncertain,
     #[error("The provider request is unavailable")]
     Network(#[from] NetworkError),
     #[error("The provider returned HTTP {status}")]
@@ -891,11 +893,12 @@ impl AppRuntime {
             caller,
             build,
             receipt_key,
+            job_id,
             approved_bindings,
             workflow,
             forms,
-            ..
         } = invocation;
+        let external_job = job_id.is_some() && receipt_key.is_none() && workflow.is_none();
         let manifest = build.manifest();
         let tool = &manifest.tools[tool_index];
         let form_input = forms.map(FormInput::new);
@@ -936,14 +939,15 @@ impl AppRuntime {
                     context.failure.lock().ok().and_then(|mut slot| slot.take()),
                 )
             });
-        let value = result?;
-        if context.transaction.is_some() {
-            return context.commit(value).await;
+        let outcome = match result {
+            Ok(value) if context.transaction.is_some() => context.clone().commit(value).await,
+            Ok(value) => context.confirm().map(|()| value),
+            Err(error) => Err(error),
+        };
+        if external_job && outcome.is_err() && context.effect_started.load(Ordering::Acquire) {
+            return Err(InvocationError::Uncertain);
         }
-        if matches!(caller, InvokeAs::User(_) | InvokeAs::Agent(_)) {
-            context.confirm()?;
-        }
-        Ok(value)
+        outcome
     }
 }
 
@@ -1179,6 +1183,7 @@ struct ApplicationContext {
     receipt_key: Option<String>,
     approved_bindings: Option<ApprovalBindings>,
     failure: Mutex<Option<InvocationError>>,
+    effect_started: AtomicBool,
     events: Mutex<PendingEvents>,
     trace: Option<TraceRecorder>,
     authority: ExecutionAuthority,
@@ -1247,6 +1252,7 @@ impl ApplicationContext {
             receipt_key: None,
             approved_bindings: None,
             failure: Mutex::new(None),
+            effect_started: AtomicBool::new(false),
             events: Mutex::new(PendingEvents::default()),
             trace: None,
             authority: ExecutionAuthority::Active,
@@ -1354,8 +1360,13 @@ impl ApplicationContext {
                 filters,
             } => self.emit(name, payload, filters),
             CapabilityRequest::SqlExecute { statement, params } => {
-                self.sql(move |data| query::execute(data, &statement, &params))
-                    .await
+                let result = self
+                    .sql(move |data| query::execute(data, &statement, &params))
+                    .await?;
+                if self.transaction.is_none() {
+                    self.effect_started.store(true, Ordering::Release);
+                }
+                Ok(result)
             }
             CapabilityRequest::SqlQuery { statement, params } => {
                 self.sql(move |data| query::query(data, &statement, &params))
@@ -1382,7 +1393,18 @@ impl ApplicationContext {
                 Ok(json!(ids))
             }
             CapabilityRequest::Fetch { via, url, init } => self.fetch(via, &url, init).await,
-            CapabilityRequest::Workflow { action } => self.workflow_control(action).await,
+            CapabilityRequest::Workflow { action } => {
+                let mutation = matches!(
+                    action,
+                    crate::runner::WorkflowAction::Start { .. }
+                        | crate::runner::WorkflowAction::Terminate { .. }
+                );
+                let result = self.workflow_control(action).await?;
+                if mutation {
+                    self.effect_started.store(true, Ordering::Release);
+                }
+                Ok(result)
+            }
             CapabilityRequest::Elicit { .. } => unreachable!(),
             _ => Err(InvocationError::Forbidden),
         }
@@ -1562,7 +1584,7 @@ impl ApplicationContext {
         init: Option<FetchOptions>,
     ) -> Result<Value> {
         let mut url = Url::parse(url).map_err(|_| NetworkError::Destination)?;
-        let (origin, scheme, account) = match via {
+        let (origin, scheme, account) = match &via {
             Destination::Public => {
                 let origin = self
                     .manifest
@@ -1577,7 +1599,7 @@ impl ApplicationContext {
                 scope,
                 account: id,
             } => {
-                let (account, slot_requirement) = self.account_requirement(&slot, scope)?;
+                let (account, slot_requirement) = self.account_requirement(slot, *scope)?;
                 if slot_requirement.many != id.is_some() {
                     return Err(InvocationError::Forbidden);
                 }
@@ -1585,26 +1607,28 @@ impl ApplicationContext {
                     Url::parse(&account.origin).map_err(|_| NetworkError::Destination)?;
                 check_destination(&approved, &url)?;
                 let binding_key = slot_requirement.binding_key(id.as_deref().unwrap_or_default());
-                let approved_binding = self
+                let mut approved_binding = self
                     .approved_bindings
                     .as_ref()
                     .map(|bindings| {
                         bindings
                             .get(&binding_key)
-                            .map(String::as_str)
+                            .cloned()
                             .ok_or(AccountError::StaleApproval)
                     })
                     .transpose()?;
-                let workflow_key = if !matches!(self.authority, ExecutionAuthority::Active) {
-                    Some(self.runtime.accounts.workflow_approval_key(
-                        &self.app,
-                        self.caller.account_caller(),
-                        &slot_requirement,
-                        approved_binding.ok_or(AccountError::StaleApproval)?,
-                    )?)
-                } else {
-                    None
-                };
+                if !matches!(self.authority, ExecutionAuthority::Active) {
+                    approved_binding = Some(
+                        self.runtime.accounts.workflow_approval_key(
+                            &self.app,
+                            self.caller.account_caller(),
+                            &slot_requirement,
+                            approved_binding
+                                .as_deref()
+                                .ok_or(AccountError::StaleApproval)?,
+                        )?,
+                    );
+                }
                 let selected = self
                     .runtime
                     .accounts
@@ -1614,7 +1638,7 @@ impl ApplicationContext {
                         self.caller.account_caller(),
                         &slot_requirement,
                         id.as_deref(),
-                        workflow_key.as_deref().or(approved_binding),
+                        approved_binding.as_deref(),
                     )
                     .await?;
                 if !self.manifest.events.is_empty() {
@@ -1631,7 +1655,7 @@ impl ApplicationContext {
                 (
                     &account.origin,
                     account.authorization.as_deref(),
-                    Some((selected, slot_requirement.scope)),
+                    Some((selected, slot_requirement, approved_binding)),
                 )
             }
         };
@@ -1664,7 +1688,7 @@ impl ApplicationContext {
             );
         }
         let mut redaction = None;
-        if let Some((account, _)) = &account {
+        if let Some((account, ..)) = &account {
             if let Some(trace) = &self.trace {
                 trace.account(&account.id);
             }
@@ -1677,18 +1701,25 @@ impl ApplicationContext {
             workflow.before_fetch(&method, headers.contains_key("idempotency-key"))?;
         }
         let body = init.body.unwrap_or_default().into_bytes();
+        if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            self.effect_started.store(true, Ordering::Release);
+        }
         let reply = self
             .runtime
             .http
             .request(&approved, url, method, headers, body, 1024 * 1024)
             .await?;
         self.confirm()?;
-        if let (Some((account, SlotScope::Personal)), AccountCaller::Agent(actor)) =
-            (&account, self.caller.account_caller())
-        {
-            self.runtime
-                .accounts
-                .require_agent_account(actor, &self.app, &account.id)?;
+        if let Some((account, slot, approved)) = &account {
+            let current = self.runtime.accounts.workflow_approval_key(
+                &self.app,
+                self.caller.account_caller(),
+                slot,
+                &account.id,
+            )?;
+            if approved.as_ref().is_some_and(|key| *key != current) {
+                return Err(AccountError::StaleApproval.into());
+            }
         }
         let status = provider_status(&reply);
         let retry_after_seconds = match status {
@@ -1697,7 +1728,7 @@ impl ApplicationContext {
         };
         let reply = provider_reply(reply, redaction)?;
         match status {
-            401 if account.as_ref().is_some_and(|(account, _)| account.oauth) => {
+            401 if account.as_ref().is_some_and(|(account, ..)| account.oauth) => {
                 self.remember_failure(AccountError::Reconnect.into());
             }
             400..=599 => self.remember_failure(InvocationError::ProviderStatus {
