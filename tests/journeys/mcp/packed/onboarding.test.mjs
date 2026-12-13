@@ -117,7 +117,11 @@ workspace("Follow a catalog task", async ({ page, url, button, capture }) => {
   await page.getByText("Get page", { exact: true }).waitFor();
   await page.locator("#install-catalog").getByRole("button", { name: "Install Notion" }).click();
   assert.equal(await tool.inputValue(), "get_page");
-  await button("Check account links").click();
+  assert.equal(await button("Check account links").count(), 0);
+  await button("Connect account").click();
+  const setup = page.locator("#link-account");
+  await setup.getByRole("heading", { name: "Personal account", exact: true }).waitFor();
+  await setup.getByText("https://api.notion.com", { exact: true }).waitFor();
   assert.equal(await button("Overview").getAttribute("aria-pressed"), "true");
   await button("Tools").click();
   assert.equal(await tool.inputValue(), "get_page");

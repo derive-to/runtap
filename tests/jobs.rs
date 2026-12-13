@@ -960,7 +960,12 @@ async fn update_workflow_schema(host: &Host, waiting: &Value, changed: bool) {
         .await;
     assert_eq!(deploy.status(), StatusCode::ACCEPTED);
     let preview = value(deploy, StatusCode::ACCEPTED).await;
-    assert_eq!(preview["review"]["migrations"], u8::from(changed));
+    let expected = if changed {
+        json!(["ALTER TABLE records RENAME COLUMN text TO recipient"])
+    } else {
+        json!([])
+    };
+    assert_eq!(preview["review"]["migrations"], expected);
     let jobs = &preview["review"]["affected"]["jobs"];
     assert_eq!(jobs["count"], 1);
     assert_eq!(jobs["sample"][0]["id"], waiting["id"]);
@@ -1068,7 +1073,10 @@ async fn inactive_workflow_steps_never_offer_new_reviews_or_retry_an_obsolete_de
         r#"NOT NULL)", "CREATE INDEX by_text ON records(text)"]"#,
     );
     let path = format!("{app}/source");
-    for (code, migrations) in [(updated, 0), (migrated, 1)] {
+    for (code, migrations) in [
+        (updated, json!([])),
+        (migrated, json!(["CREATE INDEX by_text ON records(text)"])),
+    ] {
         let mut files = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
         files["files"][0]["base64"] = json!(STANDARD.encode(code));
         let saved = value(
