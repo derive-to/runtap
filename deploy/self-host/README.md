@@ -2,8 +2,9 @@
 
 Use Git, a native Linux Docker Engine with BuildKit and Compose, and
 Python 3.12+. From a clean checkout, [obtain the catalog](../../DEVELOPMENT.md#obtain-the-catalog)
-and set `CATALOG` to its path. The builder checks its SHA-256, uses the committed source as the Docker context
-and compares the image's CLI version with the Git revision.
+and set `CATALOG` to its path. The builder verifies the archive’s SHA-256 and uses the committed source as the Docker context.
+Before packaging, it checks the image’s CLI version against the Git revision and reads every catalog file
+as the runtime user to verify its checksum.
 
 ```bash
 set -eo pipefail
