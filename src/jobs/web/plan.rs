@@ -47,7 +47,7 @@ impl WorkflowStepBody {
             .map_err(|_| ApiError::internal())?;
         if validator
             .iter_errors(&partial)
-            .any(|error| self.impossible(&error))
+            .any(|error| self.impossible(schema, &error))
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
@@ -56,14 +56,15 @@ impl WorkflowStepBody {
         }
         Ok(())
     }
-    fn impossible(&self, error: &jsonschema::ValidationError<'_>) -> bool {
+
+    fn impossible(&self, schema: &Value, error: &jsonschema::ValidationError<'_>) -> bool {
         use jsonschema::error::ValidationErrorKind;
         if let ValidationErrorKind::AnyOf { context }
         | ValidationErrorKind::OneOfNotValid { context } = error.kind()
         {
             return context
                 .iter()
-                .all(|errors| errors.iter().any(|e| self.impossible(e)));
+                .all(|errors| errors.iter().any(|e| self.impossible(schema, e)));
         }
         let mut path = error.evaluation_path().segments();
         use jsonschema::paths::LocationSegment::Property;
@@ -72,7 +73,7 @@ impl WorkflowStepBody {
                 "$ref" | "$dynamicRef" => continue,
                 "allOf" | "anyOf" | "oneOf" | "dependentSchemas" => {
                     if path.next().is_none() {
-                        return false;
+                        return self.fixed_overlap(schema, error);
                     }
                 }
                 "properties" | "patternProperties" => {
@@ -83,13 +84,54 @@ impl WorkflowStepBody {
                 "additionalProperties" => {
                     return self.input.pointer(error.instance_path().as_str()).is_some();
                 }
-                "type" | "required" | "dependentRequired" | "propertyNames" | "minProperties"
-                | "maxProperties" => return true,
+                name if checks_shape(name) => return true,
                 _ => return false,
             }
         }
         true
     }
+
+    fn fixed_overlap(&self, schema: &Value, error: &jsonschema::ValidationError<'_>) -> bool {
+        let jsonschema::error::ValidationErrorKind::OneOfMultipleValid { context } = error.kind()
+        else {
+            return false;
+        };
+        let Some(choices) = schema
+            .pointer(error.schema_path().as_str())
+            .and_then(Value::as_array)
+        else {
+            return false;
+        };
+        choices
+            .iter()
+            .zip(context)
+            .filter(|(choice, errors)| errors.is_empty() && self.fixed_choice(choice))
+            .nth(1)
+            .is_some()
+    }
+
+    fn fixed_choice(&self, choice: &Value) -> bool {
+        choice.is_boolean()
+            || choice.as_object().is_some_and(|fields| {
+                fields.iter().all(|(name, rule)| match name.as_str() {
+                    "properties" => self.from_previous.keys().all(|key| rule.get(key).is_none()),
+                    "title" | "description" => true,
+                    _ => checks_shape(name),
+                })
+            })
+    }
+}
+
+fn checks_shape(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        "type"
+            | "required"
+            | "dependentRequired"
+            | "propertyNames"
+            | "minProperties"
+            | "maxProperties"
+    )
 }
 
 pub(super) async fn create_workflow(
