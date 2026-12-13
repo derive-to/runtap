@@ -914,7 +914,10 @@ impl CustomGrant {
                 self.scopes
                     .binary_search_by(|requested| requested.as_str().cmp(scope))
                     .is_err()
-            }) || self.scopes.iter().any(|scope| {
+            }) {
+                return Err(Error::UnexpectedPermissions);
+            }
+            if self.scopes.iter().any(|scope| {
                 granted.binary_search(&scope.as_str()).is_err()
                     && self.optional_scopes.binary_search(scope).is_err()
             }) {

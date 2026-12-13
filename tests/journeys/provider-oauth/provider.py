@@ -131,7 +131,10 @@ class Provider(BaseHTTPRequestHandler):
                     assert query["redirect_uri"] == REGISTERED_CUSTOM_CLIENTS[client]
                     assert query["resource"] == f"https://{self.headers['Host']}"
                 assert query["response_type"] == "code"
-                assert query["scope"] in {READ_SCOPE, WRITE_SCOPE, OFFLINE_WRITE_SCOPE}
+                if query.get("scenario") in {"implicit", "implicit_named"}:
+                    assert "scope" not in query
+                else:
+                    assert query["scope"] in {READ_SCOPE, WRITE_SCOPE, OFFLINE_WRITE_SCOPE}
                 assert query["code_challenge_method"] == "S256"
                 assert len(query["code_challenge"]) == 43
                 code = secrets.token_urlsafe(27)
@@ -341,7 +344,7 @@ class Provider(BaseHTTPRequestHandler):
                         if not resumed:
                             self.reply({"error":"fixture_timeout"}, 503)
                             return
-                    self.issue(scenario, "connected", 1, client, auth["scope"])
+                    self.issue(scenario, "connected", 1, client, auth.get("scope", READ_SCOPE))
                     return
                 assert grant == "refresh_token" and "code_verifier" not in form
                 assert "redirect_uri" not in form
@@ -370,7 +373,7 @@ class Provider(BaseHTTPRequestHandler):
         tokens = {"access_token": access, "scope": scope, "token_type": "Bearer"}
         if scenario == "wrong_type":
             tokens["token_type"] = "user"
-        if scenario == "missing_scope":
+        if scenario in {"missing_scope", "implicit"}:
             del tokens["scope"]
         CUSTOM_USERS[f"Bearer {access}"] = "second-fixture-user" if scenario == "different_identity" else "first-fixture-user"
         CUSTOM_SCOPES[f"Bearer {access}"] = scope

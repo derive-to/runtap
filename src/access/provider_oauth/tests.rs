@@ -760,6 +760,33 @@ async fn reviewed_registration_https_fixture() {
             .1["clients"][0]["revision"],
         3
     );
+    let service = "/api/apps/defaults/accounts/work";
+    let defaults = json!({"label":"Default grant","client":{"id":id,"revision":3}});
+    let (callback, response) =
+        consent_for(&host, member, service, defaults.clone(), "implicit_named").await;
+    let (status, error) = host.post(&callback, member, response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("additional permissions"),
+        "{error}"
+    );
+    assert!(host.accounts.list(&member.principal).unwrap().is_empty());
+    let (callback, response) = consent_for(&host, member, service, defaults, "implicit").await;
+    let (status, account) = host.post(&callback, member, response).await;
+    assert_eq!(status, StatusCode::OK, "{account}");
+    let target = format!(
+        "/api/accounts/{}",
+        account["account"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.request(Method::DELETE, &target, Some(member), ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
     let narrow = json!({"revision":3,"access":[
         {"resource":related,"scopes":["work:read","work:write"],"audience":{"type":"everyone"}},
         {"resource":related,"profile_origin":origin,"scopes":["work:read"],"audience":{"type":"everyone"}},

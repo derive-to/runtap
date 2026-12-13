@@ -208,6 +208,10 @@ impl From<Error> for ApiError {
                 StatusCode::BAD_REQUEST,
                 "Start a new connection from Accounts and finish it in the same browser session.",
             ),
+            Error::UnexpectedPermissions => Self(
+                StatusCode::BAD_REQUEST,
+                "The provider returned additional permissions. No account was saved. Ask your administrator to check the integration’s requested permissions.",
+            ),
             Error::Rejected => Self(
                 StatusCode::BAD_REQUEST,
                 "The provider did not grant the requested account access.",

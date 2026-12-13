@@ -36,6 +36,7 @@ enum Error {
     State,
     Version,
     ConfigurationChanged,
+    UnexpectedPermissions,
     Rejected,
     Unavailable,
     Busy,
