@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use super::{ApprovalBindings, Failure, JobError, Result};
 use crate::{
     access::{PersonalLabels, Principal},
-    apps::StoreError,
+    runner::Manifest,
     service::HostState,
 };
 
@@ -65,20 +65,19 @@ impl<'a> Selections<'a> {
         app: &str,
         pins: &ApprovalBindings,
     ) -> Result<Vec<StepAccount>> {
-        if pins.is_empty() {
-            return Ok(vec![]);
-        }
         let current = match self.apps.entry(app.into()) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(match self.state.apps.active_manifest(app) {
-                Ok(Some((_, manifest))) => Some(
-                    self.state
-                        .accounts
-                        .personal_links(app, self.actor, &manifest)?,
-                ),
-                Ok(None) | Err(StoreError::NotFound(_)) => Some(AppLinks::new()),
-                Err(_) => None,
-            }),
+            Entry::Vacant(entry) => {
+                entry.insert(match self.state.apps.active_manifest::<Manifest>(app) {
+                    Ok(Some((_, manifest))) if !manifest.accounts.is_empty() => Some(
+                        self.state
+                            .accounts
+                            .personal_links(app, self.actor, &manifest)?,
+                    ),
+                    Ok(Some(_)) => Some(AppLinks::new()),
+                    Ok(None) | Err(_) => None,
+                })
+            }
         }
         .as_ref()
         .ok_or(JobError::Rejected(Failure::VersionUnavailable))?;
@@ -206,21 +205,19 @@ pub(crate) fn review_contexts<'a>(
          LEFT JOIN authored_workflow_runs AS step ON step.review_id=target.value
          JOIN scheduled_jobs AS job ON job.id=coalesce(step.job,target.value)
          LEFT JOIN workflows AS flow ON flow.id=job.workflow
-         WHERE job.state IN ('awaiting_approval','pending')
-           AND (job.selected_accounts IS NOT NULL OR job.workflow IS NOT NULL)",
+         WHERE job.state='awaiting_approval' OR
+               (job.state='pending' AND (job.selected_accounts IS NOT NULL OR job.workflow IS NOT NULL))",
     )?;
     let mut rows = query.query([serde_json::to_string(&ids)?])?;
     let mut selections = Selections::new(state, actor);
     while let Some(row) = rows.next()? {
-        let (issue, version_unavailable) =
-            match crate::sqlite::optional_json::<ApprovalBindings>(row, 2)? {
-                Some(pins) => match selections.issue(&row.get::<_, String>(1)?, &pins) {
-                    Ok(issue) => (issue, false),
-                    Err(JobError::Rejected(Failure::VersionUnavailable)) => (None, true),
-                    Err(error) => return Err(error),
-                },
-                None => (None, false),
-            };
+        let pins = crate::sqlite::optional_json::<ApprovalBindings>(row, 2)?.unwrap_or_default();
+        let (issue, version_unavailable) = match selections.issue(&row.get::<_, String>(1)?, &pins)
+        {
+            Ok(issue) => (issue, false),
+            Err(JobError::Rejected(Failure::VersionUnavailable)) => (None, true),
+            Err(error) => return Err(error),
+        };
         let total = row.get(4)?;
         let name: Option<String> = row.get(5)?;
         let plan = if total > 1 || name.is_some() {

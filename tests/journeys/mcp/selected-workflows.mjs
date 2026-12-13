@@ -353,11 +353,14 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable");
   try {
     const { jobs } = await api("mcp/pending");
-    assert.equal(jobs.find(job => job.id === reviewed.last_job).version_unavailable, true);
+    for (const id of [reviewed.last_job, gate[0].id, delayed]) {
+      assert.equal(jobs.find(job => job.id === id).version_unavailable, true);
+    }
     assert.ok(jobs.some(job => job.id === healthy.id && !job.version_unavailable));
     await page.goto(origin + "/connection?view=approvals");
     await page.locator("li").filter({hasText: "Archive digest"}).getByText("App unavailable", {exact: true}).waitFor();
     assert.equal(await page.locator('a[href$="run=' + reviewed.last_job + '"]').count(), 0);
+    assert.equal(await page.getByRole("link", {name: /inbox[.]/}).count(), 0);
     if (evidence) await page.screenshot({path: evidence + "/selected-outage.png", fullPage: true});
     await page.locator('a[href$="run=' + healthy.id + '"]').click();
     await page.locator("#run-" + healthy.id).getByRole("button", { name: "Review run input" }).click();
