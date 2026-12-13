@@ -14,8 +14,7 @@
     {#if schedules.status}Check automation status
     {:else if summary}{summary.total} {summary.total === 1 ? "automation" : "automations"}
       {#if summary.attention} · {summary.attention} {summary.attention === 1 ? "needs" : "need"} attention
-      {:else if summary.next_due !== null} · Next {next.format(summary.next_due)}
-      {:else} · Paused{/if}
+      {:else if summary.next_due !== null} · Next {next.format(summary.next_due)}{/if}
     {/if}
     <ChevronRight class="ml-auto max-sm:hidden" size={16}/>
   </a>

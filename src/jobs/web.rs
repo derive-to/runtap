@@ -281,21 +281,10 @@ fn visit_automations(
             }
             step.app_name = name.clone();
         }
-        let version = mark_retired(state, &mut versions, &mut rule).and_then(|retired| {
-            rule.show_accounts(&mut selections)?;
-            Ok(retired)
-        });
-        let (retired, unavailable) = match version {
-            Ok(retired) => (retired, false),
-            Err(JobError::Rejected(Failure::VersionUnavailable)) => {
-                rule.next_due = None;
-                (false, true)
-            }
-            Err(error) => return Err(error),
-        };
+        let retired = describe_schedule(state, &mut versions, &mut rule, Some(&mut selections))?;
         let issue = match rule.last_state {
             Some(Uncertain) => Some("Check the destination before retrying"),
-            _ if unavailable => Some("Version unavailable"),
+            _ if rule.version_unavailable => Some("Version unavailable"),
             _ if retired => Some("Version changed"),
             _ if rule.account_changed => Some("Account changed"),
             Some(AwaitingApproval) => Some("Review required"),
@@ -376,6 +365,28 @@ fn visible_schedule(
         .can_run_workflow(&apps, scope.actor, rule.run_as == RunMode::App)?)
 }
 
+fn describe_schedule(
+    state: &HostState,
+    versions: &mut BTreeMap<String, Result<Option<String>, super::Failure>>,
+    rule: &mut RecurringSchedule,
+    selections: Option<&mut Selections<'_>>,
+) -> super::Result<bool> {
+    let details = mark_retired(state, versions, rule).and_then(|retired| {
+        if let Some(selections) = selections {
+            rule.show_accounts(selections)?;
+        }
+        Ok(retired)
+    });
+    match details {
+        Err(JobError::Rejected(super::Failure::VersionUnavailable)) => {
+            rule.version_unavailable = true;
+            rule.next_due = None;
+            Ok(false)
+        }
+        other => other,
+    }
+}
+
 fn mark_retired(
     state: &HostState,
     versions: &mut BTreeMap<String, Result<Option<String>, super::Failure>>,
@@ -428,10 +439,13 @@ async fn listed_schedules(
         let mut versions = BTreeMap::new();
         let mut selections = Selections::new(scope.state, scope.actor);
         for rule in &mut schedules {
-            mark_retired(scope.state, &mut versions, rule).map_err(job_error)?;
-            if show_accounts {
-                rule.show_accounts(&mut selections).map_err(job_error)?;
-            }
+            describe_schedule(
+                scope.state,
+                &mut versions,
+                rule,
+                show_accounts.then_some(&mut selections),
+            )
+            .map_err(job_error)?;
         }
         Ok(SchedulePage {
             schedules,
@@ -467,11 +481,14 @@ async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
         {
             return Err(ApiError::not_found());
         }
-        let retired =
-            mark_retired(scope.state, &mut BTreeMap::new(), &mut rule).map_err(job_error)?;
-        rule.show_accounts(&mut Selections::new(scope.state, scope.actor))
-            .map_err(job_error)?;
-        if retired || rule.account_changed {
+        let retired = describe_schedule(
+            scope.state,
+            &mut BTreeMap::new(),
+            &mut rule,
+            Some(&mut Selections::new(scope.state, scope.actor)),
+        )
+        .map_err(job_error)?;
+        if retired || rule.version_unavailable || rule.account_changed {
             let db = scope.store.connect(false).map_err(job_error)?;
             let plan = access.plan(&db).map_err(job_error)?.schedule_plan(&rule);
             let plan_json =
@@ -1984,8 +2001,14 @@ mod tests {
                 }
             }
             let saved = schedule_plan((
-                State(host.clone()), member.clone(), Path(("digest".into(), plan.id.clone()))
-            )).await.map_err(|ApiError(status, message)| (status, message)).unwrap().0;
+                State(host.clone()),
+                member.clone(),
+                Path(("digest".into(), plan.id.clone())),
+            ))
+            .await
+            .map_err(|ApiError(status, message)| (status, message))
+            .unwrap()
+            .0;
             assert_eq!(saved["plan"]["steps"][0]["tool"], "record");
             assert!(saved.get("apps").is_none() && saved.get("token").is_none());
             let counts = summary().await;

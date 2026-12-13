@@ -4,7 +4,7 @@ export type Cadence = { cron: { expression: string; timezone: string } } | { cro
 
 export type Schedule = Cadence & {
   id: string; name?: string; automatic_approval?: boolean; tool: string; run_as: string; version: string; next_due: number | null; cancelled_at?: number;
-  steps?: PlanStep[]; last_workflow?: string; selected_accounts: boolean; account_changed?: boolean;
+  steps?: PlanStep[]; last_workflow?: string; selected_accounts: boolean; account_changed?: boolean; version_unavailable?: boolean;
   requires_owner_access?: boolean;
   suspended: boolean; manually_paused: boolean; paused: boolean; last_state: string | null; last_failure?: string | null;
 };

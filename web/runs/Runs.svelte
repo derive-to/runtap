@@ -33,7 +33,7 @@
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
   const dueJob = (state: string | null) => state === "pending" || state === "claimed" || state === "dispatched";
   const busy = (s: Schedule) => dueJob(s.last_state) || s.last_state === "awaiting_approval";
-  const current = (s: Schedule) => s.version === app.active?.digest && !s.steps?.some(step => step.retired);
+  const current = (s: Schedule) => !s.version_unavailable && s.version === app.active?.digest && !s.steps?.some(step => step.retired);
   const ready = (s: Schedule) => current(s) && !s.account_changed;
   const query = new URLSearchParams(location.search);
   const selected = query.get("schedule");
@@ -153,6 +153,7 @@
 
   function scheduleState(s: Schedule) {
     if (s.suspended) return "Suspended";
+    if (s.version_unavailable) return s.manually_paused ? "Paused" : "Version unavailable";
     if (!current(s)) return s.manually_paused ? "Paused" : "Retired version";
     if (s.manually_paused || s.paused) return "Paused";
     if (s.account_changed) return "Account changed";
@@ -162,6 +163,7 @@
 
   function scheduleDetail(s: Schedule) {
     if (s.last_state === "uncertain") return "The last action may have completed. Check the destination before retrying.";
+    if (s.version_unavailable) return "An app in this schedule couldn’t be read. Check the deployment before resuming.";
     if (s.suspended && s.selected_accounts && s.last_failure === "access_denied")
       return "Check access to the app and selected accounts. Ask your agent to propose a replacement.";
     if (s.suspended) return s.last_failure?.replaceAll("_", " ");

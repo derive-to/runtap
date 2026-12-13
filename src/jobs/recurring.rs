@@ -126,6 +126,8 @@ pub struct RecurringSchedule {
     pub selected_accounts: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub account_changed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub version_unavailable: bool,
 }
 
 fn schedule_cursor(cursor: &str) -> Option<(bool, i64, &str)> {
@@ -205,6 +207,7 @@ impl RecurringSchedule {
             cancelled_at,
             last_job: row.get(9)?,
             account_changed: false,
+            version_unavailable: false,
             selected_accounts: steps.iter().any(|step| {
                 step.selected_accounts
                     .as_ref()
