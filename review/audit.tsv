@@ -15,8 +15,8 @@ ID	Concern	Baseline evidence	Verdict	Decision	Reason	Implementation	Verification
 14	Proposal orchestration			Pending				
 15	Real agent outcomes			Pending				
 16	Review lifetime and restart			Pending				
-17	Per-tool authority			Pending				
-18	External effects and recovery			Pending				
+17	Per-tool authority	e47cf64 runtime.review_destinations and jobs.workflow_slots included every eligible account even for a public query.	Yes	Improved	Declare an optional subset per tool. Enforce it in the host, approvals, activation and scheduling. Use the app declaration when every tool has the same needs.	ca641a6	runner tool_network_tests, tests/runner.rs attempted scoped fetch denied, jobs.workspace reviewed account change rejected	No inference from app code. Unscoped tools keep full declared authority. Workflow starts require the app-wide ceiling.
+18	External effects and recovery	e47cf64 apps/runtime.rs effect() used the entire manifest. A SQL operation in a mixed app could become an uncertain send.	Yes	Improved	Use the selected tool's allowed accounts and destinations for the actual caller, independent of read-only hints. A potential send retains conservative recovery.	ca641a6	reviews_and_recovery_follow_only_the_selected_tools_and_identity checks 5 tools under 2 identities. Workerd refuses out-of-scope fetch.	Actual effects of arbitrary HTTPS requests cannot be proven from their labels.
 19	Human review of consequences			Pending				
 20	Shared decision paths			Pending				
 21	Background execution models			Pending				
@@ -46,9 +46,9 @@ ID	Concern	Baseline evidence	Verdict	Decision	Reason	Implementation	Verification
 45	Resource names and identifiers			Pending				
 46	Workflow depth			Pending				
 47	Independent catalog contract			Pending				
-48	Dashboard authority			Pending				
+48	Dashboard authority	Apps reconstructed schedule visibility and list totals using schedule pages. Automations also queried installed apps.	Yes	Consolidated	Derive names, visible counts and issue priority in the existing server visibility check.	827978b dashboard worktree	progress/automation unit-summary and int-summary, 401 real personal schedules, cross-app revocation	Current app details still need version-specific data.
 49	Refresh and invalidation			Pending				
-50	Compact workspace summary			Pending				
+50	Compact workspace summary	e47cf64 signed-in Apps fetched 3 serial pages, 175168 bytes for 401 schedules.	Yes	Improved	A scoped response gives counts and first due date without loading every page into the browser.	827978b dashboard worktree	progress/automation before and debug-1, 1 request and 52 bytes, real local package baseline	Server still scans active rows. Full search pages on demand.
 51	Routes and navigation			Pending				
 52	Simpler dashboard			Pending				
 53	Stable operator paths			Pending				
@@ -64,3 +64,4 @@ ID	Concern	Baseline evidence	Verdict	Decision	Reason	Implementation	Verification
 63	Build identity			Pending				
 64	Usability checks			Pending				
 65	Fresh development environment			Pending				
+X1	Read-only tool writes	e47cf64 runner broker allowed SQL execution, event emission and workflow mutations on query tools. Codex initial review finding 1.	Yes	Improved	Block local mutations in the broker. Keep provider queries using POST available because the HTTP method cannot prove provider behavior.	ca641a6	tests/runner.rs runs mislabeledQuery and verifies exact unchanged row count in reopened app DB	Provider reads still depend on the trusted integration and provider permission scopes.
