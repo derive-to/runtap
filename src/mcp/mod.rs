@@ -654,6 +654,7 @@ async fn authorize(
         (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, challenge)],
+            "Authorize this agent in Runtap. If it was already connected, reconnect it or ask your operator to check access.",
         )
             .into_response()
     };

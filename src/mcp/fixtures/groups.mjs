@@ -107,7 +107,14 @@ async function verifyDeparture(operator, member, editor, origin, memberId, edito
   assert.match(consequence, /1 schedule and 1 queued run/);
   assert.match(consequence, /2 apps and all app data/);
   await api(member, origin, "/api/session", "GET", undefined, 401);
-  await assert.rejects(client.listTools(), { code: 401 });
+  const challenge = await fetch(origin + "/mcp", { method:"POST" });
+  assert.equal(challenge.status, 401);
+  assert.equal(challenge.headers.get("www-authenticate"), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="mcp"`);
+  assert.equal(challenge.headers.get("cache-control"), "no-store");
+  const hint = await challenge.text();
+  assert.equal(hint, "Authorize this agent in Runtap. If it was already connected, reconnect it or ask your operator to check access.");
+  await assert.rejects(client.listTools(), error => error.code === 401 && error.message.endsWith(hint));
+  console.log("PASS missing and revoked MCP grants receive the same private 401 guidance and OAuth challenge.");
   const jobs = new DatabaseSync(join(profile, "jobs.sqlite"), {readOnly:true});
   const state = jobs.prepare("SELECT state FROM scheduled_jobs WHERE id=?");
   assert.equal(state.get(personal.id).state, "cancelled");
