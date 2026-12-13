@@ -812,31 +812,41 @@ async fn renewed_approval_preserves_the_remaining_step_retries() {
     .await;
     assert_eq!(renewed["review"]["tool"], "restricted", "{renewed}");
     assert_ne!(step_review(&first), step_review(&renewed));
-    let activity = value(
-        host.admin(Method::GET, "/api/activity", None).await,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(
-        activity
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["tool"] == "restricted")
-            .count(),
-        1
-    );
+    assert_eq!(restricted_attempts(&host).await, 1);
     assert_eq!(
         host.approve(&step_review(&renewed)).await.status(),
         StatusCode::NO_CONTENT
     );
+    let remaining = wait_workflow(&host, &run, |r| {
+        r["status"] == "waiting" || r["status"] == "errored"
+    })
+    .await;
+    assert_eq!(remaining["status"], "waiting");
+    assert!(remaining.get("review").is_none());
+    assert_eq!(restricted_attempts(&host).await, 2);
+    drop(host.daemon);
+    set_workflow_due(&profile, &first, "pending", 0);
+
+    let host = Host::start(&profile).await;
     let failed = wait_workflow(&host, &run, |r| {
         r["status"] == "waiting" || r["status"] == "errored"
     })
     .await;
     assert_eq!(failed["error"], "app operation", "{failed}");
     assert!(failed.get("review").is_none());
+    assert_eq!(restricted_attempts(&host).await, 3);
     assert_eq!(mutation_receipts(&profile), 0);
+}
+
+async fn restricted_attempts(host: &Host) -> usize {
+    let activity = host.admin(Method::GET, "/api/activity", None).await;
+    value(activity, StatusCode::OK)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["tool"] == "restricted" && r["outcome"] == "failed")
+        .count()
 }
 
 #[tokio::test(flavor = "multi_thread")]
