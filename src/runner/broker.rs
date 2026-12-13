@@ -67,12 +67,7 @@ impl Authority {
         if tool.is_some_and(|t| t.read_only)
             && matches!(
                 request,
-                CapabilityRequest::SqlExecute { .. }
-                    | CapabilityRequest::Emit { .. }
-                    | CapabilityRequest::Workflow {
-                        action: super::WorkflowAction::Start { .. }
-                            | super::WorkflowAction::Terminate { .. }
-                    }
+                CapabilityRequest::SqlExecute { .. } | CapabilityRequest::Emit { .. }
             )
         {
             return false;
@@ -92,11 +87,12 @@ impl Authority {
                     && params.iter().all(|val| !val.is_array() && !val.is_object())
             }
             CapabilityRequest::Emit { name, .. } => manifest.events.contains_key(name),
-            CapabilityRequest::Workflow { action } => {
-                !manifest.workflows.is_empty()
-                    && !(matches!(action, super::WorkflowAction::Start { .. })
-                        && tool.is_some_and(|t| t.network.is_some()))
-            }
+            CapabilityRequest::Workflow { action } => match action {
+                super::WorkflowAction::Start { .. } | super::WorkflowAction::Terminate { .. } => {
+                    tool.is_some_and(|tool| tool.can_change_workflows(manifest))
+                }
+                _ => !manifest.workflows.is_empty(),
+            },
             CapabilityRequest::Elicit { .. } => true,
             CapabilityRequest::Accounts { slot, scope } => {
                 if *scope == AccountScope::Personal && matches!(caller, Caller::App { .. }) {

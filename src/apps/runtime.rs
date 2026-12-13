@@ -918,7 +918,7 @@ pub(crate) fn effect(manifest: &Manifest, tool: &ToolDefinition, personal: bool)
     let has_account = manifest.accounts.iter().any(|(name, slot)| {
         tool.permits_account(name) && (personal || slot.scope == AccountScope::App)
     });
-    if !has_account && tool.origins(manifest).is_empty() {
+    if !has_account && tool.origins(manifest).is_empty() && !tool.can_change_workflows(manifest) {
         Effect::Local
     } else {
         Effect::External

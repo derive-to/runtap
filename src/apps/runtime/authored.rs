@@ -52,7 +52,13 @@ impl WorkflowLease {
                         action: WorkflowAction::Get { .. } | WorkflowAction::List { .. }
                     }
             ),
-            StepAccess::Mutation => !matches!(request, CapabilityRequest::Fetch { .. }),
+            StepAccess::Mutation => !matches!(
+                request,
+                CapabilityRequest::Fetch { .. }
+                    | CapabilityRequest::Workflow {
+                        action: WorkflowAction::Terminate { .. }
+                    }
+            ),
         };
         allowed.then_some(()).ok_or(InvocationError::Forbidden)
     }

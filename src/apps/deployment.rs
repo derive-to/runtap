@@ -649,6 +649,8 @@ fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Valu
                 "approvalPolicy": input["approvalPolicy"],
                 "readOnly": tool.read_only(),
                 "network": input["network"],
+                "workflowControl": !tool.read_only() && input["network"].is_null()
+                    && manifest["workflows"].as_object().is_some_and(|w| !w.is_empty()),
             })),
         );
     }
@@ -656,6 +658,8 @@ fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Valu
 }
 
 fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
+    let old_manifest = before;
+    let new_manifest = after;
     let before = capabilities(before);
     let after = capabilities(after);
     let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
@@ -671,7 +675,7 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                 (_, None) => "removed",
                 _ => "changed",
             };
-            let details = |value: &Value| match *kind {
+            let details = |value: &Value, manifest: &Value| match *kind {
                 "Account slot" => {
                     let mut description = format!(
                         "{} access at {}",
@@ -723,6 +727,28 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                         } else {
                             details.push_str(&format!("access to {}", access.join(", ")));
                         }
+                    } else if old.is_some()
+                        && new.is_some()
+                        && old.map(|v| &v["network"]) != new.map(|v| &v["network"])
+                    {
+                        let accounts = manifest["accounts"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|accounts| accounts.keys().map(String::as_str));
+                        let origins = manifest["publicOrigins"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str);
+                        let all = accounts.chain(origins).collect::<Vec<_>>();
+                        if !all.is_empty() {
+                            details.push_str(&format!(", full app access to {}", all.join(", ")));
+                        } else {
+                            details.push_str(", no network access");
+                        }
+                    }
+                    if value["workflowControl"] == true {
+                        details.push_str(", can start or stop workflows");
                     }
                     Some(details)
                 }
@@ -741,8 +767,8 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                 kind,
                 name: (*name).to_owned(),
                 action,
-                before: old.and_then(|value| details(value)),
-                after: new.and_then(|value| details(value)),
+                before: old.and_then(|value| details(value, old_manifest)),
+                after: new.and_then(|value| details(value, new_manifest)),
                 previous: old.map(|v| v.as_ref().clone()),
                 proposed: new.map(|v| v.as_ref().clone()),
             })
@@ -769,6 +795,20 @@ mod tests {
         assert_eq!(
             changes[0].after.as_deref(),
             Some("direct call, access to work")
+        );
+        let mut scoped = after.clone();
+        scoped["accounts"] = json!({"work":{},"private":{}});
+        scoped["publicOrigins"] = json!(["https://status.example"]);
+        let mut inherited = scoped.clone();
+        inherited["tools"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("network");
+        let delta = capability_changes(&scoped, &inherited);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(
+            delta[0].after.as_deref(),
+            Some("direct call, full app access to private, work, https://status.example")
         );
     }
 

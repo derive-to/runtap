@@ -353,6 +353,10 @@ impl ToolDefinition {
         self.approval == Some(true) && self.approval_policy.is_none()
     }
 
+    pub(crate) fn can_change_workflows(&self, manifest: &Manifest) -> bool {
+        !self.read_only && self.network.is_none() && !manifest.workflows.is_empty()
+    }
+
     pub(crate) fn permits_account(&self, name: &str) -> bool {
         self.network
             .as_ref()
@@ -984,6 +988,30 @@ mod tool_network_tests {
         review.retain_tool_network(&["cache", "search", "send"]);
         assert_eq!(review.accounts.keys().collect::<Vec<_>>(), ["writer"]);
         assert_eq!(review.public_origins, ["https://public.example"]);
+    }
+
+    #[test]
+    fn workflow_control_is_an_independent_effect() {
+        let mut manifest = mixed();
+        manifest.accounts.clear();
+        manifest.public_origins.clear();
+        manifest.workflows.insert(
+            "report".into(),
+            WorkflowDefinition {
+                input: json!(true),
+                output: None,
+                description: None,
+            },
+        );
+        let mut tool = manifest.tools[4].clone();
+        assert_eq!(effect(&manifest, &tool, true), Effect::External);
+        assert!(tool.can_change_workflows(&manifest));
+        tool.read_only = true;
+        assert_eq!(effect(&manifest, &tool, true), Effect::Local);
+        assert!(!tool.can_change_workflows(&manifest));
+        let local = &manifest.tools[0];
+        assert_eq!(effect(&manifest, local, true), Effect::Local);
+        assert!(!local.can_change_workflows(&manifest));
     }
 
     #[test]
