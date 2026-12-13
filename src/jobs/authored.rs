@@ -368,11 +368,18 @@ impl JobStore {
     }
 
     fn read_authored(&self, db: &rusqlite::Connection, job: Job) -> Result<AuthoredRun> {
-        let (step, error, stopped, review) = db
+        let delayed = job.summary.state == State::Pending && job.summary.due_at > now_millis();
+        let (step, error, stopped, review, waiting) = db
             .query_row(
-                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool'
+                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool',
+                        CASE WHEN ?2 THEN attempts>0 OR (
+                            SELECT receipt->>'$.step.name'=current_step
+                               AND receipt->>'$.step.kind' IN ('sleep','sleepUntil')
+                            FROM authored_workflow_checkpoints WHERE job=?1
+                            ORDER BY ordinal DESC LIMIT 1
+                        ) END
                  FROM authored_workflow_runs WHERE job=?1",
-                [&job.summary.id],
+                params![job.summary.id, delayed],
                 |row| {
                     let review = match job.summary.state {
                         State::AwaitingApproval => Some(StepReview {
@@ -382,14 +389,20 @@ impl JobStore {
                         }),
                         _ => None,
                     };
-                    Ok((row.get(0)?, row.get(1)?, row.get::<_, bool>(2)?, review))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get::<_, bool>(2)?,
+                        review,
+                        row.get::<_, Option<bool>>(5)?,
+                    ))
                 },
             )
             .optional()?
             .ok_or(JobError::NotFound)?;
         let status = match job.summary.state {
             State::Pending | State::Claimed | State::Dispatched if stopped => "terminating",
-            State::Pending if job.summary.due_at > now_millis() => "waiting",
+            State::Pending if waiting == Some(true) => "waiting",
             State::AwaitingApproval => "waiting",
             State::Pending => "queued",
             State::Claimed | State::Dispatched => "running",
