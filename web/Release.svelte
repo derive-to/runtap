@@ -1,18 +1,19 @@
 <script lang="ts">
+  import Dialog from "./ui/dialog.svelte";
   import { CircleArrowUp } from "@lucide/svelte";
   import Button from "./ui/button.svelte";
   import { api } from "./api";
   type Release = { current: string; available: string; notes?: string };
   const release = api<{update?: Release}>("/api/self-host/update").then(r => r.update).catch(() => undefined);
-  let dialog: HTMLDialogElement;
+  let dialog = $state<HTMLDialogElement>();
 </script>
 
 {#await release then update}
   {#if update}
     <aside id="release-notice">
-      <Button variant="outline" id="open-release-notice" title={`How to update to v${update.available}`} onclick={() => dialog.showModal()}><CircleArrowUp/><span>How to update to v{update.available}</span></Button>
+      <Button variant="outline" id="open-release-notice" title={`How to update to v${update.available}`} onclick={() => dialog?.showModal()}><CircleArrowUp/><span>How to update to v{update.available}</span></Button>
     </aside>
-    <dialog id="release-dialog" bind:this={dialog} aria-labelledby="release-dialog-title">
+    <Dialog id="release-dialog" bind:ref={dialog} aria-labelledby="release-dialog-title">
       <h2 id="release-dialog-title">How to update Runtap</h2>
       <p id="release-versions">This instance runs v{update.current}. Your release feed lists v{update.available}.</p>
       <ol>
@@ -22,6 +23,6 @@
       </ol>
       {#if update.notes}<a id="release-notes" target="_blank" rel="noopener noreferrer" href={update.notes}>Release notes</a>{/if}
       <form method="dialog"><Button variant="outline" type="submit">Close</Button></form>
-    </dialog>
+    </Dialog>
   {/if}
 {/await}

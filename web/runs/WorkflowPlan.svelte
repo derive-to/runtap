@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RunState from "./RunState.svelte";
   import Button from "../ui/button.svelte";
   import { api, appPath, errorMessage } from "../api";
   import Approval from "./Approval.svelte";
@@ -43,7 +44,7 @@
   }
 </script>
 
-<div class="workflow-plan">
+<div class="workflow-plan mt-3 rounded-lg bg-secondary/60 px-4 py-3">
   <p class="muted">
     {#if run}
       {active ? "Current run" : "Last run"} · {new Date(run.created_at).toLocaleString()}
@@ -58,20 +59,20 @@
       Waiting for the first run
     {/if}
   </p>
-  <ol aria-label="Workflow steps">
+  <ol class="mt-2 space-y-2 marker:text-muted-foreground" aria-label="Workflow steps">
     {#each steps as step, index}
       {@const job = run?.steps[index]}
       {@const waiting = active && index > current}
       <li>
-        <div class="step">
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span><strong>{step.app_id}</strong> · {step.tool}</span>
           {#if step.retired}
-            <span class="problem">Retired version</span>
+            <RunState state="Retired version"/>
           {/if}
           {#if job && !waiting}
-            <span class="step-state" class:problem={["failed","uncertain"].includes(job.state)}>{job.state.replaceAll("_", " ")}</span>
+            <RunState state={job.state}/>
           {:else if step.approval_required}
-            <span>Approval required</span>
+            <RunState state="Approval required"/>
           {/if}
         </div>
         {#if run && active && !step.retired && index === current && job?.state === "awaiting_approval"}
@@ -85,16 +86,3 @@
     {/each}
   </ol>
 </div>
-
-<style>
-  .workflow-plan { background:var(--color-paper); border-radius:10px; padding:14px 16px; margin-top:12px; }
-  .workflow-plan p, .step { font-size:14px; }
-  .workflow-plan p { font-variant-numeric:tabular-nums; }
-  ol { margin-top:8px; }
-  li { padding-block:4px; }
-  li::marker { color:var(--color-subtle); }
-  .step { display:flex; flex-wrap:wrap; gap:4px 14px; justify-content:space-between; }
-  .step > :nth-child(2) { color:var(--color-subtle); }
-  .step-state::first-letter { text-transform:uppercase; }
-  .step > .problem:nth-child(2) { color:oklch(43% .12 24); }
-</style>

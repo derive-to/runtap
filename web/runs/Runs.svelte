@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RunState from "./RunState.svelte";
   import Card from "../ui/card.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
@@ -132,7 +133,7 @@
 
 {#snippet readFeedback(source: Pick<typeof jobs, "status" | "loadError" | "loading" | "load">, resource: string, initial = false)}
   {#if source.status}
-    <div class="read-feedback row">
+    <div class="row text-destructive">
       <p role="status">{source.status}</p>
       {#if source.loadError}
         <Button variant="outline" type="button" disabled={source.loading} onclick={source.load}>Retry {resource}</Button>
@@ -141,12 +142,6 @@
   {:else if initial && source.loading}
     <p class="muted" role="status">Loading {resource}…</p>
   {/if}
-{/snippet}
-
-{#snippet stateLabel(state: string)}
-  <span class="run-state" class:review={state.toLowerCase() === "awaiting approval"}
-    class:positive={["completed", "Enabled"].includes(state)}
-    class:problem={["failed", "uncertain", "Suspended", "Retired version"].includes(state)}>{state}</span>
 {/snippet}
 
 {#snippet controls(s: Schedule, fromDeclared = false)}
@@ -183,8 +178,8 @@
         {@const date = new Date(job.due_at)}
         <li id={"run-" + job.id} tabindex="-1">
           <div class="run-row">
-            <div class="run-summary"><strong>{job.tool}</strong><time class="muted" datetime={date.toISOString()}>{date.toLocaleString()}</time></div>
-            {@render stateLabel(job.state.replaceAll("_", " "))}
+            <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]"><strong>{job.tool}</strong><time class="muted" datetime={date.toISOString()}>{date.toLocaleString()}</time></div>
+            <RunState state={job.state}/>
             {#if job.state === "pending"}
               <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
             {/if}
@@ -218,7 +213,7 @@
         {#each recurringRows as s (s.id)}
           <li id={"schedule-" + s.id} tabindex="-1">
             <div class="run-row">
-              <div class="run-summary">
+              <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
                 <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
                 <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
                 <span class="muted">Schedule ID <code class="wrap-anywhere select-all">{s.id}</code></span>
@@ -228,7 +223,7 @@
                   <span class="muted">{scheduleDetail(s)}</span>
                 {/if}
               </div>
-              {@render stateLabel(scheduleState(s))}
+              <RunState state={scheduleState(s)}/>
               {@render controls(s)}
             </div>
             {#if s.steps}
@@ -251,12 +246,12 @@
           {@const endpoint = base + "/declared-schedules/enable"}
           <li id={d.schedule && "schedule-" + d.schedule.id} tabindex="-1">
             <div class="run-row">
-              <div class="run-summary">
+              <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
                 <strong>{d.name}</strong>
                 <span class="muted">{d.tool} · {cadence(d.cadence)} · {d.run_as === "app" ? "App schedule" : "Your schedule"}</span>
                 {#if d.schedule && scheduleDetail(d.schedule)}<span class="muted">{scheduleDetail(d.schedule)}</span>{/if}
               </div>
-              {@render stateLabel(d.schedule ? scheduleState(d.schedule) : "Paused")}
+              <RunState state={d.schedule ? scheduleState(d.schedule) : "Paused"}/>
               {#if d.can_control}
                 {#if d.schedule}
                   {@render controls(d.schedule, true)}
@@ -289,17 +284,8 @@
 
 <style>
   .run-row { display: grid; grid-template-columns: minmax(0, 1fr) max-content auto; align-items: center; gap: 14px; }
-  .run-summary { display: grid; gap: 3px; align-self: center; }
-  .run-summary :is(time, span) { font-size: 13px; }
-  .run-state { background: var(--color-paper); border-radius: 6px; color: var(--color-subtle); padding: 3px 8px; width: fit-content; font-size: 13px; display: block; }
-  .run-state::first-letter { text-transform: uppercase; }
-  .run-state.review { background: var(--color-secondary); color: var(--color-foreground); box-shadow: var(--lift); }
-  .run-state.positive { background: oklch(96% .035 159); color: oklch(39% .082 159); }
-  .run-state.problem { background: oklch(96% .027 27); color: oklch(43% .12 24); }
   .run-row :global(.actions) { justify-content: flex-end; gap: 6px; }
   .schedule-enable :global([data-slot="native-select-wrapper"]) { width: auto; }
-  .read-feedback { align-items: center; }
-  .read-feedback p { color: oklch(43% .12 24); }
   @media (max-width: 720px) {
     .run-row { grid-template-columns: minmax(0, 1fr) max-content; }
     .run-row :global(.actions), .run-row > :global(button) { grid-column: 1 / -1; justify-content: flex-start; }

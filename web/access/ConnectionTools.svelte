@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import { onDestroy, untrack } from "svelte";
@@ -63,15 +64,15 @@
 </script>
 
 {#snippet picker()}
-  <label>
+  <Label>
     App
     <NativeSelect value={app} onchange={event => void pickApp(event.currentTarget.value)}>
       {#if !app}<option value="" disabled>Choose an app</option>{/if}
       {#each inventory as [id, label] (id)}<option value={id}>{label}</option>{/each}
     </NativeSelect>
-  </label>
+  </Label>
   {#if app}
-    <label>
+    <Label>
       Add a tool
       <NativeSelect value="" disabled={pending || available.length === 0} onchange={add}>
         <option value="">{pending ? "Loading tools…" : error ? "Could not load tools" : available.length ? "Select a tool" : "No tools to add"}</option>
@@ -80,7 +81,7 @@
           <option value={tool.name}>{tool.name}{hint && " · " + hint}</option>
         {/each}
       </NativeSelect>
-    </label>
+    </Label>
   {:else if initialApp}
     <p role="status">That app is unavailable. Check your access or choose another app.</p>
   {/if}
@@ -92,7 +93,7 @@
 
 {#if inventory.length}
   {#if inline}
-    <div class="picker">{@render picker()}</div>
+    <div class="picker grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-3 [&_label]:min-w-0">{@render picker()}</div>
   {:else}
     <details ontoggle={event => {
       if (event.currentTarget.open && !app) pickInitialApp();
@@ -102,8 +103,3 @@
     </details>
   {/if}
 {/if}
-
-<style>
-  .picker { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)) }
-  .picker label { min-width:0 }
-</style>

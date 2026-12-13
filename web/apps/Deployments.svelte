@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -119,7 +120,7 @@
     {/if}
     {#if versions.length > 1}
       <form method="post" onsubmit={activateRetained}>
-        <label for="retained-version">Retained build</label>
+        <Label for="retained-version">Retained build</Label>
         <NativeSelect id="retained-version" bind:value={retained}>
           {#each versions as version (version.digest)}
             <option value={version.digest}>{version.digest}{version.digest === active ? " (active)" : ""}</option>
@@ -135,10 +136,10 @@
     <pre>runtap deploy {app.id}</pre>
     <DeployTokens {path} {onError}/>
   </Card>
-  <form class="panel" method="post" onsubmit={copy}>
+  <form data-slot="card" method="post" onsubmit={copy}>
     <h3>Make a private copy</h3>
     <p class="muted">The copy starts with empty tables, no linked accounts and no scheduled runs.</p>
-    <label for="copy-app-id">New app ID</label>
+    <Label for="copy-app-id">New app ID</Label>
     <Input id="copy-app-id" required autocomplete="off" maxlength={64} bind:value={copyId} />
     <Button variant="outline" type="submit" disabled={change.busy || !app.source_revision}>Make a copy</Button>
   </form>

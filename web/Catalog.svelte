@@ -14,6 +14,8 @@
 </script>
 
 <script lang="ts">
+  import Label from "./ui/label.svelte";
+  import Badge from "./ui/badge.svelte";
   import Card from "./ui/card.svelte";
   import NativeSelect from "./ui/native-select.svelte";
   import Button from "./ui/button.svelte";
@@ -197,24 +199,24 @@
 
 <section id="catalog" class="stack">
   <div hidden={!!selected}>
-    <div class="catalog-search">
-      <Search size={19} class="absolute left-4 text-subtle"/>
-      <Input type="search" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
-      <small role="status">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
+    <div class="catalog-search relative flex items-center">
+      <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
+      <Input type="search" class="pl-9 sm:pr-24" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
+      <small role="status" class="sr-only pointer-events-none sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
     </div>
-    <div class="sources row">
+    <div class="sources my-3 flex flex-wrap items-center gap-1">
       {#each sources as source}
-        <Button variant="ghost" aria-pressed={feed===source} disabled={pending || (feed===source && !failure)} onclick={() => load(source)}>{titleOf(source)}</Button>
+        <Button variant={feed===source ? "secondary" : "ghost"} class="disabled:aria-pressed:opacity-100" aria-pressed={feed===source} disabled={pending || (feed===source && !failure)} onclick={() => load(source)}>{titleOf(source)}</Button>
       {/each}
       {#if feed}<Button variant="ghost" disabled={pending} onclick={() => load()}>Built-in apps</Button>{/if}
-      <details bind:this={custom}>
-        <summary>Custom catalog</summary>
-        <form class="panel" id="catalog-feed" onsubmit={event => {event.preventDefault(); void load(url.trim());}}>
-          <label>Custom catalog URL<Input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json" /></label>
+      <details class="open:mb-2 open:w-full" bind:this={custom}>
+        <summary class="px-2">Custom catalog</summary>
+        <form data-slot="card" id="catalog-feed" onsubmit={event => {event.preventDefault(); void load(url.trim());}}>
+          <Label>Custom catalog URL<Input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json" /></Label>
           <div class="row"><Button variant="outline" type="submit" disabled={pending}>Load catalog</Button></div>
         </form>
       </details>
-      <a class="ml-auto text-sm" href="/accounts">Accounts and remote MCP <ArrowUpRight size={14}/></a>
+      <Button class="text-muted-foreground sm:ml-auto" variant="ghost" href="/accounts">Accounts and remote MCP <ArrowUpRight/></Button>
     </div>
     {#if failure}
       <Card role="alert" class="mb-4"><p>{failure}</p>
@@ -224,11 +226,11 @@
     {/if}
     {#if !failure || entries.length}
       {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
-      <ul id="catalog-list" aria-label="Catalog apps" aria-busy={pending}>
+      <ul id="catalog-list" class="grid gap-x-6 md:grid-cols-2" aria-label="Catalog apps" aria-busy={pending}>
         {#each filtered.slice(0,visible) as {entry, tool} (entry.id)}
           {@const matches = byEntry.get(entry.id) ?? []}
-          <li class="catalog-item">
-            <div class="row flex-nowrap">
+          <li class="catalog-item flex flex-col gap-2 border-t py-4">
+            <div class="flex items-center gap-3">
               <Mark {entry}/>
               <div class="min-w-0">
                 <h2 class="text-base">{entry.title}</h2>
@@ -236,22 +238,22 @@
                   <small>{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
                 {/if}
               </div>
-              <Button variant={matches.length ? "ghost" : "outline"} class="ml-auto" disabled={pending} onclick={() => choose(entry)} aria-label={(matches.length ? "Install another " : "Install ") + entry.title}>
+              <Button variant={matches.length ? "ghost" : "outline"} class="ml-auto max-w-[45%]" disabled={pending} onclick={() => choose(entry)} aria-label={(matches.length ? "Install another " : "Install ") + entry.title}>
                 {#if !matches.length}<Plus size={15}/>{/if}{matches.length ? "Install another" : "Install"}
               </Button>
             </div>
-            <p class="mt-2 text-sm text-subtle">{entry.description}</p>
-            {#if tool}<code class="block text-subtle mt-2">{tool}</code>{/if}
+            <p class="text-sm text-muted-foreground">{entry.description}</p>
+            {#if tool}<Badge variant="secondary" class="max-w-full">{tool}</Badge>{/if}
             {#each matches as app (app.id)}
               {@const connection = app.connection}
               {@const needsAccount = !!connection && (connection.linked < connection.total || connection.reconnect > 0)}
-              <div class="installation row">
+              <div class="installation flex flex-wrap items-center gap-x-2 gap-y-1">
                 <Button variant={needsAccount ? "link" : "default"} href={appUrl(app.id)}>Open {app.id} <ArrowUpRight size={14}/></Button>
                 <small>v{app.catalog?.release}</small>
                 {#if connection?.total}
                   <Button class="ml-auto" variant={needsAccount ? "default" : "link"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
                 {:else}
-                  <small class="ml-auto">Installed</small>
+                  <Badge variant="secondary" class="ml-auto">Installed</Badge>
                 {/if}
                 {#if app.catalog && newer(entry.release,app.catalog.release)}
                   <Button variant="outline" disabled={pending} onclick={() => choose(entry,app)}>Review update</Button>
@@ -274,12 +276,15 @@
     {/if}
   </div>
   {#if selected}
-    <Button variant="outline" disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</Button>
+    <Button variant="ghost" disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</Button>
     <Card as="section" class="stack">
       <small class="row"><PackageOpen size={16}/>{feed === "local" || !feed ? titleOf(feed) : feed}</small>
-      <h2 class="row" bind:this={title} tabindex="-1"><Mark entry={selected}/>{selected.title} <small>{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</small></h2>
+      <h2 class="flex w-fit flex-wrap items-center gap-2 rounded-md text-xl" bind:this={title} tabindex="-1">
+        <Mark entry={selected}/>{selected.title}
+        <Badge variant="secondary">{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</Badge>
+      </h2>
       <p>{selected.description}</p>
-      {#if selected.setup}<p class="text-sm text-subtle">{selected.setup}</p>{/if}
+      {#if selected.setup}<p class="text-sm leading-relaxed text-muted-foreground">{selected.setup}</p>{/if}
       {#if issue}
         <div role="alert">
           <p>{issue}</p>
@@ -293,12 +298,12 @@
           {#if !current}
             <details bind:open={editId}>
               <summary>App ID · {id}</summary>
-              <label>App ID<Input id="install-id" bind:value={id} required maxlength={64} disabled={pending} /></label>
+              <Label>App ID<Input id="install-id" bind:value={id} required maxlength={64} disabled={pending} /></Label>
             </details>
           {/if}
           {#if selected.configuration}
             {@const config = selected.configuration}
-            <label>{config.label}
+            <Label>{config.label}
               {#if config.choices}
                 <NativeSelect bind:value={origin} disabled={pending || !!current} onchange={() => preview=undefined}>
                   {#each config.choices as choice}<option>{choice}</option>{/each}
@@ -306,16 +311,16 @@
               {:else}
                 <Input type="url" required disabled={pending || !!current} bind:value={origin} oninput={() => preview=undefined} placeholder={"https://your-team"+(config.suffix ?? ".example.org")} />
               {/if}
-            </label>
+            </Label>
           {/if}
           {#if preview}
             {@const conditional = preview.tools.filter(t => t.approvalPolicy === "input").length}
-            <h3>Access</h3>
+            <h3 class="border-t pt-4">Access</h3>
             {#each Object.values(preview.accounts ?? {}) as slot}
               <div><strong>{slot.scope === "app" ? "Shared" : "Personal"} account</strong> · {slot.origin}
                 {#if slot.authorization}<small> · {slot.authorization}</small>{/if}
                 {#if slot.oauth}
-                  <p class="text-sm text-subtle">Sign in through {slot.oauth.authorizationEndpoint ?? slot.oauth.tokenEndpoint}</p>
+                  <p class="text-sm text-muted-foreground">Sign in through {slot.oauth.authorizationEndpoint ?? slot.oauth.tokenEndpoint}</p>
                   {#if slot.oauth.scopes?.length}<p class="text-sm">Requests {slot.oauth.scopes.join(", ")}</p>{/if}
                   {#if slot.oauth.optionalScopes?.length}<p class="text-sm">Optional access · {slot.oauth.optionalScopes.join(", ")}</p>{/if}
                   {#if slot.oauth.allowedOrigins?.length}<p class="text-sm">Related services · {slot.oauth.allowedOrigins.join(", ")}</p>{/if}
@@ -328,43 +333,22 @@
                 {#each preview.migrations as statement}<pre>{statement}</pre>{/each}
               </details>
             {/if}
-            {#each Object.keys(preview.skills ?? {}) as name}<p>Skill · {name}</p>{/each}
-            {#each Object.keys(preview.events ?? {}) as name}<p>Event · {name}</p>{/each}
-            {#each Object.keys(preview.workflows ?? {}) as name}<p>Workflow · {name}</p>{/each}
-            {#each Object.keys(preview.webhooks ?? {}) as name}<p>Webhook · {name}</p>{/each}
-            {#each Object.keys(preview.schedules ?? {}) as name}<p>Schedule · {name}</p>{/each}
+            <div class="flex flex-wrap gap-1.5 empty:hidden">
+              {#each Object.entries({Skill: preview.skills, Event: preview.events, Workflow: preview.workflows, Webhook: preview.webhooks, Schedule: preview.schedules}) as [kind, items]}
+                {#each Object.keys(items ?? {}) as name}
+                  <Badge variant="secondary" class="max-w-full">{kind} · {name}</Badge>
+                {/each}
+              {/each}
+            </div>
             <details>
               <summary>{preview.tools.length} tools · {preview.tools.filter(t => t.approval && t.approvalPolicy !== "input").length} require approval{conditional ? " · " + conditional + " by input" : ""}</summary>
               {#each preview.tools as tool}<p class="mb-2"><code>{tool.name}</code> · <strong>{tool.approvalPolicy === "input" ? "Approval by input" : tool.approval ? "Approval required" : tool.readOnly ? "Read only" : "Can write"}</strong><br/>{tool.description ?? ""}</p>{/each}
             </details>
             <details><summary>Full app declaration</summary><pre>{JSON.stringify(preview,null,2)}</pre></details>
           {/if}
-          <Button type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</Button>
+          <Button class="mt-1" type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</Button>
         </form>
       {/if}
     </Card>
   {/if}
 </section>
-
-
-<style>
-  .catalog-search {display:flex;position:relative;align-items:center}
-  .catalog-search :global(input) {padding-inline:40px 84px}
-  .catalog-search small {position:absolute;right:16px;pointer-events:none}
-  .sources {gap:4px 10px;margin:8px 0 12px}
-  .sources :global(button) {padding-inline:8px;color:var(--color-subtle)}
-  .sources :global(button[aria-pressed=true]) {opacity:1;color:var(--color-ink);background:var(--color-accent)}
-  .sources details[open] {width:100%;margin-bottom:12px}
-  a {display:inline-flex;align-items:center;gap:4px;min-height:var(--control)}
-  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:0 24px}
-  .catalog-item {border-top:1px solid var(--color-line);padding:12px 0}
-  .catalog-item :global(button) {padding:8px 12px;flex:none;max-width:45%}
-  .installation {margin-top:14px;border-top:1px solid var(--color-line);padding-top:6px;font-size:14px;gap:0 8px}
-  @media(max-width:580px) {
-    .catalog-search :global(input) {font-size:15px;padding-right:10px}
-    .catalog-search small {width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-    .sources {gap:2px 6px}
-    .sources a {margin-left:0}
-    .catalog-item {padding:10px 0}
-  }
-</style>

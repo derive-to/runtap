@@ -15,7 +15,7 @@
   <input
     type="checkbox"
     data-slot="checkbox"
-    class="peer size-4 appearance-none rounded-sm border border-input bg-background shadow-xs checked:border-primary checked:bg-primary disabled:cursor-not-allowed forced-colors:appearance-auto"
+    class="peer size-4 cursor-pointer transition-colors appearance-none rounded-sm border border-input bg-background shadow-xs checked:border-primary checked:bg-primary disabled:cursor-not-allowed disabled:opacity-50 forced-colors:appearance-auto"
     {value}
     checked={group ? group.includes(value) : checked}
     onchange={event => {

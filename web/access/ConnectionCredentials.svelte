@@ -45,13 +45,13 @@
   }
 </script>
 
-<section id="agent-client-result" aria-label="MCP client settings">
-  <h3 tabindex="-1" bind:this={heading}>{url ? "Streamable HTTP settings" : "Local stdio settings"}</h3>
-  <div class="scope"><p>{scope}</p><small>Expires {expires.toLocaleString()}</small></div>
+<section class="mt-2 grid gap-3 border-t pt-4" id="agent-client-result" aria-label="MCP client settings">
+  <h3 class="scroll-m-6" tabindex="-1" bind:this={heading}>{url ? "Streamable HTTP settings" : "Local stdio settings"}</h3>
+  <div class="scope flex flex-wrap items-baseline gap-x-4 gap-y-1"><p class="font-mono">{scope}</p><small>Expires {expires.toLocaleString()}</small></div>
   {#if config}
-    <div role="group" aria-label="Settings format" class="formats">
+    <div role="group" aria-label="Settings format" class="formats flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-secondary p-1">
       {#each ["Codex", "Claude Code", ...(!url ? ["Claude Desktop"] : []), "MCP JSON"] as format}
-        <Button variant="ghost" type="button" aria-pressed={client === format} onclick={() => { client = format; copied = ""; }}>{format}</Button>
+        <Button variant="ghost" size="sm" class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === format} onclick={() => { client = format; copied = ""; }}>{format}</Button>
       {/each}
     </div>
     {#if client === "Codex"}
@@ -63,7 +63,7 @@
     {:else}
       <p>Add these settings to your MCP client. The token is copied separately.</p>
     {/if}
-    <pre>{config}</pre>
+    <pre class="max-h-none text-[13px]">{config}</pre>
     <Button variant="outline" type="button" onclick={() => copy(config, "Client settings")}><Copy size={15}/>Copy client settings</Button>
   {:else}
     <p>Run <code>runtap --profile PATH stdio</code> using this daemon's profile path.</p>
@@ -77,23 +77,9 @@
     <Button variant="outline" type="button" onclick={() => copy(token, "Token")}><Copy size={15}/>Copy token</Button>
     <details>
       <summary>Show token</summary>
-      <code class="token">{token}</code>
+      <code class="token block select-all">{token}</code>
     </details>
   </div>
-  <p role="status">{copied}</p>
-  <p class="verify">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude Desktop"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that Runtap lists the tools you chose.</p>
+  <p class="block min-h-5" role="status">{copied}</p>
+  <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude Desktop"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that Runtap lists the tools you chose.</p>
 </section>
-
-<style>
-  section { display:grid; gap:12px; border-top:1px solid var(--color-line); padding-top:20px; margin-top:8px }
-  h3 { scroll-margin-block:24px }
-  .scope { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin-top:-6px }
-  .scope p { color:var(--accent); font:14px var(--font-mono) }
-  .formats { display:flex; flex-wrap:wrap; width:fit-content; max-width:100%; background:var(--color-paper); padding:3px; border-radius:12px; border:1px solid var(--color-line) }
-  .formats :global(button) { padding:8px clamp(8px,2vw,16px); background:none; box-shadow:none; color:var(--color-subtle) }
-  .formats :global(button[aria-pressed=true]) { background:white; box-shadow:var(--lift); color:var(--color-ink) }
-  pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:none; font-size:13px }
-  .token { display:block; overflow-wrap:anywhere }
-  [role=status] { display:block; min-height:1.55em; color:var(--accent); font-size:14px }
-  .verify { color:var(--color-subtle); font-size:14px; margin-top:-4px }
-</style>

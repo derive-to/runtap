@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
@@ -39,7 +40,7 @@
 
 <Card as="section" id="authored-workflows" aria-label="App workflows" class="stack">
   <h3>App workflows</h3>
-  <div><label for="authored-workflow-filter">Workflow</label><NativeSelect id="authored-workflow-filter" bind:value={workflow} onchange={() => {cursors=[]; queueMicrotask(runs.load)}}>
+  <div><Label for="authored-workflow-filter">Workflow</Label><NativeSelect id="authored-workflow-filter" bind:value={workflow} onchange={() => {cursors=[]; queueMicrotask(runs.load)}}>
     <option value="">All runs</option>
     {#each Object.keys(definitions) as name}<option>{name}</option>{/each}
   </NativeSelect></div>
@@ -48,7 +49,7 @@
       <p>{definition.description ?? ""}</p>
       {#key workflow}<ToolInput schema={definition.input} bind:this={input}/>{/key}
       <details><summary>Input schema</summary><pre>{JSON.stringify(definition.input,null,2)}</pre></details>
-      <div><label for="filter-run-as">Run as</label><NativeSelect id="filter-run-as" bind:value={identity}>
+      <div><Label for="filter-run-as">Run as</Label><NativeSelect id="filter-run-as" bind:value={identity}>
         <option value="personal">Personal accounts</option>
         {#if shared}<option value="app">Shared app accounts</option>{/if}
       </NativeSelect></div>

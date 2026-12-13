@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Badge from "../ui/badge.svelte";
+  import { ArrowRight } from "@lucide/svelte";
   import Card from "../ui/card.svelte";
   import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
@@ -118,9 +120,9 @@
     <h2>Agent requests</h2>
     <ul class="record-list">
       {#each session.inbox.requests as item (item.id)}
-        <li><a class="row min-h-11 justify-between" href={"/connection?request=" + item.id}>
-          <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span>Review →</span>
-        </a></li>
+        <li><Button variant="ghost" class="min-h-11 w-full justify-between text-left" href={"/connection?request=" + item.id}>
+          <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span class="inline-flex shrink-0 items-center gap-2">Review <ArrowRight size={15} aria-hidden="true" /></span>
+        </Button></li>
       {/each}
     </ul>
   </Card>
@@ -130,9 +132,9 @@
     <h2>Scheduled runs</h2>
     <ul class="record-list">
       {#each session.inbox.jobs as job (job.id)}
-        <li><a class="row min-h-11 justify-between" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
-          <bdi>{job.app}.{job.tool}</bdi><span>Review →</span>
-        </a></li>
+        <li><Button variant="ghost" class="min-h-11 w-full justify-between text-left" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
+          <bdi>{job.app}.{job.tool}</bdi><span class="inline-flex shrink-0 items-center gap-2">Review <ArrowRight size={15} aria-hidden="true" /></span>
+        </Button></li>
       {/each}
     </ul>
     {#if session.inbox.jobs.length === 100}<p>Showing the oldest 100 requests.</p>{/if}
@@ -150,9 +152,9 @@
   {/if}
   <ul id="approval-list" class="record-list" aria-label="Tool approvals">
     {#each approvals as approval (approval.id)}
-      <li id={`approval-${approval.id}`} tabindex="-1">
-        <p><strong>{approval.app}.{approval.tool}</strong> · {approval.state === "waiting" ? "Needs review" : approval.state}</p>
-        <p class="muted"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
+      <li id={`approval-${approval.id}`} tabindex="-1" class="grid scroll-my-4 gap-3 rounded-sm focus:outline-offset-4">
+        <p class="flex flex-wrap items-center gap-2"><strong>{approval.app}.{approval.tool}</strong><Badge variant="secondary">{approval.state === "waiting" ? "Needs review" : approval.state}</Badge></p>
+        <p class="-mt-2 text-[13px] text-muted-foreground"><bdi>{requestedBy(approval.requester)}</bdi> · {new Date(approval.created_at).toLocaleString()}</p>
         {#if approval.state === "waiting"}
           {@const editable = isRecord(approval.input) && !needsExact(approval.input) ? approval.input : undefined}
           {@const draft = editable ? parseDraft(drafts[approval.id]) : undefined}
@@ -176,7 +178,7 @@
               <Textarea class="font-mono field-sizing-fixed" rows={5} spellcheck="false" aria-label={`Input for ${approval.app}.${approval.tool}`} disabled={pending[approval.id]} bind:value={drafts[approval.id]} />
             </details>
           {/if}
-          <div class="actions">
+          <div class="actions border-t pt-3 max-sm:[&>button]:flex-1">
             <Button type="button" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</Button>
             <Button variant="outline" type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</Button>
           </div>
@@ -193,9 +195,3 @@
     {#key active}<div id="connection-tool-input"><ToolPrompt id={active} /></div>{/key}
   {/if}
 </section>
-
-<style>
-  #approval-list > li { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
-  #approval-list > li > p:first-child { margin-bottom: -6px; }
-  #approval-list :global(textarea) { margin-top: 6px; }
-</style>

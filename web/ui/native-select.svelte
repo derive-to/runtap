@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ChevronDown } from "@lucide/svelte";
   import type { HTMLSelectAttributes } from "svelte/elements";
-  import type { WithElementRef } from "./utils";
+  import { cn, type WithElementRef } from "./utils";
 
   let {
     ref = $bindable(),
@@ -19,7 +19,7 @@
     onchangecapture={onchange}
     bind:value
     data-slot="native-select"
-    class={["w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20", !props.multiple && "h-9 appearance-none pe-9", className]}
+    class={cn("disabled:cursor-not-allowed disabled:opacity-50 font-normal w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20", !props.multiple && "h-9 appearance-none pe-9", className)}
     {...props}
   >
     {@render children?.()}

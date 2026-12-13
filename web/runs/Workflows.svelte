@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -63,14 +64,14 @@
       </ul>
       {#if tools.length}
         <form onsubmit={register}>
-          <div><label for="filter-tool-to-run">Tool to run</label><NativeSelect id="filter-tool-to-run" required bind:value={trigger}><option value="">Choose a tool</option>{#each tools as tool}<option>{tool.name}</option>{/each}</NativeSelect></div>
+          <div><Label for="filter-tool-to-run">Tool to run</Label><NativeSelect id="filter-tool-to-run" required bind:value={trigger}><option value="">Choose a tool</option>{#each tools as tool}<option>{tool.name}</option>{/each}</NativeSelect></div>
           <Button variant="outline" type="submit" disabled={sources.busy || !trigger || !!credentials}>Create webhook</Button>
         </form>
       {/if}
       {#if credentials}
         <p>Copy this key now. Use it as a bearer token when sending JSON with an Idempotency-Key header.</p>
         <code>{location.origin}{credentials.path}</code>
-        <label>Webhook key<Input readonly value={credentials.key} /></label>
+        <Label>Webhook key<Input readonly value={credentials.key} /></Label>
         <Button variant="outline" onclick={() => credentials=undefined}>Dismiss key</Button>
       {/if}
     </div>

@@ -23,11 +23,11 @@
   const fields = $derived(isRecord(input) ? Object.entries(input) : []);
 </script>
 
-<div class="preview">
+<div class="preview grid min-w-0 gap-4 wrap-anywhere">
   {#if destinations && (destinations.accounts.length || destinations.public_origins.length)}
     <div>
-      <h4>Declared accounts and destinations</h4>
-      <ul class="destinations">
+      <h4 class="text-sm font-medium">Declared accounts and destinations</h4>
+      <ul class="destinations mt-2 grid gap-2 text-sm [&_span]:block [&_span]:text-[13px] [&_span]:text-muted-foreground [&_strong]:font-medium">
         {#each destinations.accounts as account}
           <li><strong><bdi>{account.label ?? "No account available. Check the link and agent permissions."}</bdi></strong>{#if account.hint} <small>· {account.hint}</small>{/if}
             <span>{account.slot} · {account.scope === "app" ? "Shared app account" : "Personal account"} · {account.origin}</span>
@@ -42,12 +42,12 @@
   {#if !isRecord(input) || needsExact(input)}
     <pre>{exact}</pre>
   {:else if fields.length}
-    <dl>
+    <dl class="divide-y rounded-lg border bg-card [&>div]:px-3 [&>div]:py-2.5">
       {#each fields as [name, value] (name)}
         {@const text = typeof value === "string" && !/[\u0000-\u0008\u000b-\u001f]/.test(value) ? value : undefined}
         <div>
-          <dt><bdi>{name}</bdi>{#if typeof value === "string" && !edit} <small>Text</small>{/if}</dt>
-          <dd dir="auto">
+          <dt class="mb-1 flex flex-wrap items-baseline gap-1.5"><bdi>{name}</bdi>{#if typeof value === "string" && !edit} <small>Text</small>{/if}</dt>
+          <dd dir="auto" class="min-w-0 whitespace-pre-wrap [unicode-bidi:plaintext]">
             {#if edit && text !== undefined && name.trim()}
               <Textarea aria-label={name} {disabled} value={text} rows={text.split("\n").length} oninput={event => edit?.(name, event.currentTarget.value)} />
               {#if text.trim() !== text || text === ""}<small>Exact text: <code>{JSON.stringify(text)}</code></small>{/if}
@@ -67,17 +67,3 @@
     <p class="muted">No input fields.</p>
   {/if}
 </div>
-
-<style>
-  .preview, .destinations { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
-  .destinations { margin-top: 6px; gap: 6px; }
-  .destinations span { display: block; font-size: 13px; color: var(--color-subtle); }
-  dl { display: grid; gap: 0; border: 1px solid var(--color-line); border-radius: 10px; background: white; }
-  dl > div { min-width: 0; padding: 10px 14px; }
-  dl > div + div { border-top: 1px solid var(--color-line); }
-  dt { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; }
-  @media (max-width: 560px) {
-    .preview dl > div { display: block; }
-  }
-  dd { min-width: 0; margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
-</style>

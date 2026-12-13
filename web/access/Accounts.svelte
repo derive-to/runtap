@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -130,15 +131,15 @@
             <div class="section-heading">
               <strong class="row">{#if entry}<Mark {entry} compact />{/if}<bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
               {#if connection?.total}
-                <a class="inline-flex min-h-11 items-center" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</a>
+                <Button variant="outline" size="sm" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</Button>
               {:else if app}
-                <a class="inline-flex min-h-11 items-center" href={appUrl(id)}>Open app</a>
+                <Button variant="outline" size="sm" href={appUrl(id)}>Open app</Button>
               {/if}
             </div>
             {#each agents ?? [] as [grant, scopes] (grant.id)}
-              <a class="grant-link" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
+              <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
                 <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
-                <span class="muted">{scopes.join(", ")}</span>
+                <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
               </a>
             {:else}
               {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
@@ -166,31 +167,31 @@
             <strong><bdi>{name}</bdi></strong>
             <small class="block">{account.oauth ? "OAuth" : tokenAccount ? origin : "Remote MCP"}{path ? " · URL path token" : ""}</small>
           </div>
-          <div class="actions gap-1 [&>button]:px-1 [&>button]:text-[13px] [&>button]:shadow-none">
-            <Button variant="outline" aria-label={`Rename ${name}`} onclick={() => editor.open(account, name, "Rename")}>Rename</Button>
+          <div class="actions gap-1">
+            <Button size="sm" variant="outline" aria-label={`Rename ${name}`} onclick={() => editor.open(account, name, "Rename")}>Rename</Button>
             {#if tokenAccount}
-              <Button variant="outline" aria-label={`Replace token for ${name}`} onclick={() => editor.open(account, name, "Replace token")}>Replace token</Button>
+              <Button size="sm" variant="outline" aria-label={`Replace token for ${name}`} onclick={() => editor.open(account, name, "Replace token")}>Replace token</Button>
             {/if}
-            <Button variant="ghost" class="text-destructive" aria-label={`Disconnect ${name}`} onclick={() => editor.open(account, name, "Disconnect")}>Disconnect</Button>
+            <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label={`Disconnect ${name}`} onclick={() => editor.open(account, name, "Disconnect")}>Disconnect</Button>
           </div>
         </li>
       {/each}
     </ul>
   </Card>
-  <details class="panel">
-    <summary>Connect with an access token</summary>
+  <details data-slot="card">
+    <summary class="w-full justify-start">Connect with an access token</summary>
     <form id="connect-account" method="post" onsubmit={connectToken}>
       <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>
-      <label for="provider-label">Account name</label>
+      <Label for="provider-label">Account name</Label>
       <Input id="provider-label" placeholder="Work or personal" required maxlength={160} bind:value={label} />
-      <label for="provider-origin">Provider HTTPS origin</label>
+      <Label for="provider-origin">Provider HTTPS origin</Label>
       <Input id="provider-origin" placeholder="https://api.example.com" type="url" required bind:value={origin} />
-      <label for="provider-token">Provider access token</label>
+      <Label for="provider-token">Provider access token</Label>
       <Input id="provider-token" type="password" autocomplete="off" required bind:value={token} />
       <details>
         <summary>Token in the request URL</summary>
         <p class="muted" id="provider-path-risk">Use this only when the provider requires it. The provider may record the token in its URL logs.</p>
-        <label for="provider-path-prefix">Path token prefix</label>
+        <Label for="provider-path-prefix">Path token prefix</Label>
         <Input id="provider-path-prefix" autocomplete="off" maxlength={32} pattern="[A-Za-z0-9]+" bind:value={pathPrefix} aria-describedby="provider-path-risk" />
       </details>
       <Button variant="outline" type="submit" disabled={pending.token}>Connect account</Button>
@@ -199,8 +200,3 @@
   <ProviderClients />
   <RemoteConnectors onSaved={reload} />
 </section>
-
-<style>
-  .grant-link {display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; min-height:var(--control); font-size:14px}
-  .grant-link .muted {font-weight:400}
-</style>

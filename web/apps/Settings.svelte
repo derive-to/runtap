@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -37,8 +38,8 @@
 </script>
 
 <div class="card-stack" data-app-pane="settings">
-  <form id="app-name-form" class="panel" method="post" onsubmit={rename}>
-    <label for="app-name">App name</label>
+  <form id="app-name-form" data-slot="card" method="post" onsubmit={rename}>
+    <Label for="app-name">App name</Label>
     <Input id="app-name" maxlength={128} required bind:value={name} />
     <Button variant="outline" type="submit" disabled={change.busy}>Save name</Button>
   </form>

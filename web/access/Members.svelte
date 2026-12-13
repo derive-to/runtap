@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -125,14 +126,14 @@
 </script>
 
 <div id="member-management" class="stack">
-  <form id="invite-member" class="panel" method="post" onsubmit={createInvite}>
+  <form id="invite-member" data-slot="card" method="post" onsubmit={createInvite}>
     <h2>Invite a member</h2>
-    <div class="invite-fields">
-      <label for="member-label">Name
+    <div class="invite-fields grid gap-3 md:grid-cols-[1.5fr_1fr_auto] md:items-end">
+      <Label for="member-label">Name
         <Input id="member-label" required maxlength={96} bind:value={label} />
-      </label>
+      </Label>
       <div>
-        <label for="invitation-role">Invitation role</label>
+        <Label for="invitation-role">Invitation role</Label>
         <NativeSelect id="invitation-role" bind:value={role}>
           <option value="member">Member</option>
           <option value="admin">Admin</option>
@@ -143,7 +144,7 @@
     {#if invite}
       <div id="invite-result" class="stack">
         <p><strong>Invitation for {invite.label}</strong></p>
-        <output id="invite-link" tabindex="-1" aria-live="off" bind:this={inviteOutput}>{invite.link}</output>
+        <output id="invite-link" class="select-all" tabindex="-1" aria-live="off" bind:this={inviteOutput}>{invite.link}</output>
         {#if invite.link}
           {@const expiry = new Date(invite.expires_at * 1000)}
           <time datetime={expiry.toISOString()}>Expires {expiry.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
@@ -157,7 +158,7 @@
     <h2>Members</h2>
     <ul id="member-list" class="record-list" aria-label="Members" aria-busy={reading}>
       {#each members as member (member.id)}
-        <li class="directory-row" tabindex="-1" data-directory-key={`member:${member.id}`}>
+        <li class="directory-row section-heading" tabindex="-1" data-directory-key={`member:${member.id}`}>
           <div class="directory-detail">
             <strong>{member.label}</strong><span aria-hidden="true">{" · "}</span><span>{member.revoked ? "Revoked" : member.active ? "Active" : "Invited"}</span>
           </div>
@@ -193,17 +194,17 @@
   </Card>
   <Card as="section" id="group-directory">
     <h2>Groups</h2>
-    <form id="create-group" method="post" onsubmit={createGroup}>
-      <label for="group-name">Group name
+    <form class="md:grid-cols-[minmax(0,1fr)_auto] md:items-end" id="create-group" method="post" onsubmit={createGroup}>
+      <Label for="group-name">Group name
         <Input id="group-name" maxlength={96} required bind:value={groupName} />
-      </label>
+      </Label>
       <Button variant="outline" type="submit" disabled={pending.group}>Create group</Button>
     </form>
     {#if !reading && groups.length === 0}<p class="muted">No groups yet.</p>{/if}
     <ul id="group-list" class="record-list" aria-label="Groups" aria-busy={reading}>
       {#each groups as group (group.id)}
         {@const choices = members.filter(member => member.active && !member.revoked && !group.members.includes(member.id))}
-        <li class="directory-group" tabindex="-1" data-directory-key={`group:${group.id}`}>
+        <li class="directory-group grid gap-3" tabindex="-1" data-directory-key={`group:${group.id}`}>
           <div class="actions">
             <h3>{group.name}</h3>
             {#if group.can_manage_members}
@@ -263,14 +264,3 @@
     <InstanceSettings />
   </div>
 </div>
-
-<style>
-  #invite-link { overflow-wrap: anywhere; }
-  .directory-group { display: grid; gap: .55rem; }
-  .directory-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px }
-  .invite-fields { display:grid; gap:10px }
-  @media (min-width:720px) {
-    .invite-fields, #create-group { align-items:end; grid-template-columns:minmax(0,1fr) auto }
-    .invite-fields { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto }
-  }
-</style>

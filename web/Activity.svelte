@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "./ui/label.svelte";
   import NativeSelect from "./ui/native-select.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
@@ -127,28 +128,28 @@
 
 <section id="activity" class="stack">
   {#if session.operator}
-    <nav id="activity-views" class="actions" aria-label="Activity views">
+    <nav id="activity-views" class="tabs mb-0" aria-label="Activity views">
       {#each views as [suffix,label]}
         <a aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</a>
       {/each}
     </nav>
   {/if}
   {#if instance || diagnostics}
-    <form class="panel sm:grid-cols-3 items-end" id={instance ? "activity-filters":"diagnostics-filters"} onsubmit={load}>
+    <form data-slot="card" class="sm:grid-cols-3 items-end" id={instance ? "activity-filters":"diagnostics-filters"} onsubmit={load}>
       {#if diagnostics}
-        <div><label for="filter-show">Show</label><NativeSelect id="filter-show" value={signal} onchange={e => {signal=e.currentTarget.value; void load()}}>
+        <div><Label for="filter-show">Show</Label><NativeSelect id="filter-show" value={signal} onchange={e => {signal=e.currentTarget.value; void load()}}>
           <option value="requests">Request traces</option><option value="logs">Diagnostic logs</option>
         </NativeSelect></div>
       {/if}
-      <label>{diagnostics ? "Trace ID" : "Run or trace reference"}<Input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""} /></label>
+      <Label>{diagnostics ? "Trace ID" : "Run or trace reference"}<Input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""} /></Label>
       {#if instance}
-        <label>App ID<Input bind:value={app} maxlength={64} autocomplete="off" spellcheck="false" /></label>
-        <label>Caller<Input bind:value={caller} maxlength={32} autocomplete="off" placeholder="User ID, me or shared" spellcheck="false" /></label>
-        <div><label for="filter-outcome">Outcome</label><NativeSelect id="filter-outcome" bind:value={outcome}>
+        <Label>App ID<Input bind:value={app} maxlength={64} autocomplete="off" spellcheck="false" /></Label>
+        <Label>Caller<Input bind:value={caller} maxlength={32} autocomplete="off" placeholder="User ID, me or shared" spellcheck="false" /></Label>
+        <div><Label for="filter-outcome">Outcome</Label><NativeSelect id="filter-outcome" bind:value={outcome}>
           <option value="">All outcomes</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option>
         </NativeSelect></div>
       {/if}
-      <div><label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</label><NativeSelect id="activity-hours" bind:value={hours}>
+      <div><Label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</Label><NativeSelect id="activity-hours" bind:value={hours}>
         <option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option>
       </NativeSelect></div>
       <Button type="submit">{diagnostics ? "Search diagnostics" : "Search activity"}</Button>
@@ -167,27 +168,27 @@
   {/if}
   <p role="status" id="activity-status">{status}</p>
   {#key records}
-    <ul class="panel" id="run-list" aria-busy={pending} aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
+    <ul class="divide-y rounded-xl border bg-background shadow-xs" id="run-list" aria-busy={pending} aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
       {#each visible as row (row)}
-        <li>
+        <li class={["border-t-0", "tool" in row ? "py-0" : "px-4 py-3"]}>
           {#if "tool" in row}
             {@const trace = traces[row.id]}
-            <details ontoggle={e => {
+            <details class="group" ontoggle={e => {
               if (e.currentTarget.open && trace === undefined) void inspect(row.id);
             }}>
-              <summary class="run-line">
-                <span class="operation">
-                  {#if row.outcome === "completed"}<CircleCheck size={16} class="success"/>
-                  {:else if row.outcome === "failed"}<CircleX size={16} class="failed"/>
+              <summary class="run-line grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-3 text-left font-normal transition-colors before:hidden hover:bg-accent/60 focus-visible:-outline-offset-3 group-open:bg-accent/60 md:grid-cols-[2.3fr_1.4fr_1.5fr_auto] md:px-4">
+                <span class="flex min-w-0 items-center gap-2">
+                  {#if row.outcome === "completed"}<CircleCheck size={16} class="text-emerald-700"/>
+                  {:else if row.outcome === "failed"}<CircleX size={16} class="text-destructive"/>
                   {:else}<CircleMinus size={16}/>{/if}
-                  <span><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
+                  <span><strong>{row.app}.{row.tool}</strong> · <span class="font-medium" class:text-emerald-700={row.outcome==="completed"} class:text-destructive={row.outcome==="failed"}>{row.outcome}</span></span>
                 </span>
-                <small>{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
-                <small>{when.format(row.started_at)}</small>
-                <span class="inspect">Inspect trace <ChevronDown size={15}/></span>
+                <small class="max-md:pl-6">{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
+                <small class="max-md:col-start-2 max-md:row-start-1 max-md:text-right">{when.format(row.started_at)}</small>
+                <span class="flex items-center justify-end gap-2 text-[13px] text-muted-foreground group-hover:text-foreground">Inspect trace <ChevronDown size={15} class="transition-transform group-open:rotate-180"/></span>
               </summary>
-              <div class="trace">
-                <div class="trace-heading">
+              <div class="mt-0 grid justify-items-start gap-2 border-t p-3 sm:p-4">
+                <div class="flex w-full flex-wrap items-center justify-between gap-2 text-[13px]">
                   <p>{new Date(row.started_at).toLocaleString()} · <strong>{row.duration_ms} ms</strong></p>
                   <Button variant="ghost" size="sm" aria-label="Copy run ID" onclick={() => copyReference(row.id)} onblur={() => copy = undefined}>
                     {#if copy?.id === row.id && copy.ok}<Check size={15}/>Copied
@@ -207,10 +208,10 @@
                   }}>Retry trace</Button>
                 {:else if trace}
                   {#if trace.capabilities.length || trace.omitted}
-                    <ol aria-label="Operations">
+                    <ol aria-label="Operations" class="grid list-none gap-1 pl-0">
                       {#each trace.capabilities as span}
-                        <li class:failed={!span.completed}>
-                          <strong>{span.operation}</strong> · {span.completed ? "completed":"failed"} · <span>{span.duration_ms} ms at +{span.offset_ms} ms</span>
+                        <li class:text-destructive={!span.completed}>
+                          <strong>{span.operation}</strong> · {span.completed ? "completed":"failed"} · <span class="text-[13px] text-muted-foreground">{span.duration_ms} ms at +{span.offset_ms} ms</span>
                         </li>
                       {/each}
                       {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
@@ -218,7 +219,7 @@
                   {/if}
                   {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
                 {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
-                <div class="references">
+                <div class="references mt-1 grid w-full gap-1 border-t pt-3 text-[13px] text-muted-foreground">
                   <p><span>Run ID · </span><code>{row.id}</code></p>
                   {#if trace && trace !== "loading" && !("error" in trace)}
                     {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
@@ -243,7 +244,7 @@
           {/if}
         </li>
       {:else}
-        <li class:empty-state={!pending}>
+        <li class="border-t-0" class:empty-state={!pending}>
           {#if pending}
             <LoadingRows label="Loading activity…"/>
           {:else if unavailable}
@@ -272,47 +273,9 @@
 </section>
 
 <style>
-  #activity-views {gap:16px;border-bottom:1px solid var(--color-line)}
-  #activity-views a {display:flex;align-items:center;min-height:var(--control);color:var(--color-subtle);font-size:14px}
-  #activity-views a[aria-current] {color:var(--accent);box-shadow:inset 0 -2px}
-  #run-list > li:first-child {border-top:none}
-  #run-list > li:not(.empty-state):first-child {padding-top:0}
-  #activity-status:empty {display:none}
-  #run-list:has(.run-line) {padding:0;box-shadow:none}
-  #run-list > li:has(.run-line) {padding:0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:12px 16px;font-weight:450}
-  #run-list > li:first-child .run-line {border-radius:9px 9px 0 0}
-  #run-list > li:last-child details:not([open]) .run-line {border-bottom-left-radius:9px;border-bottom-right-radius:9px}
-  .run-line::before {display:none}
-  .operation,.inspect {display:flex;align-items:center;gap:8px;min-width:0}
-  .operation strong {font-weight:600}
-  .inspect {color:var(--color-subtle);font-size:13px;justify-content:end}
-  .run-line:focus-visible {outline-offset:-3px}
-  details[open] .run-line {background:var(--color-paper)}
-  details[open] .inspect :global(svg) {transform:rotate(180deg)}
-  .trace {margin:0;padding:14px 16px;border-top:1px solid var(--color-line);display:grid;gap:6px;justify-items:start}
-  .trace-heading {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;width:100%;font-size:13px}
-  .trace ol {list-style:none;padding:0}
-  .trace li {padding:4px 0}
-  .trace li.failed {color:var(--color-destructive)}
-  .trace li span,.references {font-size:13px;color:var(--color-subtle)}
-  .references {display:grid;gap:4px;width:100%;border-top:1px solid var(--color-line);margin-top:4px;padding-top:10px}
   .references p {display:grid;grid-template-columns:7rem minmax(0,1fr);gap:8px;max-width:none}
   .references code {user-select:all;overflow-wrap:anywhere}
   @media(max-width:540px) {
     .references p {grid-template-columns:5rem minmax(0,1fr)}
-    .trace {padding:10px 12px}
   }
-  @media(hover:hover) {
-    .run-line:hover {background:var(--color-paper);color:var(--color-ink)}
-    .run-line:hover .inspect {color:var(--accent)}
-  }
-  @media(max-width:800px) {
-    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:12px}
-    .run-line > small:last-of-type {grid-column:2;grid-row:1;text-align:right}
-    .run-line > small:first-of-type {padding-left:24px}
-  }
-  .outcome {font-weight:550}
-  .operation :global(.success) {color:#116446}
-  .operation :global(.failed) {color:#a12738}
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "./ui/label.svelte";
   import mark from "./runtap.svg";
   import Card from "./ui/card.svelte";
   import Badge from "./ui/badge.svelte";
@@ -261,7 +262,7 @@
         {#if issued}
           <div id="enrollment-key" class="stack">
             <p>Save your user ID and key. You’ll need them each time you sign in.</p>
-            <label>New sign-in key<Input id="issued-key" value={issued} autocomplete="off" readonly /></label>
+            <Label>New sign-in key<Input id="issued-key" value={issued} autocomplete="off" readonly /></Label>
             <Button variant="outline" id="continue-sign-in" onclick={async () => {key = issued; issued = ""; await tick(); document.getElementById("sign-in-key")?.focus()}}>Continue to sign in</Button>
           </div>
         {:else if invitation}
@@ -273,8 +274,8 @@
           {#if !session.instance?.hosted}<p id="pairing-help">Run <code>runtap pair</code> in your terminal, then open the link it prints here.</p>{/if}
           {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
-            <label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></label>
-            <label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></label>
+            <Label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></Label>
+            <Label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></Label>
             <Button type="submit" disabled={busy}>Sign in</Button>
           </form>
         {/if}

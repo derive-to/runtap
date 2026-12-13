@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -143,7 +144,7 @@
   {/if}
 {/snippet}
 
-<form id="link-account" class="panel" method="post" onsubmit={save}>
+<form id="link-account" data-slot="card" method="post" onsubmit={save}>
   <h3>{definition.scope === "app" ? "Shared account" : "Personal account"}</h3>
   <p class="muted">{definition.scope === "app" ? "People with access to this app can run tools using this account." : "Only your calls use this connection."} Requests go to <strong>{definition.origin}</strong>.</p>
   {@render children()}
@@ -166,7 +167,7 @@
     </div>
   {/if}
   {#if choices.length || loading || failed || definition.many || linked.length}
-  <label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</label>
+  <Label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</Label>
   {#if loading || (failed && !linked.length && !accounts.length)}
     <NativeSelect id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></NativeSelect>
   {:else}
@@ -184,7 +185,7 @@
   <p id="account-link-status" role="status">{status}</p>
 </form>
 {#if !definition.oauth && !loading && !failed}
-  <details class="panel" open={!accounts.length}>
+  <details data-slot="card" open={!accounts.length}>
     <summary>{accounts.length ? "Connect another account" : pathPrefix ? "Connect a URL path token" : "Connect with an access token"}</summary>
     <form method="post" onsubmit={connectToken}>
       {#if pathPrefix}
@@ -192,9 +193,9 @@
       {:else}
         <p class="muted">Save a token for {definition.origin}, then confirm which account to link.</p>
       {/if}
-      <label for="app-path-account-name">Account name</label>
+      <Label for="app-path-account-name">Account name</Label>
       <Input id="app-path-account-name" required maxlength={160} bind:value={nameForToken} />
-      <label for="app-path-account-token">Provider access token</label>
+      <Label for="app-path-account-token">Provider access token</Label>
       <Input id="app-path-account-token" type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
       <Button variant="outline" type="submit" disabled={locked}>Save token account</Button>
     </form>

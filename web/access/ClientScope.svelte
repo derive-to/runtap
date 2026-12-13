@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
@@ -83,20 +84,20 @@
   <summary>Tools and events</summary>
   {#if scope}
     <form method="post" onsubmit={save}>
-      <label>Allowed tools (app.tool, separated by commas)<Input bind:value={tools} /></label>
+      <Label>Allowed tools (app.tool, separated by commas)<Input bind:value={tools} /></Label>
       <AppToolAccess inventory={[...inventory, ...Object.entries(scope.remote_endpoints ?? {})]} bind:selected={appTools} />
-      <label>
+      <Label>
         Event access
         <NativeSelect aria-label="Event access" bind:value={mode}>
           <option value="disabled">No events</option><option value="all">All events from allowed tools</option><option value="selected">Selected events</option>
         </NativeSelect>
-      </label>
+      </Label>
       {#if mode === "selected"}
-        <label>Allowed events (app.event, separated by commas)<Input bind:value={events} /></label>
+        <Label>Allowed events (app.event, separated by commas)<Input bind:value={events} /></Label>
       {/if}
       {#if missing}
         <p>Access was revoked for {missing} on a connected client.</p>
-        <label><Checkbox bind:checked={restore} />Restore access for the selected tools and apps</label>
+        <Label><Checkbox bind:checked={restore} />Restore access for the selected tools and apps</Label>
       {/if}
       <Button variant="outline" type="submit" disabled={pending}>Save tools and events</Button>
     </form>

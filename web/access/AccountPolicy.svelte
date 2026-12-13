@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -69,17 +70,17 @@
   <summary aria-label={`Personal accounts for ${name}`}>Personal accounts</summary>
   {#if settings}
     <form method="post" onsubmit={save}>
-      <label>
+      <Label>
         Personal account access
         <NativeSelect aria-label="Personal account access" bind:value={mode}>
           <option value="linked">Use linked personal accounts</option><option value="selected">Choose personal accounts</option>
         </NativeSelect>
-      </label>
+      </Label>
       <fieldset hidden={mode === "linked"}>
         <legend>Linked personal accounts</legend>
         <p>Save with all accounts unchecked to block personal account access.</p>
         {#each settings.choices as choice (key(choice))}
-          <label><Checkbox value={key(choice)} bind:group={selected} />{choice.app} · {display({ label: choice.label, id: choice.account })} · {choice.slots}</label>
+          <Label><Checkbox value={key(choice)} bind:group={selected} />{choice.app} · {display({ label: choice.label, id: choice.account })} · {choice.slots}</Label>
         {/each}
         {#if missing}<p>Some saved accounts are unavailable. Saving uses the checked accounts.</p>{/if}
         {#if !settings.choices.length}<p>Link a personal account in an app to add it here.</p>{/if}

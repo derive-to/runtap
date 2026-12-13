@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import { appPath } from "../api";
   import type { App, Failure, Slot } from "./model";
@@ -17,7 +18,7 @@
     {#key JSON.stringify([slot[0], app.active?.digest])}
       <AccountSlot path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
         name={slot[0]} definition={slot[1]} bind:locked {onError}>
-        <label for="slot-name">Slot</label>
+        <Label for="slot-name">Slot</Label>
         <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => selected = event.currentTarget.value}>
           {#each slots as [name, definition] (name)}<option value={name}>{name} ({definition.scope})</option>{/each}
         </NativeSelect>

@@ -60,10 +60,10 @@
   }
 </script>
 
-<Card as="section" class="setup">
+<Card as="section" class="setup max-sm:[&_button]:w-full">
   <h2>Connect your agent</h2>
-  <p>Agents can see services, installed apps and personal schedules. You decide which tools and accounts they can use.</p>
-  <div class="choices">
+  <p class="text-muted-foreground">Agents can discover services, apps and personal schedules. You choose which tools and accounts they can use.</p>
+  <div class="choices grid gap-2 pt-1 md:grid-cols-3">
     {#each Object.keys(callbacks) as agent}
       <Button class="w-full" variant={selected === agent ? "default" : "outline"} aria-pressed={selected === agent}
         disabled={pending.connect} onclick={() => connect(agent as Agent)}>
@@ -73,7 +73,7 @@
     {/each}
   </div>
   {#if selected}
-    <h3 tabindex="-1" bind:this={heading}>{selected} setup</h3>
+    <h3 class="scroll-m-6 border-t pt-4" tabindex="-1" bind:this={heading}>{selected} setup</h3>
     {#if selected === "Claude Desktop" && !hosted}
       <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); showTokens()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
     {:else if matches.length && !registration}
@@ -102,23 +102,10 @@
 </Card>
 
 {#snippet snippetValue(label: string, value: string)}
-  <div class="value">
-    <code>{value}</code>
-    <Button type="button" aria-live="polite" onclick={() => copy(value)}>
+  <div class="value flex flex-wrap items-center gap-3 rounded-lg border bg-secondary/50 p-3">
+    <code class="min-w-0 flex-[1_1_16rem] select-all text-[13px]">{value}</code>
+    <Button class="min-w-40" type="button" aria-live="polite" onclick={() => copy(value)}>
       {#if copied === value}<Check size={16}/>Copied{:else}<Copy size={16}/>Copy {label}{/if}
     </Button>
   </div>
 {/snippet}
-
-<style>
-  :global(.setup) h2 { margin:0 }
-  :global(.setup) > p { max-width:64ch }
-  .choices {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:10px}
-  .value :global(button) {min-width:154px}
-  h3 { border-top:1px solid var(--color-line); padding-top:16px; scroll-margin-block:24px }
-  .value { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--color-paper); border:1px solid var(--color-line); padding:12px; border-radius:12px }
-  code { overflow-wrap:anywhere; font-size:13px }
-  .value code { flex:1 1 270px }
-  summary { line-height:var(--control) }
-  @media(max-width:580px) { :global(.setup button) { width:100% } }
-</style>

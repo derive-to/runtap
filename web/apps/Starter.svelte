@@ -1,7 +1,7 @@
 <script lang="ts">
   import Input from "../ui/input.svelte";
   import Button from "../ui/button.svelte";
-  import { ArrowRight, NotebookPen, Search } from "@lucide/svelte";
+  import { ArrowRight, ChevronRight, NotebookPen, Search } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
   import { report, session } from "../session.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
@@ -30,22 +30,23 @@
   }
 </script>
 
-<section class="welcome">
-  <div class="agent">
-    <div><h2>Start with your agent</h2>
-      <p>Ask for a Monday project update, a shared dashboard or a daily digest.</p>
+<section class="welcome grid gap-3">
+  <div class="mb-1 flex flex-wrap items-center gap-4 border-b pb-5">
+    <div class="flex-[1_1_18rem] space-y-1">
+      <h2 class="text-2xl font-semibold tracking-tight">Start with your agent</h2>
+      <p class="text-muted-foreground">Ask for a Monday project update, a shared dashboard or a daily digest.</p>
     </div>
-    <Button href="/connection">Connect an agent <ArrowRight size={16}/></Button>
+    <Button href="/connection">Connect an agent <ArrowRight/></Button>
   </div>
-  <div class="section-heading">
-    <h3>Explore services</h3>
-    <a class="browse" href="/catalog">Browse catalog <ArrowRight size={15}/></a>
+  <div class="flex flex-wrap items-center justify-between gap-x-2">
+    <h3 class="text-base font-semibold">Explore services</h3>
+    <Button variant="ghost" size="sm" class="-mr-3" href="/catalog">Browse catalog <ArrowRight/></Button>
   </div>
   {#if session.user?.catalog}
-    <form action="/catalog" class="finder">
-      <Search size={18}/>
-      <Input type="search" aria-label="Find a service" name="q" bind:value={query} placeholder="Search services or tasks" maxlength={100} />
-      <Button variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight size={18}/></Button>
+    <form action="/catalog" class="relative">
+      <Search aria-hidden="true" size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"/>
+      <Input type="search" class="pl-9 pr-12" aria-label="Find a service" name="q" bind:value={query} placeholder="Search services or tasks" maxlength={100} />
+      <Button class="absolute top-1/2 right-px -translate-y-1/2" variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight/></Button>
     </form>
   {/if}
   {#await services}
@@ -53,14 +54,18 @@
   {:then entries}
     {#if entries?.length}
       {@const matches = searchCatalog(entries, query)}
-      <div class="services">
+      <div class="services grid gap-x-4 gap-y-1 md:grid-cols-2">
         {#each matches.slice(0,6) as {entry, tool} (entry.id)}
-          <a href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
+          <Button variant="ghost" class="h-auto w-full justify-start gap-3 py-3 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
             <Mark {entry} compact/>
-            <span>{entry.title}<small>{tool?.replaceAll("_", " ") ?? entry.description}</small></span>
-          </a>
+            <span class="min-w-0 flex-1">
+              <span class="font-semibold">{entry.title}</span>
+              <small class="mt-0.5 block text-pretty font-normal text-muted-foreground">{tool?.replaceAll("_", " ") ?? entry.description}</small>
+            </span>
+            <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
+          </Button>
         {:else}
-          <p role="status">No services match. Try a different task.</p>
+          <p role="status" class="py-4 text-muted-foreground">No services match. Try a different task.</p>
         {/each}
       </div>
     {/if}
@@ -72,9 +77,12 @@
   <p class="muted" role="status">Loading the example app…</p>
 {:then starter}
   {#if starter}
-    <section class="example">
-      <NotebookPen size={21} />
-      <div><h3>Try {starter.title} offline</h3><p>{starter.onboarding}</p></div>
+    <section class="flex flex-wrap items-center gap-3 border-t py-4">
+      <NotebookPen size={20} class="hidden text-muted-foreground sm:block" />
+      <div class="flex-[1_1_16rem] space-y-1">
+        <h3>Try {starter.title} offline</h3>
+        <p class="text-muted-foreground">{starter.onboarding}</p>
+      </div>
       <Button variant="outline" id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
         {installing ? "Installing…" : "Install " + starter.title}
       </Button>
@@ -83,30 +91,3 @@
 {:catch error}
   <p role="alert">{errorMessage(error)}</p>
 {/await}
-
-<style>
-  .welcome {display:grid;gap:10px}
-  .agent,.example {display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-  .agent {padding:0 0 18px;border-bottom:1px solid var(--color-line);margin-bottom:6px}
-  .agent div,.example div {flex:1 1 270px}
-  .agent h2 {font-size:clamp(21px,2.1vw,25px);letter-spacing:-.04em}
-  p {color:var(--color-subtle);margin-top:5px;font-size:14px}
-  .finder,.services a,.browse {display:flex;align-items:center;gap:12px}
-  .finder {padding:0 3px 0 12px;box-shadow:var(--lift);border-radius:7px;background:white;color:var(--color-subtle)}
-  .finder:focus-within {box-shadow:0 0 0 1px var(--color-ring),0 0 0 3px var(--color-line)}
-  .finder :global(input) {border:none;outline:0;box-shadow:none;padding:0;color:var(--color-ink);font-size:14px;margin:0}
-  .services {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 22px}
-  .services a {padding:8px 9px;color:var(--color-ink);border-radius:9px;font-weight:600}
-  .services span {min-width:0}
-  .services small {display:block;line-height:1.4;margin-top:3px;font-weight:400}
-  .browse {font-size:13px;min-height:var(--control);gap:5px}
-  .example {padding:14px 0;border-top:1px solid var(--color-line)}
-  @media(hover:hover){.services a:hover {background:var(--color-paper);text-decoration:none}}
-  @media(max-width:640px){
-    .agent {gap:14px;padding-bottom:14px;margin-bottom:4px}
-    .services {grid-template-columns:minmax(0,1fr)}
-    .services a {padding:9px 4px}
-    .example {gap:10px}
-    .example :global(svg) {display:none}
-  }
-</style>

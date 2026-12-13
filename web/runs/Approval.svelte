@@ -52,9 +52,9 @@
   }
 </script>
 
-<div class="job-approval">
+<div class="job-approval mt-2.5 grid gap-2.5">
   {#if proposal}
-    <div class="approval-proposal">
+    <div class="approval-proposal grid gap-2">
       <h4 tabindex="-1" bind:this={heading}>Prepared input</h4>
       <ActionPreview exact={proposal.input_json} destinations={proposal} />
     </div>
@@ -72,8 +72,3 @@
   </div>
   <p role="status">{status}</p>
 </div>
-
-<style>
-  .job-approval { display: grid; gap: 10px; margin-block-start: 10px; }
-  .approval-proposal { display: grid; gap: 8px; }
-</style>

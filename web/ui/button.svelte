@@ -4,7 +4,7 @@
 	import { type VariantProps, tv } from "tailwind-variants/lite";
 
 	export const buttonVariants = tv({
-		base: "aria-invalid:ring-destructive/20 aria-invalid:border-destructive inline-flex max-w-full shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-normal transition-[color,background-color,box-shadow] disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&>svg:not([class*='size-'])]:size-4",
+		base: "aria-invalid:ring-destructive/20 aria-invalid:border-destructive inline-flex w-fit max-w-full shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-normal transition-[color,background-color,box-shadow,scale] duration-150 ease-out motion-safe:active:scale-[.98] disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&>svg:not([class*='size-'])]:size-4",
 		variants: {
 			variant: {
 				default: "bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs",
@@ -13,6 +13,7 @@
 				outline:
 					"bg-background text-foreground hover:bg-accent hover:text-accent-foreground border shadow-xs",
 				secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80 shadow-xs",
+				tab: "rounded-none border-b-2 border-transparent bg-transparent text-muted-foreground hover:text-foreground aria-pressed:border-foreground aria-pressed:text-foreground motion-safe:active:scale-100",
 				ghost: "bg-transparent shadow-none hover:bg-accent hover:text-accent-foreground",
 				link: "text-primary underline-offset-4 hover:underline",
 			},

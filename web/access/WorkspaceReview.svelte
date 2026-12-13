@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
@@ -112,10 +113,10 @@
   }
 </script>
 
-<Card as="section" class="stack w-full max-w-[46rem]" aria-label="Agent request" aria-busy={busy}>
+<Card as="section" class="stack w-full max-w-[46rem] [&>section]:grid [&>section]:gap-2 [&>section]:border-t [&>section]:pt-4" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
     <p role="alert" tabindex="-1" bind:this={result}>{failure}</p>
-    <div class="actions">
+    <div class="actions justify-end border-t pt-4 max-sm:[&>button]:w-full">
       {#if stale}<Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>{/if}
       <Button variant="outline" disabled={busy} onclick={() => load()}>Refresh status</Button>
     </div>
@@ -147,7 +148,7 @@
     {@const manifest = review.manifest}
     {@const workflow = review.workflow ?? review.control?.execution}
     {@const plan = workflow && JSON.parse(workflow.plan_json) as Plan}
-    <header>
+    <header class="grid gap-2">
       <small>Agent request · {session.user?.label}</small>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
       {#if request.grant}
@@ -186,13 +187,13 @@
     {#if workflow && plan}
       <section>
         <h3>{workflow.steps.length > 1 ? "Workflow steps" : "Tool"}</h3>
-        <ol class="steps">
+        <ol class="steps grid list-none gap-3 pl-0 [&_bdi]:whitespace-pre-wrap">
           {#each workflow.steps as step, i}
             {@const { preview, mappings, omitted } = stepInputs(plan.steps[i])}
-            <li>
+            <li class="grid gap-2 rounded-lg border bg-secondary/50 p-3">
               <div class="row">
                 <strong>{i + 1}. <bdi>{step.app_id}.{step.tool}</bdi></strong>
-                {#if step.approval_required}<small>Approval required</small>{:else if step.approval_policy}<small>Approval depends on input</small>{/if}
+                {#if step.approval_required}<Badge variant="outline">Approval required</Badge>{:else if step.approval_policy}<Badge variant="outline">Approval depends on input</Badge>{/if}
               </div>
               {#if preview !== undefined}
                 <ActionPreview input={preview} exact={JSON.stringify(preview, null, 2)} />
@@ -300,23 +301,9 @@
         </section>
       {/if}
     {/if}
-    <div class="actions">
+    <div class="actions justify-end border-t pt-4 max-sm:[&>button]:w-full">
       <Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>
       <Button type="submit" disabled={busy} onclick={() => load(true)}>Approve request</Button>
     </div>
   {/if}
 </Card>
-
-<style>
-  header, :global([data-slot="card"]) > section { display: grid; gap: 7px; }
-  :global([data-slot="card"]) > section, .actions { border-top: 1px solid var(--color-line); padding-top: 18px; }
-  .steps { display: grid; gap: 12px; list-style: none; padding: 0; }
-  .steps li { display: grid; gap: 8px; padding: 14px; background: var(--color-paper); border-radius: 12px; }
-  .steps p { font-size: 14px; }
-  .steps bdi { white-space: pre-wrap; }
-  .actions { justify-content: flex-end; }
-  pre { font-size: 13px; overflow-wrap: anywhere; }
-  @media (max-width: 420px) {
-    .actions :global(button) { width: 100%; }
-  }
-</style>

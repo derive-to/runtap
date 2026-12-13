@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
+  import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
   import LoadingRows from "../ui/LoadingRows.svelte";
   import Input from "../ui/input.svelte";
@@ -173,14 +175,14 @@
 <svelte:window onpageshow={restore} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
   {#if !app}
-  <aside aria-label="App directory">
+  <aside class="grid gap-4" aria-label="App directory">
     {#if apps?.length === 0}
       <Starter/>
     {:else if apps}
       <Automations compact {apps}/>
       <div class="row justify-between">
         <h2>{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
-        <a class="row min-h-11" href="/catalog"><Plus size={16}/>Add integration</a>
+        <Button variant="outline" href="/catalog"><Plus/>Add integration</Button>
       </div>
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">
@@ -191,21 +193,24 @@
       <LoadingRows label="Loading apps…"/>
     {/if}
     {#if (apps?.length ?? 0) > 5 || filter}
-      <label class="find-app"><Search size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></label>
+      <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></Label>
     {/if}
-    <ul id="app-list" aria-label="Apps">
+    <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
-        <li class="flex items-center gap-2"><Button variant="ghost" class="min-w-0" aria-label={name} onclick={() => open(item.id)}>
+        <li class="flex items-center gap-2 py-1"><Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left" aria-label={name} onclick={() => open(item.id)}>
           {#if entry}<Mark {entry}/>{:else}
-          <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
+          <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-card font-semibold shadow-xs" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
           <span class="min-w-0 [overflow-wrap:anywhere]">{name}
-            <small class="block">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
+            <small class="block font-normal">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
           </span>
           {#if !item.page}
-            <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
-            <ChevronRight size={15}/>
+            <Badge variant={item.active ? "secondary" : "outline"} class="ml-auto max-sm:border-none max-sm:bg-transparent max-sm:p-0">
+              <span class={["size-1.5 rounded-full", item.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>
+              <span class="max-sm:sr-only">{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
+            </Badge>
+            <ChevronRight class="text-muted-foreground" size={15}/>
           {/if}
         </Button>
           {#if item.page}
@@ -215,10 +220,10 @@
       {/each}
     </ul>
     {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
-    <details id="create-app-options">
-      <summary><Plus size={16}/>New app</summary>
+    <details id="create-app-options" class="group w-full max-w-sm">
+      <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
       <form id="create-app" method="post" onsubmit={create}>
-        <label for="app-id">App ID</label>
+        <Label for="app-id">App ID</Label>
         <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
         <Button variant="outline" type="submit" disabled={creating}>Create app</Button>
       </form>

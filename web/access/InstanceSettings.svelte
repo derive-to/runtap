@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import { api, errorMessage } from "../api";
@@ -87,19 +88,19 @@
   }
 </script>
 
-<form id="instance-settings" class="panel" method="post" onsubmit={save}>
+<form id="instance-settings" data-slot="card" method="post" onsubmit={save}>
   <h2>Instance settings</h2>
-  <label for="instance-label">Instance name</label>
+  <Label for="instance-label">Instance name</Label>
   <Input id="instance-label" maxlength={120} required bind:value={name} />
-  <label for="instance-slug">URL slug</label>
+  <Label for="instance-slug">URL slug</Label>
   <Input id="instance-slug" maxlength={45} required bind:value={slug} />
   <a id="instance-url" href={`/instance/${session.instance!.slug}`}>{new URL(`/instance/${session.instance!.slug}`, location.origin).href}</a>
   <Button variant="outline" type="submit" disabled={saving}>Save instance</Button>
   <p id="instance-status" role="status">{status}</p>
 </form>
-<form id="instance-icon-settings" class="panel" method="post" onsubmit={upload}>
+<form id="instance-icon-settings" data-slot="card" method="post" onsubmit={upload}>
   <h2>Instance icon</h2>
-  <label for="instance-image">Upload icon</label>
+  <Label for="instance-image">Upload icon</Label>
   <Input id="instance-image" name="icon" type="file" accept="image/png,image/jpeg,image/webp" />
   <div class="actions">
     <Button variant="outline" type="submit" disabled={uploading}>Save icon</Button>

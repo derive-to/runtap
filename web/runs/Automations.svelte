@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -93,7 +94,7 @@
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void schedules.load() }}/>
 {#if compact}
   {#if items.length || schedules.status}
-    <a class="summary" href="/automations">
+    <a class="summary flex items-center gap-3 rounded-lg border px-4 py-3 shadow-xs transition-colors hover:bg-accent hover:no-underline" href="/automations">
       {#if attention || schedules.status}<CircleAlert size={18}/>{:else}<CalendarClock size={18}/>{/if}
       {#if schedules.status}Check automation status
       {:else}{items.length} {items.length === 1 ? "automation" : "automations"}
@@ -105,7 +106,7 @@
     </a>
   {/if}
 {:else}
-  <section aria-label="Recurring schedules">
+  <section class="grid gap-3" aria-label="Recurring schedules">
     <ListToolbar bind:this={toolbar} bind:value={filter} label="Find a schedule" placeholder="Search by app, tool or day"
       refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
       <NativeSelect aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
@@ -127,24 +128,24 @@
       </Card>
     {:else}
       {#if schedules.status}<p role="alert">{schedules.status}</p>{/if}
-      <ul>
+      <ul class="divide-y rounded-xl border bg-background shadow-xs">
         {#each visible.slice(0, limit) as {rule, app, issue, action, schedule, tools, retired, owner, duplicate, label} (rule.id)}
-          <li>
-            <a class="rule" href={destination(rule, retired)}>
+          <li class="flex items-center gap-2 pr-2">
+            <a class="rule grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg px-3 py-2 transition-colors hover:bg-accent/60 hover:no-underline focus-visible:-outline-offset-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,35%)_auto] sm:gap-3 sm:px-4 sm:only:mr-28" href={destination(rule, retired)}>
               <div>
-                <strong title={tools}>{action}</strong>
-                <small>{schedule} · {owner}{duplicate ? " · " + rule.id.slice(0,8) : ""}</small>
+                <strong class="font-semibold" title={tools}>{action}</strong>
+                <small class="block font-normal">{schedule} · {owner}{duplicate ? " · " + rule.id.slice(0,8) : ""}</small>
               </div>
-              <div class="when">
-                {#if issue}<strong class="attention"><CircleAlert size={15}/>{issue}</strong>{/if}
-                {#if rule.manually_paused}<strong><Pause size={14}/>Paused</strong>
-                {:else if rule.next_due !== null && !retired && rule.last_state !== "awaiting_approval"}<strong>{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</strong>{/if}
+              <div class="grid justify-items-start gap-0.5 font-normal sm:justify-items-end sm:text-right">
+                {#if issue}<Badge variant="outline"><CircleAlert/>{issue}</Badge>{/if}
+                {#if rule.manually_paused}<Badge variant="secondary"><Pause/>Paused</Badge>
+                {:else if rule.next_due !== null && !retired && rule.last_state !== "awaiting_approval"}<span class="text-[13px] text-muted-foreground">{rule.last_state ? "Next" : "First run"} {next.format(rule.next_due)}</span>{/if}
                 {#if !issue && rule.last_state}<small>Last run · {rule.last_state.replaceAll("_"," ")}</small>{/if}
               </div>
-              <ChevronRight size={17}/>
+              <ChevronRight size={16} class="text-muted-foreground max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1"/>
             </a>
             {#if !rule.suspended && (!retired || !rule.manually_paused) && (rule.run_as === "personal" || app.editable)}
-              <Button variant="ghost" disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)} aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label + (duplicate ? " " + rule.id.slice(0,8) : "")}>
+              <Button variant="ghost" class="min-w-16 text-muted-foreground max-sm:px-1 max-sm:[&_svg]:hidden sm:min-w-26" disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)} aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label + (duplicate ? " " + rule.id.slice(0,8) : "")}>
                 {#if rule.manually_paused}<Play size={16}/><span>Resume</span>{:else}<Pause size={16}/><span>Pause</span>{/if}
               </Button>
             {/if}
@@ -157,30 +158,3 @@
     {/if}
   </section>
 {/if}
-
-<style>
-  section {display:grid; gap:10px}
-  li:not(.empty-state) {display:flex;align-items:center;gap:12px}
-  li:not(.empty-state) :global(button) {min-width:104px;box-shadow:none;color:var(--color-subtle)}
-  .rule {flex:1;min-width:0}
-  @media(min-width:621px){ .rule:only-child {margin-right:116px} }
-  .summary,.rule {display:flex;align-items:center;gap:12px;padding:14px;border-radius:12px;font-variant-numeric:tabular-nums}
-  .summary {background:var(--color-secondary);font-size:14px}
-  .rule {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,35%) auto;color:var(--color-ink);padding:8px;overflow-wrap:anywhere}
-  @media(hover:hover) { .rule:hover {text-decoration:none;background:var(--color-paper)} }
-  .rule strong {display:flex;align-items:center;gap:6px;font-weight:580}
-  .rule small {display:block;margin-top:1px;font-weight:420}
-  li + li {border-top:1px solid var(--color-line)}
-  .when {text-align:right;font-size:14px}
-  .when strong {justify-content:flex-end}
-  .attention {color:var(--color-foreground)}
-  @media(max-width:620px){
-    li {gap:8px;padding:8px 0}
-    li:not(.empty-state) :global(button) {min-width:62px;padding:0;font-size:13px}
-    li:not(.empty-state) :global(button) :global(svg) {display:none}
-    .rule {grid-template-columns:minmax(0,1fr) auto;padding:0;gap:4px}
-    .rule > :global(svg) {grid-column:2;grid-row:1/3;color:var(--color-subtle)}
-    .when {text-align:left}
-    .when strong {justify-content:start}
-  }
-</style>
