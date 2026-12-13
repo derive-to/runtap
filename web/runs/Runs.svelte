@@ -445,9 +445,7 @@
     </Card>
   {/if}
 
-  {#if manifest.workflows && Object.keys(manifest.workflows).length}
-    <Authored {app} definitions={manifest.workflows} onPermissionError={recheckPermissions}/>
-  {/if}
+  <Authored {app} definitions={manifest.workflows} onPermissionError={recheckPermissions}/>
   <Managed path={base + "/managed-webhooks"} {manifest} shared={app.editable}/>
   {#if !app.editable && workflows.status}<p role="status">{workflows.status}</p>{/if}
   {#if app.editable}<Workflows {base} schedule={singleList ? scheduleAction : undefined} {history} {standalone} runs={workflows} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
