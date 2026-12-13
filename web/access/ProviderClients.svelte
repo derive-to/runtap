@@ -1,7 +1,6 @@
 <script lang="ts">
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
-  import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import { onMount, tick } from "svelte";
@@ -126,8 +125,8 @@
   }
 </script>
 
-<Card as="section"  id="provider-client-settings">
-  <h2>OAuth clients</h2>
+<section id="provider-client-settings" class="border-t pt-2">
+  {#if clients.length}<h2>OAuth clients</h2>{/if}
   <ul id="provider-clients" class="record-list" aria-label="Provider OAuth clients">
     {#each clients as client (client.id)}
       <li>
@@ -206,4 +205,4 @@
       <p id="provider-client-status" role="status">{status}</p>
     </form>
   </details>
-</Card>
+</section>

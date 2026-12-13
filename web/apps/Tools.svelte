@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AgentTask from "../access/AgentTask.svelte";
   import Label from "../ui/label.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -234,6 +235,10 @@
             <Button variant="outline" type="button" id="deny-tool-call" disabled={run.deciding} onclick={() => decide(false)}>Decline</Button>
           </div>
         </section>
+      {:else if run.state === "idle" && !error && !stale && /^[a-zA-Z0-9_-]+$/.test(app.id) && /^[a-zA-Z0-9_-]+$/.test(tool.name)}
+        <div class="self-start p-4 sm:p-5">
+          <AgentTask title="Use with your agent" task={`Help me use ${app.id}.${tool.name} in Runtap. Check your access and ask for any missing details before running it.`}/>
+        </div>
       {:else if run.state !== "complete"}
         <div class="empty-result grid justify-items-center gap-1 self-center px-6 py-10 text-center">
           <ArrowRight class="mb-2 text-muted-foreground" size={18}/>

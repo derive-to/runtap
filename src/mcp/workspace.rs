@@ -112,7 +112,7 @@ fn search_tool() -> Tool {
     });
     Tool::new(
         SEARCH,
-        "Find services and saved data. Includes small input schemas for a single tool or granted matches. Follow next.",
+        "Omit query for a workspace overview with service descriptions, installed apps and granted tools. Search by task or app.tool for matches and small input schemas.",
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))
@@ -276,7 +276,9 @@ impl Mcp {
                     continue;
                 }
                 let name = format!("{} {}", entry.id, entry.title);
-                let mut result = json!({"id":entry.id,"title":entry.title});
+                let mut result = json!({
+                    "id": entry.id, "title": entry.title, "description": entry.description
+                });
                 if !browse {
                     let context = format!("{name} {}", entry.description);
                     let candidates = entry
@@ -293,7 +295,6 @@ impl Mcp {
                     {
                         continue;
                     }
-                    result["description"] = json!(entry.description);
                     result["tools"] = json!(tools);
                     if let Some(configuration) = &entry.configuration {
                         result["configuration"] = json!(configuration);
@@ -408,7 +409,7 @@ impl Mcp {
                 && (browse || matched_tools[&tool.app].contains(&tool.tool))
         });
         let next = if browse {
-            "Search by task or app.tool. Inspect with runtap_read topic app, or use topic starter to build a dashboard with storage."
+            "For suggestions, use these descriptions. Catalog entries are available to install. Only granted tools can run now. Search by task or app.tool for details. To build an app use runtap_read topic starter."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
             "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
         } else if ids.is_empty() && qualified.is_some() && after.is_empty() {

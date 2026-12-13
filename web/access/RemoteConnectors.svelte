@@ -104,15 +104,17 @@
   }
 </script>
 
-<form id="import-remote" data-slot="card" method="post" onsubmit={event => {
+<details class="border-t pt-2">
+  <summary class="w-full justify-start">Import remote MCP</summary>
+  <form id="import-remote" method="post" onsubmit={event => {
   event.preventDefault();
   void update("/api/remote", "POST", { url });
 }}>
-  <h2>Import remote MCP</h2>
   <Label for="remote-url">MCP server URL</Label>
   <Input id="remote-url" type="url" required bind:value={url} />
   <Button variant="outline" type="submit" disabled={saving}>Import connector</Button>
 </form>
+</details>
 <ul id="remote-list" class="record-list" aria-label="Remote connectors">
   {#each connectors as entry (entry.id)}
     <li><Button variant="outline" type="button" onclick={() => open(entry)}>{entry.url}</Button></li>

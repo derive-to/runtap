@@ -155,7 +155,7 @@
       <Button type="submit">{diagnostics ? "Search diagnostics" : "Search activity"}</Button>
     </form>
   {/if}
-  {#if !instance && !diagnostics}
+  {#if !instance && !diagnostics && (records.length || filter || outcome || unavailable)}
     <ListToolbar bind:this={toolbar} bind:value={filter} label="Filter recent runs" placeholder="Search runs by app, tool or source"
       id="refresh-activity" refreshLabel="Refresh activity" refresh={load} busy={pending}>
       <NativeSelect aria-label="Run outcome" bind:value={outcome}>
@@ -263,8 +263,11 @@
           {:else}
             <Activity size={22}/>
             <h2>No tool runs yet</h2>
-            <p>Run a tool or ask your agent to try one. You’ll see the result and timing here.</p>
-            <Button variant="outline" href="/apps">Open an app</Button>
+            <p>When your agent runs a tool, you’ll see who requested it, how long it took and what happened.</p>
+            <div class="actions">
+              <Button variant="outline" href="/connection">Agent access</Button>
+              {#if !filter && !outcome}<Button id="refresh-activity" variant="ghost" onclick={load} disabled={pending}>Refresh activity</Button>{/if}
+            </div>
           {/if}
         </li>
       {/each}

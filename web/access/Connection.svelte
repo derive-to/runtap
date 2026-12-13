@@ -249,7 +249,7 @@
                   <div>
                     <strong>{grantName(grant)}</strong>
                     <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
-                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : "No tools granted")}</p>
+                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : grant.workspace ? "Can discover services and request access" : "No tools granted")}</p>
                     <small>Expires {new Date(grant.expires_at).toLocaleString()}{grant.client_id ? " · " + grant.id.slice(0,12) : ""}</small>
                   </div>
                   <div class="actions">

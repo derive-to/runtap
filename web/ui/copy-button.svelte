@@ -6,8 +6,9 @@
   import { Check, Copy } from "@lucide/svelte";
   import Button from "./button.svelte";
 
-  let { label, value, variant = "default", select }: {
+  let { label, description, value, variant = "default", select }: {
     label: string;
+    description?: string;
     value: string;
     variant?: "default" | "prompt" | "icon";
     select?: HTMLElement;
@@ -42,7 +43,7 @@
   variant={variant === "default" ? "default" : "ghost"}
   size={variant === "prompt" ? "sm" : variant}
   class={variant === "prompt" ? "-my-1 -mr-2 text-muted-foreground" : variant === "default" ? "min-w-40 max-sm:w-full" : ""}
-  aria-label={variant === "icon" ? label : undefined} title={variant === "icon" ? label : undefined}>
+  aria-label={description ? label + ": " + description : variant === "icon" ? label : undefined} title={variant === "icon" ? label : undefined}>
   {#if message === "Copied"}<Check/>{:else}<Copy/>{/if}
   {#if variant !== "icon"}{message === "Copied" ? message : label}{/if}
 </Button>

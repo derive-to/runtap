@@ -81,7 +81,7 @@
         <Button href="/connection">Connect an agent <ArrowRight/></Button>
       {/if}
     </div>
-    <AgentTask/>
+    <div class="rounded-xl bg-muted/60 p-4"><AgentTask/></div>
   </div>
   <div class="grid gap-2">
     <div class="flex flex-wrap items-center justify-between gap-x-2">

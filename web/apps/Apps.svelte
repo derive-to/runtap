@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AgentTask from "../access/AgentTask.svelte";
   import Label from "../ui/label.svelte";
   import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
@@ -224,6 +225,9 @@
     {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options" class="group w-full max-w-sm">
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
+      <div class="my-3 rounded-lg bg-muted/60 p-4">
+        <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
+      </div>
       <form id="create-app" method="post" onsubmit={create}>
         <Label for="app-id">App ID</Label>
         <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />

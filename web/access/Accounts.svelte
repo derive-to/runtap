@@ -149,6 +149,7 @@
       </ul>
     </Card>
   {/if}
+  {#if !ready || unavailable || accounts.length || !listed.size}
   <Card>
     <h2>Connected accounts</h2>
     {#if unavailable}<Button variant="outline" onclick={() => load().catch(fail)}>Retry account lookup</Button>
@@ -178,7 +179,8 @@
       {/each}
     </ul>
   </Card>
-  <details data-slot="card">
+  {/if}
+  <details class="border-t pt-2">
     <summary class="w-full justify-start">Connect with an access token</summary>
     <form id="connect-account" method="post" onsubmit={connectToken}>
       <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>

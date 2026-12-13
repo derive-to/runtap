@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import AgentTask from "./access/AgentTask.svelte";
   import Label from "./ui/label.svelte";
   import Badge from "./ui/badge.svelte";
   import Card from "./ui/card.svelte";
@@ -65,7 +66,11 @@
   let heading = $state<HTMLHeadingElement>();
   let trigger: HTMLElement | undefined;
   let finder = $state<HTMLInputElement | null>(null);
-  const filtered = $derived(searchCatalog(entries, search));
+  const filtered = $derived.by(() => {
+    const results = searchCatalog(entries, search);
+    if (search.trim()) return results;
+    return results.sort((a, b) => Number(byEntry.has(b.entry.id)) - Number(byEntry.has(a.entry.id)));
+  });
 
   const sources = $derived([...new Set([session.user?.catalog, ...installed.map(app => app.catalog?.feed)].filter((value): value is string => !!value))]);
   const byEntry = $derived.by(() => {
@@ -199,24 +204,25 @@
 
 <section id="catalog" class="stack">
   <div hidden={!!selected}>
-    <div class="catalog-search relative flex items-center">
-      <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
-      <Input type="search" class="pl-9 sm:pr-24" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
-      <small role="status" class="sr-only pointer-events-none sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
-    </div>
-    <div class="sources my-3 flex flex-wrap items-center gap-1">
-      {#each sources as source}
-        <Button variant={feed===source ? "secondary" : "ghost"} class="disabled:aria-pressed:opacity-100" aria-pressed={feed===source} disabled={pending || (feed===source && !failure)} onclick={() => load(source)}>{titleOf(source)}</Button>
-      {/each}
-      {#if feed}<Button variant="ghost" disabled={pending} onclick={() => load()}>Built-in apps</Button>{/if}
-      <details class="open:mb-2 open:w-full" bind:this={custom}>
-        <summary class="px-2">Custom catalog</summary>
+    <div class="mb-4 flex flex-wrap items-center gap-2">
+      <div class="catalog-search relative flex min-w-0 flex-[1_1_18rem] items-center">
+        <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
+        <Input type="search" class="pl-9 sm:pr-24" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
+        <small role="status" class="sr-only pointer-events-none sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
+      </div>
+      <div class="sources flex flex-wrap items-center gap-1">
+        {#each sources as source}
+          <Button size="sm" variant={feed===source ? "secondary" : "ghost"} class="disabled:aria-pressed:opacity-100" aria-pressed={feed===source} disabled={pending || (feed===source && !failure)} onclick={() => load(source)}>{titleOf(source)}</Button>
+        {/each}
+        {#if feed}<Button size="sm" variant="ghost" disabled={pending} onclick={() => load()}>Built-in apps</Button>{/if}
+      </div>
+      <details class="open:w-full" bind:this={custom}>
+        <summary class="text-sm text-muted-foreground">Custom catalog</summary>
         <form data-slot="card" id="catalog-feed" onsubmit={event => {event.preventDefault(); void load(url.trim());}}>
           <Label>Custom catalog URL<Input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json" /></Label>
-          <div class="row"><Button variant="outline" type="submit" disabled={pending}>Load catalog</Button></div>
+          <Button variant="outline" type="submit" disabled={pending}>Load catalog</Button>
         </form>
       </details>
-      <Button class="text-muted-foreground sm:ml-auto" variant="ghost" href="/accounts">Accounts and remote MCP <ArrowUpRight/></Button>
     </div>
     {#if failure}
       <Card role="alert" class="mb-4"><p>{failure}</p>
@@ -226,40 +232,51 @@
     {/if}
     {#if !failure || entries.length}
       {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
-      <ul id="catalog-list" class="grid gap-x-6 md:grid-cols-2" aria-label="Catalog apps" aria-busy={pending}>
+      <ul id="catalog-list" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3" aria-label="Catalog apps" aria-busy={pending}>
         {#each filtered.slice(0,visible) as {entry, tool} (entry.id)}
           {@const matches = byEntry.get(entry.id) ?? []}
-          <li class="catalog-item flex flex-col gap-2 border-t py-4">
-            <div class="flex items-center gap-3">
-              <Mark {entry}/>
-              <div class="min-w-0">
-                <h2 class="text-base">{entry.title}</h2>
-                {#if entry.capabilities?.length}
-                  <small>{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
-                {/if}
-              </div>
-              <Button variant={matches.length ? "ghost" : "outline"} class="ml-auto max-w-[45%]" disabled={pending} onclick={() => choose(entry)} aria-label={(matches.length ? "Install another " : "Install ") + entry.title}>
-                {#if !matches.length}<Plus size={15}/>{/if}{matches.length ? "Install another" : "Install"}
-              </Button>
-            </div>
-            <p class="text-sm text-muted-foreground">{entry.description}</p>
-            {#if tool}<Badge variant="secondary" class="max-w-full">{tool}</Badge>{/if}
-            {#each matches as app (app.id)}
-              {@const connection = app.connection}
-              {@const needsAccount = !!connection && (connection.linked < connection.total || connection.reconnect > 0)}
-              <div class="installation flex flex-wrap items-center gap-x-2 gap-y-1">
-                <Button variant={needsAccount ? "link" : "default"} href={appUrl(app.id)}>Open {app.id} <ArrowUpRight size={14}/></Button>
-                <small>v{app.catalog?.release}</small>
-                {#if connection?.total}
-                  <Button class="ml-auto" variant={needsAccount ? "default" : "link"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
+          <li class="catalog-item min-w-0">
+            <Card class="relative flex h-full flex-col gap-3 shadow-none {matches.length ? '' : 'transition-colors hover:border-ring'}">
+              <div class="flex items-center gap-2.5">
+                <Mark {entry}/>
+                <div class="min-w-0 flex-1">
+                  <h2 class="text-[15px] wrap-anywhere">{entry.title}</h2>
+                  {#if entry.capabilities?.length}
+                    <small>{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
+                  {/if}
+                </div>
+                {#if matches.length}
+                  <Badge variant="secondary">Installed</Badge>
                 {:else}
-                  <Badge variant="secondary" class="ml-auto">Installed</Badge>
-                {/if}
-                {#if app.catalog && newer(entry.release,app.catalog.release)}
-                  <Button variant="outline" disabled={pending} onclick={() => choose(entry,app)}>Review update</Button>
+                  <span class="w-5" aria-hidden="true"></span>
+                  <Button variant="ghost" size="icon" class="absolute inset-0 size-full items-start justify-end rounded-xl p-4 pt-6 text-muted-foreground hover:bg-transparent" disabled={pending} onclick={() => choose(entry)} aria-label={"Install " + entry.title} title={"Install " + entry.title}><Plus/></Button>
                 {/if}
               </div>
-            {/each}
+              <p class="wrap-anywhere text-sm leading-5 text-muted-foreground">{entry.description}</p>
+              {#if tool}<Badge variant="secondary" class="max-w-full">{tool}</Badge>{/if}
+              {#if matches.length}
+                <div class="mt-auto divide-y border-t">
+                  {#each matches as app (app.id)}
+                    {@const connection = app.connection}
+                    {@const needsAccount = connection && (connection.linked < connection.total || connection.reconnect > 0)}
+                    <div class="installation flex flex-wrap items-center justify-between gap-1 pt-2">
+                      <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)}>Open {app.id} <ArrowUpRight/></Button>
+                      {#if connection?.total}
+                        <Button size="sm" variant={needsAccount ? "outline" : "ghost"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
+                      {/if}
+                      {#if app.catalog && newer(entry.release,app.catalog.release)}
+                        <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry,app)}>Review update</Button>
+                      {/if}
+                    </div>
+                  {/each}
+                  <details class="mt-2">
+                    <summary class="text-sm text-muted-foreground">Install options</summary>
+                    {#each matches as app (app.id)}<small class="block">{app.id} · v{app.catalog?.release}</small>{/each}
+                    <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry)} aria-label={"Install another " + entry.title}>Install another</Button>
+                  </details>
+                </div>
+              {/if}
+            </Card>
           </li>
         {:else}
           <li class="col-span-full text-center py-10">
@@ -284,6 +301,14 @@
         <Badge variant="secondary">{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</Badge>
       </h2>
       <p>{selected.description}</p>
+      {#if !current && !review && feed === "local" && /^[a-zA-Z0-9_-]+$/.test(selected.id)}
+        <details>
+          <summary>Explore with your agent</summary>
+          <div class="max-w-lg rounded-lg bg-muted/60 p-4">
+            <AgentTask title="Before installing" task={`Check the ${selected.id} integration in the Runtap catalog. What can we do with it, and which permissions would we need? Don’t install anything yet.`}/>
+          </div>
+        </details>
+      {/if}
       {#if selected.setup}<p class="text-sm leading-relaxed text-muted-foreground">{selected.setup}</p>{/if}
       {#if issue}
         <div role="alert">
