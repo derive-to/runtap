@@ -339,10 +339,18 @@ impl JobStore {
         visible: impl FnOnce(&Job) -> bool,
     ) -> Result<AuthoredRun> {
         let mut db = self.connect(false)?;
+        let checked = self.get_from(&db, id)?;
+        if checked.summary.app_id != app || !visible(&checked) {
+            return Err(JobError::NotFound);
+        }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let job = self.get_from(&tx, id)?;
-        if job.summary.app_id != app || !visible(&job) {
-            return Err(JobError::NotFound);
+        if job.summary.app_id != app
+            || job.identity != checked.identity
+            || job.selected_accounts != checked.selected_accounts
+            || job.sources != checked.sources
+        {
+            return Err(JobError::Conflict);
         }
         let run = self.read_authored(&tx, job)?;
         if !matches!(run.status, "queued" | "running" | "waiting") {

@@ -1961,6 +1961,40 @@ fn authored_run_as(store: &JobStore, identity: RunIdentity) -> AuthoredRun {
 }
 
 #[test]
+fn checking_workflow_visibility_does_not_hold_the_jobs_writer() {
+    let (_dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let stopped = store
+        .terminate_authored("ledger", &run.id, |_| {
+            let other = local_authored_run(&store);
+            assert_ne!(other.id, run.id);
+            true
+        })
+        .unwrap();
+    assert_eq!(stopped.status, "terminated");
+}
+
+#[test]
+fn stopping_requires_the_same_sources_that_passed_visibility() {
+    let (_dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let result = store.terminate_authored("ledger", &run.id, |job| {
+        assert!(job.sources.is_empty());
+        store
+            .connect(false)
+            .unwrap()
+            .execute(
+                "UPDATE scheduled_jobs SET source_accounts=?2 WHERE id=?1",
+                rusqlite::params![run.id, r#"{"github":[]}"#],
+            )
+            .unwrap();
+        true
+    });
+    assert!(matches!(result, Err(JobError::Conflict)));
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+}
+
+#[test]
 fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
     for stopping in [false, true] {
         let (_dir, store) = temp_store();
