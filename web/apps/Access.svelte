@@ -8,8 +8,9 @@
   import AccountSlot from "./AccountSlot.svelte";
   import Sharing from "./Sharing.svelte";
 
-  let { app, manifest, setup, selected, onSelect, onExplore, onChanged, onError }: {
-    app: App; manifest?: Manifest; setup?: string; selected: string; onSelect: (purpose: string) => void; onExplore?: (name:string) => void; onChanged: () => void; onError: Failure;
+  let { app, manifest, setup, selected, requestedTool, onSelect, onReset, onExplore, onChanged, onError }: {
+    app: App; manifest?: Manifest; setup?: string; selected: string; requestedTool: string;
+    onSelect: (purpose: string) => void; onReset: () => void; onExplore?: (name:string) => void; onChanged: () => void; onError: Failure;
   } = $props();
   let locked = $state(false);
   let sharing = $state(false);
@@ -19,9 +20,14 @@
     const kind = scope === "app" ? "Shared" : "Personal";
     return name === kind ? kind + " account" : name + " · " + kind;
   }
-  const slot = $derived(slots.find(([name]) => name === selected) ?? slots[0]);
+  const tool = $derived(manifest?.tools.find(item => item.name === requestedTool));
+  const target = $derived(selected || tool?.network?.accounts[0]);
+  const slot = $derived.by(() => {
+    if (target) return slots.find(([name]) => name === target);
+    if (!requestedTool || (tool && !tool.network)) return slots[0];
+  });
   const available = $derived(manifest?.tools.filter(tool => tool.readOnly && manifest?.connections?.[tool.name] === "no_account") ?? []);
-  const purpose = $derived(manifest?.tools.filter(tool => tool.network?.accounts.includes(slot?.[0])) ?? []);
+  const purpose = $derived(manifest?.tools.filter(tool => slot && tool.network?.accounts.includes(slot[0])) ?? []);
 </script>
 
 <div class="card-stack" data-app-pane="access">
@@ -50,6 +56,23 @@
         {/if}
       </AccountSlot>
     {/key}
+  {:else if target || requestedTool}
+    <section class="grid max-w-md justify-items-start gap-3 py-2">
+      <p role="status">
+        {#if target && manifest?.accounts[target]?.scope === "app"}
+          Ask an app editor to check the shared account.
+        {:else if target}
+          This account purpose is unavailable in the installed version.
+        {:else if !tool}
+          This tool is unavailable in the installed version.
+        {:else}
+          This tool doesn’t need an account.
+        {/if}
+      </p>
+      {#if slots.length}
+        <Button variant="outline" onclick={onReset}>View other accounts</Button>
+      {/if}
+    </section>
   {/if}
   {#if app.owned}
     {#if app.integration && slot}

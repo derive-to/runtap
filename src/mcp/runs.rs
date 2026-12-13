@@ -83,7 +83,7 @@ pub(super) async fn schedule(
     access: ToolAccess,
     input: ScheduleArgs,
 ) -> Result<Value, ErrorData> {
-    let report = |error| invocation_error(error, &mcp.origin, &access.app);
+    let report = |error| invocation_error(error, &mcp.origin, &access);
     let expires_at = mcp
         .accounts
         .require_agent_permission(actor, AgentPermission::Schedule)

@@ -194,7 +194,7 @@ impl Workspace {
         }
         let origin = self.host.origin();
         if matches!(state, Unavailable | Reconnect) {
-            response["setup_url"] = json!(format!("{origin}/apps?app={app}&view=access"));
+            response["setup_url"] = json!(crate::mcp::native::setup_url(origin, app, &name));
             if state == Unavailable && !accounts.workspace_info(actor)?["client"].is_null() {
                 response["connection_url"] =
                     json!(format!("{origin}/connection?grant={}", actor.grant_id()));

@@ -31,7 +31,8 @@
   let load: AbortController | undefined;
   const scope = new AbortController();
   const { signal } = scope;
-  const access = $derived(app.owned || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
+  const access = $derived(app.owned || (requestedPane === "access" && !!(purpose || requestedTool))
+    || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
   const overview = $derived(app.integration && app.active && access);
   const sections = $derived([
     ...(overview ? [["access", "Overview"]] as const : []),
@@ -166,8 +167,8 @@
     {/if}
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
-      {@const slot = manifest?.tools.find(tool => tool.name === requestedTool)?.network?.accounts[0]}
-      <Access {app} {manifest} selected={purpose || slot || ""} onSelect={connect} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
+      <Access {app} {manifest} {requestedTool} selected={purpose} onSelect={connect}
+        onReset={() => onPane("access", { purpose: "", tool: "" })} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}

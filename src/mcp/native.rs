@@ -302,7 +302,7 @@ impl super::Mcp {
                                 crate::access::AccountError::OutsideConnection,
                             ),
                             &self.origin,
-                            &access.app,
+                            access,
                         )
                     } else {
                         error
@@ -323,7 +323,7 @@ impl super::Mcp {
                 None,
             )
             .await
-            .map_err(|error| invocation_error(error, &self.origin, &access.app))?
+            .map_err(|error| invocation_error(error, &self.origin, access))?
             .with_forms(forms);
         if query && !prepared.proposal().read_only {
             return Err(ErrorData::invalid_params(
@@ -340,15 +340,21 @@ impl super::Mcp {
             .submit(runtime, prepared, program)
             .await
             .map_err(|error| match error {
-                SubmitError::Invocation(error) => {
-                    invocation_error(error, &self.origin, &access.app)
-                }
+                SubmitError::Invocation(error) => invocation_error(error, &self.origin, access),
                 SubmitError::Approval(error) => error,
             })
     }
 }
 
-pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) -> ErrorData {
+pub(super) fn setup_url(origin: &str, app: &str, tool: &str) -> String {
+    format!("{origin}/apps?app={app}&view=access&tool={tool}")
+}
+
+pub(super) fn invocation_error(
+    error: InvocationError,
+    origin: &str,
+    access: &ToolAccess,
+) -> ErrorData {
     if let InvocationError::ProviderStatus {
         status,
         retry_after_seconds: Some(seconds),
@@ -467,7 +473,7 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
     };
     let action = match reason {
         "account_required" | "account_reconnect" => {
-            Some(format!("{origin}/apps?app={app}&view=access"))
+            Some(setup_url(origin, &access.app, &access.tool))
         }
         "account_outside_connection" => Some(format!("{origin}/connection")),
         _ => None,
