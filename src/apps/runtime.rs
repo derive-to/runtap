@@ -74,6 +74,8 @@ pub enum InvocationError {
     ApprovalRequired,
     #[error("The app's approval rule denied this tool call")]
     ApprovalDenied,
+    #[error("This step exceeds the workflow history limit")]
+    CheckpointLimit,
     #[error("App storage is unavailable")]
     Store(#[from] StoreError),
     #[error("Account access is unavailable")]
@@ -1441,6 +1443,9 @@ impl ApplicationContext {
     }
 
     async fn commit(self: Arc<Self>, value: Value) -> Result<ToolOutput> {
+        if let ExecutionAuthority::Workflow(lease) = &self.authority {
+            lease.check_output(&value)?;
+        }
         let mut events = std::mem::take(
             &mut *self
                 .events

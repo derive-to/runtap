@@ -1903,3 +1903,23 @@ fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
         assert!(store.claim_due(now_millis()).unwrap().is_none());
     }
 }
+
+#[test]
+fn mutation_budget_matches_exact_checkpoint_size_and_depth() {
+    use authored::{MutationLimit, step_receipt};
+    let name = "Review \"a\" — 週";
+    let mut output = json!({"row": "A \n\"title\""});
+    let receipt = |value| step_receipt(name, "mutation", value);
+    let len = payload(&receipt(output.clone())).unwrap().len();
+    assert!(MutationLimit::new(len, name).permits(&output));
+    assert!(!MutationLimit::new(len - 1, name).permits(&output));
+    let limit = MutationLimit::new(MAX_PAYLOAD_BYTES, name);
+    for _ in 0..=MAX_PAYLOAD_DEPTH {
+        assert_eq!(
+            limit.permits(&output),
+            payload(&receipt(output.clone())).is_ok()
+        );
+        output = Value::Array(vec![output]);
+    }
+    assert!(!limit.permits(&output));
+}

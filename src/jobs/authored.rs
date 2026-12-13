@@ -50,6 +50,25 @@ CREATE TABLE IF NOT EXISTS authored_workflow_checkpoints (
 pub(crate) const MAX_STEPS: usize = 128;
 pub(crate) const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 
+pub(super) fn step_receipt(name: &str, kind: &str, output: Value) -> Value {
+    serde_json::json!({"step":{"name":name,"kind":kind},"output":output})
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MutationLimit(usize);
+
+impl MutationLimit {
+    pub(super) fn new(available: usize, name: &str) -> Self {
+        let empty = step_receipt(name, "mutation", Value::Null);
+        let overhead = empty.to_string().len() - "null".len();
+        Self(available.saturating_sub(overhead))
+    }
+
+    pub(crate) fn permits(self, output: &Value) -> bool {
+        super::depth_ok(output, 1) && output.to_string().len() <= self.0
+    }
+}
+
 pub(crate) struct AuthoredStart {
     pub sources: ResultSources,
     pub target: Schedule,
@@ -121,6 +140,7 @@ pub(crate) struct AuthoredState {
     pub(super) unfinished_step: Option<String>,
     pub attempts: u32,
     pub history: Vec<Value>,
+    pub(super) remaining_bytes: usize,
     pub(super) review: Option<Value>,
 }
 
@@ -372,15 +392,20 @@ impl JobStore {
         let mut rows = db.prepare(
             "SELECT receipt FROM authored_workflow_checkpoints WHERE job=?1 ORDER BY ordinal",
         )?;
-        let history: Vec<Value> = rows
-            .query_map([id], |row| crate::sqlite::json(row, 0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut history: Vec<Value> = Vec::new();
+        let mut remaining_bytes = MAX_HISTORY_BYTES - "[]".len();
+        for row in rows.query_map([id], |row| row.get::<_, String>(0))? {
+            let receipt = row?;
+            remaining_bytes = remaining_bytes.saturating_sub(receipt.len() + 1);
+            history.push(serde_json::from_str(&receipt)?);
+        }
         Ok(Some(AuthoredState {
             access,
             unfinished_step: step
                 .filter(|name| history.last().is_none_or(|r| r["step"]["name"] != *name)),
             attempts,
             history,
+            remaining_bytes,
             review,
         }))
     }

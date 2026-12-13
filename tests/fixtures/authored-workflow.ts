@@ -12,6 +12,10 @@ export default defineApp({
   accounts: { reporter: { scope: "personal", origin: "https://reporter.example.test" } },
   migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
   workflows: {
+    batch: workflow({ input: note }, async ({ step }, input) => {
+      await step.do("prepare", async () => input.text.repeat(900 * 1024));
+      return step.runMutation("save", "largeRecord", input);
+    }),
     delayed: workflow({ input: note }, async ({ step }, input) => {
       await step.sleep("wait", "1 hour");
       return step.runMutation("save", "record", input);
@@ -62,6 +66,13 @@ export default defineApp({
       async run({ sql }) {
         const [record] = await sql.query("SELECT text FROM records ORDER BY rowid DESC LIMIT 1");
         return record;
+      },
+    },
+    largeRecord: {
+      input: note,
+      async run({ sql }, input) {
+        await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
+        return input.text.repeat(128 * 1024);
       },
     },
     record: {

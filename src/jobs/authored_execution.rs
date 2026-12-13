@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -14,7 +14,9 @@ use crate::{
 
 use super::{
     Claim, JobStore, Result,
-    authored::{AuthoredState, MAX_HISTORY_BYTES, MAX_STEPS, Progress},
+    authored::{
+        AuthoredState, MAX_HISTORY_BYTES, MAX_STEPS, MutationLimit, Progress, step_receipt,
+    },
     now_millis, payload,
     scheduler::persist_transition,
 };
@@ -215,8 +217,8 @@ async fn advance(
                           sources,
                       },
                       due: i64| {
-        let receipt = json!({"step":{"name":name,"kind":kind},"output":output});
-        if fits(&receipt, &spec.history) {
+        let receipt = step_receipt(name, kind, output);
+        if payload(&receipt).is_ok_and(|s| s.len() <= spec.remaining_bytes) {
             Progress::Checkpoint {
                 due,
                 receipt,
@@ -273,7 +275,9 @@ async fn advance(
         Ok(Replay::Next { action }) if spec.history.len() < MAX_STEPS => action,
         Ok(Replay::Next { .. }) => return Progress::Fail("step limit"),
         Ok(Replay::Complete { output }) if spec.review.is_none() => {
-            return if execution.validate_output(&output).is_ok() && fits(&output, &[]) {
+            return if execution.validate_output(&output).is_ok()
+                && payload(&output).is_ok_and(|s| s.len() <= MAX_HISTORY_BYTES - "[]".len())
+            {
                 Progress::Completed(output)
             } else {
                 Progress::Fail("output schema or size")
@@ -366,7 +370,16 @@ async fn advance(
             tool,
             input,
             options,
-        } => (tool, input, options, StepAccess::Mutation, "mutation"),
+        } => {
+            let limit = MutationLimit::new(spec.remaining_bytes, &name);
+            (
+                tool,
+                input,
+                options,
+                StepAccess::Mutation(limit),
+                "mutation",
+            )
+        }
     };
     if !options.valid() {
         return Progress::Fail("step options");
@@ -379,6 +392,7 @@ async fn advance(
         .await
     {
         Ok(output) => checkpoint(&name, tag, output, now_millis()),
+        Err(InvocationError::CheckpointLimit) => Progress::Fail("checkpoint size"),
         Err(InvocationError::Store(crate::apps::StoreError::IncompatibleMigrations)) => {
             Progress::Fail("app schema changed")
         }
@@ -399,13 +413,6 @@ async fn advance(
         ) => Progress::Fail(reason(&error)),
         _ => retry(&options, "app operation"),
     }
-}
-
-fn fits(output: &Value, history: &[Value]) -> bool {
-    payload(output).is_ok_and(|output| {
-        serde_json::to_vec(history)
-            .is_ok_and(|history| history.len().saturating_add(output.len()) <= MAX_HISTORY_BYTES)
-    })
 }
 
 fn reason(error: &InvocationError) -> &'static str {

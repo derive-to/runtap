@@ -2,7 +2,7 @@ use crate::{
     jobs::{
         AuthoredListInput, AuthoredRun, AuthoredStart, AuthoredStartInput, Claim, JobStore,
         Schedule,
-        authored::{AuthoredState, WorkflowAccess},
+        authored::{AuthoredState, MutationLimit, WorkflowAccess},
     },
     runner::WorkflowAction,
 };
@@ -13,7 +13,7 @@ use super::*;
 pub(crate) enum StepAccess {
     External,
     Query,
-    Mutation,
+    Mutation(MutationLimit),
 }
 
 #[derive(Clone)]
@@ -55,6 +55,15 @@ impl WorkflowLease {
         Ok(())
     }
 
+    pub(super) fn check_output(&self, output: &Value) -> Result<()> {
+        if let StepAccess::Mutation(limit) = self.access
+            && !limit.permits(output)
+        {
+            return Err(InvocationError::CheckpointLimit);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_capability(&self, request: &CapabilityRequest) -> Result<()> {
         let allowed = match self.access {
             StepAccess::External => matches!(
@@ -68,7 +77,7 @@ impl WorkflowLease {
                         action: WorkflowAction::Get { .. } | WorkflowAction::List { .. }
                     }
             ),
-            StepAccess::Mutation => !matches!(
+            StepAccess::Mutation(_) => !matches!(
                 request,
                 CapabilityRequest::Fetch { .. }
                     | CapabilityRequest::Workflow {
@@ -448,7 +457,7 @@ impl AuthoredExecution {
             input,
             caller,
             build: self.build.clone(),
-            receipt_key: matches!(access, StepAccess::Mutation).then_some(key),
+            receipt_key: matches!(access, StepAccess::Mutation(_)).then_some(key),
             job_id: Some(summary.id.clone()),
             approved_bindings: Some(self.bindings.clone()),
             workflow: Some(workflow),

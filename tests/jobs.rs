@@ -400,6 +400,30 @@ async fn start_fixture_workflow(host: &Host, name: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn oversized_history_rolls_back_the_mutation_and_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let path = start_fixture_workflow(&host, "batch").await;
+    let run = wait_workflow(&host, &path, |r| {
+        matches!(r["status"].as_str(), Some("complete" | "errored"))
+    })
+    .await;
+    assert_eq!(run["error"], "checkpoint size", "{run}");
+    assert_eq!(run["step"], "save");
+    drop(host.daemon);
+    let restored = Host::start(&profile).await;
+    let count = restored
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 0);
+    assert_eq!(mutation_receipts(&profile), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn delayed_mutation_keeps_the_reviewed_schema_after_activation() {
     for changed in [false, true] {
         let dir = tempfile::tempdir().unwrap();
