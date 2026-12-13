@@ -1,32 +1,42 @@
 # Develop an app
 
-Use [the SDK](../sdk/README.md) to define tools, accounts and workflows.
+## Try a tool before deployment
 
-## Author and deploy from Git
-
-Create a project with an `app.ts` starter and the SDK types. Check the code,
-commit it, and deploy that commit to a running instance. You need Git.
-
-On a fresh machine, check `git var GIT_AUTHOR_IDENT` before committing.
-If Git needs your name or email, set them for this checkout with
-`git config user.name` and `git config user.email` using your chosen values.
+Create an app and run it without an account, running instance or Git commit.
+You need Git and the installed Runtap CLI.
 
 ```sh
 runtap init my-app
 cd my-app
-runtap check
+runtap check greet --input '{"name":"Ada"}'
+```
+
+Expect `{"greeting":"Hello, Ada!"}`. Edit `app.ts` and try a different greeting.
+Each check builds Git-visible working files, validates the manifest and tool
+schemas and runs migrations in a fresh temporary database. You can try
+SQL-backed tools. External requests, account access and actions that need
+approval stop before the effect. Each invocation discards its test data.
+
+Run `runtap check` without a tool to inspect declared accounts, public
+origins and approval policies. The check is offline. It cannot verify
+a deployed app's migration history, credentials or provider availability.
+For TypeScript diagnostics use your editor or `tsc --noEmit`.
+The SDK types come with the starter. Run `runtap sdk` to restore them after
+cloning. See [the SDK](../sdk/README.md) for workflows and scheduled work.
+
+## Deploy a Git commit
+
+Start Runtap or [sign in to a hosted instance](integrations.md#connect-a-hosted-cli-or-an-agent).
+Check the destination with `runtap whoami`. If Git requests an identity,
+set `git config user.name` and `git config user.email` in this checkout.
+
+```sh
 git add .
 git commit -m 'Initial app'
-
 runtap app create my-app
 runtap deploy
 runtap app call my-app greet --input '{"name":"Ada"}'
 ```
-
-`runtap check` bundles the Git-visible working files and validates the app
-manifest and tool schemas. Run it before the first commit. Run TypeScript's type
-checker separately when you need type diagnostics. After cloning an app
-checkout, run `runtap sdk` to install the bundled editor types.
 
 `runtap deploy` publishes a clean commit. `runtap init` saves the default
 app ID in local Git configuration so renaming the directory is safe.

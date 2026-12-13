@@ -81,12 +81,17 @@ fn init_is_offline_and_existing_files_are_preserved() {
     let profile = root.path().join("no-profile");
     let help = success(run(root.path(), &profile, &["init", "my-app"]));
     assert!(help.contains("cd my-app"));
-    assert!(help.contains("runtap check"));
+    assert!(help.contains("runtap check greet --input"));
+    assert!(help.contains("Ada"));
     let project = root.path().join("my-app");
     assert!(project.join(".git").is_dir());
     assert_eq!(
         git(&project, &["config", "--local", "runtap.app"]).trim(),
         "my-app"
+    );
+    assert_eq!(
+        git(&project, &["check-ignore", ".env", ".env.local"]),
+        ".env\n.env.local\n"
     );
     let source = fs::read(project.join("app.ts")).unwrap();
     assert!(String::from_utf8_lossy(&source).contains("greet"));
@@ -317,4 +322,80 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     failure(run(&nested, &profile, &["deploy"]), "Choose the target");
     assert_eq!(call(&renamed), json!({"greeting":"Welcome, Ada!"}));
     assert!(!offline.exists());
+}
+
+#[test]
+#[ignore = "Requires pinned runner assets in RUNTAP_RUNNER_ASSETS"]
+fn offline_checks_run_migrations_and_tools_without_accounts_or_side_effects() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("no-profile");
+    success(run(root.path(), &profile, &["init", "updates", "--page"]));
+    let project = root.path().join("updates");
+    let check = |args: &[&str]| run(&project, &profile, args);
+    failure(
+        check(&["check", "record", "--input", "bad"]),
+        "Pass valid JSON",
+    );
+    let output = success(check(&[
+        "check",
+        "record",
+        "--input",
+        r#"{"message":"test only"}"#,
+    ]));
+    assert_eq!(
+        serde_json::from_str::<Value>(&output).unwrap()["saved"],
+        "test only"
+    );
+    let empty = success(check(&["check", "list"]));
+    assert_eq!(
+        serde_json::from_str::<Value>(&empty).unwrap(),
+        json!({"notes":[]})
+    );
+    failure(
+        check(&["check", "record", "--input", "{}"]),
+        "does not match the tool schema",
+    );
+
+    let source = project.join("app.ts");
+    fs::write(
+        &source,
+        r#"
+      import { defineApp } from "@runtap/sdk"
+      const input = {type:"object"}
+      export default defineApp({
+        accounts:{repo:{scope:"personal",origin:"https://api.github.com"}},
+        publicOrigins:["https://example.com"],
+        tools:{
+          send:{input, approval:async () => "user-approval", run:() => true},
+          fetch:{input, run:ctx => ctx.http.fetch("https://example.com/")},
+          private:{input, run:ctx => ctx.account("repo").fetch("https://api.github.com/user")}
+        }
+      })
+    "#,
+    )
+    .unwrap();
+    let summary = success(check(&["check"]));
+    assert!(summary.contains("send (input-based approval)"));
+    assert!(summary.contains("Personal account repo on https://api.github.com"));
+    assert!(summary.contains("Public access to https://example.com"));
+    failure(check(&["check", "send"]), "requires approval");
+    for tool in ["fetch", "private"] {
+        failure(
+            check(&["check", tool]),
+            "Offline tests allow only local SQL",
+        );
+    }
+    fs::write(
+        source,
+        r#"
+      import { defineApp } from "@runtap/sdk"
+      export default defineApp({
+        migrations:["CREATE TABLE broken("],
+        tools:{lookup:{input:{type:"object"},run:()=>42}}
+      })
+    "#,
+    )
+    .unwrap();
+    failure(check(&["check"]), "Check your migrations");
+    assert!(!profile.exists());
 }

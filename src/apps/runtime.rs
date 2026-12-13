@@ -409,7 +409,7 @@ impl AppRuntime {
         let (base, source, revision, commit, release) = tokio::task::spawn_blocking(prepare)
             .await
             .map_err(|_| StoreError::Invalid("deployment task"))??;
-        let build = self.build_source(&source, revision).await?;
+        let build = Build::compile(&self.runner, &source, revision).await?;
         if let Some((release, reviewed)) = &release
             && &build.catalog_digest(Some(release))? != reviewed
         {
@@ -439,25 +439,9 @@ impl AppRuntime {
         .map_err(|_| StoreError::Invalid("deployment task"))?
     }
 
-    async fn build_source(&self, source: &[super::SourceFile], revision: String) -> Result<Build> {
-        let build = self.runner.build(source).await?;
-        tokio::task::spawn_blocking(move || {
-            validate_manifest_input_schemas(&build.manifest)?;
-            Ok(Build {
-                source_revision: revision,
-                runtime: WORKERD.to_owned(),
-                artifact: build.artifact,
-                manifest: serde_json::to_value(&build.manifest)
-                    .map_err(|_| RunnerError::Protocol)?,
-            })
-        })
-        .await
-        .map_err(|_| StoreError::Invalid("deployment task"))?
-    }
-
     pub(crate) async fn build_new_source(&self, source: &[super::SourceFile]) -> Result<Build> {
         let revision = super::source_digest(source, None)?;
-        self.build_source(source, revision).await
+        Build::compile(&self.runner, source, revision).await
     }
 
     #[cfg(test)]
@@ -603,24 +587,13 @@ impl AppRuntime {
     }
 
     async fn review_policy(&self, prepared: &PreparedInvocation) -> Result<bool> {
-        self.requires_approval(&prepared.build, prepared.definition(), &prepared.input)
-            .await
-    }
-
-    async fn requires_approval(
-        &self,
-        build: &WorkerdBuild,
-        tool: &ToolDefinition,
-        input: &Value,
-    ) -> Result<bool> {
-        if tool.approval_policy.is_none() {
-            return Ok(tool.approval == Some(true));
-        }
-        match self.runner.check_approval(build, &tool.name, input).await? {
-            ApprovalDecision::Approved => Ok(false),
-            ApprovalDecision::Denied => Err(InvocationError::ApprovalDenied),
-            ApprovalDecision::UserApproval => Ok(true),
-        }
+        requires_approval(
+            &self.runner,
+            &prepared.build,
+            prepared.definition(),
+            &prepared.input,
+        )
+        .await
     }
 
     pub(crate) async fn review_invocation(
@@ -972,6 +945,44 @@ pub(crate) fn effect(manifest: &Manifest, tool: &ToolDefinition, personal: bool)
     }
 }
 
+impl Build {
+    pub(super) async fn compile(
+        runner: &Runner,
+        source: &[super::SourceFile],
+        revision: String,
+    ) -> Result<Build> {
+        let build = runner.build(source).await?;
+        tokio::task::spawn_blocking(move || {
+            validate_manifest_input_schemas(&build.manifest)?;
+            Ok(Build {
+                source_revision: revision,
+                runtime: WORKERD.to_owned(),
+                artifact: build.artifact,
+                manifest: serde_json::to_value(&build.manifest)
+                    .map_err(|_| RunnerError::Protocol)?,
+            })
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("deployment task"))?
+    }
+}
+
+async fn requires_approval(
+    runner: &Runner,
+    build: &WorkerdBuild,
+    tool: &ToolDefinition,
+    input: &Value,
+) -> Result<bool> {
+    if tool.approval_policy.is_none() {
+        return Ok(tool.approval == Some(true));
+    }
+    match runner.check_approval(build, &tool.name, input).await? {
+        ApprovalDecision::Approved => Ok(false),
+        ApprovalDecision::Denied => Err(InvocationError::ApprovalDenied),
+        ApprovalDecision::UserApproval => Ok(true),
+    }
+}
+
 pub fn validate_manifest_input_schemas(manifest: &Manifest) -> crate::runner::Result<()> {
     for tool in &manifest.tools {
         jsonschema::options()
@@ -982,7 +993,8 @@ pub fn validate_manifest_input_schemas(manifest: &Manifest) -> crate::runner::Re
     Ok(())
 }
 
-pub(crate) struct OfflineApp {
+pub struct OfflineApp {
+    runner: Runner,
     build: WorkerdBuild,
     storage: Arc<OfflineSql>,
 }
@@ -996,7 +1008,13 @@ fn offline_connection(file: &tempfile::NamedTempFile) -> super::Result<rusqlite:
 }
 
 impl OfflineApp {
-    pub(crate) fn new(build: Build, files: &[super::SourceFile]) -> Result<Self> {
+    pub async fn check(runner: Runner, files: &[super::SourceFile]) -> Result<Self> {
+        let revision = super::source_digest(files, None)?;
+        let build = Build::compile(&runner, files, revision).await?;
+        Self::new(runner, build, files)
+    }
+
+    pub(crate) fn new(runner: Runner, build: Build, files: &[super::SourceFile]) -> Result<Self> {
         let create = || -> super::Result<_> {
             let file = tempfile::NamedTempFile::new_in(std::env::temp_dir().canonicalize()?)?;
             let mut db = offline_connection(&file)?;
@@ -1016,17 +1034,17 @@ impl OfflineApp {
         };
         let (verified, sql) = create()?;
         Ok(Self {
+            runner,
             build: WorkerdBuild::restore(verified)?,
             storage: Arc::new(sql),
         })
     }
 
-    pub(crate) async fn call(
-        &self,
-        runtime: &AppRuntime,
-        name: &str,
-        input: Value,
-    ) -> Result<Value> {
+    pub fn manifest(&self) -> &Manifest {
+        self.build.manifest()
+    }
+
+    pub async fn call(&self, name: &str, input: Value) -> Result<Value> {
         let (index, tool) = self
             .build
             .manifest()
@@ -1036,11 +1054,11 @@ impl OfflineApp {
             .find(|(_, tool)| tool.name == name)
             .ok_or(RunnerError::Invalid("tool name"))?;
         validate_tool_input(&tool.input, &input)?;
-        if runtime.requires_approval(&self.build, tool, &input).await? {
+        if requires_approval(&self.runner, &self.build, tool, &input).await? {
             return Err(InvocationError::ApprovalRequired);
         }
         let caller = Caller::User { id: "test".into() };
-        Ok(runtime
+        Ok(self
             .runner
             .admit()
             .await?

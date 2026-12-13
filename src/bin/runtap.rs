@@ -59,8 +59,13 @@ enum Command {
         #[arg(value_enum, default_value = "agent")]
         topic: Guide,
     },
-    /// Build and validate the app in the working directory
-    Check,
+    /// Build the working files and test migrations or a tool in a temporary database
+    Check {
+        /// Run this tool offline, without accounts or network access
+        tool: Option<String>,
+        #[arg(long, requires = "tool", value_name = "JSON")]
+        input: Option<String>,
+    },
     /// Restore bundled SDK types in an app checkout
     Sdk,
     /// Deploy the clean Git checkout to the selected instance
@@ -158,7 +163,9 @@ async fn run(cli: Cli) -> Result<()> {
             print!("{text}");
             return Ok(());
         }
-        Command::Check => return project::check().await,
+        Command::Check { tool, input } => {
+            return project::check(tool.as_deref(), input.as_deref()).await;
+        }
         Command::Sdk => return project::restore_sdk(),
         _ => {}
     }
@@ -180,7 +187,7 @@ async fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::Diagnostics { command } => diagnostics::run(&profile, command),
-        Command::Init { .. } | Command::Guide { .. } | Command::Check | Command::Sdk => {
+        Command::Init { .. } | Command::Guide { .. } | Command::Check { .. } | Command::Sdk => {
             unreachable!("offline project command")
         }
         Command::App { command } => dispatch_app(&profile, cli.host.as_deref(), command).await,

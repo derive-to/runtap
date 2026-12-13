@@ -134,13 +134,14 @@ pub(super) async fn check(
         ));
     }
     let manifest = build.manifest.clone();
+    let runner = runtime.isolated_runner();
     let run = async {
-        let Ok(app) = blocking(move || Ok(OfflineApp::new(build, &files)?)).await else {
+        let Ok(app) = blocking(move || Ok(OfflineApp::new(runner, build, &files)?)).await else {
             return json!({"valid":false,"error":"Could not initialize the test database. Check your migrations."});
         };
         let mut results = Vec::new();
         for TestCall { tool, input } in tests {
-            let output = match app.call(runtime, &tool, input).await {
+            let output = match app.call(&tool, input).await {
                 Ok(value) => value,
                 Err(err) => {
                     let message = test_error(err);

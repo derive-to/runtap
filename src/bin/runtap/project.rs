@@ -8,9 +8,10 @@ use std::{
 use runtap::{
     apps::{
         GIT_UPLOAD_LIMIT, MAX_SOURCE_FILES, SourceFile, count_git_upload,
-        runtime::validate_manifest_input_schemas, sorted_snapshot, valid_app_id,
+        runtime::{InvocationError, OfflineApp},
+        sorted_snapshot, valid_app_id,
     },
-    runner::{Runner, SDK_SOURCES},
+    runner::{AccountScope, Runner, RunnerError, SDK_SOURCES},
     service::Result,
 };
 use rustix::{
@@ -73,7 +74,7 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
     git(dir, &["init", "--quiet", "--template="], 4096)?;
     git(dir, &["config", "--local", "runtap.app", id], 4096)?;
     install_sdk(&File::open(dir)?)?;
-    fs::write(dir.join(".gitignore"), "/node_modules/\n")?;
+    fs::write(dir.join(".gitignore"), "/node_modules/\n.env\n.env.*\n")?;
     let (source, example) = if page {
         fs::write(dir.join("page.html"), include_str!("starter/page.html"))?;
         (
@@ -89,7 +90,7 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
     fs::write(
         dir.join("README.md"),
         format!(
-            "# {id}\n\nEdit `app.ts` in your editor. Run `runtap check` to build the working files and validate tool definitions before committing.\n\n\
+            "# {id}\n\nEdit `app.ts` and test the working files with a fresh temporary database.\n\n```sh\nruntap check {example}\n```\n\n\
          To run the app on your Local instance for the first time:\n\n```sh\n\
          git add .\ngit commit -m 'Initial app'\nruntap start\nruntap app create {id}\nruntap deploy\n\
          runtap app call {id} {example}\n```\n\n\
@@ -103,7 +104,7 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
         return Err(error.into());
     }
     println!(
-        "Created {id}\n\n  cd {id}\n  runtap check\n\nSee README.md for your first deploy and tool call."
+        "Created {id}\n\n  cd {id}\n  runtap check {example}\n\nSee README.md for your first deployment."
     );
     Ok(())
 }
@@ -135,30 +136,61 @@ pub(super) fn deployment(id: Option<String>) -> Result<AppCommand> {
     Ok(AppCommand::Checkout { id, directory })
 }
 
-pub(super) async fn check() -> Result<()> {
-    let directory = env::current_dir()?;
-    let files = working_files(&directory)?;
+pub(super) async fn check(tool: Option<&str>, input: Option<&str>) -> Result<()> {
+    let input = serde_json::from_str(input.unwrap_or("{}"))
+        .map_err(|error| format!("Pass valid JSON with --input. {error}"))?;
+    let files = working_files(&env::current_dir()?)?;
     let assets = env::var_os("RUNTAP_RUNNER_ASSETS")
         .ok_or("Runner assets unavailable. Use the installed runtap launcher.")?;
     let profile = tempfile::tempdir()?;
-    let built = Runner::open(Path::new(&assets), profile.path())?
-        .build(&files)
+    let runner = Runner::open(Path::new(&assets), profile.path())?;
+    let app = OfflineApp::check(runner, &files)
         .await
-        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
-            if matches!(&error, runtap::runner::RunnerError::BuildFailed(detail) if detail.contains("sandbox-exec: sandbox_apply: Operation not permitted")) {
-                return "The current sandbox prevents Runtap from starting its isolated compiler. Run runtap check in a local terminal.".into();
-            }
-            error.into()
-        })?;
-    validate_manifest_input_schemas(&built.manifest)?;
-    println!("Checked app.ts");
-    eprintln!(
-        "Validated the bundle and tool schemas. For TypeScript diagnostics, run tsc --noEmit."
-    );
-    for tool in &built.manifest.tools {
-        println!("  {}", tool.name);
+        .map_err(check_error)?;
+    if let Some(name) = tool {
+        eprintln!("Testing {name} offline. Storage is temporary and external access is disabled.");
+        let result = app.call(name, input).await.map_err(check_error)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
     }
+
+    let manifest = app.manifest();
+    println!("Checked app.ts, tool schemas and a fresh database.");
+    for tool in &manifest.tools {
+        let policy = if tool.approval_policy.is_some() {
+            " (input-based approval)"
+        } else if tool.approval == Some(true) {
+            " (approval required)"
+        } else {
+            ""
+        };
+        println!("  {}{policy}", tool.name);
+    }
+    for (name, account) in &manifest.accounts {
+        let owner = match account.scope {
+            AccountScope::Personal => "Personal",
+            AccountScope::App => "Shared",
+        };
+        println!("  {owner} account {name} on {}", account.origin);
+    }
+    for origin in &manifest.public_origins {
+        println!("  Public access to {origin}");
+    }
+    eprintln!("For TypeScript diagnostics, run tsc --noEmit.");
     Ok(())
+}
+
+fn check_error(error: InvocationError) -> String {
+    match error {
+        InvocationError::Runner(RunnerError::BuildFailed(detail))
+            if detail.contains("sandbox-exec: sandbox_apply: Operation not permitted") =>
+        {
+            "The current sandbox prevents Runtap from starting its isolated compiler. Run runtap check in a local terminal.".into()
+        }
+        InvocationError::Store(error) => format!("Could not initialize a fresh database. Check your migrations. {error}"),
+        InvocationError::Runner(RunnerError::CapabilityRefused | RunnerError::InvocationFailed) => "Tool failed. Offline tests allow only local SQL and no external side effects.".into(),
+        other => other.to_string(),
+    }
 }
 
 fn validate_id(id: &str) -> Result<()> {
