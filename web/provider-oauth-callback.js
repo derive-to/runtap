@@ -30,7 +30,7 @@ async function finish() {
     notice.textContent = result?.error ?? fallback;
     return;
   }
-  if (signIn) return location.replace("/apps");
+  if (signIn) return location.replace((await response.json()).page);
   notice.textContent = "Your account is connected.";
   if (remote) return;
   const result = await response.json();

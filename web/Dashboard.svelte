@@ -158,7 +158,11 @@
   async function companyLogin() {
     busy = true;
     try {
-      location.assign((await api<{authorization_url: string}>("/api/sso/start", "POST")).authorization_url);
+      const dashboard = location.pathname === "/" ? undefined : {
+        page: path, selection: [...new URLSearchParams(location.search)],
+      };
+      const start = await api<{authorization_url: string}>("/api/sso/start", "POST", dashboard);
+      location.assign(start.authorization_url);
     } catch (e) {
       report(e);
       busy = false;

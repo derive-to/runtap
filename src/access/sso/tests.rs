@@ -129,7 +129,7 @@ async fn oidc_provider_and_chromium() {
     let sso = &users.company_sso;
     select_scenario(&http, &provider, "bad-discovery").await;
     assert!(matches!(
-        sso.start(&http, &origin).await,
+        sso.start(&http, &origin, "/apps".into()).await,
         Err(Error::Unavailable)
     ));
     for scenario in [
@@ -187,7 +187,7 @@ async fn oidc_provider_and_chromium() {
         .await,
         Err(Error::Invalid)
     ));
-    let employee = sso
+    let (employee, _) = sso
         .finish(
             &http,
             &flow.state,
@@ -211,7 +211,7 @@ async fn oidc_provider_and_chromium() {
         Err(Error::Invalid)
     ));
     let next = begin(sso, &http, &origin, &provider, "new-email").await;
-    let changed = sso
+    let (changed, _) = sso
         .finish(
             &http,
             &next.state,
@@ -294,7 +294,8 @@ async fn oidc_provider_and_chromium() {
     accounts
         .register_app("company-ledger", &admin.user.principal())
         .unwrap();
-    let state = hosted_test_state(
+    let jobs = crate::jobs::JobStore::open(profile.dir().join("jobs.sqlite")).unwrap();
+    let mut state = hosted_test_state(
         profile,
         accounts.clone(),
         users.clone(),
@@ -302,6 +303,7 @@ async fn oidc_provider_and_chromium() {
         None,
         &origin,
     );
+    Arc::get_mut(&mut state).unwrap().jobs = Some(jobs);
     state.apps.create("company-ledger").unwrap();
     let dispatch = Arc::new(mcp::PublishedTools::for_host(&state).unwrap());
     let routes = router(
@@ -430,7 +432,7 @@ async fn begin(
     scenario: &str,
 ) -> Consent {
     select_scenario(http, provider, scenario).await;
-    let (destination, cookie) = sso.start(http, origin).await.unwrap();
+    let (destination, cookie) = sso.start(http, origin, "/apps".into()).await.unwrap();
     let response = http.client().get(destination).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::FOUND);
     let callback = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();

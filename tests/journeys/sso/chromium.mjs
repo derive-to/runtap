@@ -57,7 +57,8 @@ try {
   }
   async function signIn(path, destination = path) {
     await call("Page.navigate", { url: origin + path });
-    await until(() => evaluate("document.querySelector('#sso-sign-in')?.checkVisibility()"), "The company sign-in control was not visible");
+    const entry = JSON.stringify(origin + path.split("#")[0]);
+    await until(() => evaluate(`location.href === ${entry} && document.querySelector('#sso-sign-in')?.checkVisibility()`), "The company sign-in control was not visible");
     await evaluate("document.querySelector('#sso-sign-in').click()");
     await until(() => evaluate("document.querySelector('#message')?.textContent.includes('Signed in as employee@example.test')"), "The provider callback did not sign Chromium into Runtap");
     assert.equal(await evaluate("location.href"), origin + destination);

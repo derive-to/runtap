@@ -52,6 +52,7 @@ struct Flow {
     nonce: Zeroizing<String>,
     verifier: Zeroizing<String>,
     redirect: String,
+    page: String,
     started: Instant,
 }
 
@@ -74,7 +75,12 @@ impl CompanySso {
         self.configuration.is_some()
     }
 
-    async fn start(&self, http: &PublicHttp, origin: &str) -> Result<(Url, Zeroizing<String>)> {
+    async fn start(
+        &self,
+        http: &PublicHttp,
+        origin: &str,
+        page: String,
+    ) -> Result<(Url, Zeroizing<String>)> {
         let configuration = self.configuration.as_ref().ok_or(Error::Disabled)?;
         let _permit = self.starts.try_acquire().map_err(|_| Error::Busy)?;
         let discovery = self
@@ -119,6 +125,7 @@ impl CompanySso {
                 nonce,
                 verifier,
                 redirect,
+                page,
                 started: Instant::now(),
             },
         );
@@ -132,7 +139,7 @@ impl CompanySso {
         browser: &str,
         code: Option<Zeroizing<String>>,
         issuer: Option<&str>,
-    ) -> Result<CompanyIdentity> {
+    ) -> Result<(CompanyIdentity, String)> {
         let configuration = self.configuration.as_ref().ok_or(Error::Disabled)?;
         if issuer.is_some_and(|issuer| issuer != configuration.issuer)
             || state.len() != 64
@@ -145,7 +152,8 @@ impl CompanySso {
         let code = code
             .filter(|code| oidc::valid_field(code, 8192))
             .ok_or(Error::Rejected)?;
-        configuration.exchange(http, flow, &code).await
+        let identity = configuration.exchange(http, &flow, &code).await?;
+        Ok((identity, flow.page))
     }
 
     fn consume(&self, state: &str, browser: &str) -> Result<Flow> {
