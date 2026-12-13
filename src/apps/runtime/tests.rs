@@ -275,6 +275,57 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
 }
 
 #[tokio::test]
+#[ignore = "Requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn restoring_job_storage_finishes_pending_results_without_repeating_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let path = dir.path().join("jobs.sqlite");
+    let store = JobStore::open(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_completion BEFORE UPDATE OF state ON scheduled_jobs
+         WHEN NEW.state='completed' BEGIN SELECT RAISE(FAIL, 'storage outage'); END;",
+    )
+    .unwrap();
+    let apps = AppStore::open(dir.path()).unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    apps.create("notes").unwrap();
+    accounts.register_app("notes", &owner).unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
+    let version = deploy(&runtime, &owner, "notes", NOTES).await;
+    let first = queue(&store, &runtime, "notes", &version, "save", "first", 0);
+    let next = queue(&store, &runtime, "notes", &version, "save", "next", 1);
+    let scheduler = Scheduler::spawn(store.clone(), runtime).unwrap();
+    let receipt =
+        || InvocationTransaction::receipt(&apps, "notes", &version.digest, &first).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while receipt().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(store.get(&first).unwrap().summary.state, State::Dispatched);
+    assert_eq!(store.get(&next).unwrap().summary.state, State::Pending);
+    let received = receipt().unwrap();
+    db.execute_batch("DROP TRIGGER reject_completion").unwrap();
+    assert_eq!(terminal(&store, &first).await.result, Some(received));
+    assert_eq!(
+        terminal(&store, &next).await.summary.state,
+        State::Completed
+    );
+    scheduler.stop().await;
+    let rows = apps
+        .with_data("notes", &version.digest, |db| {
+            query::query(db, "SELECT note FROM records ORDER BY rowid", &[])
+        })
+        .unwrap();
+    assert_eq!(rows, json!([{"note":"first"},{"note":"next"}]));
+}
+
+#[tokio::test]
 #[ignore = "Requires approved runner assets and the local HTTPS provider fixture"]
 async fn access_lost_during_provider_write_cannot_be_reported_as_a_denied_job() {
     let dir = tempfile::tempdir().unwrap();

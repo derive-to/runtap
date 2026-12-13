@@ -10,10 +10,10 @@ use crate::{
 };
 
 use super::{
-    Claim, JobError, JobStore, Result,
+    Claim, JobStore, Result,
     authored::{AuthoredState, MAX_HISTORY_BYTES, MAX_STEPS, Progress},
     now_millis, payload,
-    scheduler::persist_completion,
+    scheduler::persist_transition,
 };
 
 const MAX_INTERVAL: u64 = 366 * 24 * 60 * 60 * 1000;
@@ -167,17 +167,21 @@ pub(super) async fn execute(
     runtime: AppRuntime,
     claim: Claim,
     spec: AuthoredState,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
-    match store.mark_dispatched(&claim, now_millis()) {
-        Ok(()) => {}
-        Err(JobError::Conflict) => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    let progress = advance(&store, &runtime, &claim, &spec).await;
-    persist_completion(move || {
-        store.record_authored_progress(&claim, spec.history.len(), &progress)
+    let Some((store, claim)) = persist_transition(&stop, (store, claim), |(store, claim)| {
+        store.mark_dispatched(claim, now_millis())
     })
-    .await
+    .await?
+    else {
+        return Ok(());
+    };
+    let progress = advance(&store, &runtime, &claim, &spec).await;
+    persist_transition(&stop, (store, claim), move |(store, claim)| {
+        store.record_authored_progress(claim, spec.history.len(), &progress)
+    })
+    .await?;
+    Ok(())
 }
 
 async fn advance(

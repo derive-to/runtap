@@ -74,12 +74,13 @@ async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<boo
             if *stop.borrow() {
                 break;
             }
-            let (store, runtime) = (store.clone(), runtime.clone());
+            let (store, runtime, signal) = (store.clone(), runtime.clone(), stop.clone());
             tasks.spawn(async move {
                 match claim {
-                    ClaimedJob::Tool(claim) => execute(store, runtime, claim).await,
+                    ClaimedJob::Tool(claim) => execute(store, runtime, claim, signal).await,
                     ClaimedJob::Authored(claim, spec) => {
-                        super::authored_execution::execute(store, runtime, claim, spec).await
+                        super::authored_execution::execute(store, runtime, claim, spec, signal)
+                            .await
                     }
                 }
             });
@@ -181,7 +182,12 @@ fn claim_recurring(
     result
 }
 
-async fn execute(store: JobStore, runtime: AppRuntime, claim: Claim) -> Result<()> {
+async fn execute(
+    store: JobStore,
+    runtime: AppRuntime,
+    claim: Claim,
+    stop: watch::Receiver<bool>,
+) -> Result<()> {
     let effect = claim.job().summary.effect;
     let prepare = runtime.clone();
     let (invocation, claim) =
@@ -194,71 +200,94 @@ async fn execute(store: JobStore, runtime: AppRuntime, claim: Claim) -> Result<(
         Ok(ScheduledInvocation::Replayed(value)) => Ok(ScheduledInvocation::Replayed(value)),
         Err(error) => Err(error),
     };
-    let dispatched = blocking(move || {
-        persist_transition(|| {
-            let now = now_millis();
-            match &invocation {
-                Ok(_) => store.mark_dispatched(&claim, now),
-                Err(InvocationError::ApprovalRequired) => store.require_approval(&claim),
-                Err(
+    let invocation = match invocation {
+        Ok(invocation) => invocation,
+        Err(error) => {
+            persist_transition(&stop, (store, claim), move |(store, claim)| {
+                let now = now_millis();
+                match &error {
+                    InvocationError::ApprovalRequired => store.require_approval(claim),
                     InvocationError::Store(StoreError::Sql(_) | StoreError::Io(_))
-                    | InvocationError::Runner(RunnerError::Busy),
-                ) => store.retry_preparation(&claim, now),
-                Err(error) => store.fail_known(
-                    &claim,
-                    known_failure(effect, error).unwrap_or(Failure::InvocationFailed),
-                    now,
-                ),
+                    | InvocationError::Runner(RunnerError::Busy) => {
+                        store.retry_preparation(claim, now)
+                    }
+                    error => store.fail_known(
+                        claim,
+                        known_failure(effect, error).unwrap_or(Failure::InvocationFailed),
+                        now,
+                    ),
+                }
+            })
+            .await?;
+            return Ok(());
+        }
+    };
+    let dispatched = persist_transition(
+        &stop,
+        (store, claim, Some(invocation)),
+        |(store, claim, invocation)| {
+            if invocation.is_none() {
+                return store.retry_preparation(claim, now_millis());
             }
-        })
-        .map(|committed| {
-            invocation
-                .ok()
-                .filter(|_| committed)
-                .map(|invocation| (store, claim, invocation))
-        })
-    })
+            store.mark_dispatched(claim, now_millis()).inspect_err(|_| {
+                invocation.take();
+            })
+        },
+    )
     .await?;
-    let Some((store, claim, invocation)) = dispatched else {
+    let Some((store, claim, Some(invocation))) = dispatched else {
         return Ok(());
     };
     let result = match invocation {
         ScheduledInvocation::Replayed(result) => Ok(result),
         ScheduledInvocation::Ready(prepared) => runtime.invoke_prepared(*prepared).await,
     };
-    persist_completion(move || {
+    persist_transition(&stop, (store, claim), move |(store, claim)| {
         let now = now_millis();
         match &result {
-            Ok(value) => store.complete(&claim, value, now),
+            Ok(value) => store.complete(claim, value, now),
             Err(error) => match known_failure(effect, error) {
-                Some(reason) => store.fail_known(&claim, reason, now),
-                None if effect == Effect::Local => store.defer_local(&claim, now),
-                None => store.mark_uncertain(&claim, now),
+                Some(reason) => store.fail_known(claim, reason, now),
+                None if effect == Effect::Local => store.defer_local(claim, now),
+                None => store.mark_uncertain(claim, now),
             },
         }
     })
-    .await
+    .await?;
+    Ok(())
 }
 
-pub(super) async fn persist_completion(
-    operation: impl FnMut() -> Result<()> + Send + 'static,
-) -> Result<()> {
-    blocking(move || persist_transition(operation).map(|_| ())).await
-}
-
-fn persist_transition(mut operation: impl FnMut() -> Result<()>) -> Result<bool> {
-    let mut delays = [50, 100].into_iter();
-    loop {
-        match operation() {
-            Ok(()) => return Ok(true),
-            Err(JobError::Conflict) => return Ok(false),
-            Err(error @ (JobError::Sql(_) | JobError::Io(_))) => match delays.next() {
-                Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
-                None => return Err(error),
-            },
-            Err(error) => return Err(error),
+pub(super) async fn persist_transition<T: Send + 'static>(
+    stop: &watch::Receiver<bool>,
+    mut state: T,
+    mut transition: impl FnMut(&mut T) -> Result<()> + Send + 'static,
+) -> Result<Option<T>> {
+    let stop = stop.clone();
+    blocking(move || {
+        let mut attempts = 0u64;
+        loop {
+            match transition(&mut state) {
+                Ok(()) => return Ok(Some(state)),
+                Err(JobError::Conflict) => return Ok(None),
+                Err(error @ (JobError::Sql(_) | JobError::Io(_))) if !*stop.borrow() => {
+                    attempts += 1;
+                    if attempts == 3 {
+                        eprintln!("runtap: job storage unavailable, retrying pending transition");
+                    }
+                    std::thread::sleep(match attempts {
+                        1 => Duration::from_millis(50),
+                        2 => Duration::from_millis(100),
+                        _ => STORE_RETRY,
+                    });
+                    if *stop.borrow() {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
-    }
+    })
+    .await
 }
 
 fn known_failure(effect: Effect, error: &InvocationError) -> Option<Failure> {
@@ -293,6 +322,33 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn persist_retries_storage_only_until_committed_superseded_or_stopped() {
+        let (stop, signal) = watch::channel(false);
+        let attempts = persist_transition(&signal, 0, |attempt| {
+            *attempt += 1;
+            if *attempt <= 3 {
+                return Err(std::io::Error::other("storage temporarily unavailable").into());
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempts, Some(4));
+        assert_eq!(
+            persist_transition(&signal, (), |()| Err(JobError::Conflict))
+                .await
+                .unwrap(),
+            None
+        );
+        let result = persist_transition(&signal, (), move |()| {
+            stop.send(true).unwrap();
+            Err(std::io::Error::other("storage permanently unavailable").into())
+        })
+        .await;
+        assert!(matches!(result, Err(JobError::Io(_))));
+    }
 
     #[tokio::test]
     #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
