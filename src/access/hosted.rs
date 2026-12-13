@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,7 +31,11 @@ pub(crate) fn routes() -> Router<HostState> {
         .route("/api/sign-in", post(sign_in))
         .route("/api/session", get(session).delete(sign_out))
         .route("/api/members", get(members).post(invite))
-        .route("/api/members/{id}", delete(revoke).patch(change_role))
+        .route(
+            "/api/members/{id}",
+            get(member_impact).delete(revoke).patch(change_role),
+        )
+        .route("/api/members/{id}/apps/{app}", put(reassign))
         .route("/api/members/{id}/invite", post(renew_invite))
         .merge(super::groups::web::routes())
         .merge(profile::routes())
@@ -210,14 +214,61 @@ fn invitation(state: &Host, issued: Invite) -> Value {
     json!({"id": issued.subject, "link": link, "expires_at": issued.expires_at})
 }
 
+async fn member_impact(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+) -> Reply<Json<Value>> {
+    member_admin(move || {
+        let access = state.users().member_impact(&actor, &id)?;
+        let work = state
+            .jobs
+            .as_ref()
+            .and_then(|store| store.member_work(&id, &access.account_ids).ok());
+        Ok(Json(json!({"access":access, "work":work})))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reassign {
+    owner: String,
+}
+
+async fn reassign(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, app)): Path<(String, String)>,
+    Json(change): Json<Reassign>,
+) -> Reply<StatusCode> {
+    member_admin(move || state.users().reassign_app(&actor, &id, &app, &change.owner)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn revoke(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
-) -> Reply<StatusCode> {
-    let users = state.users().clone();
-    member_admin(move || users.revoke_member(&actor, &id, now_secs())).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Reply<Response> {
+    let cleaned = member_admin(move || {
+        let users = state.users();
+        users.revoke_member(&actor, &id, now_secs())?;
+        Ok(state.jobs.as_ref().is_none_or(|store| {
+            users.revoked_ids().is_ok_and(|ids| {
+                store
+                    .stop_revoked_work(ids, crate::jobs::now_millis())
+                    .is_ok()
+            })
+        }))
+    })
+    .await?;
+    if cleaned {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        eprintln!("Member access revoked. Restart Runtap to finish stopping their work.");
+        Ok((StatusCode::ACCEPTED, Json(json!({"cleanup_pending":true}))).into_response())
+    }
 }
 
 pub(super) fn check_origin(state: &Host, headers: &HeaderMap) -> Reply<Arc<Users>> {

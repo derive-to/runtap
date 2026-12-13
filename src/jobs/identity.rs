@@ -122,7 +122,65 @@ impl RunIdentity {
     }
 }
 
+#[derive(Serialize)]
+pub(crate) struct MemberWork {
+    schedules: u32,
+    queued: u32,
+    in_flight: u32,
+    subscriptions: u32,
+}
+
 impl JobStore {
+    pub(crate) fn member_work(&self, subject: &str, accounts: &str) -> Result<MemberWork> {
+        Ok(self.connect(false)?.query_row(
+            "SELECT (SELECT count(*) FROM recurring_schedules WHERE subject=?1 AND cancelled_at IS NULL),
+                    count(*) FILTER(WHERE dispatched_at IS NULL),
+                    count(*) FILTER(WHERE dispatched_at IS NOT NULL),
+                    (SELECT count(*) FROM managed_webhooks WHERE status NOT IN ('stopped','removal_required')
+                       AND (subject=?1 OR account IN (SELECT value FROM json_each(?2))))
+             FROM scheduled_jobs
+             WHERE finished_at IS NULL
+               AND (subject=?1 OR workflow IN (SELECT id FROM workflows WHERE subject=?1))",
+            [subject,accounts],
+            |row| Ok(MemberWork {
+                schedules: row.get(0)?,
+                queued: row.get(1)?,
+                in_flight: row.get(2)?,
+                subscriptions: row.get(3)?,
+            }),
+        )?)
+    }
+
+    pub(crate) fn stop_revoked_work(
+        &self,
+        revoked: Option<crate::access::users::Revocations>,
+        now: i64,
+    ) -> Result<()> {
+        let Some(ids) = revoked else { return Ok(()) };
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE recurring_schedules SET cancelled_at=?2,next_due=NULL
+                 WHERE cancelled_at IS NULL AND subject IN (SELECT value FROM json_each(?1))",
+                params![ids.subjects, now],
+            )?;
+            tx.execute(
+                "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
+                 WHERE finished_at IS NULL AND dispatched_at IS NULL AND state<>'dispatched'
+                   AND (subject IN (SELECT value FROM json_each(?1))
+                     OR workflow IN (SELECT id FROM workflows WHERE subject IN (SELECT value FROM json_each(?1))))",
+                params![ids.subjects,now],
+            )?;
+            tx.execute(
+                "UPDATE managed_webhooks SET status='removal_required'
+                 WHERE status NOT IN ('stopped','removal_required')
+                   AND (subject IN (SELECT value FROM json_each(?1))
+                     OR account IN (SELECT value FROM json_each(?2)))",
+                params![ids.subjects,ids.accounts],
+            )?;
+            Ok(())
+        }).inspect(|_|self.notify())
+    }
+
     pub(crate) fn get_for_agent(
         &self,
         id: &str,
@@ -229,4 +287,71 @@ impl JobStore {
         }
         Ok(visible)
     }
+}
+
+#[test]
+fn revocation_sweep_is_atomic_and_preserves_possible_dispatches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.sqlite");
+    let store = JobStore::open(&path).unwrap();
+    let db = store.connect(false).unwrap();
+    db.execute_batch(
+        "INSERT INTO workflows VALUES('plan','doc',0,NULL,'old',1);
+         INSERT INTO scheduled_jobs
+           (id,app_id,version,tool,effect,due_at,created_at,state,input,subject,workflow,ordinal,dispatched_at) VALUES
+           ('outbound','post','v','send','external',0,0,'dispatched','{}','old',NULL,NULL,1),
+           ('claimed','doc','v','add','local',0,0,'claimed','{}','old',NULL,NULL,NULL),
+           ('step','doc','v','read','local',0,0,'pending','{}',NULL,'plan',0,NULL),
+           ('later','post','v','send','external',0,0,'awaiting_approval','{}',NULL,'plan',1,NULL),
+           ('independent','doc','v','read','local',0,0,'pending','{}',NULL,NULL,NULL,NULL),
+           ('other','doc','v','read','local',0,0,'pending','{}','other',NULL,NULL,NULL);
+         INSERT INTO managed_webhooks VALUES
+           ('on-app','doc','v','add','a','','shared','k','callback',X'','active',1),
+           ('on-user','doc','v','add','a','old','personal','k','callback',X'','active',1),
+           ('keep','doc','v','add','a','other','unrelated','k','callback',X'','active',1);
+         CREATE TRIGGER interrupted BEFORE UPDATE ON managed_webhooks BEGIN SELECT RAISE(FAIL,'interrupted'); END;"
+    ).unwrap();
+    let revoked = || {
+        Some(crate::access::users::Revocations {
+            subjects: r#"["old"]"#.into(),
+            accounts: r#"["shared"]"#.into(),
+        })
+    };
+    let count = |state: &str| {
+        db.query_row(
+            "SELECT count(*) FROM scheduled_jobs WHERE state=?1",
+            [state],
+            |row| row.get::<_, u32>(0),
+        )
+        .unwrap()
+    };
+    let work = store.member_work("old", r#"["shared"]"#).unwrap();
+    assert_eq!((work.queued, work.in_flight, work.subscriptions), (3, 1, 2));
+    assert!(store.stop_revoked_work(revoked(), 4).is_err());
+    assert_eq!(count("cancelled"), 0);
+    db.execute_batch("DROP TRIGGER interrupted").unwrap();
+    let reopened = JobStore::open(&path).unwrap();
+    for now in [5, 6] {
+        reopened.stop_revoked_work(revoked(), now).unwrap();
+        assert_eq!(
+            (count("cancelled"), count("pending"), count("dispatched")),
+            (3, 2, 1)
+        );
+        assert_eq!(
+            db.query_row("SELECT max(finished_at) FROM scheduled_jobs", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
+    }
+    assert_eq!(reopened.recover(7).unwrap().uncertain, 1);
+    assert_eq!(count("uncertain"), 1);
+    let remaining: String = db
+        .query_row(
+            "SELECT group_concat(id) FROM managed_webhooks WHERE status='active'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, "keep");
 }

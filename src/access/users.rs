@@ -84,6 +84,8 @@ pub(super) struct MemberView {
     pub role: UserRole,
     pub active: bool,
     pub revoked: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recovery: Vec<departure::Recovery>,
 }
 
 pub struct Invite {
@@ -108,6 +110,8 @@ pub struct Users {
     pub(super) company_sso: super::sso::CompanySso,
 }
 
+mod departure;
+pub(crate) use departure::Revocations;
 pub(super) mod profile;
 mod sso;
 
@@ -200,6 +204,7 @@ impl Users {
         let db = self.connect(false)?;
         let tx = db.unchecked_transaction()?;
         require_operator(&tx, actor)?;
+        let mut recovery = departure::recoveries(&tx, actor, None)?;
         let mut query = tx.prepare(
             "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL
              FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id
@@ -209,6 +214,7 @@ impl Users {
             .query_map([], |row| {
                 let user = User::from_row(row)?;
                 Ok(MemberView {
+                    recovery: recovery.remove(&user.id).unwrap_or_default(),
                     id: user.id,
                     label: user.label,
                     role: user.role,

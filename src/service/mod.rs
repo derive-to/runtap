@@ -268,6 +268,7 @@ async fn serve_instance(
         .transpose()?
         .map(|runtime| runtime.with_activity(activity.clone()));
     let store = JobStore::open(profile.dir().join("jobs.sqlite"))?;
+    store.stop_revoked_work(users.revoked_ids()?, crate::jobs::now_millis())?;
     for app in accounts.pending_app_cleanup()? {
         store.stop_retired_app(&app, crate::jobs::now_millis())?;
         if apps.remove_retired_files(&app).is_ok() {

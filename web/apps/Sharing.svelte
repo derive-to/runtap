@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, errorMessage } from "../api";
   import { session } from "../session.svelte";
+  import { listMembers, type Member } from "../access/members";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Checkbox from "../ui/checkbox.svelte";
@@ -12,7 +13,6 @@
 
   type Role = "editor" | "user";
   type Group = { id: string; name: string; role: Role | null };
-  type Member = { id: string; label: string; active: boolean };
   type Access = { direct: Role | null; effective: Role | null; everyone: boolean; groups: { name: string | null; role: Role }[] };
   let { path, onError }: { path: string; onError: Failure } = $props();
   let groups = $state<Group[]>([]);
@@ -47,16 +47,11 @@
     void Promise.all([
       loadGroups(),
       api<{ enabled: boolean }>(path + "/everyone", "GET", undefined, signal),
-      session.operator ? api<Member[]>("/api/members", "GET", undefined, signal) : [],
+      session.operator ? listMembers(signal) : [],
     ]).then(([, instance, directory]) => {
       if (signal.aborted) return;
       everyone = savedEveryone = instance.enabled;
-      const active = directory.filter(item => item.active && item.id !== session.user?.subject);
-      const names = new Map<string, number>();
-      for (const { label } of active) names.set(label, 1 + (names.get(label) ?? 0));
-      members = active.map(item => names.get(item.label) === 1 ? item : {
-        ...item, label: item.label + " · " + item.id.slice(0, 8),
-      });
+      members = directory.filter(item => item.active && item.id !== session.user?.subject);
     }).catch(error => {
       if (signal.aborted) return;
       loadError = errorMessage(error);

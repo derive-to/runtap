@@ -8,3 +8,9 @@ A hosted Runtap instance can use one OpenID Connect provider. The operator keeps
 4. Run `sudo /srv/runtap/runtap-host start` after updating the deployment settings. Open its dashboard in a fresh browser session and choose **Sign in with company SSO**.
 
 Runtap associates each company member with the identity provider’s issuer and subject. If the member’s verified address changes within the allowed domain, the Runtap user ID stays the same. A sign-in-key user with the same email label keeps a separate identity. Revoking a member in Runtap ends their Runtap sessions and blocks future company sign-ins with that identity.
+
+## When a member leaves
+
+In **Members & groups**, choose **Revoke** to review the impact. Confirming ends their sessions, agent access and group memberships. It disconnects their shared accounts and stops their schedules and queued work. Check the destination before retrying an in-flight action. Remove affected webhook subscriptions at the provider.
+
+Apps keep their data and sharing settings. Work that runs as an app can continue. The operator can assign each affected app to a remaining editor from the revoked member’s row, or take ownership if no editor remains. Accounts and personal work never transfer. Open **Access** on each affected app to connect replacements.
