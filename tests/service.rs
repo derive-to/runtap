@@ -921,17 +921,39 @@ fn deployment_requires_the_queue_recovery_schema() {
     successful(cli(&profile, &["start"]));
     successful(cli(&profile, &["stop"]));
     let jobs = profile.join("jobs.sqlite");
-    rusqlite::Connection::open(&jobs)
+    rusqlite::Connection::open(profile.join("host.sqlite"))
         .unwrap()
-        .execute_batch("ALTER TABLE authored_workflow_runs RENAME COLUMN stopped TO renamed")
+        .execute(
+            "INSERT INTO hosted_users(id,label,operator,revoked_at) VALUES('departed','Test',0,1)",
+            [],
+        )
         .unwrap();
-    let before = std::fs::read(&jobs).unwrap();
-    let result = deployment_check(&profile);
-    assert!(
-        !result.status.success(),
-        "accepted a queue without authored_workflow_runs.stopped"
-    );
-    assert!(std::fs::read(&jobs).unwrap() == before);
+    successful(deployment_check(&profile));
+    for (table, field) in [
+        ("authored_workflow_runs", "stopped"),
+        ("managed_webhooks", "account"),
+    ] {
+        rusqlite::Connection::open(&jobs)
+            .unwrap()
+            .execute_batch(&format!(
+                "ALTER TABLE {table} RENAME COLUMN {field} TO renamed"
+            ))
+            .unwrap();
+        let before = std::fs::read(&jobs).unwrap();
+        let result = deployment_check(&profile);
+        assert!(
+            !result.status.success(),
+            "accepted a queue without {table}.{field}"
+        );
+        assert!(std::fs::read(&jobs).unwrap() == before);
+        rusqlite::Connection::open(&jobs)
+            .unwrap()
+            .execute_batch(&format!(
+                "ALTER TABLE {table} RENAME COLUMN renamed TO {field}"
+            ))
+            .unwrap();
+    }
+    successful(deployment_check(&profile));
 }
 
 #[test]
