@@ -28,7 +28,7 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
     await page.waitForLoadState("networkidle");
     await page.setViewportSize({ width: 1366, height: 900 });
   };
-  install("github");
+  install("github", "github-eng");
   await go("/apps");
   await page.getByText("Build your first app").waitFor();
   assert.equal(await page.locator("#app-list li").count(), 0);
@@ -43,7 +43,7 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   const files = {
     "app.ts": `import {defineApp} from '@runtap/sdk'; export default defineApp({
   name:"Project brief",accounts:{mine:{scope:"personal",origin:"https://personal.example.com"},team:{scope:"app",origin:"https://shared.example.com"}},
-  tools:{status:{readOnly:true,network:{accounts:["team"]},input:{type:"object"},run(){return {phase:"Review"}}},broken:{input:{type:"object"},run(){throw new Error("Missing project")}}}
+  tools:{status:{readOnly:true,network:{accounts:["team"]},input:{type:"object"},run(){return {phase:"Review"}}},mixed:{network:{accounts:["mine","team"]},input:{type:"object"},run(){return {ok:true}}}}
 })`,
   };
   await api("apps", { id: app });
@@ -61,7 +61,7 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   console.log("PASS authored tools remain in Apps");
   await go("/connection?view=members");
   const { member, subject } = await invite(page, browser, origin);
-  await api("apps/github/members/" + subject, { role: "user" }, "PUT");
+  await api("apps/github-eng/members/" + subject, { role: "user" }, "PUT");
   await member.goto(origin + "/accounts");
   await member
     .getByRole("list", { name: "Installed integrations" })
@@ -79,24 +79,30 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   assert.equal(shared.catalog, undefined);
   await member.goto(origin + "/catalog");
   await member.getByRole("searchbox", { name: "Search catalog" }).pressSequentially("github.get_issue");
-  const task = member.getByRole("link", { name: "Get issue · github", exact: true });
+  const task = member.getByRole("link", { name: "Get issue · github-eng", exact: true });
   await task.waitFor();
   assert.equal(await member.getByRole("button", { name: "Install GitHub", exact: true }).count(), 0);
   await member.getByLabel("Install options for GitHub").press("Enter");
-  await member.getByText("github · Shared with you", { exact: true }).waitFor();
+  await member.getByText("github-eng · Shared with you", { exact: true }).waitFor();
   assert.equal(await member.getByRole("button", { name: "Review update" }).count(), 0);
   await task.press("Enter");
   assert.equal(await member.getByLabel("Tool", { exact: true }).inputValue(), "get_issue");
-  assert.equal(new URL(member.url()).searchParams.get("app"), "github");
+  assert.equal(new URL(member.url()).searchParams.get("app"), "github-eng");
   console.log("PASS catalog lookup opens an existing shared GitHub tool by keyboard without release or update controls");
 
-  await api("apps/github/members/" + subject, { role: null }, "PUT");
+  await api("apps/github-eng/members/" + subject, { role: null }, "PUT");
   await member.getByText(/no longer have access/i).waitFor({ timeout: 15000 });
   assert.equal(await member.locator("#app-workspace").count(), 0);
   console.log("PASS shared integration opens, private catalog metadata absent, no editing, revocation closes it");
 
   const role = "apps/project/members/" + subject;
   await api(role, { role: "editor" }, "PUT");
+  await member.goto(origin + "/apps?app=project&view=access&tool=mixed");
+  const purposes = member.getByLabel("Account purpose", { exact: true });
+  assert.equal(await purposes.inputValue(), "");
+  assert.equal(await member.locator("#link-account").count(), 0);
+  await purposes.selectOption("team");
+  await member.getByRole("heading", { name: "Shared account" }).waitFor();
   const setup = origin + "/apps?app=project&view=access&tool=status";
   await member.goto(setup);
   assert.equal(await member.getByLabel("Account purpose").inputValue(), "team");

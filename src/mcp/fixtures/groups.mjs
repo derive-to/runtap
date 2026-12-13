@@ -101,6 +101,9 @@ async function verifyRestoredAccess(operator, member, origin, subject) {
   await page.getByText("Connect another account").click();
   const label = page.getByLabel("Account name", { exact: true });
   await label.fill("Second account");
+  await page.getByLabel("Provider access token").fill("fixture-only");
+  const save = page.getByRole("button", { name: "Save token account" });
+  await save.waitFor();
   await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
   await api(operator, origin, membership, "DELETE", undefined, 204);
   await api(member, origin, slot, "GET", undefined, 404);
@@ -114,7 +117,11 @@ async function verifyRestoredAccess(operator, member, origin, subject) {
   assert.equal(await label.inputValue(), "Second account");
   const picker = page.getByLabel("Connected account", { exact: true });
   assert.equal(await picker.inputValue(), "");
+  assert.ok(await save.isVisible());
   await screenshot(page, "member-rejoined");
+  await save.press("Enter");
+  await page.getByText("Account saved. Use the link button to connect it to this app.").waitFor();
+  assert.equal(await (await api(member, origin, slot, "GET")).json(), null);
   await page.getByRole("button", { name: "Tools", exact: true }).press("Enter");
   assert.equal(await message.inputValue(), "Keep the unsent draft");
   await page.getByRole("button", { name: "Connect account", exact: true }).press("Enter");

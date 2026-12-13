@@ -48,9 +48,9 @@ export function workspace(name, journey) {
       };
       const instance = await api("instance", undefined, "GET");
       assert.equal(cli("--version").trim(), "runtap " + instance.version);
-      const install = (id) => {
-        const { index_digest, reviewed } = JSON.parse(cli("app", "inspect", id)).install;
-        cli("app", "install", id, "--feed", "local", "--index-digest", index_digest, "--reviewed", reviewed);
+      const install = (...ids) => {
+        const { index_digest, reviewed } = JSON.parse(cli("app", "inspect", ...ids)).install;
+        cli("app", "install", ...ids, "--feed", "local", "--index-digest", index_digest, "--reviewed", reviewed);
       };
       const capture = async (label, { fullPage = false, mobileLast = false } = {}) => {
         for (const width of [1366, 390]) {
