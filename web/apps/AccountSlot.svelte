@@ -39,6 +39,7 @@
   const expectedLink = $derived(definition.many ? undefined : current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
+  const collapsible = $derived(linked.length > 0 || (!definition.oauth && accounts.length > 0));
   const owned = $derived(new Map(accounts.map(account => [account.id, account])));
   const display = $derived(accountNames([...visible, ...linked]));
   const choices = $derived(definition.many ? accounts.filter(account => !linked.some(item => item.id === account.id))
@@ -68,7 +69,6 @@
       if (signal.aborted) return;
       linksLoaded = true;
       const draft = preserve && selected !== current;
-      if (current && (nameForToken || token)) confirmLink = true;
       visible = saved;
       linked = Array.isArray(links) ? links : links ? [links] : [];
       stale = false;
@@ -238,16 +238,11 @@
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load(undefined, true)}>Retry account lookup</Button>{/if}
   <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
   {#if !loading && (!definition.oauth || oauth)}
-    <div hidden={stale || failed}>
-      {#if linked.length || (!definition.oauth && accounts.length)}
-        <details class="border-t pt-2" bind:open={adding}>
-          <summary>{oauth ? "Connect or reconnect an account" : "Connect another account"}</summary>
-          {@render credentials()}
-        </details>
-      {:else}
-        {@render credentials()}
-      {/if}
-    </div>
+    <details hidden={stale || failed} class={collapsible ? "border-t pt-2" : ""} open={!collapsible || adding}
+      ontoggle={event => { if (collapsible) adding = event.currentTarget.open; }}>
+      <summary class:hidden={!collapsible}>{oauth ? "Connect or reconnect an account" : "Connect another account"}</summary>
+      {@render credentials()}
+    </details>
   {/if}
 </Card>
 
@@ -259,7 +254,7 @@
     {/key}
   {:else}
     {#if setup}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
-    <form method="post" onsubmit={connectToken} class="gap-2 pt-1.5">
+    <form method="post" onsubmit={connectToken} oninput={() => { if (!direct) confirmLink = true; }} class="gap-2 pt-1.5">
       {#if pathPrefix}
         <p id="app-path-token-risk" class="muted">This integration sends the token in the request URL to {definition.origin}. The provider may record it in URL logs.</p>
       {:else if !direct}

@@ -63,6 +63,7 @@
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
       if (signal.aborted) return false;
       if (request !== generation) return latest;
+      if (document.hidden && apps) return false;
       if (!requestedCatalog && current.some(item => item.catalog?.feed === "local" && (!item.integration || item.id === selected))) {
         requestedCatalog = true;
         void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
