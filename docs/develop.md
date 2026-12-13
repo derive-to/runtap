@@ -105,7 +105,9 @@ finish before a database migration. Later steps from the old build stop before
 accessing the new schema. Completed writes keep their original receipts.
 
 In **Deployments**, choose the build under **Retained build** and select
-**Activate build**. Inspect the changes and affected work before confirming.
+**Activate build**. In the review, open **Database changes** to see each new
+SQL statement. Back up the instance before a destructive change. Activating
+a previous build cannot undo a migration.
 Use the same steps to reactivate an earlier build. Runtap checks that the
 selected build supports the app's current database schema.
 

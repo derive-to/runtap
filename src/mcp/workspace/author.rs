@@ -359,7 +359,17 @@ mod tests {
             .unwrap();
         assert!(!accounts.app_exists(app).unwrap());
         let digest = create.review["activation"]["version"]["digest"].clone();
-        assert_eq!(create.review["activation"]["migrations"], 1);
+        assert_eq!(
+            create.review["activation"]["migrations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            create.review["activation"]["migrations"],
+            result["manifest"]["migrations"]
+        );
         assert!(
             create.review["activation"]["changes"]
                 .as_array()

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DatabaseChanges from "./DatabaseChanges.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import type { Impact, Review } from "./activation";
@@ -39,7 +40,10 @@
       {/each}
     </ul>
   {/if}
-  {#if review.migrations}<p id="activation-migrations">Applies {review.migrations} database {review.migrations === 1 ? "migration" : "migrations"}.</p>{/if}
+  {#if review.migrations.length}
+    <p id="activation-migrations">This changes app data. Builds without these changes can’t be restored.</p>
+    <DatabaseChanges migrations={review.migrations}/>
+  {/if}
   {#if kinds.some(([kind]) => review.affected[kind].count)}
     <div id="activation-impact">
       {#if review.continues_schedules}
@@ -48,7 +52,7 @@
           <p>Existing jobs and webhooks stay on the previous build and may stop working.</p>
         {/if}
       {:else}
-        {#if review.migrations && review.affected.jobs.count}
+        {#if review.migrations.length && review.affected.jobs.count}
           <p>This update can interrupt work on the current and earlier builds. Workflows will stop at their next database operation. Let them finish before updating.</p>
         {:else}
           <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>

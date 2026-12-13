@@ -20,6 +20,7 @@
   import Badge from "./ui/badge.svelte";
   import Card from "./ui/card.svelte";
   import NativeSelect from "./ui/native-select.svelte";
+  import DatabaseChanges from "./apps/DatabaseChanges.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { tick } from "svelte";
@@ -401,11 +402,7 @@
               </div>
             {/each}
             {#each preview.publicOrigins ?? [] as publicOrigin}<p>Public requests · {publicOrigin}</p>{/each}
-            {#if preview.migrations.length}
-              <details><summary>Database changes ({preview.migrations.length})</summary>
-                {#each preview.migrations as statement}<pre>{statement}</pre>{/each}
-              </details>
-            {/if}
+            <DatabaseChanges migrations={preview.migrations}/>
             <div class="flex flex-wrap gap-1.5 empty:hidden">
               {#each Object.entries({Skill: preview.skills, Event: preview.events, Workflow: preview.workflows, Webhook: preview.webhooks, Schedule: preview.schedules}) as [kind, items]}
                 {#each Object.keys(items ?? {}) as name}

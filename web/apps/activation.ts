@@ -8,6 +8,6 @@ export type Review = {
   changes: { kind: string; name: string; action: string; before?: string; after?: string; previous?: unknown; proposed?: unknown }[];
   affected: Impact;
   resumes: Impact;
-  migrations: number;
+  migrations: string[];
   continues_schedules: boolean;
 };

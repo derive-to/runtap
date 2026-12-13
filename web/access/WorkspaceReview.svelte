@@ -3,6 +3,7 @@
   import Identifier from "../ui/identifier.svelte";
   import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
+  import DatabaseChanges from "../apps/DatabaseChanges.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
@@ -272,10 +273,8 @@
           {/each}
           {#each manifest.publicOrigins ?? [] as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
           {#if !Object.keys(manifest.accounts ?? {}).length && !manifest.publicOrigins?.length}<p>No accounts or public destinations declared.</p>{/if}
-          {#if review.action !== "access" && manifest.migrations?.length}
-            <details><summary>Database changes ({manifest.migrations.length})</summary>
-              {#each manifest.migrations as migration}<pre>{migration}</pre>{/each}
-            </details>
+          {#if !review.activation && review.action !== "access" && manifest.migrations}
+            <DatabaseChanges migrations={manifest.migrations}/>
           {/if}
           <details><summary>{review.action === "access" && !review.edit ? "Tool definitions" : "Full app manifest"}</summary><pre>{JSON.stringify(manifest, null, 2)}</pre></details>
         </section>

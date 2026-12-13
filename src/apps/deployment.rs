@@ -83,7 +83,7 @@ pub(crate) struct ActivationReview {
     changes: Vec<CapabilityChange>,
     affected: DeploymentImpact,
     resumes: DeploymentImpact,
-    migrations: usize,
+    migrations: Vec<String>,
     continues_schedules: bool,
 }
 
@@ -105,6 +105,12 @@ struct StoredReview {
     affected: String,
     resumes: String,
     kind: DeploymentKind,
+}
+
+fn pending_migrations(db: &Connection, manifest: &Value) -> Result<Vec<String>> {
+    let mut plan = MigrationPlan::deserialize(manifest)?;
+    let (applied, _) = migration_progress(db, &plan.migrations)?;
+    Ok(plan.migrations.split_off(applied))
 }
 
 impl AppStore {
@@ -204,14 +210,12 @@ impl AppStore {
         let automated = editor.as_ref().is_some_and(|e| e.publication.is_some());
         let (_, before) = candidate(&tx, &active)?;
         let changes = capability_changes(&before, &manifest);
-        let plan = MigrationPlan::deserialize(&manifest)?;
-        let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
-        let migrations = hashes.len() - applied;
-        let kind = DeploymentKind::for_review(migrations, false);
+        let migrations = pending_migrations(&tx, &manifest)?;
+        let kind = DeploymentKind::for_review(migrations.len(), false);
         publish(editor, id, || {
             with_impact(jobs, id, &active, digest, kind, |affected, resumes| {
                 let outcome = if changes.is_empty()
-                    && migrations == 0
+                    && migrations.is_empty()
                     && !affected.has_work()
                     && !resumes.has_work()
                 {
@@ -228,7 +232,7 @@ impl AppStore {
                         let record = StoredReview {
                             base,
                             digest: digest.to_owned(),
-                            kind: DeploymentKind::for_review(migrations, continues_schedules),
+                            kind: DeploymentKind::for_review(migrations.len(), continues_schedules),
                             affected: affected.fingerprint.clone(),
                             resumes: resumes.fingerprint.clone(),
                         };
@@ -313,14 +317,12 @@ impl AppStore {
             None => Value::Null,
         };
         let changes = capability_changes(&before, &build.manifest);
-        let plan = MigrationPlan::deserialize(&build.manifest)?;
-        let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
+        let migrations = pending_migrations(&tx, &build.manifest)?;
         let mut removed = tx
             .prepare("SELECT DISTINCT path FROM __runtap_files WHERE revision=?1 OR revision=(SELECT revision FROM __runtap_builds WHERE digest=?2) ORDER BY path")?
             .query_map([revision,active], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         removed.retain(|path| !files.contains_key(path));
-        let migrations = hashes.len() - applied;
         let (affected, resumes) = if active == version.digest {
             Default::default()
         } else {
@@ -329,7 +331,7 @@ impl AppStore {
                 id,
                 active,
                 &version.digest,
-                DeploymentKind::for_review(migrations, false),
+                DeploymentKind::for_review(migrations.len(), false),
                 |a, b| Ok((a, b)),
             )?
         };
@@ -382,7 +384,7 @@ impl Build {
             affected: DeploymentImpact::default(),
             resumes: DeploymentImpact::default(),
             continues_schedules: false,
-            migrations: MigrationPlan::deserialize(&self.manifest)?.migrations.len(),
+            migrations: MigrationPlan::deserialize(&self.manifest)?.migrations,
         })
     }
 }
@@ -421,7 +423,7 @@ impl ReviewedUpdate {
             base: self.base,
             digest: version.digest,
             kind: DeploymentKind::for_review(
-                self.activation.migrations,
+                self.activation.migrations.len(),
                 self.activation.continues_schedules,
             ),
             affected: self.activation.affected.fingerprint,
@@ -1244,7 +1246,10 @@ mod tests {
         else {
             panic!("expected event and migration review");
         };
-        assert_eq!(review.migrations, 1);
+        assert_eq!(
+            review.migrations,
+            ["CREATE TABLE notes (id INTEGER PRIMARY KEY)"]
+        );
         assert_eq!(review.changes[0].kind, "App event");
         assert_eq!(review.changes[0].name, "saved");
         assert_eq!(review.changes[0].action, "changed");
