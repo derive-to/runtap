@@ -8,6 +8,9 @@ use std::{
 
 use super::{Connection, Error, Result};
 
+const PROFILE_FORMAT: &str = "1\n";
+const INVALID_PROFILE: &str = "Unknown or incomplete profile format. Use the matching Runtap release or restore a complete backup. To start fresh, choose a new profile.";
+
 #[derive(Clone)]
 pub struct Profile(PathBuf);
 
@@ -31,7 +34,9 @@ impl Profile {
         if mode & 0o077 != 0 {
             return Err(format!("Profile must be private (mode 0700): {}", path.display()).into());
         }
-        Ok(Self(path))
+        let profile = Self(path);
+        profile.read_mode()?;
+        Ok(profile)
     }
 
     pub fn dir(&self) -> &Path {
@@ -121,11 +126,25 @@ impl Profile {
     }
 
     fn read_mode(&self) -> Result<Option<String>> {
-        match fs::read_to_string(self.dir().join("instance-mode")) {
-            Ok(mode) => Ok(Some(mode)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let initialized = self.dir().join("host.sqlite").try_exists()?
+            || self.dir().join("jobs.sqlite").try_exists()?
+            || self.dir().join("vault-id").try_exists()?;
+        let bytes = match fs::read(self.dir().join("instance-mode")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !initialized => {
+                return Ok(None);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(INVALID_PROFILE.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mode = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|value| value.strip_prefix(PROFILE_FORMAT))
+            .filter(|mode| *mode == "local" || super::hosted_authority(mode).is_ok())
+            .ok_or(INVALID_PROFILE)?;
+        Ok(Some(mode.to_owned()))
     }
 
     pub(super) fn bind_mode(&self, origin: Option<&str>) -> Result<()> {
@@ -137,7 +156,10 @@ impl Profile {
                 );
             }
         } else {
-            self.write_durable("instance-mode", expected.as_bytes())?;
+            self.write_durable(
+                "instance-mode",
+                format!("{PROFILE_FORMAT}{expected}").as_bytes(),
+            )?;
         }
         Ok(())
     }

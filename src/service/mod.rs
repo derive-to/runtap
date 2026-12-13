@@ -185,20 +185,25 @@ pub async fn serve(profile: Profile, bind: SocketAddrV4, routes: Router<HostStat
     serve_instance(profile, bind, None, routes, crate::net::PublicHttp::new()?).await
 }
 
-pub async fn serve_hosted(profile: Profile, bind: SocketAddrV4, origin: String) -> Result<()> {
-    let uri = Uri::from_str(&origin)?;
+fn hosted_authority(origin: &str) -> Result<String> {
+    let uri = Uri::from_str(origin)?;
     let authority = uri.authority().ok_or("Enter the public HTTPS origin")?;
     if uri.scheme_str() != Some("https")
         || authority.as_str().contains('@')
         || origin != format!("https://{authority}")
-        || url::Url::parse(&origin)?.origin().ascii_serialization() != origin
+        || url::Url::parse(origin)?.origin().ascii_serialization() != origin
     {
         return Err("Use a canonical HTTPS origin without a path or default port".into());
     }
+    Ok(authority.to_string())
+}
+
+pub async fn serve_hosted(profile: Profile, bind: SocketAddrV4, origin: String) -> Result<()> {
+    let authority = hosted_authority(&origin)?;
     serve_instance(
         profile,
         bind,
-        Some((origin.clone(), authority.to_string())),
+        Some((origin, authority)),
         Router::new(),
         crate::net::PublicHttp::new()?,
     )

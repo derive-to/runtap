@@ -658,3 +658,66 @@ fn local_profile_retains_origin_and_requires_its_original_vault() {
     assert_eq!(origin(&first), origin(&successful(run(&["start"]))));
     successful(run(&["stop"]));
 }
+
+#[test]
+fn incompatible_profiles_are_refused_before_any_store_changes() {
+    use std::fs;
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let marker = profile.join("instance-mode");
+    let check = ["host", "--origin", "https://team.example", "--check"];
+    assert!(!cli(&profile, &check).status.success());
+    assert!(!profile.exists());
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    let local = fs::read(&marker).unwrap();
+    let stores = || {
+        ["host.sqlite", "jobs.sqlite", "activity.sqlite", "vault-id"]
+            .map(|name| fs::read(profile.join(name)).unwrap())
+    };
+    let original = stores();
+    for invalid in [
+        None,
+        Some("local"),
+        Some("2\nlocal"),
+        Some("1\nhttps://host/path"),
+    ] {
+        match invalid {
+            None => fs::remove_file(&marker).unwrap(),
+            Some(value) => fs::write(&marker, value).unwrap(),
+        }
+        for args in [
+            &["diagnostics", "health"][..],
+            &["status"],
+            &["start"],
+            &["operator-invite"],
+            &["operator-reset"],
+            &check,
+        ] {
+            let result = cli(&profile, args);
+            assert!(!result.status.success(), "{args:?} accepted {invalid:?}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("profile format"),
+                "{args:?}: {result:?}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&marker).ok().as_deref(), invalid);
+        assert!(original == stores());
+    }
+    fs::write(&marker, "1\nhttps://team.example").unwrap();
+    successful(cli(&profile, &check));
+    assert!(
+        !cli(
+            &profile,
+            &["host", "--origin", "https://other.example", "--check"]
+        )
+        .status
+        .success()
+    );
+    assert!(!cli(&profile, &["start"]).status.success());
+    assert!(original == stores());
+    fs::write(marker, local).unwrap();
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+}

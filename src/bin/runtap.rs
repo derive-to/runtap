@@ -96,6 +96,9 @@ enum Command {
     Host {
         #[arg(long)]
         origin: String,
+        /// Verify a saved profile and its HTTPS origin without starting the service
+        #[arg(long)]
+        check: bool,
         #[arg(long, default_value = "0.0.0.0:8080")]
         bind: SocketAddrV4,
     },
@@ -176,7 +179,9 @@ async fn run(cli: Cli) -> Result<()> {
         _ => {}
     }
     let profile = match &cli.command {
-        Command::Diagnostics { .. } => Profile::open_existing(cli.profile)?,
+        Command::Diagnostics { .. } | Command::Host { check: true, .. } => {
+            Profile::open_existing(cli.profile)?
+        }
         _ => Profile::open(cli.profile)?,
     };
     if cli.host.is_some()
@@ -230,7 +235,17 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Host { origin, bind } => service::serve_hosted(profile, bind, origin).await,
+        Command::Host {
+            origin,
+            check: true,
+            ..
+        } => {
+            if profile.hosted_origin()? != origin {
+                return Err("This profile belongs to a different HTTPS origin".into());
+            }
+            Ok(())
+        }
+        Command::Host { origin, bind, .. } => service::serve_hosted(profile, bind, origin).await,
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
         Command::Stdio => runtap::mcp::relay(&profile).await,
