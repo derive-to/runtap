@@ -36,7 +36,7 @@
   import { connectionLabel, type Installation } from "./apps/account";
 
   type Preview = Omit<Manifest,"accounts"|"tools"> & {
-    reviewed?: string; publicOrigins?: string[];
+    reviewed?: string; install_id: string; publicOrigins?: string[];
     events?: Record<string,unknown>; skills?: Record<string,unknown>; migrations: string[];
     tools: {name:string;description?:string;approval?:boolean;readOnly?:boolean;approvalPolicy?:unknown}[];
     accounts: Record<string,{scope:string;origin:string;authorization?:string;oauth?:{
@@ -55,6 +55,7 @@
   let search = $state(params.get("q") ?? "");
   let id = $state("");
   let editId = $state(false);
+  let suggestId = $state(false);
   let issue = $state("");
   let origin = $state("");
   let selected = $state<CatalogEntry>();
@@ -149,11 +150,8 @@
     requestedTool = tool;
     current = app;
     id = app?.id ?? entry.id;
-    editId = !app && (conflict || installed.some(item => item.id === id));
-    if (editId) {
-      let suffix = 2;
-      do { id = entry.id.slice(0, 60) + "-" + suffix++; } while (installed.some(item => item.id === id));
-    }
+    editId = conflict;
+    suggestId = !app;
     origin = app?.catalog?.origin ?? entry.configuration?.choices?.[0] ?? "";
     preview = undefined;
     review = undefined;
@@ -169,7 +167,10 @@
     const body = {reviewed:preview?.reviewed,id, entry:selected.id, index_digest:selected.index_digest, feed, origin:origin || undefined};
     try {
       if (!preview) {
-        preview = await api("/api/catalog/inspect","POST",body);
+        preview = await api<Preview>("/api/catalog/inspect","POST",{...body, suggest_id:suggestId});
+        id = preview.install_id;
+        if (id !== selected.id) editId = true;
+        suggestId = false;
         return;
       }
       const result = await (review
@@ -369,7 +370,7 @@
           {#if !current}
             <details bind:open={editId}>
               <summary>App ID · {id}</summary>
-              <Label>App ID<Input id="install-id" bind:value={id} required maxlength={64} disabled={pending} /></Label>
+              <Label>App ID<Input id="install-id" bind:value={id} oninput={() => { suggestId = false; preview = undefined; }} required maxlength={64} disabled={pending} /></Label>
             </details>
           {/if}
           {#if selected.configuration}

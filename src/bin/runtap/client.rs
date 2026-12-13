@@ -87,7 +87,7 @@ pub enum AppCommand {
 #[derive(clap::Args, serde::Serialize)]
 pub struct CatalogSelection {
     entry: String,
-    /// Target app ID (defaults to the catalog entry)
+    /// Target app ID. Omit for a new installation. For updates, inspect the existing ID.
     id: Option<String>,
     #[arg(long)]
     feed: Option<String>,
@@ -102,7 +102,10 @@ pub struct CatalogSelection {
 impl CatalogSelection {
     fn body(&self) -> Value {
         let mut body = json!(self);
-        body["id"] = json!(self.id.as_ref().unwrap_or(&self.entry));
+        if self.id.is_none() {
+            body["id"] = json!(self.entry);
+            body["suggest_id"] = json!(true);
+        }
         body
     }
 }
@@ -465,6 +468,12 @@ impl AppClient {
                 let mut manifest = self
                     .send(Method::POST, &["catalog", "inspect"], Some(body.clone()))
                     .await?;
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("suggest_id");
+                }
+                if let Some(id) = manifest.get("install_id") {
+                    body["id"] = id.clone();
+                }
                 body["reviewed"] = manifest["reviewed"].clone();
                 manifest["install"] = body;
                 Ok(manifest)

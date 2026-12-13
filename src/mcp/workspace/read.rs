@@ -80,8 +80,18 @@ impl Workspace {
                 )
             }
             Read::App { app, tool, origin } => {
-                let installed = host.accounts.can_use(&app, actor.principal())?;
+                let requested = app;
+                let installed_app = if origin.is_none() {
+                    self.installed_app(actor, &requested)?
+                } else {
+                    None
+                };
+                let installed = installed_app.is_some();
+                let app = installed_app.unwrap_or_else(|| requested.clone());
                 let (version, manifest) = if installed {
+                    if !host.accounts.can_use(&app, actor.principal())? {
+                        return Err(ApiError::not_found());
+                    }
                     let (version, manifest) = host.runtime()?.active_manifest(&app)?;
                     (Some(version), manifest)
                 } else {
@@ -102,7 +112,10 @@ impl Workspace {
                 if let Some(name) = tool {
                     let tool = manifest::tool(&manifest, &name)
                         .or_else(|| {
-                            let bare = name.strip_prefix(&app)?.strip_prefix('.')?;
+                            let (prefix, bare) = name.split_once('.')?;
+                            if prefix != requested && prefix != app {
+                                return None;
+                            }
                             manifest::tool(&manifest, bare)
                         })
                         .ok_or(ApiError(

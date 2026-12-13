@@ -463,7 +463,7 @@ impl AppRuntime {
             .map_err(|_| StoreError::Invalid("deployment task"))??;
         let build = Build::compile(&self.runner, &source, revision).await?;
         if let Some((release, reviewed)) = &release
-            && &build.catalog_digest(Some(release))? != reviewed
+            && &build.catalog_review(&app, Some(release))? != reviewed
         {
             return Err(StoreError::StaleVersion.into());
         }

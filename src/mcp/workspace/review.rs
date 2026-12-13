@@ -98,11 +98,18 @@ impl Workspace {
                 app,
                 tools,
                 edit: false,
-            } if !tools.is_empty() && !host.accounts.app_exists(&app)? => Proposal::Install {
-                app,
-                tools,
-                entry: None,
-                origin: None,
+            } if !tools.is_empty() => match self.installed_app(actor, &app)? {
+                Some(app) => Proposal::Access {
+                    app,
+                    tools,
+                    edit: false,
+                },
+                None => Proposal::Install {
+                    app,
+                    tools,
+                    entry: None,
+                    origin: None,
+                },
             },
             other => other,
         };
@@ -156,14 +163,12 @@ impl Workspace {
                 entry,
                 origin,
             } => {
-                if host.accounts.app_exists(&app)? {
-                    return Err(invalid(
-                        "App ID unavailable. Request access to an existing app or choose a new ID.",
-                    ));
-                }
                 let mut review = json!({"action":"install","origin":origin});
-                let entry = entry.unwrap_or_else(|| app.clone());
-                let (mut install, _) = Install::select(host, &entry, &app, origin).await?;
+                let requested = entry.as_ref().map(|_| app.as_str());
+                let entry = entry.as_deref().unwrap_or(&app);
+                let (mut install, _) = Install::select(host, entry, &app, origin).await?;
+                let app = catalog::web::install_id(host, actor.principal(), entry, requested)?;
+                install.id = app.clone();
                 review["entry"] = json!(entry);
                 review["feed"] = json!(install.feed.as_deref().unwrap_or("built-in"));
                 let manifest = catalog::web::preview(host, &install).await?;

@@ -31,9 +31,42 @@ pub(crate) struct Install {
     pub(crate) feed: Option<String>,
     pub(crate) entry: String,
     pub(crate) id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suggest_id: bool,
     pub(crate) index_digest: Option<String>,
     pub(crate) reviewed: Option<String>,
     pub(crate) origin: Option<String>,
+}
+
+pub(crate) fn install_id(
+    state: &HostState,
+    actor: &Principal,
+    entry: &str,
+    requested: Option<&str>,
+) -> Reply<String> {
+    let mut id = requested.unwrap_or(entry).to_owned();
+    if !crate::apps::valid_app_id(&id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Use a valid app ID."));
+    }
+    for number in 2u32.. {
+        if state.accounts.app_id_available(&id, actor)?
+            && !state
+                .apps
+                .database_path_occupied(&id)
+                .map_err(|_| ApiError::internal())?
+        {
+            return Ok(id);
+        }
+        if requested.is_some() {
+            break;
+        }
+        let suffix = format!("-{number}");
+        id = format!("{}{suffix}", &entry[..entry.len().min(64 - suffix.len())]);
+    }
+    Err(ApiError(
+        StatusCode::CONFLICT,
+        "App ID unavailable. Choose a new ID and review again.",
+    ))
 }
 
 impl Install {
@@ -57,6 +90,7 @@ impl Install {
                 feed,
                 entry: entry.into(),
                 id: id.into(),
+                suggest_id: false,
                 origin,
                 index_digest: Some(index.digest().to_owned()),
                 reviewed: None,
@@ -129,7 +163,12 @@ pub(crate) async fn install(
     if release.is_some() && input.reviewed.is_none() {
         return Err(review_changed());
     }
-    let id = input.id;
+    let id = install_id(
+        &state,
+        &actor,
+        &input.entry,
+        (!input.suggest_id).then_some(input.id.as_str()),
+    )?;
     let version = install_source(
         &state,
         runtime,
@@ -217,18 +256,23 @@ async fn download(
     Ok((catalog, files, release))
 }
 
-pub(crate) async fn inspect(
+async fn inspect(
     State(state): State<HostState>,
-    _: Principal,
-    Json(input): Json<Install>,
+    actor: Principal,
+    Json(mut install): Json<Install>,
 ) -> Reply<Json<Value>> {
-    preview(&state, &input).await.map(Json)
+    if install.suggest_id {
+        install.id = install_id(&state, &actor, &install.entry, None)?;
+    }
+    let mut manifest = preview(&state, &install).await?;
+    manifest["install_id"] = json!(install.id);
+    Ok(Json(manifest))
 }
 
 pub(crate) async fn preview(state: &HostState, input: &Install) -> Reply<Value> {
     let (_, files, release) = download(state, input).await?;
     let build = state.runtime()?.catalog_build(&files).await?;
-    let reviewed = build.catalog_digest(release.as_ref())?;
+    let reviewed = build.catalog_review(&input.id, release.as_ref())?;
     let mut manifest = build.manifest;
     manifest["reviewed"] = json!(reviewed);
     Ok(manifest)
@@ -308,7 +352,7 @@ async fn install_source(
 ) -> Reply<Version> {
     let build = runtime.catalog_build(&files).await?;
     if let Some(reviewed) = reviewed
-        && build.catalog_digest(release.as_ref())? != reviewed
+        && build.catalog_review(id, release.as_ref())? != reviewed
     {
         return Err(review_changed());
     }
@@ -449,6 +493,7 @@ mod tests {
             feed: None,
             entry: "ledger".into(),
             id: id.into(),
+            suggest_id: false,
             origin: None,
             index_digest: Some("reviewed-before-upgrade".into()),
             reviewed: None,
@@ -479,6 +524,7 @@ mod tests {
                 feed: None,
                 entry: "ledger".into(),
                 id: id.into(),
+                suggest_id: false,
                 index_digest: None,
                 reviewed: None,
                 origin: None,

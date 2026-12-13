@@ -339,6 +339,15 @@ impl Accounts {
         require_owner(&db, app, owner.subject())
     }
 
+    pub(crate) fn app_id_available(&self, app: &str, actor: &Principal) -> Result<bool> {
+        let db = self.db()?;
+        match check_app_id(&db, app, actor) {
+            Ok(()) => Ok(true),
+            Err(AccountError::AppExists | AccountError::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn check_app_copy(
         &self,
         source: &str,
@@ -1641,6 +1650,10 @@ fn check_new_app(
     actor: &Principal,
 ) -> Result<()> {
     require_publisher(db, source, actor)?;
+    check_app_id(db, destination, actor)
+}
+
+fn check_app_id(db: &Connection, destination: &str, actor: &Principal) -> Result<()> {
     app_lifecycle::available_id(db, destination)?;
     let owner = db
         .query_row(

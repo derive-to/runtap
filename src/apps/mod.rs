@@ -808,7 +808,7 @@ fn validate_migrated_schema(db: &Connection, protected: &[ProtectedObject]) -> R
     Ok(())
 }
 
-fn source_digest(files: &[SourceFile], commit: Option<&str>) -> Result<String> {
+pub(crate) fn source_digest(files: &[SourceFile], commit: Option<&str>) -> Result<String> {
     let files = source::sorted_snapshot(files)?;
     let mut digest = Sha256::new();
     if let Some(commit) = commit {
@@ -942,17 +942,22 @@ impl Build {
         })
     }
 
-    pub(crate) fn catalog_digest(
+    pub(crate) fn catalog_review(
         &self,
+        app: &str,
         release: Option<&crate::catalog::Release>,
     ) -> Result<String> {
-        Ok(build_digest(
+        let build = build_digest(
             &self.source_revision,
             &self.runtime,
             &self.artifact,
             &serde_json::to_string(&self.manifest)?,
             release.map(serde_json::to_string).transpose()?.as_deref(),
-        ))
+        );
+        let mut digest = Sha256::new();
+        feed(&mut digest, app.as_bytes());
+        feed(&mut digest, build.as_bytes());
+        Ok(hex::encode(digest.finalize()))
     }
 }
 

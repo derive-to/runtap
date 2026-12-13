@@ -16,7 +16,11 @@ use rmcp::{
 use serde_json::{Value, json};
 
 use super::{Mcp, outside_grant};
-use crate::{access::AuthorizedAgent, catalog};
+use crate::{
+    access::{AppAccess, AuthorizedAgent},
+    catalog,
+    service::api::{ApiError, Reply},
+};
 
 pub(super) const REQUEST: &str = "runtap_request";
 pub(super) const STATUS: &str = "runtap_status";
@@ -116,6 +120,60 @@ fn search_tool() -> Tool {
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))
+}
+
+fn installations<'a>(entries: &'a BTreeMap<String, String>, entry: &str) -> Vec<&'a str> {
+    entries
+        .iter()
+        .filter_map(|(id, source)| (source == entry).then_some(id.as_str()))
+        .collect()
+}
+
+impl Workspace {
+    fn catalog_entries(&self, visible: &[AppAccess]) -> Reply<BTreeMap<String, String>> {
+        let suggested = catalog::suggested();
+        let bundled = catalog::Catalog::bundled().map_err(|_| ApiError::internal())?;
+        let mut sources = BTreeMap::new();
+        for entry in bundled.entries() {
+            let files = bundled
+                .bundled_source(&entry.id)
+                .map_err(|_| ApiError::internal())?;
+            sources.insert(crate::apps::source_digest(&files, None)?, &entry.id);
+        }
+        let mut entries = BTreeMap::new();
+        for access in visible {
+            let Ok(summary) = self.host.apps.get(&access.id) else {
+                continue;
+            };
+            if let Some(release) = summary.catalog {
+                if Some(&release.feed) == suggested.as_ref() {
+                    entries.insert(access.id.clone(), release.entry);
+                }
+            } else if summary.copied_from.is_none()
+                && let Some(active) = summary.active
+                && let Some(entry) = sources.get(&active.source_revision)
+            {
+                entries.insert(access.id.clone(), (*entry).clone());
+            }
+        }
+        Ok(entries)
+    }
+
+    fn installed_app(&self, actor: &AuthorizedAgent, app: &str) -> Reply<Option<String>> {
+        if self.host.accounts.can_use(app, actor.principal())? {
+            return Ok(Some(app.to_owned()));
+        }
+        let visible = self.host.accounts.native_apps(actor.principal())?;
+        let entries = self.catalog_entries(&visible)?;
+        match installations(&entries, app).as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some((*id).to_owned())),
+            _ => Err(ApiError(
+                axum::http::StatusCode::BAD_REQUEST,
+                "Multiple installations match. Search and choose an installed app ID.",
+            )),
+        }
+    }
 }
 
 impl Mcp {
@@ -241,13 +299,37 @@ impl Mcp {
         let dotted = query.trim().split_once('.');
         let qualified = search.qualified;
         let browse = search.browse();
+        let exact = qualified
+            .is_some_and(|(id, _)| accessible.iter().any(|app| app.id.eq_ignore_ascii_case(id)));
+        let entries = if browse
+            || qualified.is_some_and(|(id, _)| {
+                !catalogs.iter().any(|index| {
+                    index
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.id.eq_ignore_ascii_case(id))
+                })
+            }) {
+            BTreeMap::new()
+        } else {
+            workspace
+                .catalog_entries(&accessible)
+                .map_err(|e| ErrorData::internal_error(e.1, None))?
+        };
         let include = |id: &str| {
-            id > after.as_str() && qualified.is_none_or(|(app, _)| id.eq_ignore_ascii_case(app))
+            id > after.as_str()
+                && qualified.is_none_or(|(app, _)| {
+                    id.eq_ignore_ascii_case(app)
+                        || !exact
+                            && entries
+                                .get(id)
+                                .is_some_and(|entry| entry.eq_ignore_ascii_case(app))
+                })
         };
         let mut results = Vec::new();
         for index in catalogs {
             for entry in index.entries() {
-                if qualified.is_some() && accessible.iter().any(|app| app.id == entry.id) {
+                if qualified.is_some() && entries.get(&entry.id) == Some(&entry.id) {
                     continue;
                 }
                 let Some((rank, tools)) = search.entry(
@@ -262,6 +344,17 @@ impl Mcp {
                     "id": entry.id, "title": entry.title, "description": entry.description
                 });
                 if !browse {
+                    if !search.unknown_app && entries.get(&entry.id) != Some(&entry.id) {
+                        let same_id = accessible.iter().any(|app| app.id == entry.id);
+                        match installations(&entries, &entry.id).as_slice() {
+                            [] if same_id => {
+                                result["request"] = json!({"action":"install","app":entry.id})
+                            }
+                            [] => {}
+                            [id] => result["request"] = json!({"action":"access","app":id}),
+                            ids => result["installations"] = json!(ids),
+                        }
+                    }
                     result["tools"] = json!(tools);
                     if !entry.without_account.is_empty() {
                         result["without_account"] = json!(entry.without_account);
@@ -289,7 +382,12 @@ impl Mcp {
                 continue;
             }
             if !browse {
-                let name = format!("{} {}", app.id, app.name.as_deref().unwrap_or_default());
+                let name = format!(
+                    "{} {} {}",
+                    app.id,
+                    app.name.as_deref().unwrap_or_default(),
+                    entries.get(&app.id).map(String::as_str).unwrap_or_default()
+                );
                 let active = match host.apps.active_manifest::<Value>(&app.id) {
                     Ok(active) => active,
                     Err(_) if qualified.is_some() => {
@@ -386,7 +484,17 @@ impl Mcp {
                 && !needs_review.contains(&tool.app)
                 && (browse || matched_tools[&tool.app].contains(&tool.tool))
         });
-        let next = if browse {
+        let collision = results.iter().any(|item| {
+            item.get("request").is_some() && installed.iter().any(|id| item["id"] == *id)
+        });
+        let multiple = results
+            .iter()
+            .any(|entry| entry.get("installations").is_some());
+        let next = if multiple {
+            "Choose one ID from installations. Use runtap_request with action access and that app ID."
+        } else if collision {
+            "The installed app and catalog entry with the same ID are different. For the catalog entry, use runtap_request with its request fields and the tools you need."
+        } else if browse {
             "For suggestions, use these descriptions. Catalog entries are available to install. Only granted tools can run now. Search by task or app.tool for details. To build an app use runtap_read topic starter."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
             "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
@@ -413,7 +521,9 @@ impl Mcp {
         });
         if !browse {
             response["matches"] = json!(matched_tools);
-            if next_after.is_none()
+            if !collision
+                && !multiple
+                && next_after.is_none()
                 && let [app] = installed.as_slice()
                 && let Some((version, manifest)) = preview
                 && (dotted.is_none() || qualified.is_some())
