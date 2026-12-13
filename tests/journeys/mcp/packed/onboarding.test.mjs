@@ -50,6 +50,59 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   console.log("PASS inventories loaded once by scoped setup");
 });
 
+workspace("Follow a catalog task", async ({ page, url, button, capture }) => {
+  await page.goto(url.href);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const calls = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") calls.push(new URL(request.url()).pathname);
+  });
+  await page.getByRole("searchbox", { name: "Find an integration" }).fill("GitHub public repository");
+  await page.getByRole("link", { name: /GitHub.*public repository/i }).press("Enter");
+  await button("Install GitHub").waitFor();
+  assert.deepEqual(calls, ["/api/catalog/inspect"]);
+  await button("Install GitHub").press("Enter");
+  await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
+  assert.equal(await button("Tools").getAttribute("aria-pressed"), "true");
+  const tool = page.getByLabel("Tool", { exact: true });
+  assert.equal(await tool.inputValue(), "get_public_repository");
+  assert.equal(await button("Connect account").count(), 0);
+  await capture("public-tool");
+
+  const owner = page.getByRole("textbox", { name: "Repository owner", exact: true });
+  await owner.fill("rust-lang");
+  await tool.selectOption("get_repository");
+  assert.equal(await owner.inputValue(), "");
+  await owner.fill("other-owner");
+  await button("Connect account").click();
+  await page.getByLabel("Provider access token", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("tool"), "get_repository");
+  await button("Tools").click();
+  assert.equal(await owner.inputValue(), "other-owner");
+  await tool.selectOption("get_public_repository");
+  assert.equal(await owner.inputValue(), "rust-lang");
+  assert(!page.url().includes("rust-lang"));
+
+  await page.goto(url.origin + "/catalog");
+  const search = page.getByRole("searchbox", { name: "Search catalog" });
+  await search.fill("issue");
+  const github = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "GitHub" }) });
+  await github.getByRole("link", { name: "Open github", exact: true }).click();
+  await button("Overview").waitFor();
+  assert.equal(await button("Overview").getAttribute("aria-pressed"), "true");
+  await page.goto(url.origin + "/catalog");
+  await search.fill("github.get_issue");
+  await github.getByRole("link", { name: /Get issue/i }).press("Enter");
+  assert.equal(await tool.inputValue(), "get_issue");
+  await page.reload();
+  assert.equal(await tool.inputValue(), "get_issue");
+
+  await page.goto(url.origin + "/apps?app=github&view=tools&tool=absent");
+  await page.getByText(/tool is unavailable/i).waitFor();
+  assert.equal(await button("Run tool").count(), 0);
+  assert.deepEqual(calls, ["/api/catalog/inspect", "/api/catalog/install"]);
+});
+
 workspace("Write a note", async ({ page, url, button }) => {
   await page.goto(url.href);
   await button("Install Ledger").waitFor();
