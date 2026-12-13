@@ -263,7 +263,7 @@
 {#snippet credentials()}
   {#if oauth}
     {#key JSON.stringify([oauth.configuration, oauth.clients, oauth.automatic, oauth.accounts])}
-      <AppOAuth bind:target bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {service} {request} {setup} options={oauth} refresh={() => load()}
+      <AppOAuth purpose={definition.purpose} bind:target bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {service} {request} {setup} options={oauth} refresh={() => load()}
         shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
     {/key}
   {:else}

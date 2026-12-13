@@ -12,8 +12,8 @@
   import type { Failure } from "./model";
   import type { Account, AccountLink, OAuth } from "./account";
 
-  let { path, name, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError }: {
-    path: string; name: string; service: string; request: string; refresh: () => Promise<void>; setup?: string; target: string; locked?: boolean; options: OAuth; display: (account: AccountLink) => string;
+  let { path, name, purpose, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError }: {
+    path: string; name: string; purpose?: string; service: string; request: string; refresh: () => Promise<void>; setup?: string; target: string; locked?: boolean; options: OAuth; display: (account: AccountLink) => string;
     linked: AccountLink[]; many?: boolean; shared: boolean;
     onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
@@ -74,7 +74,7 @@
       <p class="text-sm leading-relaxed">Set up {service} once so people can connect their own accounts.</p>
       <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>Set up for workspace</Button>
     {:else}
-      <p class="text-sm leading-relaxed">{service} isn’t available to you yet. Send <a class="font-medium underline underline-offset-2" href={request}>this setup link</a> to your workspace administrator.</p>
+      <p class="text-sm leading-relaxed">{#if purpose}“<bdi>{purpose}</bdi>”{:else}<bdi>{service}</bdi>{/if} isn’t available to you yet. Send <a class="font-medium underline underline-offset-2" href={request}>this setup link</a> to your workspace administrator.</p>
       <div class="flex flex-wrap items-center gap-2 max-sm:[&_button]:flex-1">
         <CopyButton label="Copy setup link" value={request}/>
         <Button type="button" variant="outline" onclick={refresh}>Check again</Button>
