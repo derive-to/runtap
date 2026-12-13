@@ -87,13 +87,14 @@ For unattended work while your laptop sleeps, [self-host on Linux](SELF-HOST.md)
 ### Work offline
 
 In an empty workspace, choose **Install Ledger** on the sample app card, run `record` with a message,
-then run `list`. Or create a separate ledger from the terminal.
+then run `list`. To create a separate ledger from Terminal, select the local
+instance even if you previously signed in to a server.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-runtap app install ledger notes
-runtap app call notes record --input '{"message":"First note"}'
-runtap app call notes list
+runtap --host local app install ledger notes
+runtap --host local app call notes record --input '{"message":"First note"}'
+runtap --host local app call notes list
 ```
 
 ## Build, share and operate

@@ -238,6 +238,23 @@ try {
   assert.equal(who.role, "operator");
   assert.equal(who.scope.approval_mode, "browser");
   assert.deepEqual(who.apps, ["notes"]);
+  await run(one, ["start"]);
+  try {
+    assert.equal(JSON.parse((await run(one, ["whoami"])).out).origin, host);
+    const local = ["--host", "local"];
+    assert.equal(JSON.parse((await run(one, [...local, "whoami"])).out).mode, "local");
+    await run(one, [...local, "app", "install", "ledger", "notes"]);
+    const message = "Offline notebook";
+    const write = await run(one, [...local, "app", "call", "notes", "record", "--input", JSON.stringify({ message })]);
+    assert.deepEqual(JSON.parse(write.out), { id: 1, saved: message });
+    const check = await command(one, ["app", "call", "notes", "list"], { RUNTAP_HOST: "local" }).finished;
+    assert.equal(check.exit, 0, check.error);
+    assert.deepEqual(JSON.parse(check.out), { notes: [{ id: 1, message }] });
+    assert.equal(JSON.parse((await run(one, ["whoami"])).out).origin, host);
+    console.log("Explicit local commands stay on this computer and preserve the selected hosted destination.");
+  } finally {
+    await run(one, ["stop"]);
+  }
   assert.deepEqual(JSON.parse((await run(one, ["app", "list"])).out).map(app => app.id), ["notes"]);
   await run(one, ["app", "tools", "outside"], 1);
   await run(one, ["app", "create", "unauthorized-new-app"], 1);

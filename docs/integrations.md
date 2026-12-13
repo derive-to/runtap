@@ -93,9 +93,13 @@ link. Enter the terminal code, select the device's app access, and choose where
 to review its tool approvals. Query the selected instance with `whoami` or
 `app list` and revoke the device with `logout` or **Connections → Agents → CLI sign-ins**.
 
-The CLI remembers the approved hosted instance. Use `--host` or `RUNTAP_HOST`
-to select a different host. To deploy from a hosted checkout, sign in with app
-edit access and select terminal approvals. When a tool call pauses for approval, open the
+The CLI remembers your hosted sign-in. Check the destination with `runtap whoami`.
+Use `runtap --host local app list` for one command on this computer, or set
+`RUNTAP_HOST=local` for the terminal session. An explicit `--host` takes
+precedence over the environment and saved sign-in. Starting the local daemon
+leaves the selected destination unchanged.
+
+To deploy from a hosted checkout, sign in with app edit access and select terminal approvals. When a tool call pauses for approval, open the
 returned approval URL. With terminal approvals enabled, use
 `runtap app approval ID`, `runtap app approve-call ID`, or
 `runtap app deny-call ID`.

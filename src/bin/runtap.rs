@@ -29,7 +29,7 @@ use runtap::service::{self, Connection, Profile, Result};
 struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     profile: Option<PathBuf>,
-    #[arg(long, global = true, value_name = "HTTPS_ORIGIN")]
+    #[arg(long, global = true, value_name = "local|HTTPS_ORIGIN")]
     host: Option<String>,
     #[command(subcommand)]
     command: Command,

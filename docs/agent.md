@@ -49,6 +49,7 @@ and installing.
 ## Find a tool or integration with the CLI
 
 With permission to use the CLI, run `runtap whoami` to check the destination.
+Use `--host local` for this computer or `--host https://runtap.example` for a server.
 The CLI and MCP can have different permissions. Do not use the CLI to get
 around a denied MCP request.
 
