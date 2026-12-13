@@ -1024,7 +1024,12 @@ impl AppRuntime {
                 Some(sandbox) => sandbox,
                 None => self.runner.admit().await?,
             };
-            context.confirm()?;
+            context
+                .confirm()
+                .map_err(|error| match &context.authority {
+                    ExecutionAuthority::Workflow(lease) => lease.dispatch_error(error),
+                    _ => error,
+                })?;
             let reply = sandbox
                 .execute(
                     &build,

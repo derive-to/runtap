@@ -55,6 +55,15 @@ impl WorkflowLease {
         Ok(())
     }
 
+    pub(super) fn dispatch_error(&self, error: InvocationError) -> InvocationError {
+        match error {
+            InvocationError::Account(AccountError::StaleApproval) if self.reviewed.is_some() => {
+                InvocationError::ApprovalRequired
+            }
+            other => other,
+        }
+    }
+
     pub(super) fn check_output(&self, output: &Value) -> Result<()> {
         if let StepAccess::Mutation(limit) = self.access
             && !limit.permits(output)
@@ -447,7 +456,9 @@ impl AuthoredExecution {
         workflow.access = access;
         if job.approval_bindings.is_some() {
             workflow.reviewed = Some((Arc::clone(self.build.manifest()), tool_index));
-            workflow.confirm(&self.runtime, &caller, &summary.app_id)?;
+            workflow
+                .confirm(&self.runtime, &caller, &summary.app_id)
+                .map_err(|error| workflow.dispatch_error(error))?;
         }
         let prepared = PreparedInvocation {
             sources: job.sources.clone(),

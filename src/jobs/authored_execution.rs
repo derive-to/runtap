@@ -404,14 +404,22 @@ async fn advance(
         Err(InvocationError::Store(StoreError::IncompatibleMigrations)) => {
             Progress::Fail("app schema changed")
         }
-        Err(InvocationError::ApprovalRequired)
-            if spec.review.is_none() && claim.job().identity.subject().is_some() =>
-        {
+        Err(InvocationError::ApprovalRequired) if claim.job().identity.subject().is_some() => {
+            if spec.review.is_some()
+                && let Err(error) = execution.authorize(&spec.access)
+            {
+                return Progress::Fail(reason(&error));
+            }
             if payload(&next).is_ok() {
                 Progress::Review(next)
             } else {
                 Progress::Fail("review size")
             }
+        }
+        Err(error @ InvocationError::Account(crate::access::AccountError::StaleApproval))
+            if spec.review.is_some() =>
+        {
+            Progress::Fail(reason(&error))
         }
         Err(
             error @ (InvocationError::ApprovalRequired
