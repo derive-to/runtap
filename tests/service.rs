@@ -914,6 +914,42 @@ fn deployment_requires_the_core_tables_in_each_store() {
 }
 
 #[test]
+fn deployment_reads_committed_wal_state_without_rewriting_the_profile() {
+    use std::{collections::BTreeMap, fs};
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["app", "create", "notes"]));
+    successful(cli(&profile, &["stop"]));
+    let app = profile.join("apps/notes.sqlite3");
+    let writer = rusqlite::Connection::open(&app).unwrap();
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint=0; DELETE FROM __runtap_app")
+        .unwrap();
+    let files = || {
+        fs::read_dir(profile.join("apps"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = files();
+    let check = deployment_check(&profile);
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stderr).contains("database for notes"));
+    assert!(before == files());
+    writer
+        .execute("INSERT INTO __runtap_app(id) VALUES(1)", [])
+        .unwrap();
+    let before = files();
+    successful(deployment_check(&profile));
+    assert!(before == files());
+}
+
+#[test]
 fn app_checks_require_a_recoverable_deployment() {
     use std::fs;
 
