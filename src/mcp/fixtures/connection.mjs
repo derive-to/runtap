@@ -235,7 +235,10 @@ try {
     assert.equal(await heading.evaluate(node => document.activeElement === node), true);
     await settings.getByText("ledger-2.list", { exact: true }).waitFor();
     assert.ok(await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).isDisabled());
-    assert.equal(await settings.locator("details").getAttribute("open"), null);
+    for (const label of ["Show settings", "Show token"]) {
+      const disclosure = settings.locator("details").filter({ has: page.getByText(label, { exact: true }) });
+      assert.equal(await disclosure.getAttribute("open"), null);
+    }
     await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
     await settings.getByText("Client settings copied.", { exact: true }).waitFor();
     const json = await page.evaluate(() => navigator.clipboard.readText());
@@ -244,6 +247,7 @@ try {
     const token = await page.evaluate(() => navigator.clipboard.readText());
     assert.match(token, /^[a-f0-9]{64}$/);
     assert.ok(!json.includes(token), "Settings copy must omit the secret");
+    assert.equal(await settings.locator("details[open]").count(), 0, "Copy must not reveal settings or tokens");
     if (evidence) {
       await mkdir(evidence, { recursive: true });
       await settings.screenshot({path: join(evidence, transport === "Local stdio settings" ? "stdio.png" : "http.png")});

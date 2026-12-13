@@ -15,6 +15,7 @@
   } = $props();
   let heading: HTMLHeadingElement;
   let copied = $state("");
+  let copyRevision = 0;
   let format = $state("MCP JSON");
   const client = $derived(desktop ? "Claude Desktop" : format);
   const variable = $derived(url ? "RUNTAP_MCP_HTTP_TOKEN" : launch?.token_env ?? "RUNTAP_MCP_STDIO_TOKEN");
@@ -38,11 +39,22 @@
   });
   onMount(() => heading.focus());
 
+  function selectFormat(option: string) {
+    if (format === option) return;
+    format = option;
+    copyRevision++;
+    copied = "";
+  }
+
   async function copy(value: string, label: "Client settings" | "Token") {
+    const revision = ++copyRevision;
+    copied = "";
     try {
       await navigator.clipboard.writeText(value);
+      if (revision !== copyRevision) return;
       copied = label + " copied.";
     } catch {
+      if (revision !== copyRevision) return;
       copied = label === "Token" ? "Clipboard unavailable. Use Show token to copy it manually." : "Clipboard unavailable. Use Show settings to copy them manually.";
     }
   }
@@ -55,7 +67,7 @@
     {#if !desktop}
       <div role="group" aria-label="Settings format" class="formats flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-secondary p-1">
         {#each ["Codex", "Claude Code", ...(!url ? ["Claude Desktop"] : []), "MCP JSON"] as option}
-          <Button variant="ghost" size="sm" class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => { format = option; copied = ""; }}>{option}</Button>
+          <Button variant="ghost" size="sm" class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => selectFormat(option)}>{option}</Button>
         {/each}
       </div>
     {/if}
