@@ -403,6 +403,7 @@ def prove(data):
         installing = deployment / "installing"
         installing.touch(mode=0o600)
         refuse_wrong_origin("start")
+        refuse_empty_profile("start")
         assert installing.exists() and start_time() == started_at
         operator("start")
         assert not installing.exists() and start_time() == started_at
