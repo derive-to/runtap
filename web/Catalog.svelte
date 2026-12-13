@@ -294,10 +294,11 @@
                   {#each matches as app (app.id)}
                     {@const connection = app.connection}
                     {@const needsAccount = connection && (connection.linked < connection.total || connection.reconnect > 0)}
-                    <div class="installation flex flex-wrap items-center justify-between gap-1 pt-2 first:pt-0">
+                    <div class="installation flex flex-wrap items-center justify-between gap-1 py-2 first:pt-0 last:pb-0">
                       {#if tool}
-                        <Button variant="outline" size="sm" class="wrap-anywhere" href={toolUrl(app.id, tool)}>
-                          {displayName(tool)}{matches.length > 1 || app.id !== entry.id ? " · " + app.id : ""} <ArrowUpRight/>
+                        {@const label = displayName(tool)}
+                        <Button variant="outline" size="sm" class="wrap-anywhere" href={toolUrl(app.id, tool)} aria-label={label + " · " + app.id}>
+                          {label}{matches.length > 1 || app.id !== entry.id ? " · " + app.id : ""} <ArrowUpRight/>
                         </Button>
                       {:else}
                         <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
