@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionPreview from "../ActionPreview.svelte";
   import ToolResult from "../apps/ToolResult.svelte";
   import Button from "../ui/button.svelte";
   import { panel } from "./panel.svelte";
@@ -6,6 +7,7 @@
   type Receipt = {
     job: { state: string; finished_at: number | null };
     run_as: "personal" | "app" | "agent";
+    input_json?: string | null;
     result: unknown;
     result_omitted: boolean;
     failure: string | null;
@@ -25,7 +27,9 @@
     <p class="text-[13px] text-muted-foreground">
       {identity[run.run_as]}{#if run.job.finished_at}{" · Finished " + new Date(run.job.finished_at).toLocaleString()}{/if}
     </p>
-    {#if run.job.state === "uncertain"}
+    {#if run.input_json}
+      <ActionPreview input={JSON.parse(run.input_json)} exact={run.input_json}/>
+    {:else if run.job.state === "uncertain"}
       <p>The action may have completed. Check the destination before trying again.</p>
     {:else if run.failure === "access_denied"}
       <p>Access changed. Check the app’s permissions and connected accounts.</p>

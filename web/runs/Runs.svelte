@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { session } from "../session.svelte";
   import Identifier from "../ui/identifier.svelte";
   import RunState from "./RunState.svelte";
   import Outcome from "./Outcome.svelte";
@@ -227,8 +228,8 @@
       <Button variant="outline" type="button" disabled={pending} onclick={() => cancelling = ""}>Keep schedule</Button>
       <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "DELETE", false)}>Confirm cancellation</Button>
     {:else}
-      {#if !s.suspended && (fromDeclared || ready || !paused)}
-        {#if fromDeclared || (ready && !paused && !busy(s))}
+      {#if !s.suspended && (!paused || (!session.user?.restoring && (fromDeclared || ready)))}
+        {#if !session.user?.restoring && (fromDeclared || (ready && !paused && !busy(s)))}
           <Button variant="outline" type="button" disabled={pending || paused || busy(s)} onclick={() => changeSchedule(path + "/run", "POST", fromDeclared)}>Run now</Button>
         {/if}
         <Button variant="outline" type="button" disabled={pending} onclick={() => changeSchedule(path, "PATCH", fromDeclared, { paused: !paused })}>{paused ? "Enable" : "Pause"}{fromDeclared ? "" : " schedule"}</Button>
@@ -270,7 +271,7 @@
 {/snippet}
 
 {#snippet scheduleAction()}
-  {#if manifest.tools.length}
+  {#if manifest.tools.length && !session.user?.restoring}
     <Button id="show-schedule" variant={singleList ? "outline" : "default"} type="button" onclick={onSchedule}><Plus size={16} aria-hidden="true" /> Schedule a tool</Button>
   {/if}
 {/snippet}
@@ -301,18 +302,20 @@
         {@const date = new Date(job.due_at)}
         {@const terminal = ["completed", "failed", "uncertain", "cancelled"].includes(job.state)}
         <li id={"run-" + job.id} tabindex="-1">
-          {#if terminal}
+          {#if terminal || (job.state === "pending" && !job.waiting_for_input)}
             <Button class="group grid h-auto w-full grid-cols-[minmax(0,1fr)_auto_auto] gap-3 px-1 py-1" variant="ghost"
               aria-expanded={inspected === job.id} onclick={() => inspected = inspected === job.id ? null : job.id}>
               {@render runLabel(job, date)}
               <span class="sr-only">{job.state === "completed" ? "Result" : "Details"}</span>
               <ChevronDown size={16} class="text-muted-foreground transition-transform group-aria-expanded:rotate-180"/>
             </Button>
-            {#if inspected === job.id}<Outcome {path}/>{/if}
+            {#if inspected === job.id}{#key job.state}<Outcome {path}/>{/key}{/if}
           {:else}
+            <div class="run-row">{@render runLabel(job, date)}</div>
+          {/if}
+          {#if !terminal}
             {@const waiting = job.state === "awaiting_approval"}
             {@const current = job.version === app.active?.digest}
-            <div class="run-row">{@render runLabel(job, date)}</div>
             {#if job.plan && job.plan.step < job.plan.total && (waiting || job.state === "pending")}
               <p class="mt-1 text-sm text-muted-foreground">Cancelling also stops the remaining steps in this run.</p>
             {/if}

@@ -121,7 +121,12 @@ enum Command {
     Start {
         #[arg(long, default_value_t)]
         port: u16,
+        /// Hold all work in a restored profile until you run resume-restored
+        #[arg(long)]
+        review_restored: bool,
     },
+    /// Resume work after reviewing a restored profile against provider records
+    ResumeRestored,
     /// See whether the service is ready
     Status,
     /// Print a new dashboard pairing link
@@ -197,9 +202,13 @@ async fn client(cli: Cli) -> Result<()> {
         _ => {}
     }
     let profile = match &cli.command {
-        Command::Diagnostics { .. } | Command::Host { check: true, .. } => {
-            Profile::open_existing(cli.profile)?
+        Command::Diagnostics { .. }
+        | Command::Host { check: true, .. }
+        | Command::Start {
+            review_restored: true,
+            ..
         }
+        | Command::ResumeRestored => Profile::open_existing(cli.profile)?,
         _ => Profile::open(cli.profile)?,
     };
     if cli.host.is_some()
@@ -263,10 +272,27 @@ async fn client(cli: Cli) -> Result<()> {
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
         Command::Stdio => runtap::mcp::relay(&profile).await,
-        Command::Start { port } => {
+        Command::Start {
+            port,
+            review_restored,
+        } => {
             let _guard = profile.lifecycle_lock()?;
-            profile.check_mode(None)?;
+            if review_restored {
+                profile.set_local_restore_hold(true)?;
+            } else {
+                profile.check_mode(None)?;
+            }
             start(&profile, port).await
+        }
+        Command::ResumeRestored => {
+            let _guard = profile.lifecycle_lock()?;
+            if !profile.local_restore_hold()? {
+                return Err("No restored work is on hold.".into());
+            }
+            profile.check_mode(None)?;
+            stop(&profile).await?;
+            profile.set_local_restore_hold(false)?;
+            start(&profile, 0).await
         }
         Command::Status => status(&profile).await,
         Command::Pair => print_link(await_ready(&profile, None).await?).await,
@@ -332,7 +358,17 @@ async fn start(profile: &Profile, port: u16) -> Result<()> {
                 .spawn()?,
         )
     };
-    print_link(await_ready(profile, child).await?).await
+    print_link(await_ready(profile, child).await?).await?;
+    restore_notice(profile)
+}
+
+fn restore_notice(profile: &Profile) -> Result<()> {
+    if profile.local_restore_hold()? {
+        println!(
+            "Restored work is on hold. Check Runs and Automations against provider records before running runtap resume-restored."
+        );
+    }
+    Ok(())
 }
 
 async fn print_link(connection: Connection) -> Result<()> {
@@ -387,6 +423,7 @@ async fn status(profile: &Profile) -> Result<()> {
         && connection.is_ready().await?
     {
         println!("Ready {} (pid {})", connection.origin(), connection.pid);
+        restore_notice(profile)?;
     } else if profile.is_active()? {
         println!("Starting or stopping");
     } else {

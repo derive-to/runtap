@@ -190,6 +190,9 @@ async fn serve(
 }
 
 pub async fn relay(profile: &Profile) -> Result<()> {
+    if profile.local_restore_hold()? {
+        return Err("Agent connections are on hold during restore review.".into());
+    }
     let token = Zeroizing::new(
         env::var(STDIO_TOKEN_ENV)
             .map_err(|_| "Open Connections → Agents → Scoped tokens → Connect agent over stdio and set RUNTAP_MCP_STDIO_TOKEN privately in your client. For Codex or Claude Code, run runtap guide connect instead.")?,

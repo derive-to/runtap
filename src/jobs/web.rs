@@ -619,6 +619,12 @@ async fn pause_schedule(
     request: JobItem,
     Json(body): Json<PauseBody>,
 ) -> Reply<Json<RecurringSchedule>> {
+    if !body.paused && request.0.restoring {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Resume restored work before enabling schedules.",
+        ));
+    }
     set_pause(request, body.paused, None).await.map(Json)
 }
 
@@ -967,10 +973,14 @@ async fn read_job(request: JobItem) -> Reply<Json<Value>> {
     item_scope(request, |scope, id| {
         let mut job = scope.job(id)?;
         scope.check_waiting([&mut job.summary])?;
-        Ok(Json(json!({
+        let mut details = json!({
             "job":job.summary,"run_as":job.identity.mode(),"result":job.result,
             "result_omitted":job.result_omitted,"failure":job.failure,
-        })))
+        });
+        if job.summary.state == super::State::Pending && !job.summary.waiting_for_input {
+            details["input_json"] = json!(scope.store.scheduled_input(id).map_err(job_error)?);
+        }
+        Ok(Json(details))
     })
     .await
 }

@@ -166,6 +166,35 @@ impl Profile {
         Ok(Some((mode.to_owned(), pending.is_none())))
     }
 
+    pub fn local_restore_hold(&self) -> Result<bool> {
+        match self.dir().join("restore-hold").symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+            Ok(_) => Err("Invalid restore marker. Check the profile before resuming.".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn set_local_restore_hold(&self, hold: bool) -> Result<()> {
+        let _lease = self
+            .claim()?
+            .ok_or("Stop this profile before reviewing a restore.")?;
+        if !self.check_mode(None)? {
+            return Err("Restore a complete local profile before reviewing its work.".into());
+        }
+        let held = self.local_restore_hold()?;
+        if hold {
+            self.write_durable("restore-hold", b"")?;
+        } else {
+            if !held {
+                return Err("No restored work is on hold.".into());
+            }
+            fs::remove_file(self.dir().join("restore-hold"))?;
+            File::open(self.dir())?.sync_all()?;
+        }
+        Ok(())
+    }
+
     pub fn check_mode(&self, origin: Option<&str>) -> Result<bool> {
         self.inspect(origin, false)
     }

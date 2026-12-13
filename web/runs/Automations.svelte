@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { session } from "../session.svelte";
   import AgentTask from "../access/AgentTask.svelte";
   import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
@@ -129,7 +130,7 @@
             </div>
             <ChevronRight size={16} class="text-muted-foreground max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1"/>
           </a>
-          {#if !rule.suspended && (!rule.manually_paused || (!retired && !rule.account_changed)) && rule.can_control}
+          {#if !rule.suspended && (!rule.manually_paused || (!session.user?.restoring && !retired && !rule.account_changed)) && rule.can_control}
             <Button variant="ghost" size="icon" class="text-muted-foreground" title={rule.manually_paused ? "Resume" : "Pause"} disabled={schedules.pending.has(rule.id)} onclick={() => toggle(rule)} aria-label={(rule.manually_paused ? "Resume " : "Pause ") + label}>
               {#if rule.manually_paused}<Play size={16}/>{:else}<Pause size={16}/>{/if}
             </Button>

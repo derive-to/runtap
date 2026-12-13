@@ -63,12 +63,26 @@ identifies its key. If you set `RUNTAP_VAULT_KEY_FILE` before first start,
 save that private file instead and configure the same path on restore.
 A profile alone cannot recover encrypted credentials.
 
-Restore both directories with private permissions (0700 for directories,
-0600 for keys), then run `runtap start` and `runtap status`. If a key is
-missing, restore the original. Runtap will refuse to create a replacement.
+A backup can include work that finished later. Prefer a final stopped
+snapshot and keep the original instance stopped. The installer starts
+Runtap automatically, so install the matching release **before** putting
+the backup in place.
+
+1. Run `runtap stop`. Set aside any current profile. Restore the complete
+   snapshot and original keys with private permissions (0700 for directories,
+   0600 for keys). Runtap will refuse to create a replacement key.
+2. Run `runtap start --review-restored` for the first start. An ordinary
+   start can execute overdue work immediately. The review hold survives a
+   stop, restart or interrupted startup.
+3. Open the pairing link. Compare **Automations** and each app’s **Runs**
+   with provider records. Cancel pending actions that already happened.
+   Pause schedules you need to investigate. Keep work on hold if unsure.
+4. Run `runtap resume-restored` when you’re ready. Check `runtap status`
+   and reconnect clients. Use the same profile for every command.
+
 The local port persists across restarts. If another process claims it, use
-`runtap start --port 49152` with an available port and update your HTTP clients
-and OAuth callbacks.
+the `--port 49152` option on the start command with an available port and
+update your HTTP clients and OAuth callbacks.
 
 ## Uninstall without losing your work
 

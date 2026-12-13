@@ -454,6 +454,15 @@ impl JobStore {
         ).inspect(|_| self.notify())
     }
 
+    fn scheduled_input(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.connect(false)?.query_row(
+            "SELECT input FROM scheduled_jobs WHERE id=?1 AND state='pending' AND pending_inputs IS NULL
+             AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=?1)
+             AND NOT EXISTS (SELECT 1 FROM webhook_deliveries WHERE job=?1)",
+            [id], |row| row.get(0),
+        ).optional()?)
+    }
+
     pub fn approval_input(&self, app: &str, id: &str) -> Result<Value> {
         self.review_target(app, id).map(|(input, _)| input)
     }

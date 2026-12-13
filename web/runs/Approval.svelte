@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { session } from "../session.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, onMount, tick, type Snippet } from "svelte";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
@@ -91,7 +92,7 @@
     {:else if !proposal}
       <Button variant="outline" bind:ref={trigger} type="button" disabled={busy} onclick={() => review("read")}>{kind === "run" ? "Review run input" : "Review input"}</Button>
     {/if}
-    {#if proposal || kind === "plan"}
+    {#if !session.user?.restoring && (proposal || kind === "plan")}
       <Button type="button" disabled={!proposal || busy} onclick={() => review("approve")}>{step ? "Approve step" : kind === "run" ? "Approve run" : "Approve"}</Button>
     {/if}
     {#if kind === "step"}

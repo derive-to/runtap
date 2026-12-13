@@ -8,7 +8,7 @@
   import { onDestroy, untrack } from "svelte";
   import { api, appPath, RequestError, workflowTarget } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
-  import { report } from "../session.svelte";
+  import { report, session } from "../session.svelte";
   import type { App, Manifest } from "./model";
 
   let {
@@ -122,7 +122,7 @@
       {/if}
     </div>
     {#if !app.integration || !app.active}<Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
-    {#if app.active && (!handoff || manifest?.page)}
+    {#if app.active && !session.user?.restoring && (!handoff || manifest?.page)}
       <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
         {#if !handoff}<Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
         {#if manifest?.page}

@@ -264,8 +264,11 @@ async fn serve_instance(
     if let Err(error) = apps.clear_interrupted_apps() {
         eprintln!("App publication scratch cleanup failed: {error}");
     }
-    let restoring = public.is_some()
-        && std::env::var_os("RUNTAP_RESTORE_HOLD").is_some_and(|hold| !hold.is_empty());
+    let restoring = if public.is_some() {
+        std::env::var_os("RUNTAP_RESTORE_HOLD").is_some_and(|hold| !hold.is_empty())
+    } else {
+        profile.local_restore_hold()?
+    };
     let mut activity = Activity::open(profile.dir())?;
     let trace_export = if restoring {
         None
@@ -349,7 +352,7 @@ async fn serve_instance(
         dispatch.clone(),
         dashboard_origin.clone(),
     ));
-    let stdio = if state.is_hosted() {
+    let stdio = if state.is_hosted() || restoring {
         None
     } else {
         routes = routes.merge(mcp::stdio_grant_routes(state.accounts.clone()));
@@ -508,7 +511,7 @@ fn allowed_during_restore(request: &Request) -> bool {
         },
         Method::POST => matches!(
             path,
-            "/api/sign-in" | "/api/enroll" | "/api/sso/start" | "/api/sso/callback"
+            "/api/pair" | "/api/sign-in" | "/api/enroll" | "/api/sso/start" | "/api/sso/callback"
         ),
         Method::PATCH => path == "/api/apps/{id}/schedules/{schedule}",
         Method::DELETE => matches!(
