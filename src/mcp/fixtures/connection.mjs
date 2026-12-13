@@ -1,7 +1,7 @@
 import { verifyWorkspaceOAuth } from "./workspace-oauth.mjs";
 import { maintainApp } from "./workspace.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -89,6 +89,49 @@ try {
     const mail = await catalog("send email");
     assert.deepEqual(mail.find(entry => entry.id === "gmail").tools, ["send_draft"]);
     assert.deepEqual(mail.find(entry => entry.id === "microsoft-365").tools, ["send_message"]);
+
+    const search = await context.newPage();
+    await search.goto(origin + "/catalog");
+    await search.getByRole("button", {name:"Install GitHub", exact:true}).waitFor();
+    const entries = await (await search.request.get(origin + "/api/catalog?feed=local")).json();
+    const title = id => entries.find(entry => entry.id === id).title;
+    const fetches = [];
+    search.on("request", req => {
+      if (new URL(req.url()).pathname === "/api/catalog") fetches.push(req.url());
+    });
+    for (const [query, expected] of [
+      ["Find pull requests", ["github"]],
+      ["GITHUB.GET_REPOSITORY", ["github"]],
+      ["Find GITHUB.GET_REPOSITORY", ["github"]],
+      ["get_repository", ["github"]],
+      ["google-calendar.free_busy", ["google-calendar"]],
+      ["find send-email", ["gmail", "microsoft-365"]],
+      ["post_message", ["discord", "slack"]],
+      ["googlecalendar", ["google-calendar"]],
+      ["google-drive export files", ["google-drive"]],
+      ["notion search page", ["notion"]],
+      ["insert a row", ["postgresql"]],
+      ["hetzner changes", []],
+      ["github.get_repo", []],
+      ["github releases jobs", []],
+      ["github create pull request", []],
+    ]) {
+      const cli = JSON.parse(execFileSync(binary, ["--profile", profile, "app", "catalog", query]));
+      assert.deepEqual(cli.map(app => app.id), expected, "CLI: " + query);
+      const integrations = await catalog(query);
+      assert.deepEqual(integrations.map(app => app.id), expected, "MCP: " + query);
+      await search.getByLabel("Search catalog").fill(query);
+      const headings = expected.length ? expected.map(title) : ["No apps found"];
+      assert.deepEqual(await search.locator("#catalog-list h2").allTextContents(), headings, "Dashboard: " + query);
+      assert.equal(await search.getByRole("button", {name:/^Install /}).count(), expected.length);
+      if (query === "GITHUB.GET_REPOSITORY" || query === "get_repository") {
+        assert.deepEqual(integrations[0].tools, ["get_repository"]);
+        await search.getByText("get_repository", {exact:true}).waitFor();
+      }
+    }
+    assert.deepEqual(fetches, []);
+    await search.close();
+    console.log("PASS offline catalog typing, CLI and MCP agree on qualified, ambiguous, multi-word and impossible requests.");
   }
   await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
   const call = async (name, args) => (await workspace.callTool({ name, arguments: args })).structuredContent;
@@ -202,6 +245,14 @@ try {
   assert.deepEqual(lookup.tool, (await call("runtap_read", {topic:"app", app:"journal", tool:"list"})).tool);
   assert.match(lookup.next, /runtap_query.*journal.list/);
   assert.deepEqual(await call("runtap_query", {tool:"journal." + lookup.tool.name}), {notes:[]});
+  const exact = await call("runtap_search", {query:"JOURNAL.LIST"});
+  assert.deepEqual(exact.tool, lookup.tool);
+  assert.deepEqual(exact.granted, [{app:"journal", tool:"list"}]);
+  const suggestion = await call("runtap_search", {query:"jour.list"});
+  assert.deepEqual(suggestion.installed, ["journal"]);
+  assert.match(suggestion.next, /No exact app ID/);
+  assert.equal(suggestion.tool, undefined);
+  assert.equal(suggestion.granted_tools, undefined);
   const write = await call("runtap_search", {query:"journal.record"});
   assert.deepEqual(write.granted, []);
   assert.ok(write.tool.input.required.includes("message"));

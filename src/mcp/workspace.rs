@@ -230,72 +230,38 @@ impl Mcp {
             .accounts
             .native_apps(actor.principal())
             .map_err(|_| outside_grant())?;
+        let search = catalog::search::Query::new(
+            &query,
+            accessible.iter().map(|app| app.id.as_str()).chain(
+                catalogs
+                    .iter()
+                    .flat_map(|index| index.entries().iter().map(|entry| entry.id.as_str())),
+            ),
+        );
         let dotted = query.trim().split_once('.');
-        let qualified = dotted.filter(|(app, tool)| {
-            !tool.is_empty()
-                && !tool.contains(char::is_whitespace)
-                && (accessible.iter().any(|entry| entry.id == *app)
-                    || catalogs
-                        .iter()
-                        .any(|index| index.entries().iter().any(|entry| entry.id == *app)))
-        });
-        let include = |id: &str| id > after.as_str() && qualified.is_none_or(|(app, _)| id == app);
-        let normalize = |text: &str| text.to_lowercase().replace(['_', '-', '.'], " ");
-        let keywords = normalize(query.trim());
-        let words = keywords.split_whitespace().collect::<Vec<_>>();
-        let browse = words.is_empty();
-        let find = query.trim().to_lowercase().starts_with("find ") && words.len() > 1;
-        let required = if find { &words[1..] } else { &words[..] };
-        let matches = |keywords: &str| {
-            let text = normalize(keywords);
-            required.iter().all(|word| text.contains(*word))
-        };
-        let catalog_tools = |name: &str, mut tools: Vec<String>| {
-            if let Some((_, key)) = qualified {
-                tools.retain(|tool| tool == key);
-                return tools;
-            }
-            let name = normalize(name);
-            let corpus = normalize(&tools.join(" "));
-            let terms = required
-                .iter()
-                .copied()
-                .filter(|word| !name.contains(word) && corpus.contains(word))
-                .collect::<Vec<_>>();
-            tools.retain(|tool| {
-                let text = normalize(tool);
-                terms.iter().all(|word| text.contains(word))
-            });
-            tools
+        let qualified = search.qualified;
+        let browse = search.browse();
+        let include = |id: &str| {
+            id > after.as_str() && qualified.is_none_or(|(app, _)| id.eq_ignore_ascii_case(app))
         };
         let mut results = Vec::new();
         for index in catalogs {
             for entry in index.entries() {
-                if !include(&entry.id)
-                    || (qualified.is_some() && accessible.iter().any(|app| app.id == entry.id))
-                {
+                if qualified.is_some() && accessible.iter().any(|app| app.id == entry.id) {
                     continue;
                 }
-                let name = format!("{} {}", entry.id, entry.title);
+                let Some((rank, tools)) = search.entry(
+                    &entry.id,
+                    &entry.title,
+                    &entry.description,
+                    entry.capabilities.iter().map(String::as_str),
+                ) else {
+                    continue;
+                };
                 let mut result = json!({
                     "id": entry.id, "title": entry.title, "description": entry.description
                 });
                 if !browse {
-                    let context = format!("{name} {}", entry.description);
-                    let candidates = entry
-                        .capabilities
-                        .iter()
-                        .filter(|tool| qualified.is_some() || matches(&format!("{context} {tool}")))
-                        .cloned()
-                        .collect();
-                    let tools = catalog_tools(&name, candidates);
-                    if tools.is_empty()
-                        && (qualified.is_some()
-                            || !entry.capabilities.is_empty()
-                            || !matches(&context))
-                    {
-                        continue;
-                    }
                     result["tools"] = json!(tools);
                     if !entry.without_account.is_empty() {
                         result["without_account"] = json!(entry.without_account);
@@ -304,9 +270,11 @@ impl Mcp {
                         result["configuration"] = json!(configuration);
                     }
                 }
-                results.push(result);
+                results.push((rank, result));
             }
         }
+        let mut results = search.ranked(results);
+        results.retain(|row| row["id"].as_str().is_some_and(include));
         let mut ids = results
             .iter()
             .filter_map(|row| row["id"].as_str())
@@ -337,14 +305,20 @@ impl Mcp {
                 };
                 let mut tools = Vec::new();
                 if let Some((digest, manifest)) = active {
-                    for tool in crate::apps::manifest::tools(&manifest) {
-                        let description =
-                            tool.definition["description"].as_str().unwrap_or_default();
-                        if qualified.map_or_else(
-                            || matches(&format!("{name} {} {description}", tool.name)),
-                            |(_, key)| tool.name == key,
-                        ) {
-                            tools.push(tool.name.to_owned());
+                    let definitions = crate::apps::manifest::tools(&manifest);
+                    if let Some((_, key)) = qualified {
+                        if let Some(tool) =
+                            catalog::search::exact_tool(key, definitions.map(|t| t.name))
+                        {
+                            tools.push(tool.to_owned());
+                        }
+                    } else {
+                        for tool in definitions {
+                            let description =
+                                tool.definition["description"].as_str().unwrap_or_default();
+                            if search.matches(&format!("{name} {} {description}", tool.name)) {
+                                tools.push(tool.name.to_owned());
+                            }
                         }
                     }
                     if !tools.is_empty() && matched_tools.is_empty() && after.is_empty() {
@@ -353,7 +327,7 @@ impl Mcp {
                 }
                 if tools.is_empty()
                     && !ids.contains(&app.id)
-                    && (qualified.is_some() || !matches(&name))
+                    && (qualified.is_some() || !search.matches(&name))
                 {
                     continue;
                 }

@@ -430,46 +430,30 @@ impl AppClient {
                         ),
                     }
                 }
-                let query = query.unwrap_or_default().to_lowercase();
-                let matches_tool = |entry: &Value| {
-                    entry["capabilities"].as_array().is_some_and(|tools| {
-                        tools.iter().any(|name| {
-                            name.as_str()
-                                .is_some_and(|name| name.eq_ignore_ascii_case(&query))
-                        })
-                    })
-                };
-                let exact_tool = query.contains('_') && entries.iter().any(matches_tool);
-                entries.retain_mut(|entry| {
+                let search = runtap::catalog::search::Query::new(
+                    query.as_deref().unwrap_or_default(),
+                    entries.iter().filter_map(|entry| entry["id"].as_str()),
+                );
+                let mut hits = Vec::new();
+                for mut entry in entries {
+                    let Some((rank, _)) = search.entry(
+                        entry["id"].as_str().unwrap_or_default(),
+                        entry["title"].as_str().unwrap_or_default(),
+                        entry["description"].as_str().unwrap_or_default(),
+                        entry["capabilities"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str),
+                    ) else {
+                        continue;
+                    };
                     if let Some(fields) = entry.as_object_mut() {
                         fields.remove("icon");
                     }
-                    if exact_tool {
-                        return matches_tool(entry)
-                            || ["id", "title"].iter().any(|key| {
-                                entry[*key]
-                                    .as_str()
-                                    .is_some_and(|s| s.eq_ignore_ascii_case(&query))
-                            });
-                    }
-                    if query.is_empty() {
-                        return true;
-                    }
-                    let mut text = ["id", "title", "description"]
-                        .map(|key| entry[key].as_str().unwrap_or_default())
-                        .join(" ");
-                    if let Some(names) = entry["capabilities"].as_array() {
-                        for name in names.iter().filter_map(Value::as_str) {
-                            text.push(' ');
-                            text.push_str(name);
-                        }
-                    }
-                    let text = text.to_lowercase().replace(['_', '-'], " ");
-                    query
-                        .split([' ', '_', '-'])
-                        .all(|word| text.contains(if word == "email" { "mail" } else { word }))
-                });
-                Ok(Value::Array(entries))
+                    hits.push((rank, entry));
+                }
+                Ok(Value::Array(search.ranked(hits)))
             }
             AppCommand::Install(selection) => {
                 let body = self.catalog_body(selection, false).await?;

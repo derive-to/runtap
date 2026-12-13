@@ -117,6 +117,13 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual(stale.granted, []);
   assert.deepEqual(stale.needs_review, [app]);
   assert.match((await call("runtap_search", {query:app+".list"})).next, /runtap_request.*access/);
+  const outdated = await call("runtap_search", {query:"TEAMLOG.LIST"});
+  assert.deepEqual(outdated.needs_review, [app]);
+  assert.deepEqual(outdated.granted, []);
+  assert.match(outdated.next, /runtap_request.*access/);
+  const updated = await next("runtap_search", {query:"TEAMLOG.LIST"});
+  assert.deepEqual(updated.granted, [{app, tool:"list"}]);
+  assert.match(updated.next, /runtap_query.*teamlog.list/);
   const current = await next("runtap_search", {query:app});
   assert.deepEqual(current.granted, [{app, tool:"list"}]);
   assert.deepEqual((await next("runtap_search", {query:app, after:app})).installed, []);

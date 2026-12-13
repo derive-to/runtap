@@ -1,4 +1,5 @@
 mod directory;
+pub mod search;
 pub(crate) mod web;
 pub(crate) use directory::suggested;
 
