@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { dashboardSession } from "./dashboard.mjs";
 
-export async function selectedWorkflows({ page, origin, restart, call }) {
+export async function selectedWorkflows({ page, origin, restart, call, profileDatabase }) {
   const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
   const app = "inbox";
   const service = "https://runtap-account-fixture.invalid";
@@ -346,6 +346,28 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     ],
   );
   assert.equal((await api("automations?id=" + digest.id))[0].issue, "Review required");
+  const healthy = await api("apps/weekly/jobs", "POST", {
+    tool: "record", input: {message: "Weekly update"}, due_at: Date.now(), approval_required: true,
+  });
+  const storage = profileDatabase("apps/inbox.sqlite3");
+  storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable");
+  try {
+    const { jobs } = await api("mcp/pending");
+    assert.equal(jobs.find(job => job.id === reviewed.last_job).version_unavailable, true);
+    assert.ok(jobs.some(job => job.id === healthy.id && !job.version_unavailable));
+    await page.goto(origin + "/connection?view=approvals");
+    await page.locator("li").filter({hasText: "Archive digest"}).getByText("App unavailable", {exact: true}).waitFor();
+    assert.equal(await page.locator('a[href$="run=' + reviewed.last_job + '"]').count(), 0);
+    if (evidence) await page.screenshot({path: evidence + "/selected-outage.png", fullPage: true});
+    await page.locator('a[href$="run=' + healthy.id + '"]').click();
+    await page.locator("#run-" + healthy.id).getByRole("button", { name: "Review run input" }).click();
+    await page.getByText("Weekly update", {exact: true}).first().waitFor();
+    await api("apps/weekly/jobs/" + healthy.id, "DELETE");
+  } finally {
+    storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN unavailable TO manifest");
+    storage.close();
+  }
+  console.log("PASS a damaged integration left the other app's approval actionable.");
   await page.goto(origin + "/connection?view=approvals");
   const waitingJob = page.locator('a[href$="run=' + reviewed.last_job + '"]');
   await waitingJob.waitFor();

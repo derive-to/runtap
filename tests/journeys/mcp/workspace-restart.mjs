@@ -124,7 +124,7 @@ try {
   console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
   await checkReceiptRecovery(app);
   await planRecovery({ page, origin, call });
-  await selectedWorkflows({ page, origin, call, restart: async () => {
+  await selectedWorkflows({ page, origin, call, profileDatabase, restart: async () => {
     await stop();
     await start();
   }});
