@@ -22,7 +22,7 @@
     app: App; manifest: Manifest; onSchedule: () => void; onPermissionError: () => void;
   } = $props();
 
-  type Job = { account_change?: AccountChange; id: string; version: string; tool: string; state: string; due_at: number };
+  type Job = { waiting_for_input?: true; account_change?: AccountChange; id: string; version: string; tool: string; state: string; due_at: number };
   type Declared = { name: string; version: string; tool: string; input: unknown; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
@@ -55,7 +55,7 @@
       }
     }
     return rows;
-  }, rows => nextRefresh(rows.filter(job => dueJob(job.state)).map(job => job.due_at)), recheckPermissions);
+  }, rows => nextRefresh(rows.filter(job => dueJob(job.state) || job.waiting_for_input).map(job => job.waiting_for_input ? Date.now() + 4000 : job.due_at)), recheckPermissions);
 
   const workflows = workflowRuns(() => base, recheckPermissions);
 
@@ -95,6 +95,15 @@
     Number(right.state === "awaiting_approval") - Number(left.state === "awaiting_approval")));
   const standalone = $derived(new Set(jobRows.filter(job => job.state === "awaiting_approval").map(job => job.id)));
 
+  const singleList = $derived(app.editable && !target && jobs.data && !jobs.status && !jobRows.length && history.length > 0);
+
+  function cancelRun(path: string) {
+    void jobs.change(async () => {
+      await api(path, "DELETE");
+      await Promise.all([workflows.load(), recurring.load(), declared.load()]);
+    }, path);
+  }
+
   let focused = false;
   $effect(() => {
     if (focused || (!target && !selected) || (target && !jobs.data)) return;
@@ -125,9 +134,13 @@
     if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
     if (s.account_changed) {
       const replacement = s.steps?.some(step => step.accounts?.some(account => account.change === "replace"));
-      const timing = s.next_due !== null && !busy(s) ? "Next " + new Date(s.next_due).toLocaleString() + ". " : "";
-      const blocked = s.steps?.findIndex(step => step.accounts?.some(account => account.change)) ?? -1;
-      const warning = blocked > 0 && (!s.paused || busy(s)) ? "Earlier steps can still run. " : "";
+      const timing = !s.paused && s.next_due !== null && !busy(s) ? "Next " + new Date(s.next_due).toLocaleString() + ". " : "";
+      const running = busy(s) && workflows.data?.find(run => run.id === s.last_workflow);
+      const remaining = running ? s.steps?.filter((_, i) => running.steps[i]?.state !== "completed") : s.steps;
+      const blocked = remaining?.findIndex(step => step.accounts?.some(account => account.change)) ?? -1;
+      let warning = "";
+      if (running && blocked < 0) warning = "This change affects future runs. ";
+      else if (blocked > 0 && (running || (!s.paused && !busy(s)))) warning = "Earlier steps can still run. ";
       return timing + warning + recovery(replacement ? "replace" : "relink", true);
     }
     if (s.next_due !== null && scheduleState(s) === "Enabled") return `Next ${new Date(s.next_due).toLocaleString()}`;
@@ -193,14 +206,20 @@
     <strong>{job.tool}</strong>
     <time class="text-[13px] font-normal text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
   </span>
-  <RunState state={job.account_change ? "Blocked" : job.state}/>
+  <RunState state={job.waiting_for_input ? "Waiting for input" : job.account_change ? "Blocked" : job.state}/>
+{/snippet}
+
+{#snippet scheduleAction()}
+  {#if manifest.tools.length}
+    <Button id="show-schedule" variant={singleList ? "outline" : "default"} type="button" onclick={onSchedule}><Plus size={16} aria-hidden="true" /> Schedule a tool</Button>
+  {/if}
 {/snippet}
 
 {#snippet scheduledRuns()}
   <Card as="section" class="stack" aria-labelledby="scheduled-runs-title">
     <div class="section-heading">
       <h3 id="scheduled-runs-title" tabindex="-1">Scheduled runs</h3>
-      {#if manifest.tools.length}<Button id="show-schedule" type="button" onclick={onSchedule}><Plus size={16} aria-hidden="true" /> Schedule a tool</Button>{/if}
+      {@render scheduleAction()}
     </div>
     {@render readFeedback(jobs, "scheduled runs", !jobs.data)}
     {#if jobs.data?.length === 0}<p id="no-scheduled-runs" class="muted">No scheduled runs yet.</p>{/if}
@@ -222,17 +241,17 @@
             <div class="run-row">
               {@render runLabel(job, date)}
               {#if job.state === "pending"}
-                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
+                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
               {/if}
             </div>
           {/if}
           {#if job.state === "awaiting_approval"}
-            {#if job.version !== app.active?.digest || job.account_change}
-              <p>{job.account_change ? recovery(job.account_change) : "This run targets an earlier app version. Cancel it or restore that version before reviewing."}</p>
-              <Button variant="outline" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
+            {#if job.version !== app.active?.digest || job.account_change || job.waiting_for_input}
+              <p>{job.waiting_for_input ? "Review is available when the previous step finishes." : job.account_change ? recovery(job.account_change) : "This run targets an earlier app version. Cancel it or restore that version before reviewing."}</p>
+              <Button variant="outline" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
             {:else}
               <Approval {path} reload={refreshRuns} kind="run">
-                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
+                <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => cancelRun(path)}>Cancel run</Button>
               </Approval>
             {/if}
           {/if}
@@ -281,7 +300,7 @@
     </Card>
   {/if}
 
-  {#if !target}{@render scheduledRuns()}{/if}
+  {#if !target && !singleList}{@render scheduledRuns()}{/if}
 
   {#if declaresSchedules}
     <Card as="section" id="declared-schedules" class="stack" aria-label="App schedules">
@@ -339,7 +358,7 @@
   {/if}
   <Managed path={base + "/managed-webhooks"} {manifest} shared={app.editable}/>
   {#if !app.editable && workflows.status}<p role="status">{workflows.status}</p>{/if}
-  {#if app.editable}<Workflows {base} {history} {standalone} runs={workflows} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
+  {#if app.editable}<Workflows {base} schedule={singleList ? scheduleAction : undefined} {history} {standalone} runs={workflows} tools={manifest.tools} version={app.active?.digest} refresh={refreshRuns}/>{/if}
 </div>
 
 <style>

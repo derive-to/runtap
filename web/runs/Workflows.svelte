@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
@@ -10,8 +11,8 @@
   import WorkflowPlan from "./WorkflowPlan.svelte";
   import type { Workflow, workflowRuns } from "./workflows";
 
-  let {base, tools, version, refresh, runs, history, standalone}: {
-    history: Workflow[]; standalone: Set<string>;
+  let {base, tools, version, refresh, runs, history, standalone, schedule}: {
+    history: Workflow[]; standalone: Set<string>; schedule?: Snippet;
     base:string; tools:Tool[]; version?:string; refresh:()=>Promise<void>; runs:ReturnType<typeof workflowRuns>
   } = $props();
   type Hook = {id:string; tool:string; version:string; revoked_at?:number};
@@ -28,10 +29,13 @@
 
 <Card as="section" id="job-controls" class="stack" aria-label="Workflows and webhooks">
   <div class="section-heading">
-    <h3>Workflow runs</h3>
-    <Button variant="outline" type="button" disabled={runs.loading} onclick={refresh}>Refresh runs</Button>
+    <h3 id={schedule ? "scheduled-runs-title" : undefined} tabindex="-1">Workflow runs</h3>
+    <div class="actions">
+      {#if schedule}{@render schedule()}{/if}
+      <Button variant="outline" type="button" disabled={runs.loading} onclick={refresh}>Refresh runs</Button>
+    </div>
   </div>
-  {#if runs.data && !history.length && !runs.data.length}<p class="muted">No workflow runs yet.</p>{/if}
+  {#if runs.data?.length === 0}<p class="muted">No workflow runs yet.</p>{/if}
   {#if history.length}
     <ul class="record-list">
       {#each history as occurrence (occurrence.id)}

@@ -74,7 +74,7 @@
       {@const job = run?.steps[index]}
       {@const waiting = active && index > current}
       {@const changed = job?.account_change || step?.accounts?.some(account => account.change)}
-      <li>
+      <li id={job?.state === "awaiting_approval" && !standalone.has(job.id) ? "run-" + job.id : undefined}>
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span><strong>{step?.app_name || item.app_id}</strong> · {item.tool}</span>
           {#if step?.retired}
@@ -85,6 +85,8 @@
               <a class="text-sm" href={runsUrl(job.app_id, job.id)}>{job.state === "completed" ? "View result" : "View details"}</a>
             {/if}
             <RunState state={changed && job.state === "awaiting_approval" ? "Blocked" : job.state}/>
+          {:else if changed}
+            <RunState state="Blocked"/>
           {:else if step?.approval_required || job?.state === "awaiting_approval"}
             <RunState state="Approval required"/>
           {/if}
@@ -93,9 +95,12 @@
           {@const label = account.label ?? account.previous_label ?? "Account changed"}
           <small class="block">
             <bdi>{label}</bdi>{#if label !== account.slot} · <bdi>{account.slot}</bdi>{/if} · {account.hint}
-            {#if account.change}<span class="text-destructive"> · {account.change === "relink" ? "Check link" : "No longer available"}</span>{/if}
+            {#if account.change}<span class="text-destructive"> · {account.change === "relink" ? "Check link" : "Needs new approval"}</span>{/if}
           </small>
         {/each}
+        {#if job?.account_change && !steps && waiting}
+          <p class="muted">{recovery(job.account_change)}</p>
+        {/if}
         {#if run && reviewing && !step?.retired && index === current && job}
           {#if standalone.has(job.id)}
             <a href={"#run-" + job.id}>View scheduled run</a>

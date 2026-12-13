@@ -303,7 +303,9 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
     const staleJob = page.locator("#run-" + delayed);
     await staleJob.getByText("Blocked", { exact: true }).waitFor();
     assert.equal(await staleJob.getByRole("button", { name: "Review run input" }).count(), 0);
-    const staleActions = page.locator("#job-controls li").filter({ hasText: /^inbox\.(readInbox|report) ·/ });
+    const staleActions = page.locator(`#run-${delayed}, #run-${reviewed.last_job}`);
+    assert.equal(await staleActions.count(), 2);
+    assert.equal(await staleActions.getByText("Blocked", { exact: true }).count(), 2);
     assert.equal(await staleActions.getByRole("button", { name: /^Review/ }).count(), 0);
     await page.goto(origin + "/connection?view=approvals");
     const entry = page.locator(`a[href$="run=${delayed}"]`);
