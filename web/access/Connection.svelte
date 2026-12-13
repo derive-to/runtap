@@ -66,6 +66,7 @@
   let selected = $state<AppScope[]>([]);
   let clientTools = $state("");
   let workspaceClient = $state(false);
+  const canRegister = $derived(workspaceClient || (inventory.length > 0 && (!!clientTools.trim() || selected.length > 0)));
   let tokenTools = $state("");
   let clientPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
   let tokenPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
@@ -169,6 +170,7 @@
 
   async function register(event: SubmitEvent) {
     event.preventDefault();
+    if (!canRegister) return;
     await action("register", async () => {
       const registered = await api<{ client_id: string }>("/api/oauth/clients", "POST", {
         name, redirect_uri: callback,
@@ -392,10 +394,13 @@
           <ConnectionTools {inventory} {remoteTools} bind:value={clientTools} />
           <div id="client-app-tools"><AppToolAccess {inventory} bind:selected /></div>
           {@render permissionFields("oauth-client", clientPermissions)}
+          {#if !canRegister}
+            <p class="muted" id="client-scope-help">Choose specific tools, grant app-wide access or enable discovery.</p>
+          {/if}
         {:else if inventoryLoaded}
           <p>Enable discovery above to begin without apps, or install an app to grant specific tools.</p>
         {/if}
-        <Button variant="outline" type="submit" disabled={pending.register || (!workspaceClient && !inventory.length)}>Register HTTP client</Button>
+        <Button variant="outline" type="submit" disabled={pending.register || !canRegister} aria-describedby={!canRegister && inventory.length ? "client-scope-help" : undefined}>Register HTTP client</Button>
       </form>
       {#if registrationResult}<output id="agent-registration-result" class="whitespace-pre-wrap">{registrationResult}</output>{/if}
       <Card as="section" hidden={!clients.length && !showClients} id="mcp-clients" tabindex={-1}>

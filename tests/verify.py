@@ -172,7 +172,7 @@ def run_checks(names, env, out):
                 report = log.read_text()
                 passed = re.search(r"^# pass (\d+)$", report, re.MULTILINE)
                 total = re.search(r"^# tests (\d+)$", report, re.MULTILINE)
-                minimum = 13 if name == "portfolio" else 12
+                minimum = 14 if name == "portfolio" else 12
                 if not passed or not total or total[1] != passed[1] or int(passed[1]) < minimum:
                     raise ValueError(f"{name} must pass all cases (at least {minimum})")
                 if re.search(r"^# (?:skipped|todo|cancelled) [1-9]", report, re.MULTILINE):

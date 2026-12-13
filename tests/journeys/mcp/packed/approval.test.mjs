@@ -117,8 +117,42 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
       await row.getByLabel("Personal account access").selectOption("selected");
       const choice = row.getByRole("checkbox", { name: new RegExp("agenda.*" + label + ".*inbox") });
       await choice.check();
+      const policy = origin + "/api/oauth/clients/" + client_id + "/accounts";
+      const entered = page.waitForRequest((request) => request.url() === policy && request.method() === "PUT");
+      const release = Promise.withResolvers();
+      const panel = row.getByText("Personal accounts", { exact: true });
+      const mode = row.getByLabel("Personal account access");
+      const saved = row.getByText("Personal account access saved.");
+      await page.route(policy, async (route) => {
+        if (route.request().method() === "PUT") await release.promise;
+        await route.continue();
+      });
+      try {
+        await row.getByRole("button", { name: "Save account access" }).click();
+        await entered;
+        assert(await mode.isDisabled(), "Saving account access must lock the reviewed mode");
+        assert(await choice.isDisabled(), "Saving account access must lock the reviewed identity");
+        await panel.click();
+        await panel.click();
+        assert(await choice.isDisabled());
+        assert(await choice.isChecked());
+      } finally {
+        release.resolve();
+      }
+      await saved.waitFor();
+      await page.unroute(policy);
+      await panel.click();
+      const reload = page.waitForResponse((response) => response.url() === policy);
+      await panel.click();
+      const { policy: stored } = await (await reload).json();
+      assert.deepEqual(stored, { mode: "selected", accounts: [{ app, account: identity[label] }] });
+      await choice.waitFor();
+      assert(await choice.isChecked());
       await row.getByRole("button", { name: "Save account access" }).click();
-      await row.getByText("Personal account access saved.").waitFor();
+      await saved.waitFor();
+      await choice.uncheck();
+      assert(await saved.isHidden(), "Changing access clears the saved confirmation");
+      await choice.check();
       let url, verifier, tokens;
       const state = secret();
       const authProvider = {
