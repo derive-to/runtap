@@ -184,6 +184,7 @@ impl JobStore {
             now,
             target.approval_required,
             super::Origin::Direct(&super::RunIdentity::App),
+            None,
         )?;
         tx.execute(
             "INSERT INTO webhook_deliveries (webhook,delivery,job) VALUES (?1,?2,?3)",

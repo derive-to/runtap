@@ -56,6 +56,7 @@ pub(crate) struct AuthoredStart {
     pub key: Option<String>,
     pub origin_tool: Option<String>,
     pub bindings: ApprovalBindings,
+    pub selected_accounts: Option<ApprovalBindings>,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,6 +135,7 @@ impl JobStore {
             key,
             origin_tool,
             bindings,
+            selected_accounts,
         } = request;
         if key
             .as_ref()
@@ -153,7 +155,7 @@ impl JobStore {
             ).optional()?
         {
             let job = self.get_from(&tx, &id)?;
-            if job.summary.tool != target.tool || job.input != target.input {
+            if job.summary.tool != target.tool || job.input != target.input || job.selected_accounts != selected_accounts {
                 return Err(JobError::ScheduleConflict("This key already names a different workflow request."));
             }
             return self.read_authored(&tx, job);
@@ -161,7 +163,14 @@ impl JobStore {
         if !active {
             return Err(JobError::Conflict);
         }
-        let summary = insert_job(&tx, &target, now, false, super::Origin::Direct(&identity))?;
+        let summary = insert_job(
+            &tx,
+            &target,
+            now,
+            false,
+            super::Origin::Direct(&identity),
+            selected_accounts.as_ref(),
+        )?;
         tx.execute(
             "INSERT INTO authored_workflow_runs (job,idempotency,scope,app,origin_tool,bindings)
              VALUES (?1,?2,?3,?4,?5,?6)",
@@ -184,12 +193,12 @@ impl JobStore {
         &self,
         app: &str,
         id: &str,
-        visible: impl FnOnce(&RunIdentity) -> bool,
+        visible: impl FnOnce(&Job) -> bool,
     ) -> Result<AuthoredRun> {
         let db = self.connect(false)?;
         let tx = db.unchecked_transaction()?;
         let job = self.get_from(&tx, id)?;
-        if job.summary.app_id != app || !visible(&job.identity) {
+        if job.summary.app_id != app || !visible(&job) {
             return Err(JobError::NotFound);
         }
         self.read_authored(&tx, job)
@@ -199,7 +208,7 @@ impl JobStore {
         &self,
         app: &str,
         request: AuthoredListInput,
-        visible: impl Fn(&RunIdentity) -> bool,
+        visible: impl Fn(&Job) -> bool,
     ) -> Result<AuthoredPage> {
         let limit = request.limit.unwrap_or(20);
         if !(1..=100).contains(&limit) {
@@ -212,7 +221,7 @@ impl JobStore {
             .as_deref()
             .map(|id| {
                 let job = self.get_from(&tx, id)?;
-                if job.summary.app_id != app || !visible(&job.identity) {
+                if job.summary.app_id != app || !visible(&job) {
                     return Err(JobError::NotFound);
                 }
                 self.read_authored(&tx, job).map(|view| view.created_at)
@@ -231,7 +240,7 @@ impl JobStore {
             |row| row.get::<_, String>(0),
         )? {
             let job = self.get_from(&tx, &id?)?;
-            if !visible(&job.identity) {
+            if !visible(&job) {
                 continue;
             }
             if items.len() == limit as usize {
@@ -247,12 +256,12 @@ impl JobStore {
         &self,
         app: &str,
         id: &str,
-        visible: impl FnOnce(&RunIdentity) -> bool,
+        visible: impl FnOnce(&Job) -> bool,
     ) -> Result<AuthoredRun> {
         let mut db = self.connect(false)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let job = self.get_from(&tx, id)?;
-        if job.summary.app_id != app || !visible(&job.identity) {
+        if job.summary.app_id != app || !visible(&job) {
             return Err(JobError::NotFound);
         }
         let run = self.read_authored(&tx, job)?;

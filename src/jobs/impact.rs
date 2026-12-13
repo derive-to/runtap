@@ -177,6 +177,7 @@ mod tests {
             ]
             .into_iter()
             .map(|(app, version)| WorkflowStep {
+                selected_accounts: None,
                 target: Schedule {
                     app_id: app.into(),
                     version: version.into(),

@@ -281,6 +281,7 @@ fn workflow_request(effect: Effect, requires_approval: bool) -> WorkflowRequest 
         steps: ["first", "second"]
             .into_iter()
             .map(|tool| WorkflowStep {
+                selected_accounts: None,
                 target: Schedule {
                     tool: tool.into(),
                     input: json!({"note":tool}),
@@ -1063,6 +1064,7 @@ fn an_unavailable_workflow_binding_stops_its_successors() {
         .from_previous
         .insert("message".into(), "/missing".into());
     request.steps.push(WorkflowStep {
+        selected_accounts: None,
         target: Schedule {
             tool: "last".into(),
             input: json!({}),
@@ -1499,6 +1501,7 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
     ]
     .into_iter()
     .map(|(app, tool, input, binding)| WorkflowStep {
+        selected_accounts: None,
         target: Schedule {
             app_id: app.into(),
             tool: tool.into(),
@@ -1732,6 +1735,7 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
     let (dir, store) = temp_store();
     let mut request = workflow_request(Effect::External, false);
     request.steps.push(WorkflowStep {
+        selected_accounts: None,
         target: schedule(20, Effect::Local),
         approval_required: false,
         from_previous: Default::default(),

@@ -95,28 +95,43 @@ pub enum InvokeAs {
     User(Principal),
     Agent(AuthorizedAgent),
     Background,
-    ScheduledUser(Principal),
+    ScheduledUser(Principal, Option<Arc<ApprovalBindings>>),
     ScheduledAgent(AuthorizedAgent),
     ScheduledWorkflow {
         actor: Principal,
         personal: bool,
         apps: Arc<[String]>,
+        selected_accounts: Option<Arc<ApprovalBindings>>,
     },
 }
 
 impl InvokeAs {
+    fn selected_accounts(&self) -> Option<&ApprovalBindings> {
+        match self {
+            Self::ScheduledUser(_, selected)
+            | Self::ScheduledWorkflow {
+                selected_accounts: selected,
+                personal: true,
+                ..
+            } => selected.as_deref(),
+            _ => None,
+        }
+    }
+
     fn account_caller(&self) -> AccountCaller<'_> {
         match self {
             Self::Agent(actor) | Self::ScheduledAgent(actor) => AccountCaller::Agent(actor),
-            caller => caller
-                .principal()
-                .map_or(AccountCaller::Background, AccountCaller::User),
+            caller => match (caller.principal(), caller.selected_accounts()) {
+                (Some(actor), Some(selection)) => AccountCaller::Selected(actor, selection),
+                (Some(actor), None) => AccountCaller::User(actor),
+                (None, _) => AccountCaller::Background,
+            },
         }
     }
 
     fn principal(&self) -> Option<&Principal> {
         match self {
-            Self::User(principal) | Self::ScheduledUser(principal) => Some(principal),
+            Self::User(principal) | Self::ScheduledUser(principal, _) => Some(principal),
             Self::Agent(agent) | Self::ScheduledAgent(agent) => Some(agent.principal()),
             Self::ScheduledWorkflow {
                 actor,
@@ -149,10 +164,12 @@ impl InvokeAs {
         match self {
             Self::User(principal) if accounts.can_use(app, principal)? => Ok(()),
             Self::User(_) => Err(InvocationError::Forbidden),
-            Self::ScheduledUser(principal) if accounts.can_run_personal_job(app, principal)? => {
+            Self::ScheduledUser(principal, _)
+                if accounts.can_run_personal_job(app, principal)? =>
+            {
                 Ok(())
             }
-            Self::ScheduledUser(_) => Err(InvocationError::Forbidden),
+            Self::ScheduledUser(..) => Err(InvocationError::Forbidden),
             Self::Agent(agent) => Ok(accounts.check_agent_tool(agent, app, tool, read_only)?),
             Self::ScheduledAgent(agent) => {
                 accounts.require_agent_permission(agent, AgentPermission::Schedule)?;
@@ -162,6 +179,7 @@ impl InvokeAs {
                 actor,
                 personal,
                 apps,
+                ..
             } if accounts.can_run_workflow(apps, actor, !personal)? => Ok(()),
             Self::ScheduledWorkflow { .. } => Err(InvocationError::Forbidden),
             Self::Background if accounts.app_exists(app)? => Ok(()),
@@ -569,7 +587,7 @@ impl AppRuntime {
         if matches!(
             caller,
             InvokeAs::Background
-                | InvokeAs::ScheduledUser(_)
+                | InvokeAs::ScheduledUser(..)
                 | InvokeAs::ScheduledAgent(_)
                 | InvokeAs::ScheduledWorkflow { .. }
         ) {
@@ -726,19 +744,34 @@ impl AppRuntime {
         if prepared.definition().static_approval() && !job.approved() {
             return Err(InvocationError::ApprovalRequired);
         }
-        if let Some(bindings) = &job.approval_bindings
-            && !self.accounts.approved_links_current(
+        if let Some(bindings) = job
+            .approval_bindings
+            .as_ref()
+            .or(job.selected_accounts.as_ref())
+        {
+            let mut slots = review_slots(
+                prepared.build.manifest(),
+                &prepared.caller,
+                Some(prepared.definition()),
+            );
+            if job.approval_bindings.is_none() {
+                slots.retain(|slot| slot.scope == SlotScope::Personal);
+            }
+            match self.accounts.approved_links_current(
                 &summary.app_id,
                 prepared.caller.account_caller(),
-                &review_slots(
-                    prepared.build.manifest(),
-                    &prepared.caller,
-                    Some(prepared.definition()),
-                ),
+                &slots,
                 bindings,
-            )?
-        {
-            return Err(InvocationError::ApprovalRequired);
+            ) {
+                Ok(true) => {}
+                Ok(false) if job.approval_bindings.is_some() => {
+                    return Err(InvocationError::ApprovalRequired);
+                }
+                Ok(false) | Err(AccountError::StaleApproval) => {
+                    return Err(InvocationError::Forbidden);
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         prepared.approved_bindings = job.approval_bindings.clone();
         Ok(ScheduledInvocation::Ready(Box::new(prepared)))
@@ -748,9 +781,10 @@ impl AppRuntime {
         let summary = &job.summary;
         Ok(match &job.identity {
             RunIdentity::App => InvokeAs::Background,
-            RunIdentity::Personal { subject } => {
-                InvokeAs::ScheduledUser(Principal::new(subject.clone()))
-            }
+            RunIdentity::Personal { subject } => InvokeAs::ScheduledUser(
+                Principal::new(subject.clone()),
+                job.selected_accounts.clone().map(Arc::new),
+            ),
             RunIdentity::Workflow {
                 subject,
                 personal,
@@ -759,6 +793,7 @@ impl AppRuntime {
                 actor: Principal::new(subject.clone()),
                 personal: *personal,
                 apps: Arc::from(apps.clone()),
+                selected_accounts: job.selected_accounts.clone().map(Arc::new),
             },
             RunIdentity::Agent { subject, grant } => {
                 InvokeAs::ScheduledAgent(self.accounts.resume_agent(
@@ -862,7 +897,7 @@ impl AppRuntime {
             InvokeAs::User(_) => "user",
             InvokeAs::Agent(_) => "mcp",
             InvokeAs::Background
-            | InvokeAs::ScheduledUser(_)
+            | InvokeAs::ScheduledUser(..)
             | InvokeAs::ScheduledAgent(_)
             | InvokeAs::ScheduledWorkflow { .. } => "job",
         };

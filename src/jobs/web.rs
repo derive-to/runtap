@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    access::{AuthorizedAgent, Principal, ReviewLink, Slot, SlotScope},
+    access::{AuthorizedAgent, JobLinks, Principal, Slot, SlotScope},
     apps::{
         manifest,
         runtime::{ApprovalAccount, effect, review_accounts},
@@ -680,7 +680,8 @@ fn with_schedule_execution<T>(
         .map(|s| (s.app_id.clone(), s.version.clone()))
         .chain([(scope.app.into(), rule.version.clone())]);
     let mut targets = BTreeMap::new();
-    if agent.is_some() {
+    let needs_review = agent.is_some() || rule.selected_accounts;
+    if needs_review {
         for (app, version) in pins.clone() {
             if targets.contains_key(&app)
                 || (app == scope.app
@@ -711,14 +712,18 @@ fn with_schedule_execution<T>(
         }
     }
     let slots = workflow_slots(&targets, !editing);
-    scope.with_pins(pins, editing, &slots, agent, |links| {
+    scope.with_pins(pins, editing, &slots, agent, |mut links| {
+        if !needs_review {
+            return apply(Value::Null);
+        }
+        let db = scope.store.connect(false).map_err(job_error)?;
+        let request = access.plan(&db).map_err(job_error)?;
+        request.check_selection(&slots, &mut links)?;
         let Some(agent) = agent else {
             return apply(Value::Null);
         };
-        let db = scope.store.connect(false).map_err(job_error)?;
-        let request = access.plan(&db).map_err(job_error)?;
         let review = super::workspace::WorkflowReview::control(agent, rule, &request)
-            .check(scope.actor, &request, &targets, &slots, links)?
+            .check(scope.actor, &request, &targets, &slots, links.accounts)?
             .ok_or_else(ApiError::internal)?;
         apply(review)
     })
@@ -1003,6 +1008,7 @@ pub(super) fn submit_workflow(
         let input = step.from_previous.is_empty().then_some(&step.input);
         let tool = validate_tool(manifest, &step.tool, input)?;
         steps.push(WorkflowStep {
+            selected_accounts: None,
             target: Schedule {
                 app_id: target.into(),
                 version: version.clone(),
@@ -1021,7 +1027,7 @@ pub(super) fn submit_workflow(
             "Choose an app used in the workflow as its owner.",
         ));
     }
-    let request = WorkflowRequest {
+    let mut request = WorkflowRequest {
         app_id: app.into(),
         steps,
         owner: scoped.then(|| WorkflowOwner {
@@ -1065,10 +1071,13 @@ pub(super) fn submit_workflow(
     let agent = review.as_ref().map(|r| r.agent.clone());
     let workspace = agent.as_ref();
     scope.with_pins(pins, !personal, &slots, workspace, |links| {
-        if let Some(review) = review
-            && let Some(preview) = review.check(actor, &request, &targets, &slots, links)?
-        {
-            return Ok(preview);
+        if let Some(review) = review {
+            request.select_accounts(&targets, &slots, &links)?;
+            if let Some(preview) =
+                review.check(actor, &request, &targets, &slots, links.accounts)?
+            {
+                return Ok(preview);
+            }
         }
         let now = now_millis();
         let saved = if let Some((cadence, version)) = cadence.zip(root) {
@@ -1151,8 +1160,8 @@ async fn authored_runs(
     Query(input): Query<AuthoredListInput>,
 ) -> Reply<Json<AuthoredPage>> {
     job_scope(request, move |scope| {
-        job_json(scope.store.authored_page(scope.app, input, |identity| {
-            scope.can_see_authored(identity)
+        job_json(scope.store.authored_page(scope.app, input, |job| {
+            scope.can_see_authored(&job.identity)
         }))
     })
     .await
@@ -1163,7 +1172,7 @@ async fn authored_run(request: JobItem) -> Reply<Json<AuthoredRun>> {
         job_json(
             scope
                 .store
-                .authored_run(scope.app, id, |identity| scope.can_see_authored(identity)),
+                .authored_run(scope.app, id, |job| scope.can_see_authored(&job.identity)),
         )
     })
     .await
@@ -1174,7 +1183,7 @@ async fn terminate_authored(request: JobItem) -> Reply<Json<AuthoredRun>> {
         job_json(
             scope
                 .store
-                .terminate_authored(scope.app, id, |identity| scope.can_see_authored(identity)),
+                .terminate_authored(scope.app, id, |job| scope.can_see_authored(&job.identity)),
         )
     })
     .await
@@ -1348,7 +1357,7 @@ impl JobScope<'_> {
         editing: bool,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
         workspace: Option<&AuthorizedAgent>,
-        action: impl FnOnce(BTreeMap<&str, Vec<Vec<ReviewLink>>>) -> Reply<T>,
+        action: impl FnOnce(JobLinks<'_>) -> Reply<T>,
     ) -> Reply<T> {
         let pins: Vec<_> = pins.into_iter().collect();
         self.state.apps.pin_versions(pins.iter().cloned(), || {
@@ -1570,6 +1579,7 @@ mod tests {
         let mut id = String::new();
         for now in 2..102 {
             let steps = ["digest", "outbox"].map(|app| WorkflowStep {
+                selected_accounts: None,
                 target: Schedule {
                     app_id: app.into(),
                     due_at: if now == 101 { 120 } else { 5000 },

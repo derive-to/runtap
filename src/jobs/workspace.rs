@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    access::{AuthorizedAgent, Principal, ReviewLink, Slot},
+    access::{AccountError, AuthorizedAgent, JobLinks, Principal, ReviewLink, Slot, SlotScope},
     apps::runtime::review_accounts,
     runner::Manifest,
     service::{
@@ -148,7 +148,12 @@ impl WorkflowReview {
             .as_ref()
             .map(|o| o.subject.clone())
             .unwrap_or_else(|| format!("App {}", request.app_id));
+        let selected = request
+            .steps
+            .iter()
+            .any(|step| step.selected_accounts.is_some());
         let mut review = json!({
+            "selected_accounts": selected,
             "app_id": request.app_id, "owner": owner, "submitted_by": actor.subject(),
             "plan": self.plan, "plan_json": plan_json, "apps": apps, "steps": steps,
         });
@@ -162,6 +167,90 @@ impl WorkflowReview {
                 "Workflow changed. Review the current apps and accounts again.",
             )),
         }
+    }
+}
+
+impl WorkflowRequest {
+    pub(super) fn select_accounts(
+        &mut self,
+        targets: &BTreeMap<String, (String, Manifest)>,
+        slots: &BTreeMap<&str, Vec<Slot<'_>>>,
+        links: &JobLinks<'_>,
+    ) -> Reply<()> {
+        if !links.selected {
+            return Ok(());
+        }
+        for step in &mut self.steps {
+            let app = step.target.app_id.as_str();
+            let tool = targets[app]
+                .1
+                .tools
+                .iter()
+                .find(|tool| tool.name == step.target.tool)
+                .ok_or_else(ApiError::not_found)?;
+            let accounts = links.accounts.get(app).into_iter().flatten();
+            let pins = slots[app]
+                .iter()
+                .zip(accounts)
+                .filter(|(slot, _)| {
+                    slot.scope == SlotScope::Personal && tool.permits_account(slot.name)
+                })
+                .flat_map(|(slot, rows)| {
+                    rows.iter()
+                        .map(|link| (slot.binding_key(&link.account), link.approval_key.clone()))
+                })
+                .collect();
+            step.selected_accounts = Some(pins);
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_selection(
+        &self,
+        slots: &BTreeMap<&str, Vec<Slot<'_>>>,
+        links: &mut JobLinks<'_>,
+    ) -> Reply<()> {
+        if !self
+            .steps
+            .iter()
+            .any(|step| step.selected_accounts.is_some())
+        {
+            return if links.hidden {
+                Err(AccountError::OutsideConnection.into())
+            } else {
+                Ok(())
+            };
+        }
+        for (&app, slots) in slots {
+            let mut pins: BTreeMap<_, _> = self
+                .steps
+                .iter()
+                .filter(|step| step.target.app_id == app)
+                .filter_map(|step| step.selected_accounts.as_ref())
+                .flatten()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let accounts = links.accounts.get_mut(app).into_iter().flatten();
+            for (slot, rows) in slots.iter().zip(accounts) {
+                if slot.scope == SlotScope::Personal {
+                    rows.retain(|link| {
+                        let key = slot.binding_key(&link.account);
+                        if pins.get(key.as_str()) != Some(&link.approval_key.as_str()) {
+                            return false;
+                        }
+                        pins.remove(key.as_str());
+                        true
+                    });
+                }
+            }
+            if !pins.is_empty() {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "A reviewed personal account changed or is unavailable. Restore its link or approve a replacement automation.",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

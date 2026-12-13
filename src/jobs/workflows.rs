@@ -45,6 +45,8 @@ pub struct WorkflowStep {
     pub target: Schedule,
     pub approval_required: bool,
     pub from_previous: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_accounts: Option<super::ApprovalBindings>,
 }
 
 pub struct WorkflowOwner {
@@ -124,6 +126,7 @@ impl WorkflowRequest {
                     ordinal,
                     bindings,
                 },
+                step.selected_accounts.as_ref(),
             )?;
         }
         read_workflow(tx, &self.app_id, &id)

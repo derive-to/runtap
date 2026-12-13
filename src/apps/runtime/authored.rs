@@ -208,6 +208,7 @@ impl AppRuntime {
                                 key: request.key,
                                 origin_tool: origin_tool.map(str::to_owned),
                                 bindings,
+                                selected_accounts: caller.selected_accounts().cloned(),
                             },
                             active == Some(version),
                         )
@@ -241,7 +242,7 @@ impl AppRuntime {
                 {
                     return Err(InvocationError::Forbidden);
                 }
-                InvokeAs::ScheduledUser(principal)
+                InvokeAs::ScheduledUser(principal, job.selected_accounts.clone().map(Arc::new))
             }
             RunIdentity::Agent { subject, grant } => {
                 let origin = spec
@@ -455,16 +456,21 @@ impl ApplicationContext {
                     .accounts
                     .require_agent_permission(agent, AgentPermission::ReadRun)?;
             }
-            let visible = |identity: &RunIdentity| match (&caller, identity) {
+            let visible = |job: &Job| match (&caller, &job.identity) {
                 (InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent), _) => {
-                    *identity == RunIdentity::agent(agent)
+                    job.identity == RunIdentity::agent(agent)
                 }
                 (_, RunIdentity::App) => caller
                     .principal()
                     .is_none_or(|actor| runtime.accounts.can_edit(&app, actor).unwrap_or(false)),
-                (_, RunIdentity::Personal { subject }) => caller
-                    .principal()
-                    .is_some_and(|actor| actor.subject() == subject),
+                (_, RunIdentity::Personal { subject }) => {
+                    caller
+                        .principal()
+                        .is_some_and(|actor| actor.subject() == subject)
+                        && caller
+                            .selected_accounts()
+                            .is_none_or(|pins| job.selected_accounts.as_ref() == Some(pins))
+                }
                 _ => false,
             };
             let encode = |run: AuthoredRun| {

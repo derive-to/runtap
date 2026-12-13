@@ -80,6 +80,8 @@ pub struct ScheduledStep {
     pub app_name: Option<String>,
     #[serde(skip_deserializing)]
     pub retired: bool,
+    #[serde(skip_serializing)]
+    selected_accounts: Option<serde::de::IgnoredAny>,
     pub app_id: String,
     pub version: String,
     pub tool: String,
@@ -113,6 +115,7 @@ pub struct RecurringSchedule {
     pub paused: bool,
     pub manually_paused: bool,
     pub suspended: bool,
+    pub selected_accounts: bool,
 }
 
 impl RecurringSchedule {
@@ -134,6 +137,7 @@ impl RecurringSchedule {
                     Some(Failure::AccessDenied | Failure::InvalidInput)
                 ));
         let paused = cancelled_at.is_none() && (manually_paused || suspended);
+        let steps: Vec<ScheduledStep> = crate::sqlite::json(row, 14)?;
         Ok(Self {
             id: row.get(0)?,
             app_id: row.get(1)?,
@@ -145,7 +149,8 @@ impl RecurringSchedule {
             created_at: row.get(7)?,
             cancelled_at,
             last_job: row.get(9)?,
-            steps: crate::sqlite::json(row, 14)?,
+            selected_accounts: steps.iter().any(|step| step.selected_accounts.is_some()),
+            steps,
             last_workflow: row.get(15)?,
             declaration: row.get(16)?,
             name: row.get(17)?,
@@ -563,6 +568,7 @@ impl ScheduleAccess<'_> {
             row.steps
         } else {
             vec![WorkflowStep {
+                selected_accounts: None,
                 target: row.target,
                 approval_required: row.approval_required,
                 from_previous: Default::default(),
@@ -777,6 +783,7 @@ impl Occurrence {
                 now,
                 self.approval_required,
                 super::Origin::Direct(&identity),
+                None,
             )?;
             let anchor = job.id.clone();
             (job, anchor)

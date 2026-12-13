@@ -144,7 +144,7 @@ impl AppRuntime {
         let caller = if hook.subject.is_empty() {
             InvokeAs::Background
         } else {
-            InvokeAs::ScheduledUser(Principal::new(hook.subject.clone()))
+            InvokeAs::ScheduledUser(Principal::new(hook.subject.clone()), None)
         };
         let handling = matches!(&action, HookAction::Handle(_));
         let lease = HookLease {

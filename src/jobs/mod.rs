@@ -44,7 +44,7 @@ const MAX_PAYLOAD_DEPTH: usize = 96;
 const LOCAL_RETRY_DELAY_MS: i64 = 1000;
 const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
-    approval_bindings,subject,grant_id,workflow";
+    approval_bindings,subject,grant_id,workflow,selected_accounts";
 const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
 const CANCEL_JOB: &str = "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2
     WHERE id=coalesce((SELECT stored_id FROM job_reviews WHERE id=?1),?1)
@@ -214,6 +214,7 @@ pub struct Job {
     pub identity: RunIdentity,
     pub(crate) automatic_approval: bool,
     pub(crate) approval_bindings: Option<ApprovalBindings>,
+    pub(crate) selected_accounts: Option<ApprovalBindings>,
 }
 
 impl Job {
@@ -231,6 +232,7 @@ impl Job {
             identity: RunIdentity::from_row(row)?,
             automatic_approval: false,
             approval_bindings: crate::sqlite::optional_json(row, 15)?,
+            selected_accounts: crate::sqlite::optional_json(row, 19)?,
         })
     }
 }
@@ -336,6 +338,7 @@ impl JobStore {
                 pending_inputs TEXT CHECK(json_type(pending_inputs)='object'),
                 approved_at INTEGER,
                 approval_bindings TEXT CHECK(json_type(approval_bindings)='object'),
+                selected_accounts TEXT CHECK(json_type(selected_accounts)='object'),
                 deferrals INTEGER NOT NULL DEFAULT 0 CHECK(deferrals >= 0),
                 result_omitted INTEGER NOT NULL DEFAULT 0 CHECK(result_omitted IN (0,1)),
                 CHECK((workflow IS NULL) = (ordinal IS NULL)),
@@ -397,7 +400,7 @@ impl JobStore {
         approval: bool,
         identity: RunIdentity,
     ) -> Result<JobSummary> {
-        self.write(|tx| insert_job(tx, &request, now, approval, Origin::Direct(&identity)))
+        self.write(|tx| insert_job(tx, &request, now, approval, Origin::Direct(&identity), None))
             .inspect(|_| self.notify())
     }
 
@@ -775,6 +778,7 @@ fn insert_job(
     now: i64,
     approval: bool,
     origin: Origin<'_>,
+    selected_accounts: Option<&ApprovalBindings>,
 ) -> Result<JobSummary> {
     let (subject, grant, workflow, ordinal, bindings) = match origin {
         Origin::Direct(RunIdentity::Workflow { .. }) => {
@@ -801,8 +805,8 @@ fn insert_job(
     };
     Ok(db.query_row(
         &format!(
-            "INSERT INTO scheduled_jobs(id,app_id,version,tool,effect,due_at,created_at,state,input,workflow,ordinal,pending_inputs,subject,grant_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) RETURNING {SUMMARY_FIELDS}"
+            "INSERT INTO scheduled_jobs(id,app_id,version,tool,effect,due_at,created_at,state,input,workflow,ordinal,pending_inputs,subject,grant_id,selected_accounts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) RETURNING {SUMMARY_FIELDS}"
         ),
         params![
             random_id::<16>()?,
@@ -814,6 +818,7 @@ fn insert_job(
             now,
             state,
             input, workflow, ordinal, bindings, subject, grant,
+            selected_accounts.map(serde_json::to_string).transpose()?,
         ],
         JobSummary::from_row,
     )?)

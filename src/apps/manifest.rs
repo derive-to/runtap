@@ -113,7 +113,7 @@ impl Requirements {
         let actor = match caller {
             Caller::User(user) => user,
             Caller::Agent(agent) => agent.principal(),
-            Caller::Background => return Err(AccountError::Forbidden),
+            Caller::Background | Caller::Selected(..) => return Err(AccountError::Forbidden),
         };
         let mut result = Connections::default();
         let mut states = BTreeMap::new();

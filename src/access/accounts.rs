@@ -103,6 +103,7 @@ impl<'a> Slot<'a> {
 #[derive(Clone, Copy)]
 pub enum Caller<'a> {
     User(&'a Principal),
+    Selected(&'a Principal, &'a BTreeMap<String, String>),
     Agent(&'a AuthorizedAgent),
     Background,
 }
@@ -127,6 +128,12 @@ pub struct ResolvedAccount {
     pub id: String,
     pub(crate) oauth: bool,
     pub(super) secret: Zeroizing<Vec<u8>>,
+}
+
+pub(crate) struct JobLinks<'a> {
+    pub accounts: BTreeMap<&'a str, Vec<Vec<ReviewLink>>>,
+    pub selected: bool,
+    pub hidden: bool,
 }
 
 pub(crate) struct ReviewLink {
@@ -454,7 +461,7 @@ impl Accounts {
         actor: &Principal,
         editing: bool,
         workspace: Option<&AuthorizedAgent>,
-        action: impl FnOnce(BTreeMap<&'a str, Vec<Vec<ReviewLink>>>) -> T,
+        action: impl FnOnce(JobLinks<'a>) -> T,
     ) -> Result<T> {
         self.write(|tx| {
             require_current_session(tx, actor)?;
@@ -469,24 +476,37 @@ impl Accounts {
             } else {
                 Caller::User(actor)
             };
-            let mut links = BTreeMap::new();
+            let selected = match workspace {
+                Some(agent) if !editing => account_policy::agent_selection(tx, agent)?,
+                _ => None,
+            };
+            let mut links = JobLinks {
+                accounts: BTreeMap::new(),
+                selected: selected.is_some(),
+                hidden: false,
+            };
             for (app, slots) in apps {
                 allowed(can_use(tx, app, actor.subject(), editing)?)?;
                 if !slots.is_empty() {
-                    let reviewed = Self::review_links(tx, app, caller, slots)?;
-                    if let Some(agent) = workspace {
-                        let personal = slots
-                            .iter()
-                            .zip(&reviewed)
-                            .filter(|(slot, _)| slot.scope == SlotScope::Personal)
-                            .flat_map(|(_, links)| links);
-                        for link in personal {
-                            if !account_policy::agent_can_use(tx, agent, app, &link.account)? {
+                    let mut reviewed = Self::review_links(tx, app, caller, slots)?;
+                    if let Some(selection) = &selected {
+                        for (slot, rows) in slots.iter().zip(&mut reviewed) {
+                            if slot.scope != SlotScope::Personal || rows.is_empty() {
+                                continue;
+                            }
+                            let before = rows.len();
+                            rows.retain(|row| {
+                                selection
+                                    .iter()
+                                    .any(|entry| entry.app == app && entry.account == row.account)
+                            });
+                            if rows.is_empty() {
                                 return Err(AccountError::OutsideConnection);
                             }
+                            links.hidden |= before != rows.len();
                         }
                     }
-                    links.insert(app, reviewed);
+                    links.accounts.insert(app, reviewed);
                 }
             }
             Ok(action(links))
@@ -1066,7 +1086,7 @@ impl Accounts {
         selected: Option<&str>,
     ) -> Result<Vec<Binding>> {
         let subject = match caller {
-            Caller::User(principal) => {
+            Caller::User(principal) | Caller::Selected(principal, _) => {
                 if principal.browser_session.is_some() {
                     require_current_browser_session(db, principal)?;
                 }
@@ -1129,6 +1149,23 @@ impl Accounts {
         }
         if !slot.many && result.len() > 1 {
             result.clear();
+        }
+        if let Caller::Selected(_, pins) = caller
+            && slot.scope == SlotScope::Personal
+        {
+            result.retain(|link| {
+                pins.get(&slot.binding_key(&link.account))
+                    .is_some_and(|key| *key == link.approval_key())
+            });
+            if selected.is_none()
+                && result.len()
+                    != pins
+                        .keys()
+                        .filter(|key| key.split('/').next() == Some(slot.name))
+                        .count()
+            {
+                return Err(AccountError::StaleApproval);
+            }
         }
         Ok(result)
     }
