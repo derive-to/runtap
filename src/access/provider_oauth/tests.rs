@@ -448,6 +448,29 @@ async fn connection_owner_can_narrow_scope_with_an_unavailable_tool() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+#[test]
+fn same_origin_uses_one_identity_even_when_the_origin_is_explicit() {
+    let ids = |allowed: Value| {
+        let origin = "https://api.example.com";
+        let mut declaration: super::server::OAuthAccount = serde_json::from_value(json!({
+            "issuer": "https://id.example.com", "allowedOrigins":allowed, "scopes":["read"],
+            "profileEndpoint": "https://api.example.com/user",
+        }))
+        .unwrap();
+        let grant = declaration.prepare(origin).unwrap();
+        (grant, declaration.family(origin).unwrap())
+    };
+    let default = ids(json!([]));
+    let single = ids(json!(["https://api.example.com/"]));
+    let multiple = ids(json!([
+        "https://api.example.com",
+        "https://external.example.com"
+    ]));
+    assert_ne!(default.0, multiple.0);
+    assert_ne!(default.1, multiple.1);
+    assert_eq!(default, single);
+}
+
 fn provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
@@ -479,6 +502,8 @@ async fn reviewed_registration_https_fixture() {
     for (app, resource, scopes) in [
         ("reports", &origin, vec!["work:read"]),
         ("archive", &related, vec!["work:read", "work:write"]),
+        ("crossed", &origin, vec!["work:write"]),
+        ("defaults", &related, vec![]),
     ] {
         deploy_custom_app(
             &host,
@@ -552,6 +577,19 @@ async fn reviewed_registration_https_fixture() {
     assert_eq!(options(extra).await.1["clients"][0]["id"], id);
     let fresh = json!({"label":"Work","client":{"id":id,"revision":2}});
     assert_eq!(host.authorize(extra, member, fresh).await.0, StatusCode::OK);
+    for denied in ["crossed", "defaults"] {
+        let path = format!("/api/apps/{denied}/accounts/work/authorize");
+        let body = json!({"label":"Work","client":{"id":id,"revision":2}});
+        let visible = host
+            .request(Method::GET, &path, Some(member), ORIGIN, Value::Null)
+            .await
+            .1["clients"]
+            .as_array()
+            .unwrap()
+            .len();
+        let status = host.authorize(&path, member, body).await.0;
+        assert_eq!((visible, status), (0, StatusCode::NOT_FOUND), "{denied}");
+    }
     let contract = json!({"revision":2,"additional_origins":[]});
     assert_eq!(edit(owner, contract).await.0, StatusCode::OK);
     assert_eq!(options(extra).await.1["clients"], json!([]));
