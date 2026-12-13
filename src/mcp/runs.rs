@@ -37,7 +37,7 @@ pub(super) fn schedule_tool() -> Tool {
 pub(super) fn status_tool() -> Tool {
     tool(
         STATUS_TOOL,
-        "Read the status and result of a run scheduled by this grant.",
+        "Read a scheduled tool result using run.id from __runtap.schedule on this connection.",
         json!({
             "type":"object", "required":["id"], "additionalProperties":false,
             "properties":{"id":{"type":"string","maxLength":64}}
@@ -193,5 +193,8 @@ fn unavailable() -> ErrorData {
 }
 
 fn run_not_found() -> ErrorData {
-    ErrorData::invalid_params("Run unavailable for this grant.", None)
+    ErrorData::invalid_params(
+        "Run unavailable for this grant. Use run.id from __runtap.schedule on this connection.",
+        None,
+    )
 }

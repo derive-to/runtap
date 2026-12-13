@@ -188,7 +188,20 @@ impl JobStore {
             Err(AccountError::Forbidden) => return Err(JobError::NotFound),
             Err(error) => return Err(error.into()),
         }
-        let job = self.get(id)?;
+        let job = self
+            .connect(false)?
+            .query_row(
+                &format!(
+                    "SELECT {} FROM scheduled_jobs
+                     WHERE id=?1 AND workflow IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=?1)",
+                    super::FIELDS
+                ),
+                [id],
+                Job::from_row,
+            )
+            .optional()?
+            .ok_or(JobError::NotFound)?;
         if job.identity != RunIdentity::agent(actor)
             || !accounts.agent_can_read_sources(actor, &job.summary.app_id, &job.sources)?
         {
