@@ -448,9 +448,7 @@ async fn connection_owner_can_narrow_scope_with_an_unavailable_tool() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-#[tokio::test]
-#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
-async fn custom_https_fixture() {
+fn provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
         .parse()
@@ -463,6 +461,61 @@ async fn custom_https_fixture() {
     let assets = std::env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
     let host = HostFixture::open(http, Some(Path::new(&assets)));
     let base = Url::parse(&format!("https://remote.runtap.test:{port}/")).unwrap();
+    (host, base)
+}
+
+#[tokio::test]
+#[ignore = "requires the HTTPS provider fixture, runner assets and Chromium"]
+async fn team_consent_https_fixture() {
+    let node = std::env::var_os("RUNTAP_PROVIDER_BROWSER_NODE").expect("Chromium driver");
+    let (host, base) = provider_host();
+    let resource = base.origin().ascii_serialization();
+    let users = Users::open(host.path.path()).unwrap();
+    let invite = users
+        .invite_member(&host.owner.principal, "Morgan", now_secs())
+        .unwrap();
+    let second = Login::enroll(&users, invite);
+    let account = json!({
+        "origin": resource, "scope":"personal",
+        "oauth": {
+            "issuer": base.join("tenant").unwrap().as_str(),
+            "allowedOrigins": [resource, format!("https://related.runtap.test:{}", base.port().unwrap())],
+            "scopes": ["work:read"],
+            "profileEndpoint": format!("{resource}/custom/profile"),
+            "clientAuthentication": "client_secret_basic"
+        }
+    });
+    for (app, name) in [("team-inbox", "Team Inbox"), ("team-report", "Report")] {
+        let source = custom_app_source(account.clone()).replacen(
+            "accounts:",
+            &format!("name: {name:?}, accounts:"),
+            1,
+        );
+        deploy_source(&host, app, &source).await;
+        host.accounts
+            .set_role(
+                app,
+                &host.owner.principal,
+                &second.principal,
+                Some(AppRole::User),
+            )
+            .unwrap();
+    }
+    run_provider_browser(
+        &host,
+        &base,
+        &node,
+        json!({
+            "members": [&*host.member.cookie, &*second.cookie],
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
+async fn custom_https_fixture() {
+    let (host, base) = provider_host();
     let resource = base.origin().ascii_serialization();
     let issuer = base.join("tenant").unwrap();
     let owner = &host.owner;
@@ -1284,6 +1337,15 @@ async fn verify_provider_dashboard(
     node: &std::ffi::OsStr,
     slots_app: Option<&str>,
 ) {
+    run_provider_browser(host, base, node, json!({"slotsApp": slots_app})).await;
+}
+
+async fn run_provider_browser(
+    host: &HostFixture,
+    base: &Url,
+    node: &std::ffi::OsStr,
+    mut payload: Value,
+) {
     use std::process::Stdio;
     use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command};
 
@@ -1299,13 +1361,10 @@ async fn verify_provider_dashboard(
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let payload = json!({
-        "cookie": &*host.owner.cookie,
-        "origin": ORIGIN,
-        "local": format!("http://{local}"),
-        "provider": base.origin().ascii_serialization(),
-        "slotsApp": slots_app,
-    });
+    payload["cookie"] = json!(&*host.owner.cookie);
+    payload["origin"] = json!(ORIGIN);
+    payload["local"] = json!(format!("http://{local}"));
+    payload["provider"] = json!(base.origin().ascii_serialization());
     let payload = Zeroizing::new(payload.to_string());
     browser
         .stdin

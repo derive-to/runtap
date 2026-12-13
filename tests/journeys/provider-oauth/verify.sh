@@ -25,6 +25,9 @@ RUNTAP_PROVIDER_FIXTURE_CA="$fixture/ca.pem"
 export RUNTAP_PROVIDER_FIXTURE_PORT RUNTAP_PROVIDER_FIXTURE_CA
 cargo test --locked --lib access::provider_oauth::tests::scoped_identity_https_fixture -- --ignored --nocapture
 cargo test --locked --lib access::provider_oauth::tests::custom_https_fixture -- --ignored --nocapture
+if [ -n "${RUNTAP_PROVIDER_BROWSER_NODE:-}" ]; then
+  cargo test --locked --lib access::provider_oauth::tests::team_consent_https_fixture -- --ignored --nocapture
+fi
 if [ -n "${RUNTAP_TEST_ASSETS:-}" ]; then
   cargo test --locked --lib apps::runtime::tests::access_lost_during_provider_write_cannot_be_reported_as_a_denied_job -- --ignored --nocapture
   cargo test --locked --lib apps::runtime::tests::caught_provider_disconnect_does_not_confirm_a_workflow_write -- --ignored --nocapture

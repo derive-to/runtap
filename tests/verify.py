@@ -163,7 +163,7 @@ def run_checks(names, env, out):
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
             minimum = {"unit": 169, "source": 169, "project-cli": 1, "runner-extra": 13, "jobs": 23, "runner": 1,
-                       "updates": 2, "providers": 9, "remote": 1, "sso": 1}.get(name)
+                       "updates": 2, "providers": 10, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))
                 if count < minimum:

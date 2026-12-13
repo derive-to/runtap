@@ -10,11 +10,11 @@ const fixture = JSON.parse(Buffer.concat(chunks).toString());
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_PROVIDER_PLAYWRIGHT));
 const ca = await readFile(process.env.RUNTAP_PROVIDER_FIXTURE_CA);
 const browser = await chromium.launch({ executablePath: process.env.RUNTAP_PROVIDER_CHROMIUM });
-try {
+async function session(cookie, second = false) {
   const context = await browser.newContext();
   await context.addCookies([{
     name: "__Host-runtap",
-    value: fixture.cookie,
+    value: cookie,
     url: fixture.origin,
     secure: true,
     httpOnly: true,
@@ -47,6 +47,7 @@ try {
       return route.fulfill(response);
     }
     if (url.origin === fixture.provider && url.pathname === "/authorize/custom") {
+      if (second) url.searchParams.set("scenario", "different_identity");
       const consent = await new Promise((resolve, reject) => {
         https.get({
           hostname: "127.0.0.1",
@@ -80,7 +81,15 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   page.on("pageerror", error => console.error("Runtap dashboard error:", error.message));
-  if (fixture.slotsApp === "path-credential") {
+  return page;
+}
+
+try {
+  const page = await session(fixture.cookie);
+  if (fixture.members) {
+    const { teamConsent } = await import("./team.mjs");
+    await teamConsent(fixture.origin, page, await session(fixture.members[0]), await session(fixture.members[1], true));
+  } else if (fixture.slotsApp === "path-credential") {
     await page.goto(`${fixture.origin}/apps?app=path-credential&view=access`);
     await page.getByText("The provider may record it in URL logs.", { exact: false }).waitFor();
     await page.getByLabel("Account name", { exact: true }).fill("Browser URL token");
