@@ -3,26 +3,27 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
 const binary = resolve(process.argv[2] ?? "target/debug/runtap");
-const scratch = await mkdtemp("/tmp/runtap-git-");
-const profile = join(scratch, "profile");
+const scratch = await realpath(await mkdtemp("/tmp/runtap-git-"));
+const profile = join(scratch, "owner's $HOME");
 const checkout = join(scratch, "checkout");
 await mkdir(checkout);
-const daemon = spawn(binary, ["--profile", profile, "serve"], { env: { ...process.env, HOME: scratch, RUNTAP_VAULT_KEY_FILE: undefined },
+const env = { ...process.env, HOME: scratch, RUNTAP_VAULT_KEY_FILE: undefined, RUNTAP_PROFILE: undefined, RUNTAP_HOST: undefined };
+const daemon = spawn(binary, ["--profile", profile, "serve"], { env,
   stdio: ["ignore", "pipe", "inherit"],
 });
 const exited = once(daemon, "exit");
 const output = createInterface({ input: daemon.stdout });
 let browser;
 
-function run(program, args, expected = 0, cwd) {
-  const result = spawnSync(program, args, { cwd, encoding: "utf8", timeout: 20_000 });
+function run(program, args, expected = 0, cwd, environment = env) {
+  const result = spawnSync(program, args, { cwd, env: environment, encoding: "utf8", timeout: 20_000 });
   assert.ifError(result.error);
   assert.equal(result.status, expected, result.stderr);
   return result;
@@ -103,13 +104,25 @@ try {
   await button("Copy deploy command").click();
   await page.getByText("Copied", exact).waitFor();
   const command = await page.evaluate(() => navigator.clipboard.readText());
-  assert.equal(command, "runtap --host local deploy release");
   await page.getByText(command, exact).waitFor();
-  console.log("PASS copied deployment targets the local workspace");
   const firstJob = await schedule();
   await writeFile(join(checkout,"README.md"), "Documentation only");
   git("add", "README.md");
   assert.notEqual(await commit(1), initialCommit);
+  run(binary, ["start"]);
+  try {
+    run(binary, ["app", "create", "release"]);
+    const pasted = run("/bin/sh", ["-c", command], 0, checkout, {
+      ...env, PATH: dirname(binary) + ":" + env.PATH, RUNTAP_HOST: "https://remembered.invalid",
+    });
+    assert.deepEqual(JSON.parse(run(binary, ["app", "versions", "release"]).stdout), []);
+    assert.deepEqual(JSON.parse(pasted.stdout), first);
+    assert.match(pasted.stderr, /No executable changes/);
+    assert.equal(command, `runtap --host local --profile '${scratch}/owner'\\''s $HOME' deploy release`);
+  } finally {
+    run(binary, ["stop"]);
+  }
+  console.log("PASS pasted local deployment leaves the same app in the default profile untouched");
   const unchanged = deploy(checkout);
   assert.match(unchanged.stderr, /No executable changes/);
   assert.deepEqual(JSON.parse(unchanged.stdout), first);

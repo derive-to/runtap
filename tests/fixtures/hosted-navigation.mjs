@@ -21,6 +21,8 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     ["operator", operator, 1366],
     ["member", member, 390],
   ]) {
+    const identity = await (await page.request.get(origin + "/api/session")).json();
+    assert.equal(identity.local_profile, null);
     await page.setViewportSize({ width, height: 844 });
     await page.goto(origin + "/connection");
     await page.getByRole("button", { name: "Connect Claude Desktop", exact: true }).click();

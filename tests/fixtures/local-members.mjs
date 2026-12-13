@@ -91,6 +91,12 @@ async function privateCatalogInstall(operator, member) {
     assert.deepEqual(await call("runtap_query", { tool: review.app + ".list" }), { notes: [] });
     assert.deepEqual((await (await api(operator, "/api/apps")).json()).map(app => app.id), ["ledger"]);
 
+    const deployments = await member.context().newPage();
+    await deployments.goto(origin + "/apps?app=" + review.app + "&view=deployments");
+    await deployments.getByText("App tokens", { exact: true }).waitFor();
+    assert.equal(await button(deployments, "Copy deploy command").count(), 0);
+    await deployments.close();
+
     await api(member, "/api/apps/" + review.app, "DELETE");
     const replacement = await access();
     const next = await decide(replacement.request_id);
@@ -152,6 +158,7 @@ try {
   const memberIdentity = await session(member, "member");
   assert.equal(memberIdentity.label, "Fixture member");
   assert.equal(memberIdentity.profile, operatorIdentity.profile);
+  assert.equal(memberIdentity.local_profile, null);
   assert.notEqual(memberIdentity.subject, operatorIdentity.subject);
   assert.equal(await link(member, "Members & groups").count(), 0);
   await api(member, "/api/members", "GET", undefined, 403);
@@ -171,6 +178,7 @@ try {
     assert.equal(members.find(item => item.id === memberIdentity.subject).role, next);
     await operator.locator("#member-list[aria-busy=false] select:enabled").first().waitFor();
     assert.equal(await role.inputValue(), next);
+    assert.equal((await (await api(member, "/api/session")).json()).local_profile, null);
   }
   console.log("PASS the role picker shows the saved role after promotion and demotion");
 
