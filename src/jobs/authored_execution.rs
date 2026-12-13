@@ -5,6 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
+    access::AccountError,
     apps::{
         StoreError,
         events::ToolOutput,
@@ -197,7 +198,20 @@ pub(super) async fn execute(
     };
     let progress = advance(&store, &runtime, &claim, &spec).await;
     persist_transition(&stop, (store, claim), move |(store, claim)| {
-        store.record_authored_progress(claim, spec.history.len(), &progress)?;
+        let record =
+            |step: &Progress| store.record_authored_progress(claim, spec.history.len(), step);
+        if matches!(progress, Progress::Review(_)) {
+            let job = &claim.job().summary;
+            return match runtime.pin_job_target(job.app_id.clone(), job.version.clone(), || {
+                record(&progress)
+            }) {
+                Ok(result) => result,
+                Err(InvocationError::Store(StoreError::Sql(error))) => Err(error.into()),
+                Err(InvocationError::Store(StoreError::Io(error))) => Err(error.into()),
+                Err(error) => record(&Progress::Fail(reason(&error))),
+            };
+        }
+        record(&progress)?;
         if let Progress::Checkpoint {
             mutation_key: Some(key),
             ..
@@ -416,11 +430,10 @@ async fn advance(
                 Progress::Fail("review size")
             }
         }
-        Err(error @ InvocationError::Account(crate::access::AccountError::StaleApproval))
-            if spec.review.is_some() =>
-        {
-            Progress::Fail(reason(&error))
-        }
+        Err(
+            error @ (InvocationError::Account(AccountError::StaleApproval)
+            | InvocationError::Store(StoreError::StaleVersion)),
+        ) if spec.review.is_some() => Progress::Fail(reason(&error)),
         Err(
             error @ (InvocationError::ApprovalRequired
             | InvocationError::ApprovalDenied

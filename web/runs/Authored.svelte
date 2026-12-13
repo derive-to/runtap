@@ -77,7 +77,8 @@
   {/if}
   {#if runs.status}<p role="alert">{runs.status}</p>{:else if !runs.data}<p role="status">Loading workflow…</p>{/if}
   {#each runs.data?.items ?? [] as run (run.id)}
-    {@const state = run.review?.account_change ? "Blocked" : run.review ? "Review required" : labels[run.status] ?? run.status}
+    {@const paused = run.review && run.version !== app.active?.digest}
+    {@const state = paused ? "Review paused" : run.review?.account_change ? "Blocked" : run.review ? "Review required" : labels[run.status] ?? run.status}
     {@const date = new Date(run.created_at)}
     {#snippet details()}
       <time class="text-[13px] text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
@@ -92,7 +93,7 @@
       {/if}
       {#if "output" in run}<h4>Result</h4><ToolResult result={run.output}/>{/if}
       {#if run.error}<p>Failure reason: {run.error}</p>{/if}
-      {#if run.review && !run.review.account_change && run.version === app.active?.digest}
+      {#if run.review && !run.review.account_change && !paused}
         {#if target}
           {#key run.review.id}
             <Approval kind="step" path={appPath(app.id) + "/jobs/" + run.review.id} reload={refreshDecision}/>
@@ -101,13 +102,13 @@
           <Button href={workflowUrl(app.id, run.id)}>Review step</Button>
         {/if}
       {:else if active(run)}
-        {#if run.review?.account_change}
-          {#if run.review.account_change === "relink" && run.review.account_purpose && run.version === app.active?.digest}
+        {#if paused}
+          <p>Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again.</p>
+        {:else if run.review?.account_change}
+          {#if run.review.account_change === "relink" && run.review.account_purpose}
             <Button href={accountUrl(app.id, run.review.account_purpose)}>Relink <bdi>{run.review.current_label}</bdi></Button>
           {/if}
           <p>{run.review.account_change === "relink" ? "Restore the original account link to review this step." : "This run can no longer use the reviewed account. Check completed steps before requesting a new run."}</p>
-        {:else if run.review}
-          <p>Restore the earlier app version to review this step, or stop the workflow.</p>
         {/if}
         <Button variant="outline" disabled={runs.busy} onclick={() => runs.change(async () => {
           await api(path + "/" + encodeURIComponent(run.id), "DELETE");

@@ -873,7 +873,11 @@ fn with_job_review<T>(
     if active != job.summary.version {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "The run targets a different app version.",
+            if workflow.is_some() {
+                "Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again."
+            } else {
+                "The run targets a different app version."
+            },
         ));
     }
     let manifest: Manifest = serde_json::from_value(manifest).map_err(|_| ApiError::internal())?;
