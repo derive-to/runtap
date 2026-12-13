@@ -99,18 +99,23 @@ try {
     search.on("request", req => {
       if (new URL(req.url()).pathname === "/api/catalog") fetches.push(req.url());
     });
-    for (const [query, expected] of [
-      ["Find pull requests", ["github"]],
-      ["GITHUB.GET_REPOSITORY", ["github"]],
-      ["Find GITHUB.GET_REPOSITORY", ["github"]],
-      ["get_repository", ["github"]],
-      ["google-calendar.free_busy", ["google-calendar"]],
+    for (const [query, expected, tool] of [
+      ["Find pull requests", ["github"], "list_pull_requests"],
+      ["GitHub review pull requests", ["github"], "list_pull_requests"],
+      ["GitHub search issues", ["github"], "search_issues"],
+      ["GitHub stars and open issues", ["github"], "get_public_repository"],
+      ["GitHub public repository stars and open issues", ["github"], "get_public_repository"],
+      ["GitHub stars and open issues, review pull requests", ["github"], null],
+      ["GITHUB.GET_REPOSITORY", ["github"], "get_repository"],
+      ["Find GITHUB.GET_REPOSITORY", ["github"], "get_repository"],
+      ["get_repository", ["github"], "get_repository"],
+      ["google-calendar.free_busy", ["google-calendar"], "free_busy"],
       ["find send-email", ["gmail", "microsoft-365"]],
       ["post_message", ["discord", "slack"]],
       ["googlecalendar", ["google-calendar"]],
       ["google-drive export files", ["google-drive"]],
       ["notion search page", ["notion"]],
-      ["insert a row", ["postgresql"]],
+      ["insert a row", ["postgresql"], "insert_row"],
       ["hetzner changes", []],
       ["github.get_repo", []],
       ["github releases jobs", []],
@@ -124,9 +129,17 @@ try {
       const headings = expected.length ? expected.map(title) : ["No apps found"];
       assert.deepEqual(await search.locator("#catalog-list h2").allTextContents(), headings, "Dashboard: " + query);
       assert.equal(await search.getByRole("button", {name:/^Install /}).count(), expected.length);
-      if (query === "GITHUB.GET_REPOSITORY" || query === "get_repository") {
-        assert.deepEqual(integrations[0].tools, ["get_repository"]);
-        await search.getByText("get_repository", {exact:true}).waitFor();
+      if (tool) {
+        assert.deepEqual(integrations[0].tools, [tool], "MCP tool: " + query);
+        await search.getByText(tool, {exact:true}).waitFor();
+      }
+      if (tool === null) {
+        assert.deepEqual(integrations[0].tools, [], "MCP tool: " + query);
+        assert.deepEqual(await search.locator("#catalog-list [data-slot=badge]").allTextContents(), []);
+      }
+      if (tool === "get_public_repository") {
+        assert.deepEqual(cli[0].without_account, [tool]);
+        assert.deepEqual(integrations[0].without_account, [tool]);
       }
     }
     assert.deepEqual(fetches, []);
