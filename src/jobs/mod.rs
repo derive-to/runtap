@@ -1,5 +1,5 @@
 pub(crate) mod web;
-use crate::apps::events::ResultSources;
+use crate::access::ResultSources;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -354,7 +354,7 @@ impl JobStore {
                 approved_at INTEGER,
                 approval_bindings TEXT CHECK(json_type(approval_bindings)='object'),
                 selected_accounts TEXT CHECK(json_type(selected_accounts)='object'),
-                source_accounts TEXT CHECK(json_type(source_accounts)='array'),
+                source_accounts TEXT CHECK(json_type(source_accounts)='object'),
                 deferrals INTEGER NOT NULL DEFAULT 0 CHECK(deferrals >= 0),
                 result_omitted INTEGER NOT NULL DEFAULT 0 CHECK(result_omitted IN (0,1)),
                 CHECK((workflow IS NULL) = (ordinal IS NULL)),

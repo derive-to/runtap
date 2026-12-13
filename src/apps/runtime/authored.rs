@@ -606,10 +606,12 @@ impl ApplicationContext {
                     let page = jobs
                         .authored_page(&app, input, visible)
                         .map_err(workflow_error)?;
-                    Ok(ToolOutput {
-                        value: serde_json::to_value(&page).map_err(StoreError::from)?,
-                        sources: page.items.into_iter().flat_map(|run| run.sources).collect(),
-                    })
+                    let value = serde_json::to_value(&page).map_err(StoreError::from)?;
+                    let mut sources = ResultSources::new();
+                    for run in page.items {
+                        merge_sources(&mut sources, run.sources);
+                    }
+                    Ok(ToolOutput { value, sources })
                 }
                 WorkflowAction::Terminate { run } if !read_only => encode(
                     jobs.terminate_authored(&app, &run, visible)
@@ -621,13 +623,19 @@ impl ApplicationContext {
         .await
         .map_err(|_| StoreError::Invalid("workflow control"))??;
         if !response.sources.is_empty() {
-            self.events
+            let mut events = self
+                .events
                 .lock()
-                .map_err(|_| StoreError::Invalid("event buffer"))?
-                .accounts
-                .extend(response.sources);
+                .map_err(|_| StoreError::Invalid("event buffer"))?;
+            merge_sources(&mut events.accounts, response.sources);
         }
         Ok(response.value)
+    }
+}
+
+fn merge_sources(target: &mut ResultSources, other: ResultSources) {
+    for (app, accounts) in other {
+        target.entry(app).or_default().extend(accounts);
     }
 }
 

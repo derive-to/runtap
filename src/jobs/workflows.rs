@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::access::{Accounts, Principal, ResultSource};
+use crate::access::{Accounts, Principal};
 
 use super::{
     JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
@@ -285,12 +285,8 @@ pub(super) fn resolve_next_input(
     let resolved = result.and_then(|result| bind_previous(input, result, bindings));
     if let Some(input) = resolved {
         let mut inherited = sources.clone();
-        if app != predecessor.app_id
-            && !sources
-                .iter()
-                .any(|source| source.app() == predecessor.app_id)
-        {
-            inherited.insert(ResultSource::App(predecessor.app_id.clone()));
+        if app != predecessor.app_id {
+            inherited.entry(predecessor.app_id.clone()).or_default();
         }
         db.execute(
             "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL,source_accounts=?3 WHERE id=?1",

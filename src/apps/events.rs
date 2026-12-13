@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::{
-    access::{ResultSource, random_secret},
+    access::{ResultSources, random_secret},
     jobs::now_millis,
 };
 
@@ -15,12 +13,10 @@ const MAX_RECORDS: i64 = 2_000;
 pub(super) const MAX_EVENTS: usize = 16;
 pub(super) const MAX_EVENT_BYTES: usize = 16 * 1024;
 
-pub(crate) type ResultSources = BTreeSet<ResultSource>;
-
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ToolOutput {
     pub value: Value,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default, skip_serializing_if = "ResultSources::is_empty")]
     pub sources: ResultSources,
 }
 
@@ -82,8 +78,9 @@ impl Occurrences<'_> {
         let accounts = serde_json::to_string(self.accounts)?;
         let personal = self
             .accounts
-            .iter()
-            .any(|source| matches!(source, ResultSource::Account { personal: true, .. }));
+            .values()
+            .flatten()
+            .any(|source| source.personal);
         let origin = match self.source {
             EventSource::Tool(name) => std::borrow::Cow::Borrowed(name),
             EventSource::ManagedWebhook(name) => {
@@ -232,7 +229,7 @@ mod tests {
                         source: EventSource::Tool("write"),
                         version,
                         subject: Some("author"),
-                        accounts: &BTreeSet::new(),
+                        accounts: &ResultSources::new(),
                         events: &[PendingEvent {
                             name: "note.saved".into(),
                             payload: serde_json::to_string(data).unwrap(),

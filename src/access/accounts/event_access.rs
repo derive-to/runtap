@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,24 +11,13 @@ use crate::access::{
     users::user_active,
 };
 
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(untagged)]
-pub(crate) enum ResultSource {
-    App(String),
-    Account {
-        app: String,
-        account: String,
-        slot: String,
-        personal: bool,
-    },
-}
+pub(crate) type ResultSources = BTreeMap<String, BTreeSet<SourceAccount>>;
 
-impl ResultSource {
-    pub(crate) fn app(&self) -> &str {
-        match self {
-            Self::App(app) | Self::Account { app, .. } => app,
-        }
-    }
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct SourceAccount {
+    pub account: String,
+    pub slot: String,
+    pub personal: bool,
 }
 
 impl Accounts {
@@ -36,7 +25,7 @@ impl Accounts {
         &self,
         actor: &AuthorizedAgent,
         app: &str,
-        sources: &BTreeSet<ResultSource>,
+        sources: &ResultSources,
     ) -> Result<bool> {
         if sources.is_empty() {
             return Ok(true);
@@ -83,7 +72,7 @@ impl Accounts {
         event: &str,
         epoch: i64,
         read_only: bool,
-        bindings: &BTreeSet<ResultSource>,
+        bindings: &ResultSources,
     ) -> Result<bool> {
         let mut db = self.db()?;
         let read = db.transaction()?;
@@ -110,7 +99,7 @@ impl Accounts {
         app: &str,
         event: &str,
         epoch: i64,
-        bindings: &BTreeSet<ResultSource>,
+        bindings: &ResultSources,
     ) -> Result<bool> {
         let mut db = self.db()?;
         let read = db.transaction()?;
@@ -199,40 +188,37 @@ fn can_read_sources(
     db: &Connection,
     app: &str,
     recipient: &AuthorizedAgent,
-    bindings: &BTreeSet<ResultSource>,
+    bindings: &ResultSources,
 ) -> Result<bool> {
     let member = recipient.principal().subject();
-    for binding in bindings {
-        let source = binding.app();
+    for (source, accounts) in bindings {
         if source != app && !can_receive_from(db, recipient, source)? {
             return Ok(false);
         }
-        let ResultSource::Account {
+        for SourceAccount {
             account,
             slot,
             personal,
-            ..
-        } = binding
-        else {
-            continue;
-        };
-        if *personal && !account_policy::agent_can_use(db, recipient, source, account)? {
-            return Ok(false);
-        }
-        let subject = if *personal { member } else { "" };
-        let owner = db
-            .query_row(
-                "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
+        } in accounts
+        {
+            if *personal && !account_policy::agent_can_use(db, recipient, source, account)? {
+                return Ok(false);
+            }
+            let subject = if *personal { member } else { "" };
+            let owner = db
+                .query_row(
+                    "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
              WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
-                params![source, slot, account, subject],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let Some(owner) = owner.filter(|owner| !*personal || owner == member) else {
-            return Ok(false);
-        };
-        if !can_use(db, source, &owner, !*personal)? {
-            return Ok(false);
+                    params![source, slot, account, subject],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let Some(owner) = owner.filter(|owner| !*personal || owner == member) else {
+                return Ok(false);
+            };
+            if !can_use(db, source, &owner, !*personal)? {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

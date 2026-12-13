@@ -171,7 +171,7 @@ impl JobStore {
             ).optional()?
         {
             let job = self.get_from(&tx, &id)?;
-            if !sources.is_subset(&job.sources) {
+            if !sources.iter().all(|(app,used)| job.sources.get(app).is_some_and(|known| used.is_subset(known))) {
                 return Err(JobError::NotFound);
             }
             if job.summary.tool != target.tool || job.input != target.input || job.selected_accounts != selected_accounts {

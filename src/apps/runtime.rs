@@ -19,7 +19,7 @@ use url::Url;
 use crate::{
     access::{
         AccountError, Accounts, AgentPermission, AuthorizedAgent, Caller as AccountCaller,
-        DeployToken, Principal, ResultSource, ReviewLink, Slot, SlotScope,
+        DeployToken, Principal, ResultSources, ReviewLink, Slot, SlotScope, SourceAccount,
     },
     activity::{Activity, TraceRecorder},
     elicitation::{AWAITING_FORM, FormClock, FormDelivery, FormError, INPUT_TIMEOUT, Prompt},
@@ -36,7 +36,7 @@ use super::{
     AppData, AppStore, Build, StoreError, Version,
     events::{
         EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents,
-        ResultSources, ToolOutput,
+        ToolOutput,
     },
     manifest, query,
     transaction::{InvocationTransaction, Mode},
@@ -1335,12 +1335,14 @@ fn bind_sources(
             .accounts
             .get(slot)
             .ok_or(InvocationError::Forbidden)?;
-        sources.insert(ResultSource::Account {
-            app: app.into(),
-            slot: slot.into(),
-            account: account.clone(),
-            personal: declaration.scope == AccountScope::Personal,
-        });
+        sources
+            .entry(app.into())
+            .or_default()
+            .insert(SourceAccount {
+                slot: slot.into(),
+                account: account.clone(),
+                personal: declaration.scope == AccountScope::Personal,
+            });
     }
     Ok(())
 }
@@ -1696,7 +1698,8 @@ impl ApplicationContext {
     }
 
     fn track_accounts(&self, slot: &Slot<'_>, ids: &[String]) -> Result<()> {
-        if !matches!(self.authority, ExecutionAuthority::Active)
+        if ids.is_empty()
+            || !matches!(self.authority, ExecutionAuthority::Active)
             || (self.manifest.events.is_empty() && !self.caller.carries_result())
         {
             return Ok(());
@@ -1707,8 +1710,9 @@ impl ApplicationContext {
             .map_err(|_| StoreError::Invalid("event buffer"))?;
         events
             .accounts
-            .extend(ids.iter().map(|account| ResultSource::Account {
-                app: self.app.clone(),
+            .entry(self.app.clone())
+            .or_default()
+            .extend(ids.iter().map(|account| SourceAccount {
                 slot: slot.name.to_owned(),
                 account: account.clone(),
                 personal: slot.scope == SlotScope::Personal,

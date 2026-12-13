@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::access::{
-    AgentPermissions, Caller, GrantScope, ResultSource, Slot, SlotScope, ToolAccess, Transport,
+    AgentPermissions, Caller, GrantScope, Slot, SlotScope, SourceAccount, ToolAccess, Transport,
     VaultKey,
     grants::RefreshOutcome,
     oauth::{ClientRegistration, OAuth},
@@ -159,12 +159,14 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
             accounts: vec![allowed]
         }
     );
-    let event = std::collections::BTreeSet::from([ResultSource::Account {
-        app: tools[0].app.clone(),
-        account: selected.id.clone(),
-        slot: PERSONAL.name.into(),
-        personal: true,
-    }]);
+    let event = std::collections::BTreeMap::from([(
+        tools[0].app.clone(),
+        std::collections::BTreeSet::from([SourceAccount {
+            account: selected.id.clone(),
+            slot: PERSONAL.name.into(),
+            personal: true,
+        }]),
+    )]);
     let epoch = accounts
         .require_agent_event(&oauth_agent, &tools[0], "note.updated", false)
         .unwrap();

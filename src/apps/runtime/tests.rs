@@ -855,7 +855,11 @@ async fn event_tools_take_account_scope_through_enumeration_and_workflow_history
     for event in [&first, &later] {
         assert_eq!(event.payload, json!({"ids":ids}));
     }
-    assert_eq!([first.accounts.len(), later.accounts.len()], [2, 2]);
+    assert_eq!([first.accounts.len(), later.accounts.len()], [1, 1]);
+    assert_eq!(
+        [first.accounts["inbox"].len(), later.accounts["inbox"].len()],
+        [2, 2]
+    );
     let subscriber = |label: &str, allowed: &[String]| {
         event_subscriber(
             &accounts,
@@ -886,10 +890,9 @@ async fn event_tools_take_account_scope_through_enumeration_and_workflow_history
             );
         }
         assert!(
-            event
-                .accounts
+            event.accounts["inbox"]
                 .iter()
-                .all(|link| matches!(link, ResultSource::Account {app, slot, account, personal: true} if app == "inbox" && slot == "mail" && ids.contains(account)))
+                .all(|link| link.slot == "mail" && link.personal && ids.contains(&link.account))
         );
     }
 }
@@ -1120,6 +1123,8 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
                 } else {
                     assert_eq!(output.value, json!({"ids":[ids[1]]}));
                     assert_eq!(output.sources.len(), 1);
+                    assert_eq!(output.sources["inbox"].len(), 1);
+                    assert_eq!(output.sources["inbox"].first().unwrap().account, ids[1]);
                 }
             }
         }
