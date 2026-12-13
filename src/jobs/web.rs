@@ -1009,7 +1009,7 @@ impl WorkflowStepBody {
                         | "/propertyNames"
                         | "/minProperties"
                         | "/maxProperties"
-                );
+                ) || rule.starts_with("/propertyNames/");
             }
             let literal = self.input.pointer(error.instance_path().as_str()).is_some();
             if let Some(field) = rule
