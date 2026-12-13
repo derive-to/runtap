@@ -173,6 +173,9 @@ async function accountHints(page, owner, other, approve) {
   assert.equal(absent.account, "unavailable");
   assert.equal(absent.connection_url, undefined);
   assert.equal(new URL(absent.setup_url).origin,origin);
+  await page.goto(absent.setup_url);
+  assert.equal(await page.getByLabel("Account purpose", {exact:true}).inputValue(), "work");
+  assert.equal(new URL(page.url()).searchParams.get("tool"), "privateStats");
   const shared = await inspect(owner, "sharedStats");
   assert.equal(shared.account, "shared");
   assert.equal(shared.setup_url,undefined);

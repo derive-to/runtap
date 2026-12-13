@@ -184,7 +184,7 @@ try {
   await assert.rejects(programClient.callTool({ name: "ledger.account_probe" }),
     error => {
       assert.equal(error.data?.reason, "account_required");
-      assert.equal(error.data.action_url, origin + "/apps?app=ledger&view=access");
+      assert.equal(error.data.action_url, origin + "/apps?app=ledger&view=access&tool=account_probe");
       assert.ok(error.message.includes(error.data.action_url));
       return true;
     });

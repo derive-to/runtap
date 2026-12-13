@@ -43,7 +43,7 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   const files = {
     "app.ts": `import {defineApp} from '@runtap/sdk'; export default defineApp({
   name:"Project brief",accounts:{mine:{scope:"personal",origin:"https://personal.example.com"},team:{scope:"app",origin:"https://shared.example.com"}},
-  tools:{status:{readOnly:true,input:{type:"object"},run(){return {phase:"Review"}}},broken:{input:{type:"object"},run(){throw new Error("Missing project")}}}
+  tools:{status:{readOnly:true,network:{accounts:["team"]},input:{type:"object"},run(){return {phase:"Review"}}},broken:{input:{type:"object"},run(){throw new Error("Missing project")}}}
 })`,
   };
   await api("apps", { id: app });
@@ -78,6 +78,23 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   await member.getByText(/no longer have access/i).waitFor({ timeout: 15000 });
   assert.equal(await member.locator("#app-workspace").count(), 0);
   console.log("PASS shared integration opens, private catalog metadata absent, no editing, revocation closes it");
+
+  const role = "apps/project/members/" + subject;
+  await api(role, { role: "editor" }, "PUT");
+  const setup = origin + "/apps?app=project&view=access&tool=status";
+  await member.goto(setup);
+  assert.equal(await member.getByLabel("Account purpose").inputValue(), "team");
+  await api(role, { role: "user" }, "PUT");
+  await member.reload();
+  await member.getByText(/Ask an app editor to check the shared account/).waitFor();
+  assert.equal(await member.locator("#link-account").count(), 0);
+  await member.getByRole("button", { name: "View other accounts" }).press("Enter");
+  await member.getByRole("heading", { name: "Personal account" }).waitFor();
+  assert.equal(new URL(member.url()).searchParams.has("tool"), false);
+  await member.goto(setup + "&purpose=retired");
+  await member.getByText(/This account purpose is unavailable/).waitFor();
+  assert.equal(await member.locator("#link-account").count(), 0);
+  console.log("PASS a shared or missing purpose never opens the member’s personal credentials by default");
 });
 workspace("Operate a busy workspace", async ({ page, url, api, browser, out, capture, cli }) => {
   const { origin } = url;
