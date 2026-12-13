@@ -812,7 +812,7 @@ async fn renewed_approval_preserves_the_remaining_step_retries() {
     .await;
     assert_eq!(renewed["review"]["tool"], "restricted", "{renewed}");
     assert_ne!(step_review(&first), step_review(&renewed));
-    assert_eq!(restricted_attempts(&host).await, 1);
+    assert_eq!(failed_attempts(&host, "restricted").await, 1);
     assert_eq!(
         host.approve(&step_review(&renewed)).await.status(),
         StatusCode::NO_CONTENT
@@ -823,7 +823,7 @@ async fn renewed_approval_preserves_the_remaining_step_retries() {
     .await;
     assert_eq!(remaining["status"], "waiting");
     assert!(remaining.get("review").is_none());
-    assert_eq!(restricted_attempts(&host).await, 2);
+    assert_eq!(failed_attempts(&host, "restricted").await, 2);
     drop(host.daemon);
     set_workflow_due(&profile, &first, "pending", 0);
 
@@ -834,19 +834,45 @@ async fn renewed_approval_preserves_the_remaining_step_retries() {
     .await;
     assert_eq!(failed["error"], "app operation", "{failed}");
     assert!(failed.get("review").is_none());
-    assert_eq!(restricted_attempts(&host).await, 3);
+    assert_eq!(failed_attempts(&host, "restricted").await, 3);
     assert_eq!(mutation_receipts(&profile), 0);
 }
 
-async fn restricted_attempts(host: &Host) -> usize {
+async fn failed_attempts(host: &Host, tool: &str) -> usize {
     let activity = host.admin(Method::GET, "/api/activity", None).await;
     value(activity, StatusCode::OK)
         .await
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| r["tool"] == "restricted" && r["outcome"] == "failed")
+        .filter(|r| r["tool"] == tool && r["outcome"] == "failed")
         .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn non_retryable_tool_errors_stop_workflow_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let mut attempts = Vec::new();
+    for tool in ["refuseRead", "refuseWrite", "retryRead"] {
+        let path = start_fixture_workflow(&host, tool).await;
+        let run = wait_workflow(&host, &path, |r| r["status"] == "errored").await;
+        assert_eq!(run["error"], "app operation", "{run}");
+        attempts.push((tool, failed_attempts(&host, tool).await));
+    }
+    assert_eq!(
+        attempts,
+        [("refuseRead", 1), ("refuseWrite", 1), ("retryRead", 3)]
+    );
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 0);
+    assert_eq!(mutation_receipts(&profile), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

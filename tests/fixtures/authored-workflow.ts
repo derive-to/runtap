@@ -1,4 +1,4 @@
-import { defineApp, workflow } from "@runtap/sdk";
+import { defineApp, NonRetryableError, workflow } from "@runtap/sdk";
 
 const note = {
   type: "object",
@@ -7,11 +7,23 @@ const note = {
   additionalProperties: false,
 } as const;
 
+const retryTwice = { retries: { limit: 2, delay: 1 } };
+
+function refuse(): never {
+  throw new NonRetryableError("Private refusal reason");
+}
+
 export default defineApp({
   name: "Workflow ledger",
   accounts: { reporter: { scope: "personal", origin: "https://reporter.example.test" } },
   migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
   workflows: {
+    refuseRead: workflow({ input: note }, async ({ step }, input) =>
+      step.runQuery("read", "refuseRead", input, retryTwice)),
+    refuseWrite: workflow({ input: note }, async ({ step }, input) =>
+      step.runMutation("write", "refuseWrite", input, retryTwice)),
+    retryRead: workflow({ input: note }, async ({ step }, input) =>
+      step.runQuery("read", "retryRead", input, retryTwice)),
     filled: workflow({ input: note }, async ({ step }, input) => {
       await step.do("fill", async () => input.text.repeat(1024 * 1024 - 56));
       return step.runMutation("start", "start", input);
@@ -69,6 +81,21 @@ export default defineApp({
     }),
   },
   tools: {
+    refuseRead: { input: note, readOnly: true, run: refuse },
+    refuseWrite: {
+      input: note,
+      async run({ sql }, input) {
+        await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
+        return refuse();
+      },
+    },
+    retryRead: {
+      input: note,
+      readOnly: true,
+      run() {
+        throw Object.assign(new Error("Transient"), { name: "NonRetryableError" });
+      },
+    },
     start: {
       input: note,
       run: ({ workflows }, input) => workflows.start({ workflow: "deliver", input, key: "request-1" }),
