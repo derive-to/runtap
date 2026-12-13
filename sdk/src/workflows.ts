@@ -62,6 +62,7 @@ export interface WorkflowRun {
   readonly output?: Json;
   readonly error?: string;
   readonly step?: string;
+  readonly review?: { readonly id: string; readonly tool: string };
 }
 
 export interface WorkflowControls {

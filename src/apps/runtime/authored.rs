@@ -22,6 +22,7 @@ pub(super) struct WorkflowLease {
     access: StepAccess,
     origin_tool: Option<String>,
     external_key: Option<String>,
+    reviewed: Option<(Arc<Manifest>, usize)>,
 }
 
 impl WorkflowLease {
@@ -32,6 +33,20 @@ impl WorkflowLease {
             .map_err(workflow_error)?
         {
             return Err(InvocationError::Forbidden);
+        }
+        if let Some((manifest, index)) = &self.reviewed {
+            let job = self.claim.job();
+            runtime.apps.require_active(app, &job.summary.version)?;
+            if !runtime.accounts.approved_links_current(
+                app,
+                caller.account_caller(),
+                &review_slots(manifest, caller, Some(&manifest.tools[*index])),
+                job.approval_bindings
+                    .as_ref()
+                    .ok_or(InvocationError::Forbidden)?,
+            )? {
+                return Err(AccountError::StaleApproval.into());
+            }
         }
         if let Some(tool) = &self.origin_tool {
             caller.confirm(&runtime.accounts, app, tool, Some(false))?;
@@ -261,6 +276,7 @@ impl AppRuntime {
             access: StepAccess::External,
             origin_tool: spec.origin_tool.clone(),
             external_key: None,
+            reviewed: None,
         };
         lease.confirm(self, &caller, &lease.claim.job().summary.app_id)?;
         Ok(AuthoredExecution {
@@ -372,6 +388,10 @@ impl AuthoredExecution {
         }
         let mut workflow = self.lease.clone();
         workflow.access = access;
+        if job.approval_bindings.is_some() {
+            workflow.reviewed = Some((Arc::clone(self.build.manifest()), tool_index));
+            workflow.confirm(&self.runtime, &self.caller, &summary.app_id)?;
+        }
         let prepared = PreparedInvocation {
             app: summary.app_id.clone(),
             version: summary.version.clone(),
@@ -385,11 +405,12 @@ impl AuthoredExecution {
             workflow: Some(workflow),
             forms: None,
         };
-        let reviewed = self
-            .runtime
-            .review_invocation(prepared)
-            .await?
-            .without_approval()?;
+        let review = self.runtime.review_invocation(prepared).await?;
+        let reviewed = if job.approval_bindings.is_some() {
+            review.approved()
+        } else {
+            review.without_approval()?
+        };
         self.runtime.invoke_prepared(reviewed).await
     }
 }

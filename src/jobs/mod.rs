@@ -47,7 +47,8 @@ const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, sta
     approval_bindings,subject,grant_id,workflow";
 const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
 const CANCEL_JOB: &str = "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2
-    WHERE id=?1 AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL";
+    WHERE id=coalesce((SELECT stored_id FROM job_reviews WHERE id=?1),?1)
+    AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL";
 const RUNNABLE: &str = "ready.state='pending' AND NOT EXISTS (
     SELECT 1 FROM scheduled_jobs AS running
     WHERE running.app_id=ready.app_id AND running.id<>ready.id
@@ -409,8 +410,7 @@ impl JobStore {
     ) -> Result<()> {
         self.transition(
             "UPDATE scheduled_jobs SET state='pending',approved_at=?4,approval_bindings=?5
-             WHERE id=?1 AND app_id=?2 AND input=?3 AND state='awaiting_approval'
-               AND pending_inputs IS NULL",
+             WHERE id=(SELECT stored_id FROM job_reviews WHERE id=?1 AND app_id=?2 AND input=?3)",
             params![
                 id,
                 app,
@@ -440,8 +440,7 @@ impl JobStore {
     pub fn approval_input(&self, app: &str, id: &str) -> Result<Value> {
         self.connect(false)?
             .query_row(
-                "SELECT input FROM scheduled_jobs WHERE id=?1 AND app_id=?2 AND state='awaiting_approval'
-                 AND pending_inputs IS NULL",
+                "SELECT input FROM job_reviews WHERE id=?1 AND app_id=?2",
                 params![id, app],
                 |row| crate::sqlite::json(row, 0),
             )
@@ -693,7 +692,25 @@ impl JobStore {
 
     pub fn get(&self, id: &str) -> Result<Job> {
         let db = self.connect(false)?;
-        self.get_from(&db, id)
+        let tx = db.unchecked_transaction()?;
+        match self.get_from(&tx, id) {
+            Err(JobError::NotFound) => {
+                let (parent, tool, input): (String, String, Value) = tx
+                    .query_row(
+                        "SELECT stored_id,tool,input FROM job_reviews WHERE id=?1",
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?, crate::sqlite::json(row, 2)?)),
+                    )
+                    .optional()?
+                    .ok_or(JobError::NotFound)?;
+                let mut job = self.get_from(&tx, &parent)?;
+                job.summary.id = id.into();
+                job.summary.tool = tool;
+                job.input = input;
+                Ok(job)
+            }
+            result => result,
+        }
     }
 
     fn get_from(&self, db: &Connection, id: &str) -> Result<Job> {

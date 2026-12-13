@@ -211,10 +211,8 @@ impl JobStore {
     ) -> Result<Vec<serde_json::Value>> {
         let db = self.connect(false)?;
         let mut query = db.prepare(
-            "SELECT id,app_id,tool,subject,grant_id,workflow FROM scheduled_jobs
-             WHERE state='awaiting_approval' AND pending_inputs IS NULL
-               AND coalesce(subject, (SELECT subject FROM workflows WHERE id=scheduled_jobs.workflow), ?1)=?1
-               AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)
+            "SELECT id,app_id,tool,subject,grant_id,workflow,stored_id,current_step FROM job_reviews
+             WHERE coalesce(subject, (SELECT subject FROM workflows WHERE id=job_reviews.workflow), ?1)=?1
              ORDER BY created_at,id",
         )?;
         let mut rows = query.query([actor.subject()])?;
@@ -240,7 +238,12 @@ impl JobStore {
                 None => RunIdentity::from_row(row)?,
             };
             if identity.visible_to(accounts, actor, edit)? {
-                reviews.push(serde_json::json!({"id": row.get::<_,String>(0)?, "app":app, "tool":row.get::<_,String>(2)?}));
+                let mut review = serde_json::json!({"id": row.get::<_,String>(0)?, "app":app, "tool":row.get::<_,String>(2)?});
+                if let Some(step) = row.get::<_, Option<String>>(7)? {
+                    review["workflow"] =
+                        serde_json::json!({"id":row.get::<_,String>(6)?, "step":step});
+                }
+                reviews.push(review);
                 if reviews.len() == 100 {
                     break;
                 }

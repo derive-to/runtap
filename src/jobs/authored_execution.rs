@@ -194,27 +194,36 @@ async fn advance(
         Ok(execution) => execution,
         Err(error) => return Progress::Fail(reason(&error)),
     };
-    let replay = match execution.replay(&spec.history, None).await {
-        Ok(value) => serde_json::from_value::<Replay>(value),
-        Err(InvocationError::Runner(RunnerError::Busy | RunnerError::Deadline))
-            if spec.attempts < 3 =>
-        {
-            return Progress::Retry(now_millis().saturating_add(1000));
-        }
-        Err(error) => return Progress::Fail(reason(&error)),
+    if spec.review.is_some() != claim.job().approval_bindings.is_some() {
+        return Progress::Fail("review unavailable");
+    }
+    let next = match &spec.review {
+        Some(action) => action.clone(),
+        None => match execution.replay(&spec.history, None).await {
+            Ok(value) => value,
+            Err(InvocationError::Runner(RunnerError::Busy | RunnerError::Deadline))
+                if spec.attempts < 3 =>
+            {
+                return Progress::Retry(now_millis().saturating_add(1000));
+            }
+            Err(error) => return Progress::Fail(reason(&error)),
+        },
     };
-    let Action { name, kind } = match replay {
+    let Action { name, kind } = match Replay::deserialize(&next) {
         Ok(Replay::Next { action }) if spec.history.len() < MAX_STEPS => action,
         Ok(Replay::Next { .. }) => return Progress::Fail("step limit"),
-        Ok(Replay::Complete { output }) => {
+        Ok(Replay::Complete { output }) if spec.review.is_none() => {
             return if execution.validate_output(&output).is_ok() && fits(&output, &[]) {
                 Progress::Completed(output)
             } else {
                 Progress::Fail("output schema or size")
             };
         }
-        Err(_) => return Progress::Fail("workflow response"),
+        _ => return Progress::Fail("workflow response"),
     };
+    if spec.review.is_some() && !matches!(kind, Step::Query { .. } | Step::Mutation { .. }) {
+        return Progress::Fail("invalid reviewed step");
+    }
     if name.is_empty()
         || name.len() > 200
         || spec
@@ -319,6 +328,15 @@ async fn advance(
     .await
     {
         Ok(Ok(output)) => checkpoint(tag, output, now_millis()),
+        Ok(Err(InvocationError::ApprovalRequired))
+            if spec.review.is_none() && claim.job().identity.subject().is_some() =>
+        {
+            if payload(&next).is_ok() {
+                Progress::Review(next)
+            } else {
+                Progress::Fail("review size")
+            }
+        }
         Ok(Err(
             error @ (InvocationError::ApprovalRequired
             | InvocationError::ApprovalDenied

@@ -20,6 +20,11 @@ export default defineApp({
       await step.sleep("wait", "2 seconds");
       return step.runQuery("read", "latest", {});
     }),
+    reviewed: workflow({ input: note, output: note }, async ({ step }, input) => {
+      await step.runQuery("preview", "inspect", input);
+      const resolved = await step.runQuery("confirm", "inspect", input);
+      return step.runMutation("save", "restricted", resolved);
+    }),
     gated: workflow({ input: note }, async ({ step }, input) =>
       step.runMutation("requires approval", "restricted", input)),
     later: workflow({ input: note }, async ({ step }, input) => {
@@ -45,6 +50,14 @@ export default defineApp({
       async run({ sql }, input) {
         await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
         return input;
+      },
+    },
+    inspect: {
+      input: note,
+      readOnly: true,
+      approval: true,
+      async run(_, input) {
+        return { text: input.text.toUpperCase() };
       },
     },
     restricted: {

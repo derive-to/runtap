@@ -16,13 +16,29 @@ CREATE TABLE IF NOT EXISTS authored_workflow_runs (
     origin_tool TEXT,
     bindings TEXT NOT NULL CHECK(json_valid(bindings)),
     current_step TEXT,
+    review_id TEXT UNIQUE,
+    review TEXT CHECK(review IS NULL OR json_valid(review)),
     attempts INTEGER NOT NULL DEFAULT 0,
     in_flight INTEGER NOT NULL DEFAULT 0 CHECK(in_flight IN (0,1)),
     error TEXT,
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
+    CHECK((review IS NULL) = (review_id IS NULL)),
     UNIQUE(app,scope,idempotency)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS authored_workflows_by_app ON authored_workflow_runs(app,job);
+CREATE VIEW IF NOT EXISTS job_reviews AS
+SELECT j.id AS stored_id,coalesce(w.review_id,j.id) AS id,j.app_id,
+       CASE WHEN w.job IS NULL THEN j.tool ELSE w.review->>'$.action.tool' END AS tool,
+       CASE WHEN w.job IS NULL THEN j.input ELSE w.review->'$.action.input' END AS input,
+       j.created_at,j.subject,j.grant_id,j.workflow,w.current_step
+FROM scheduled_jobs AS j LEFT JOIN authored_workflow_runs AS w ON w.job=j.id
+WHERE j.state='awaiting_approval' AND j.pending_inputs IS NULL
+      AND (w.job IS NULL OR w.review_id IS NOT NULL);
+CREATE TRIGGER IF NOT EXISTS discard_cancelled_review
+AFTER UPDATE OF state ON scheduled_jobs WHEN NEW.state='cancelled'
+BEGIN
+    UPDATE authored_workflow_runs SET review_id=NULL, review=NULL WHERE job=NEW.id;
+END;
 CREATE TABLE IF NOT EXISTS authored_workflow_checkpoints (
     job TEXT NOT NULL REFERENCES authored_workflow_runs(job),
     ordinal INTEGER NOT NULL,
@@ -56,6 +72,14 @@ pub(crate) struct AuthoredRun {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<StepReview>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct StepReview {
+    pub id: String,
+    pub tool: String,
 }
 
 #[derive(Serialize)]
@@ -86,9 +110,11 @@ pub(crate) struct AuthoredState {
     pub bindings: ApprovalBindings,
     pub attempts: u32,
     pub history: Vec<Value>,
+    pub(super) review: Option<Value>,
 }
 
 pub(super) enum Progress {
+    Review(Value),
     Completed(Value),
     Checkpoint { due: i64, receipt: Value },
     Retry(i64),
@@ -249,17 +275,28 @@ impl JobStore {
     }
 
     fn read_authored(&self, db: &rusqlite::Connection, job: Job) -> Result<AuthoredRun> {
-        let (step, error, stopped): (Option<String>, Option<String>, bool) = db
+        let (step, error, stopped, review) = db
             .query_row(
-                "SELECT current_step,error,stopped FROM authored_workflow_runs WHERE job=?1",
+                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool'
+                 FROM authored_workflow_runs WHERE job=?1",
                 [&job.summary.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    let review = match job.summary.state {
+                        State::AwaitingApproval => Some(StepReview {
+                            id: row.get(3)?,
+                            tool: row.get(4)?,
+                        }),
+                        _ => None,
+                    };
+                    Ok((row.get(0)?, row.get(1)?, row.get::<_, bool>(2)?, review))
+                },
             )
             .optional()?
             .ok_or(JobError::NotFound)?;
         let status = match job.summary.state {
             State::Pending if job.summary.due_at > now_millis() => "waiting",
-            State::AwaitingApproval | State::Pending => "queued",
+            State::AwaitingApproval => "waiting",
+            State::Pending => "queued",
             State::Claimed | State::Dispatched if stopped => "terminated",
             State::Claimed | State::Dispatched => "running",
             State::Completed => "complete",
@@ -277,6 +314,7 @@ impl JobStore {
             output: job.result,
             error,
             step,
+            review,
         })
     }
 
@@ -285,11 +323,11 @@ impl JobStore {
         claim: &Claim,
     ) -> Result<Option<AuthoredState>> {
         let id = &claim.job.summary.id;
-        let Some((origin_tool, bindings, attempts)) = db
+        let Some((origin_tool, bindings, attempts, review)) = db
             .query_row(
-                "SELECT origin_tool,bindings,attempts FROM authored_workflow_runs WHERE job=?1",
+                "SELECT origin_tool,bindings,attempts,review FROM authored_workflow_runs WHERE job=?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?, crate::sqlite::optional_json(row, 3)?)),
             )
             .optional()?
         else {
@@ -306,6 +344,7 @@ impl JobStore {
             bindings: serde_json::from_str(&bindings)?,
             attempts,
             history,
+            review,
         }))
     }
 
@@ -353,6 +392,7 @@ impl JobStore {
     ) -> Result<()> {
         self.write(|tx| {
             let (state, due, result, error) = match progress {
+                Progress::Review(_) => ("awaiting_approval", now_millis(), None, None),
                 Progress::Checkpoint { due, .. } | Progress::Retry(due) => {
                     ("pending", *due, None, None)
                 }
@@ -368,10 +408,17 @@ impl JobStore {
                 [id],
                 |row| row.get::<_, bool>(0),
             )?;
+            let retry = !stopped && matches!(progress, Progress::Retry(_));
+            let (review_id, review) = match progress {
+                Progress::Review(action) if !stopped => (Some(super::random_id::<16>()?), Some(payload(action)?)),
+                _ => (None, None),
+            };
             if tx.execute(
                 "UPDATE scheduled_jobs SET state=?3, due_at=?4,
                     claimed_at=NULL, dispatched_at=NULL,
-                    finished_at=CASE WHEN ?3='pending' THEN NULL ELSE ?4 END,
+                    finished_at=CASE WHEN ?3 IN ('pending','awaiting_approval') THEN NULL ELSE ?4 END,
+                    approved_at=CASE WHEN ?6 THEN approved_at END,
+                    approval_bindings=CASE WHEN ?6 THEN approval_bindings END,
                     result=?5, failure=CASE WHEN ?3='failed' THEN 'invocation_failed' ELSE NULL END,
                     generation=generation+1
                  WHERE id=?1 AND generation=?2 AND state='dispatched'",
@@ -380,7 +427,7 @@ impl JobStore {
                     claim.generation,
                     if stopped { "cancelled" } else { state },
                     if stopped { now_millis() } else { due },
-                    if stopped { None } else { result }
+                    if stopped { None } else { result }, retry
                 ],
             )? != 1
             {
@@ -394,12 +441,14 @@ impl JobStore {
             }
             tx.execute(
                 "UPDATE authored_workflow_runs SET error=?2,in_flight=0,
+                    review_id=CASE WHEN ?4 THEN review_id ELSE ?5 END,
+                    review=CASE WHEN ?4 THEN review ELSE ?6 END,
                     attempts=CASE WHEN ?3 THEN 0 WHEN ?4 THEN attempts+1 ELSE attempts END WHERE job=?1",
                 params![
                     id,
                     error.filter(|_| !stopped),
                     matches!(progress, Progress::Checkpoint { .. }),
-                    matches!(progress, Progress::Retry(_))
+                    retry, review_id, review
                 ],
             )?;
             Ok(())
