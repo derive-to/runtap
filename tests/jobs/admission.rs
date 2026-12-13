@@ -152,3 +152,91 @@ async fn literal_workflow_steps_apply_policy_before_the_first_run() {
     assert_eq!(accepted["steps"][0]["state"], "pending");
     assert_eq!(accepted["steps"][1]["state"], "awaiting_approval");
 }
+
+async fn ledger(host: &Host) {
+    value(
+        host.admin(
+            Method::POST,
+            "/api/catalog/install",
+            Some(json!({"entry":"ledger","id":"ledger"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn impossible_destinations_never_start_the_first_ledger_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    ledger(&host).await;
+    let path = "/api/apps/ledger/workflows";
+    for (input, field) in [
+        (json!({}), "mesage"),
+        (json!({"message":"literal"}), "extra"),
+    ] {
+        let plan = json!({"due_at":0,"steps":[
+            {"tool":"record","input":{"message":"first"}},
+            {"tool":"record","input":input,"from_previous":{(field):"/saved"}}
+        ]});
+        let reply = host.admin(Method::POST, path, Some(plan)).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    }
+    let runs = value(host.admin(Method::GET, path, None).await, StatusCode::OK).await;
+    assert_eq!(runs, json!([]));
+    let list = host
+        .admin(Method::POST, "/api/apps/ledger/tools/list", Some(json!({})))
+        .await;
+    assert_eq!(value(list, StatusCode::OK).await, json!({"notes":[]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        export default defineApp({
+          tools: {
+            copy: {
+              input: {
+                type: "object",
+                properties: { title: { type: "string", minLength: 1 } },
+                required: ["title"],
+                patternProperties: { "^item-": { type: "string" } },
+                additionalProperties: false,
+                if: { properties: {"item-a": {type:"null"}}, required: ["item-a"] },
+                then: { required: ["other"] }
+              },
+              run: async (_,input) => input,
+            }
+          }
+        });
+    "#;
+    deploy(&host, source).await;
+    let path = "/api/apps/policy/workflows";
+    let mut plan = json!({"due_at":0,"steps":[
+        {"tool":"copy","input":{"title":"mapped"}},
+        {"tool":"copy","input":{},"from_previous":{"item-a":"/title"}}
+    ]});
+    for input in [json!({"title":""}), json!({})] {
+        plan["steps"][1]["input"] = input;
+        let reply = host.admin(Method::POST, path, Some(plan.clone())).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    }
+    plan["steps"][1]["input"] = json!({"title":"kept"});
+    let created = value(
+        host.admin(Method::POST, path, Some(plan)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let job = format!(
+        "/api/apps/policy/jobs/{}",
+        created["steps"][1]["id"].as_str().unwrap()
+    );
+    let done = wait_workflow(&host, &job, |v| v["job"]["state"] == "completed").await;
+    assert_eq!(done["result"], json!({"title":"kept","item-a":"mapped"}));
+}
