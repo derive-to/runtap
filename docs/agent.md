@@ -43,8 +43,10 @@ and installing.
 - To reuse integrations, request `workflow` with a participating app ID and
   the plan format below. Map outputs to the next tool. Leave credentials
   and account selection to each app. The plan does not grant interactive
-  access. Check `schedules` after deployment and use `control` to propose
-  a pause, resume, immediate run or cancellation.
+  access. After deployment, call `runtap_read` with topic `schedules` and
+  the app ID. If the result includes `next_after`, pass it as `after` with
+  the same app to see more schedules. Use `control` to propose a pause,
+  resume, immediate run or cancellation.
 
 ## Find a tool or integration with the CLI
 
@@ -118,8 +120,10 @@ a Monday check-in and waits for review before copying the saved text to notes.
 ```
 
 Run `runtap app workflow updates --plan weekly.json` once. That creates an
-active schedule. Use `runtap app schedules updates` to confirm it and
-`runtap app workflow updates --run ID` with its `last_workflow` after a run.
+active schedule. Use `runtap app schedules updates` to confirm it. If more
+than 100 schedules are visible, the CLI prints a cursor on standard error.
+Continue with `runtap app schedules updates --after CURSOR`. After a run,
+use its `last_workflow` ID with `runtap app workflow updates --run ID`.
 Use Runs in the dashboard to review, pause or stop it. A stopped agent is
 fine. The daemon must be running to execute work.
 

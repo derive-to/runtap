@@ -990,6 +990,36 @@ fn newer_history_keeps_pending_work_visible_and_cancellable() {
 }
 
 #[test]
+fn schedule_pages_keep_tied_rows_in_order_before_cancelled_work() {
+    let (_dir, store) = temp_store();
+    let create = |now| {
+        store
+            .create_recurring(schedule(500, Effect::Local), 60, false, now)
+            .unwrap()
+            .id
+    };
+    let mut active = [create(10), create(10)];
+    active.sort();
+    let cancelled = create(20);
+    store.cancel_recurring("ledger", &cancelled, 21).unwrap();
+    let mut after = None;
+    for id in active.into_iter().chain([cancelled]) {
+        let page = store
+            .recurring_matching("ledger", None, 1, after.as_deref(), |_| Ok(true))
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, id);
+        after = Some(page[0].cursor());
+    }
+    assert!(
+        store
+            .recurring_matching("ledger", None, 1, after.as_deref(), |_| Ok(true))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn pending_pages_keep_tied_jobs_reachable_after_an_insertion() {
     let (dir, store) = temp_store();
     let accounts = crate::access::Accounts::open(dir.path()).unwrap();

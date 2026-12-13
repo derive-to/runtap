@@ -46,6 +46,7 @@ pub(super) fn definitions() -> Vec<Tool> {
             "Inspect an app, get a dashboard starter or SDK examples, test files, or read approved source and schedules.",
             json!({
                 "topic":{"type":"string","enum":["app","starter","sdk","check","source","schedules"]},
+                "after":{"type":"string","description":"For schedules, continue from next_after with the same app."},
                 "origin":{"type":"string","description":"For app with configuration, supply the service origin."},
                 "section":{"type":"string","description":"SDK title. Omit to list."},
                 "app":{"type":"string"},"tool":{"type":"string","description":"For topic app, omit for a capability and approval overview. Specify one tool only when you need its input schema."},
@@ -199,7 +200,8 @@ impl Mcp {
             Some("check") => {
                 "Provide files as a path-to-text object and optional tests with tool and input."
             }
-            Some("source" | "schedules") => "Provide only topic and app.",
+            Some("source") => "Provide only topic and app.",
+            Some("schedules") => "Provide app and optionally after from the previous page.",
             Some("starter") => "Provide only topic starter.",
             Some("sdk") => "Provide topic sdk and an optional section title.",
             _ => "Choose topic app, starter, sdk, check, source or schedules.",

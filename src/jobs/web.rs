@@ -316,8 +316,32 @@ fn visit_automations(
         .map_err(job_error)
 }
 
-async fn schedules(request: JobRequest) -> Reply<Json<Vec<RecurringSchedule>>> {
-    listed_schedules(request, None).await.map(Json)
+#[derive(Serialize)]
+struct SchedulePage {
+    schedules: Vec<RecurringSchedule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_after: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleQuery {
+    after: Option<String>,
+}
+
+async fn schedules(
+    request: JobRequest,
+    Query(query): Query<ScheduleQuery>,
+) -> Reply<(HeaderMap, Json<Vec<RecurringSchedule>>)> {
+    let page = listed_schedules(request, None, query.after).await?;
+    let mut headers = HeaderMap::new();
+    if let Some(after) = page.next_after {
+        headers.insert(
+            "x-runtap-next-after",
+            after.parse().map_err(|_| ApiError::internal())?,
+        );
+    }
+    Ok((headers, Json(page.schedules)))
 }
 
 fn visible_schedule(
@@ -373,7 +397,8 @@ fn mark_retired(
 async fn listed_schedules(
     request: JobRequest,
     workspace: Option<&AuthorizedAgent>,
-) -> Reply<Vec<RecurringSchedule>> {
+    after: Option<String>,
+) -> Reply<SchedulePage> {
     let (State(state), _, Path(app)) = &request;
     let allow_shared = match workspace {
         Some(agent) => state.accounts.workspace_editor(agent, app)?,
@@ -381,12 +406,19 @@ async fn listed_schedules(
     };
     let show_accounts = workspace.is_none();
     job_scope(request, move |scope| {
+        const PAGE_SIZE: usize = 100;
         let mut schedules = scope
             .store
-            .recurring_matching(scope.app, Some(scope.viewer()), 100, |rule| {
-                visible_schedule(&scope, rule, allow_shared)
-            })
+            .recurring_matching(
+                scope.app,
+                Some(scope.viewer()),
+                PAGE_SIZE + 1,
+                after.as_deref(),
+                |rule| visible_schedule(&scope, rule, allow_shared),
+            )
             .map_err(job_error)?;
+        let next_after = (schedules.len() > PAGE_SIZE).then(|| schedules[PAGE_SIZE - 1].cursor());
+        schedules.truncate(PAGE_SIZE);
         let mut versions = BTreeMap::new();
         let mut selections = Selections::new(scope.state, scope.actor);
         for rule in &mut schedules {
@@ -395,7 +427,10 @@ async fn listed_schedules(
                 rule.show_accounts(&mut selections).map_err(job_error)?;
             }
         }
-        Ok(schedules)
+        Ok(SchedulePage {
+            schedules,
+            next_after,
+        })
     })
     .await
 }
@@ -404,17 +439,18 @@ pub(crate) async fn workspace_schedules(
     state: &HostState,
     actor: &AuthorizedAgent,
     app: &str,
+    after: Option<String>,
 ) -> Reply<Value> {
     let request = (
         State(state.clone()),
         actor.principal().clone(),
         Path(app.into()),
     );
-    let rows = listed_schedules(request, Some(actor)).await?;
+    let page = listed_schedules(request, Some(actor), after).await?;
     if !state.accounts.workspace_allowed(actor)? {
         return Err(ApiError::not_found());
     }
-    serde_json::to_value(rows).map_err(|_| ApiError::internal())
+    serde_json::to_value(page).map_err(|_| ApiError::internal())
 }
 
 async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
@@ -1760,6 +1796,10 @@ pub(super) fn job_error(error: JobError) -> ApiError {
             StatusCode::BAD_REQUEST,
             "Enter an IANA time zone, for example UTC or America/New_York.",
         ),
+        JobError::Invalid("schedule cursor") => ApiError(
+            StatusCode::BAD_REQUEST,
+            "Use the schedule cursor from the previous page.",
+        ),
         JobError::Invalid("recurrence interval") => ApiError(
             StatusCode::BAD_REQUEST,
             "Set every_seconds between 60 and 31536000.",
@@ -1870,7 +1910,12 @@ mod tests {
         store.mark_dispatched(&source, 121).unwrap();
         store.complete(&source, &json!({}), 122).unwrap();
         let flow = store.list_workflows("digest", 1).unwrap().pop().unwrap();
-        let list = || schedules((State(host.clone()), editor.clone(), Path("digest".into())));
+        let list = |after| {
+            schedules(
+                (State(host.clone()), editor.clone(), Path("digest".into())),
+                Query(ScheduleQuery { after }),
+            )
+        };
         let cancel = || {
             cancel_schedule((
                 State(host.clone()),
@@ -1915,7 +1960,17 @@ mod tests {
             .0
             .is_empty()
         );
-        assert_eq!(list().await.ok().unwrap().0.len(), 100);
+        assert!(matches!(
+            list(Some("invalid".into())).await,
+            Err(ApiError(StatusCode::BAD_REQUEST, _))
+        ));
+        let (headers, Json(first)) = list(None).await.ok().unwrap();
+        assert_eq!(first.len(), 100);
+        let cursor = headers["x-runtap-next-after"].to_str().unwrap().to_owned();
+        let (headers, Json(last)) = list(Some(cursor.clone())).await.ok().unwrap();
+        assert!(!headers.contains_key("x-runtap-next-after"));
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].id, visible.id);
         let inspect = |user: &Principal| {
             schedule_plan((
                 State(host.clone()),
@@ -1934,9 +1989,13 @@ mod tests {
             inspect(&editor).await,
             Err(ApiError(StatusCode::NOT_FOUND, _))
         ));
-        let rows = list().await.ok().unwrap().0;
+        let (headers, Json(rows)) = list(None).await.ok().unwrap();
+        assert!(!headers.contains_key("x-runtap-next-after"));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, visible.id);
+        let (_, Json(remaining)) = list(Some(cursor)).await.ok().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, visible.id);
         assert!(
             from_connection("connection")
                 .await

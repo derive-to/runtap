@@ -55,8 +55,13 @@ pub enum AppCommand {
         #[arg(long)]
         run: Option<String>,
     },
-    /// List recurring work, including the latest run IDs
-    Schedules { id: String },
+    /// List up to 100 schedules, including the latest run IDs
+    Schedules {
+        id: String,
+        /// Continue with the cursor printed after the previous page
+        #[arg(long)]
+        after: Option<String>,
+    },
     /// Read the result of a call that paused for approval
     Approval { id: String },
     /// Approve a pending call when terminal approvals are enabled
@@ -133,8 +138,12 @@ impl AppClient {
                 | AppCommand::Checkout { .. }
                 | AppCommand::Activate { .. }
         );
-        let result = self.run(command).await?;
+        let mut next_after = None;
+        let result = self.run(command, &mut next_after).await?;
         println!("{}", serde_json::to_string_pretty(&result)?);
+        if let Some(after) = next_after {
+            eprintln!("More schedules available. For the next page, set --after {after}");
+        }
         if activation && result.get("review").is_some() {
             return Err("Activation review required. Inspect the JSON and use runtap app approve-deploy to confirm.".into());
         }
@@ -265,7 +274,7 @@ impl AppClient {
         Ok(body)
     }
 
-    async fn run(&mut self, command: AppCommand) -> Result<Value> {
+    async fn run(&mut self, command: AppCommand, next_after: &mut Option<String>) -> Result<Value> {
         match command {
             AppCommand::List => self.send(Method::GET, &["apps"], None).await,
             AppCommand::Create { id } => {
@@ -384,9 +393,16 @@ impl AppClient {
                 }
                 Ok(outcome)
             }
-            AppCommand::Schedules { id } => {
-                self.send(Method::GET, &["apps", &id, "schedules"], None)
-                    .await
+            AppCommand::Schedules { id, after } => {
+                let mut url = self.endpoint(&["apps", &id, "schedules"])?;
+                if let Some(after) = after {
+                    url.query_pairs_mut().append_pair("after", &after);
+                }
+                let response = self.fetch(Method::GET, url, None).await?;
+                if let Some(cursor) = response.headers().get("x-runtap-next-after") {
+                    *next_after = Some(cursor.to_str()?.to_owned());
+                }
+                self.decode(response).await
             }
             AppCommand::Workflow { id, plan, run } => {
                 if let Some(run) = run {

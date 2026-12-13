@@ -128,7 +128,25 @@ pub struct RecurringSchedule {
     pub account_changed: bool,
 }
 
+fn schedule_cursor(cursor: &str) -> Option<(bool, i64, &str)> {
+    let (cancelled, rest) = cursor.split_once('.')?;
+    let (created_at, id) = rest.split_once('.')?;
+    if id.len() != 32 || !super::lower_hex(id) {
+        return None;
+    }
+    Some((cancelled.parse().ok()?, created_at.parse().ok()?, id))
+}
+
 impl RecurringSchedule {
+    pub(super) fn cursor(&self) -> String {
+        format!(
+            "{}.{}.{}",
+            self.cancelled_at.is_some(),
+            self.created_at,
+            self.id
+        )
+    }
+
     pub(super) fn show_accounts(&mut self, selections: &mut Selections<'_>) -> Result<()> {
         for step in &mut self.steps {
             if let Some(pins) = &step.selected_accounts {
@@ -334,7 +352,7 @@ impl JobStore {
         viewer: Option<(&str, bool)>,
         limit: u32,
     ) -> Result<Vec<RecurringSchedule>> {
-        self.recurring_matching(app, viewer, limit, |_| Ok(true))
+        self.recurring_matching(app, viewer, limit.min(100) as usize, None, |_| Ok(true))
     }
 
     pub(super) fn visit_active_schedules(
@@ -359,22 +377,34 @@ impl JobStore {
         &self,
         app: &str,
         viewer: Option<(&str, bool)>,
-        limit: u32,
+        limit: usize,
+        after: Option<&str>,
         mut visible: impl FnMut(&RecurringSchedule) -> Result<bool>,
     ) -> Result<Vec<RecurringSchedule>> {
         let (subject, shared) =
             viewer.map_or((None, true), |(subject, shared)| (Some(subject), shared));
+        let cursor = after
+            .map(|value| schedule_cursor(value).ok_or(JobError::Invalid("schedule cursor")))
+            .transpose()?;
         let db = self.connect(false)?;
         let mut statement = db.prepare(&format!(
             "SELECT {FIELDS} FROM {JOIN}
-             WHERE series.app_id=?1 AND (?2 IS NULL OR coalesce(
-                series.subject=?2, ?3
-             )) ORDER BY series.cancelled_at IS NOT NULL,series.created_at DESC,series.id"
+             WHERE series.app_id=?1 AND (?2 IS NULL OR coalesce(series.subject=?2, ?3))
+             AND (?4 IS NULL OR (series.cancelled_at IS NOT NULL, -series.created_at, series.id)
+                > (?4, -?5, ?6))
+             ORDER BY series.cancelled_at IS NOT NULL,series.created_at DESC,series.id"
         ))?;
-        let limit = limit.min(100) as usize;
+        let args = params![
+            app,
+            subject,
+            shared,
+            cursor.map(|c| c.0),
+            cursor.map(|c| c.1),
+            cursor.map(|c| c.2)
+        ];
         let mut result = Vec::new();
         if limit > 0 {
-            Self::visit_schedules(statement.query(params![app, subject, shared])?, |rule| {
+            Self::visit_schedules(statement.query(args)?, |rule| {
                 if visible(&rule)? {
                     result.push(rule);
                 }

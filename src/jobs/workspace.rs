@@ -262,7 +262,17 @@ impl WorkflowRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jobs::{workspace_schedule, workspace_schedules};
+    use crate::jobs::workspace_schedule;
+
+    async fn workspace_schedules(
+        host: &HostState,
+        agent: &AuthorizedAgent,
+        app: &str,
+    ) -> Reply<Value> {
+        let mut page = crate::jobs::workspace_schedules(host, agent, app, None).await?;
+        assert!(page.get("next_after").is_none());
+        Ok(page["schedules"].take())
+    }
 
     fn work_id() -> String {
         super::super::random_id::<16>().unwrap()

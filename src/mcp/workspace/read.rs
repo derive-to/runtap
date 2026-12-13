@@ -26,6 +26,7 @@ pub(super) enum Read {
     },
     Schedules {
         app: String,
+        after: Option<String>,
     },
     App {
         app: String,
@@ -73,11 +74,10 @@ impl Workspace {
                 self.require_editor(actor, &app)?;
                 Ok(json!({"app":app,"base":base,"active":summary.active,"files":files}))
             }
-            Read::Schedules { app } => {
-                let schedules = crate::jobs::workspace_schedules(host, actor, &app).await?;
-                Ok(
-                    json!({"schedules":schedules,"runs_url":format!("{}/apps?app={app}&view=runs",host.origin())}),
-                )
+            Read::Schedules { app, after } => {
+                let mut page = crate::jobs::workspace_schedules(host, actor, &app, after).await?;
+                page["runs_url"] = json!(format!("{}/apps?app={app}&view=runs", host.origin()));
+                Ok(page)
             }
             Read::App { app, tool, origin } => {
                 let requested = app;
