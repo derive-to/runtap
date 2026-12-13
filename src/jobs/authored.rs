@@ -386,11 +386,21 @@ impl JobStore {
         let id = &claim.job.summary.id;
         let Some((access, attempts, review, step, stopped)) = db
             .query_row(
-                "SELECT origin_tool,bindings,attempts,review,current_step,stopped FROM authored_workflow_runs WHERE job=?1",
+                "SELECT origin_tool,bindings,attempts,review,current_step,stopped
+                 FROM authored_workflow_runs WHERE job=?1",
                 [id],
                 |row| {
-                    let access = WorkflowAccess { origin_tool: row.get(0)?, bindings: crate::sqlite::json(row, 1)? };
-                    Ok((access, row.get(2)?, crate::sqlite::optional_json(row, 3)?, row.get::<_,Option<String>>(4)?, row.get(5)?))
+                    let access = WorkflowAccess {
+                        origin_tool: row.get(0)?,
+                        bindings: crate::sqlite::json(row, 1)?,
+                    };
+                    Ok((
+                        access,
+                        row.get(2)?,
+                        crate::sqlite::optional_json(row, 3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get(5)?,
+                    ))
                 },
             )
             .optional()?
@@ -447,35 +457,34 @@ impl JobStore {
         )
     }
 
-    pub(super) fn authored_in_flight(&self, claim: &Claim) -> Result<bool> {
-        Ok(self.connect(false)?.query_row(
-            "SELECT in_flight FROM authored_workflow_runs WHERE job=?1",
-            [&claim.job.summary.id],
-            |row| row.get(0),
-        )?)
-    }
-
     pub(super) fn record_authored_progress(
         &self,
         claim: &Claim,
         ordinal: usize,
         progress: &Progress,
     ) -> Result<()> {
-        self.write(|tx| {
+        let pending = self.write(|tx| {
             let id = &claim.job.summary.id;
-            let (stopped, deadlines) = tx.query_row(
-                "SELECT stopped,deferrals FROM authored_workflow_runs
-                 JOIN scheduled_jobs ON id=job WHERE job=?1",
+            let (stopped, in_flight, deadlines, retired): (bool, bool, i64, bool) = tx.query_row(
+                "SELECT stopped,in_flight,deferrals,retired.app IS NOT NULL
+                 FROM authored_workflow_runs JOIN scheduled_jobs ON id=job
+                 LEFT JOIN retired_job_apps AS retired ON retired.app=app_id WHERE job=?1",
                 [id],
-                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
-            let progress = match progress {
+            let checkpoint = matches!(progress, Progress::Checkpoint { .. });
+            let recovering = matches!(progress, Progress::Defer(Deferral::Receipt))
+                && claim.job.summary.dispatched_at.is_some();
+            let next = match progress {
+                _ if in_flight && !checkpoint => &Progress::Uncertain,
+                _ if stopped && !recovering => &Progress::Stopped,
+                Progress::Defer(_) if retired => &Progress::Stopped,
                 Progress::Defer(Deferral::ReplayDeadline) if deadlines >= 3 => {
                     &Progress::Fail("workflow execution")
                 }
                 progress => progress,
             };
-            let (state, due, result, error) = match progress {
+            let (state, due, result, error) = match next {
                 Progress::Review(_) => ("awaiting_approval", now_millis(), None, None),
                 Progress::Checkpoint { due, .. } | Progress::Retry(due) => {
                     ("pending", *due, None, None)
@@ -491,17 +500,15 @@ impl JobStore {
                 Progress::Fail(reason) => ("failed", now_millis(), None, Some(*reason)),
                 Progress::Uncertain => ("uncertain", now_millis(), None, Some("external outcome unknown")),
             };
-            let receipt_pending = matches!(progress, Progress::Defer(Deferral::Receipt));
-            let stopped = stopped && !receipt_pending && !matches!(progress, Progress::Uncertain);
-            let retry = !stopped && matches!(progress, Progress::Retry(_));
-            let resume = retry || (!stopped && matches!(progress, Progress::Defer(_)));
-            let deadlines = match progress {
+            let retry = matches!(next, Progress::Retry(_));
+            let resume = retry || matches!(next, Progress::Defer(_));
+            let deadlines = match next {
                 Progress::Defer(Deferral::ReplayDeadline) => deadlines + 1,
                 Progress::Checkpoint { .. } => 0,
                 _ => deadlines,
             };
-            let (review_id, review) = match progress {
-                Progress::Review(action) if !stopped => (Some(super::random_id::<16>()?), Some(payload(action)?)),
+            let (review_id, review) = match next {
+                Progress::Review(action) => (Some(super::random_id::<16>()?), Some(payload(action)?)),
                 _ => (None, None),
             };
             let sources = match progress {
@@ -520,9 +527,7 @@ impl JobStore {
                 params![
                     id,
                     claim.generation,
-                    if stopped { "cancelled" } else { state },
-                    if stopped { now_millis() } else { due },
-                    if stopped { None } else { result }, resume, sources, receipt_pending, deadlines
+                    state, due, result, resume, sources, recovering && resume, deadlines
                 ],
             )? != 1
             {
@@ -540,18 +545,12 @@ impl JobStore {
                     review=CASE WHEN ?4 THEN review ELSE ?6 END,
                     attempts=CASE WHEN ?3 THEN 0 WHEN ?7 THEN attempts+1 ELSE attempts END WHERE job=?1",
                 params![
-                    id,
-                    error.filter(|_| !stopped),
-                    matches!(progress, Progress::Checkpoint { .. }),
-                    resume, review_id, review, retry
+                    id, error, checkpoint, resume, review_id, review, retry
                 ],
             )?;
-            Ok(())
+            Ok(state == "pending")
         })?;
-        if matches!(
-            progress,
-            Progress::Checkpoint { .. } | Progress::Retry(_) | Progress::Defer(_)
-        ) {
+        if pending {
             self.notify();
         }
         Ok(())

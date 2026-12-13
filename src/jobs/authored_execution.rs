@@ -247,10 +247,7 @@ async fn advance(
         match runtime.authored_receipt(claim.job(), key(name)).await {
             Ok(Some(output)) => return checkpoint(name, "mutation", output, now_millis()),
             Ok(None) => {}
-            Err(InvocationError::Store(StoreError::Sql(_) | StoreError::Io(_))) => {
-                return Progress::Defer(Deferral::Receipt);
-            }
-            Err(_) => return Progress::Fail("mutation receipt unavailable"),
+            Err(_) => return Progress::Defer(Deferral::Receipt),
         }
     }
     if spec.stopped {
@@ -362,11 +359,6 @@ async fn advance(
                     Ok(ExternalReply::Complete { output }) => {
                         checkpoint(&name, tag, output.into(), now_millis())
                     }
-                    Ok(ExternalReply::Failed { .. })
-                        if store.authored_in_flight(claim).unwrap_or(true) =>
-                    {
-                        Progress::Uncertain
-                    }
                     Ok(ExternalReply::Failed {
                         failed: true,
                         retryable: true,
@@ -377,8 +369,8 @@ async fn advance(
                     }) => Progress::Fail("external step"),
                     _ => Progress::Fail("external step response"),
                 },
-                Err(_) | Ok(Err(_)) if store.authored_in_flight(claim).unwrap_or(true) => {
-                    Progress::Uncertain
+                Ok(Err(InvocationError::Runner(RunnerError::Busy))) => {
+                    Progress::Defer(Deferral::Busy)
                 }
                 _ => retry(&options, "external step"),
             };
@@ -405,6 +397,7 @@ async fn advance(
         .await
     {
         Ok(output) => checkpoint(&name, tag, output, now_millis()),
+        Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
         Err(InvocationError::CheckpointLimit) => Progress::Fail("checkpoint size"),
         Err(InvocationError::Store(StoreError::IncompatibleMigrations)) => {
             Progress::Fail("app schema changed")
