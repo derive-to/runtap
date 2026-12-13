@@ -1944,6 +1944,26 @@ fn workflow_deadlines_and_app_retries_keep_independent_limits_after_restart() {
 }
 
 #[test]
+fn stopped_query_does_not_require_a_mutation_receipt_after_restart() {
+    let (dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "preview").unwrap();
+    store
+        .terminate_authored("ledger", &run.id, |_| true)
+        .unwrap();
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    store.recover(12).unwrap();
+    let db = store.connect(false).unwrap();
+    let claim = store.claim_due(13).unwrap().unwrap();
+    let state = JobStore::authored_state_on(&db, &claim).unwrap().unwrap();
+    assert!(state.stopped);
+    assert_eq!(state.unfinished_step, None);
+}
+
+#[test]
 fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     let (dir, store) = temp_store();
     let run = local_authored_run(&store);
@@ -2110,13 +2130,10 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         Some("save")
     );
     let runner = runtime.isolated_runner();
-    let saturate = async || {
-        let mut occupied = Box::pin(futures::future::join_all((0..8).map(|_| runner.admit())));
-        assert!(futures::poll!(&mut occupied).is_pending());
-        assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
-        occupied
-    };
-    let occupied = saturate().await;
+    let saturate = || Box::pin(futures::future::join_all((0..8).map(|_| runner.admit())));
+    let mut occupied = saturate();
+    assert!(futures::poll!(&mut occupied).is_pending());
+    assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
     for _ in 0..4 {
         execute(&store).await;
         assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
@@ -2158,7 +2175,9 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
     let deferred = store.get(&gated.id).unwrap();
     db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
         .unwrap();
-    let occupied = saturate().await;
+    let mut occupied = saturate();
+    assert!(futures::poll!(&mut occupied).is_pending());
+    assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
     execute(&store).await;
     let blocked = store.get(&gated.id).unwrap();
     assert_eq!(
