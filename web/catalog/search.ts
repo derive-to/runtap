@@ -45,7 +45,11 @@ export function searchCatalog(entries: CatalogEntry[], query: string) {
     const exact = matches.filter(tool => tool.label === phrase);
     const named = exact.length ? exact : matches.filter(tool => [id, title].some(scope =>
       phrase === scope + " " + tool.label || phrase === tool.label + " " + scope));
-    const choices = named.length ? named : matches;
+    let choices = named.length ? named : matches;
+    if (entry.without_account?.length && task.length > required.length + 1 && description.includes(task.join(" "))) {
+      choices = tools.filter(tool => entry.without_account?.includes(tool.name) &&
+        required.filter(term => !contains(tool.label, term)).length <= 1);
+    }
     const tool = required.length ? key ?? (choices.length === 1 ? choices[0].name : undefined) : undefined;
     const rank = title === phrase || id === phrase ? 0
       : exact.length || title.startsWith(phrase) || id.startsWith(phrase) ? 2

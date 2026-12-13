@@ -337,6 +337,7 @@ impl Mcp {
                     &entry.title,
                     &entry.description,
                     entry.capabilities.iter().map(String::as_str),
+                    entry.without_account.iter().map(String::as_str),
                 ) else {
                     continue;
                 };

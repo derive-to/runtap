@@ -66,6 +66,7 @@ impl<'a> Query<'a> {
         title: &str,
         description: &str,
         tools: impl Iterator<Item = &'b str>,
+        without_account: impl Iterator<Item = &'b str>,
     ) -> Option<(u8, Vec<&'b str>)> {
         if self.browse() {
             return Some((0, Vec::new()));
@@ -130,6 +131,22 @@ impl<'a> Query<'a> {
         } else {
             4
         };
+        let mut public: Vec<_> = without_account.collect();
+        if !public.is_empty()
+            && !required.is_empty()
+            && task.len() > required.len() + 1
+            && description.contains(&task.join(" "))
+        {
+            public.retain(|name| {
+                let label = words(name);
+                required
+                    .iter()
+                    .filter(|term| !contains(&label, term))
+                    .count()
+                    <= 1
+            });
+            return Some((rank, public));
+        }
         Some((rank, matches.into_iter().map(|(name, _)| *name).collect()))
     }
 
@@ -169,7 +186,9 @@ mod tests {
             ("alpha", ["get-user", "get_user", "get_user_stats"]),
             ("beta", ["get.user", "get-user", "get_user_stats"]),
         ] {
-            let (rank, names) = find.entry(app, app, "", tools.into_iter()).unwrap();
+            let (rank, names) = find
+                .entry(app, app, "", tools.into_iter(), std::iter::empty())
+                .unwrap();
             hits.push((rank, serde_json::json!({"id":app,"tools":names})));
         }
         let expected = serde_json::json!({"id":"alpha","tools":["get_user"]});
@@ -187,7 +206,13 @@ mod tests {
             ("app.item", None),
         ] {
             let query = Query::new(text, ["app"].into_iter());
-            let hit = query.entry("app", "App", "Fetch items", tools.into_iter());
+            let hit = query.entry(
+                "app",
+                "App",
+                "Fetch items",
+                tools.into_iter(),
+                std::iter::empty(),
+            );
             assert_eq!(hit.map(|(_, names)| names[0]), expected, "{text}");
         }
     }

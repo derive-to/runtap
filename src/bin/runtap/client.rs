@@ -439,15 +439,19 @@ impl AppClient {
                 );
                 let mut hits = Vec::new();
                 for mut entry in entries {
+                    let names = |field: &str| {
+                        entry[field]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                    };
                     let Some((rank, _)) = search.entry(
                         entry["id"].as_str().unwrap_or_default(),
                         entry["title"].as_str().unwrap_or_default(),
                         entry["description"].as_str().unwrap_or_default(),
-                        entry["capabilities"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str),
+                        names("capabilities"),
+                        names("without_account"),
                     ) else {
                         continue;
                     };

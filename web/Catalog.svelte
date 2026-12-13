@@ -5,6 +5,7 @@
     description: string;
     index_digest: string;
     capabilities?: string[];
+    without_account?: string[];
     icon?: {width:number; height:number; paths:{fill:string; d:string}[]};
     release: string;
     onboarding?: string;
