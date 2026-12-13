@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     apps::{
+        StoreError,
         events::ToolOutput,
         runtime::{AppRuntime, InvocationError, StepAccess},
     },
@@ -15,7 +16,8 @@ use crate::{
 use super::{
     Claim, JobStore, Result,
     authored::{
-        AuthoredState, CheckpointBudget, MAX_HISTORY_BYTES, MAX_STEPS, Progress, step_receipt,
+        AuthoredState, CheckpointBudget, Deferral, MAX_HISTORY_BYTES, MAX_STEPS, Progress,
+        step_receipt,
     },
     now_millis, payload,
     scheduler::persist_transition,
@@ -245,8 +247,8 @@ async fn advance(
         match runtime.authored_receipt(claim.job(), key(name)).await {
             Ok(Some(output)) => return checkpoint(name, "mutation", output, now_millis()),
             Ok(None) => {}
-            Err(_) if spec.attempts < 3 => {
-                return Progress::Retry(now_millis().saturating_add(1000));
+            Err(InvocationError::Store(StoreError::Sql(_) | StoreError::Io(_))) => {
+                return Progress::Defer(Deferral::Receipt);
             }
             Err(_) => return Progress::Fail("mutation receipt unavailable"),
         }
@@ -275,10 +277,11 @@ async fn advance(
         Some(action) => action.clone(),
         None => match execution.replay(&spec.history, None).await {
             Ok(value) => value,
-            Err(InvocationError::Runner(RunnerError::Busy | RunnerError::Deadline))
-                if spec.attempts < 3 =>
-            {
-                return Progress::Retry(now_millis().saturating_add(1000));
+            Err(InvocationError::Runner(RunnerError::Busy)) => {
+                return Progress::Defer(Deferral::Busy);
+            }
+            Err(InvocationError::Runner(RunnerError::Deadline)) => {
+                return Progress::Defer(Deferral::ReplayDeadline);
             }
             Err(error) => return Progress::Fail(reason(&error)),
         },
@@ -400,7 +403,7 @@ async fn advance(
     {
         Ok(output) => checkpoint(&name, tag, output, now_millis()),
         Err(InvocationError::CheckpointLimit) => Progress::Fail("checkpoint size"),
-        Err(InvocationError::Store(crate::apps::StoreError::IncompatibleMigrations)) => {
+        Err(InvocationError::Store(StoreError::IncompatibleMigrations)) => {
             Progress::Fail("app schema changed")
         }
         Err(InvocationError::ApprovalRequired)

@@ -143,6 +143,12 @@ pub(crate) struct AuthoredState {
     pub(super) review: Option<Value>,
 }
 
+pub(super) enum Deferral {
+    Receipt,
+    Busy,
+    ReplayDeadline,
+}
+
 pub(super) enum Progress {
     Review(Value),
     Completed(Value),
@@ -153,6 +159,7 @@ pub(super) enum Progress {
         mutation_key: Option<String>,
     },
     Retry(i64),
+    Defer(Deferral),
     Fail(&'static str),
     Uncertain,
 }
@@ -452,10 +459,27 @@ impl JobStore {
         progress: &Progress,
     ) -> Result<()> {
         self.write(|tx| {
+            let id = &claim.job.summary.id;
+            let (stopped, deadlines) = tx.query_row(
+                "SELECT stopped,deferrals FROM authored_workflow_runs
+                 JOIN scheduled_jobs ON id=job WHERE job=?1",
+                [id],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            let progress = match progress {
+                Progress::Defer(Deferral::ReplayDeadline) if deadlines >= 3 => {
+                    &Progress::Fail("workflow execution")
+                }
+                progress => progress,
+            };
             let (state, due, result, error) = match progress {
                 Progress::Review(_) => ("awaiting_approval", now_millis(), None, None),
                 Progress::Checkpoint { due, .. } | Progress::Retry(due) => {
                     ("pending", *due, None, None)
+                }
+                Progress::Defer(_) => {
+                    let due = now_millis().saturating_add(super::LOCAL_RETRY_DELAY_MS);
+                    ("pending", due, None, None)
                 }
                 Progress::Completed(output) => {
                     ("completed", now_millis(), Some(payload(output)?), None)
@@ -463,14 +487,15 @@ impl JobStore {
                 Progress::Fail(reason) => ("failed", now_millis(), None, Some(*reason)),
                 Progress::Uncertain => ("uncertain", now_millis(), None, Some("external outcome unknown")),
             };
-            let id = &claim.job.summary.id;
-            let stopped = tx.query_row(
-                "SELECT stopped FROM authored_workflow_runs WHERE job=?1",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )?;
-            let stopped = stopped && !matches!(progress, Progress::Uncertain);
+            let receipt_pending = matches!(progress, Progress::Defer(Deferral::Receipt));
+            let stopped = stopped && !receipt_pending && !matches!(progress, Progress::Uncertain);
             let retry = !stopped && matches!(progress, Progress::Retry(_));
+            let resume = retry || (!stopped && matches!(progress, Progress::Defer(_)));
+            let deadlines = match progress {
+                Progress::Defer(Deferral::ReplayDeadline) => deadlines + 1,
+                Progress::Checkpoint { .. } => 0,
+                _ => deadlines,
+            };
             let (review_id, review) = match progress {
                 Progress::Review(action) if !stopped => (Some(super::random_id::<16>()?), Some(payload(action)?)),
                 _ => (None, None),
@@ -481,7 +506,7 @@ impl JobStore {
             };
             if tx.execute(
                 "UPDATE scheduled_jobs SET state=?3, due_at=?4,source_accounts=coalesce(?7,source_accounts),
-                    claimed_at=NULL, dispatched_at=NULL,
+                    claimed_at=NULL, dispatched_at=CASE WHEN ?8 THEN dispatched_at END, deferrals=?9,
                     finished_at=CASE WHEN ?3 IN ('pending','awaiting_approval') THEN NULL ELSE ?4 END,
                     approved_at=CASE WHEN ?6 THEN approved_at END,
                     approval_bindings=CASE WHEN ?6 THEN approval_bindings END,
@@ -493,7 +518,7 @@ impl JobStore {
                     claim.generation,
                     if stopped { "cancelled" } else { state },
                     if stopped { now_millis() } else { due },
-                    if stopped { None } else { result }, retry, sources
+                    if stopped { None } else { result }, resume, sources, receipt_pending, deadlines
                 ],
             )? != 1
             {
@@ -509,17 +534,20 @@ impl JobStore {
                 "UPDATE authored_workflow_runs SET error=?2,in_flight=0,
                     review_id=CASE WHEN ?4 THEN review_id ELSE ?5 END,
                     review=CASE WHEN ?4 THEN review ELSE ?6 END,
-                    attempts=CASE WHEN ?3 THEN 0 WHEN ?4 THEN attempts+1 ELSE attempts END WHERE job=?1",
+                    attempts=CASE WHEN ?3 THEN 0 WHEN ?7 THEN attempts+1 ELSE attempts END WHERE job=?1",
                 params![
                     id,
                     error.filter(|_| !stopped),
                     matches!(progress, Progress::Checkpoint { .. }),
-                    retry, review_id, review
+                    resume, review_id, review, retry
                 ],
             )?;
             Ok(())
         })?;
-        if matches!(progress, Progress::Checkpoint { .. } | Progress::Retry(_)) {
+        if matches!(
+            progress,
+            Progress::Checkpoint { .. } | Progress::Retry(_) | Progress::Defer(_)
+        ) {
             self.notify();
         }
         Ok(())
