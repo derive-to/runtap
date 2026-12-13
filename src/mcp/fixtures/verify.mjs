@@ -761,8 +761,21 @@ async function verifyFutureToolScopes(redirect) {
   const schedule = (connection, tool, args, waitForApproval, at = due) => call(connection, "__runtap.schedule", {
     tool, arguments: args, approval_required: waitForApproval, due_at: at,
   });
+  const status = (connection, id) => call(connection, "__runtap.run", { id });
   const before = await schedule(all, "ledger.record", { message: "do not dispatch on old version" }, true);
   assert.equal(before.structuredContent.run.state, "awaiting_approval");
+  const runId = before.structuredContent.run.id;
+  const waiting = (await status(all, runId)).structuredContent;
+  for (const receipt of [before.structuredContent, waiting]) {
+    assert.equal(receipt.approval_url, origin + "/apps?app=ledger&view=runs&run=" + runId);
+    assert.equal(receipt.approval_page, undefined);
+  }
+  if (browserPage) {
+    await browserPage.goto(waiting.approval_url);
+    const row = browserPage.locator("#run-" + runId);
+    await row.getByRole("button", { name: "Review run input" }).click();
+    await row.getByText("do not dispatch on old version", { exact: true }).waitFor();
+  }
 
   const source = (await readFile(new URL("./ledger.ts", import.meta.url), "utf8"))
     .replace("    list: {\n      readOnly: true,", "    list: {")
@@ -823,7 +836,7 @@ async function verifyFutureToolScopes(redirect) {
 
   await assert.rejects(schedule(reader, "ledger.record", { message: "denied" }, true), /outside the agent grant/);
   const run = await schedule(reader, "ledger.future_read", {}, false, Date.now() + 500);
-  const status = (connection, id) => call(connection, "__runtap.run", { id });
+  assert.equal(run.structuredContent.approval_url, undefined);
   let completed;
   for (let attempt = 0; attempt < 30; attempt++) {
     completed = (await status(reader, run.structuredContent.run.id)).structuredContent;
@@ -831,6 +844,7 @@ async function verifyFutureToolScopes(redirect) {
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   assert.deepEqual(completed.result, { read: true });
+  assert.equal(completed.approval_url, undefined);
 
   const approval = (await call(all, "ledger.approved_write")).structuredContent.approval_id;
   assert.match(approval, /^[a-f0-9]{64}$/);
