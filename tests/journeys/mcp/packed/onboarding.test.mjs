@@ -96,6 +96,8 @@ workspace("Follow a catalog task", async ({ page, url, button, capture }) => {
   await button("Overview").waitFor();
   assert.equal(await button("Overview").getAttribute("aria-pressed"), "true");
   await page.goto(url.origin + "/catalog");
+  await search.fill("get repository GitHub");
+  await github.getByRole("link", { name: "Get repository · github", exact: true }).waitFor();
   await search.fill("github.get_issue");
   await github.getByRole("link", { name: "Get issue · github", exact: true }).press("Enter");
   assert.equal(await tool.inputValue(), "get_issue");
