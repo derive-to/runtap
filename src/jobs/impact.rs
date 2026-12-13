@@ -293,6 +293,13 @@ mod tests {
                 assert!(step.approval_required);
             }
         }
+        db.execute(
+            r#"UPDATE recurring_workflows SET steps='["broken"]' WHERE id=?1"#,
+            [&live],
+        )
+        .unwrap();
+        assert!(jobs.recover_page_schedules("notes", &next, &old).is_err());
+        assert!(JobStore::check_queue(&db).is_err());
     }
 
     #[test]
