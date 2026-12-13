@@ -24,7 +24,8 @@ try {
   assert.ok(pair.startsWith("Pair " + origin));
 
   browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -153,8 +154,26 @@ try {
   }
   const migrated = Buffer.from(source, "base64").toString().replace('NOT NULL)"]', 'NOT NULL)", "CREATE INDEX by_text ON records(text)"]');
   const activation = await reviewDeployment(migrated);
-  assert.equal(activation.migrations, 1);
-  await request("POST", app + "/activation-review", { token: activation.token }, 200);
+  const editor = await page.context().newPage();
+  await editor.setViewportSize({ width: 390, height: 844 });
+  await editor.goto(origin + "/apps?app=workflow-ledger&view=deployments");
+  await editor.getByRole("button", { name: "Deploy revision" }).click();
+  const deployment = editor.locator("#activation-review");
+  await deployment.waitFor();
+  const evidence = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
+  if (evidence) await deployment.screenshot({path:join(evidence, "migration-review.png")});
+  const changes = deployment.locator("details").filter({hasText: "Database changes (1)"});
+  assert.equal(await changes.count(), 1);
+  await changes.getByText("Database changes (1)", { exact:true }).press("Enter");
+  await changes.getByText("CREATE INDEX by_text ON records(text)", {exact:true}).waitFor();
+  assert.equal(await changes.locator("pre").count(), 1);
+  assert.deepEqual(activation.migrations, ["CREATE INDEX by_text ON records(text)"]);
+  assert.ok(await editor.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  if (evidence) await deployment.screenshot({path:join(evidence, "migration-open.png")});
+  await deployment.getByRole("button", {name: "Confirm activation"}).click();
+  await editor.getByText("Build activated.", { exact: true }).waitFor();
+  await editor.close();
+  console.log("PASS activation shows only the unapplied SQL before the editor confirms.");
   const paused = "Restore the original app version to review this step. If a database migration prevents that, terminate the run and check completed steps before starting again.";
   const stale = await request("POST", decision + "/approve", { token: proposal.token }, 409);
   assert.equal(stale.error, paused);
@@ -200,7 +219,7 @@ try {
   await sleeping.waitFor();
   const withoutWorkflows = migrated.replace(/  workflows: \{.*?\n  tools: \{/s, "  tools: {");
   const removal = await reviewDeployment(withoutWorkflows);
-  assert.equal(removal.migrations, 0);
+  assert.deepEqual(removal.migrations, []);
   await request("POST", app + "/activation-review", { token: removal.token }, 200);
   await page.reload();
   await sleeping.click();
