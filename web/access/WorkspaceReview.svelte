@@ -6,7 +6,7 @@
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
-  import { refreshAt, refreshInbox, session, type DecisionTime } from "../session.svelte";
+  import { refreshAt, session, type DecisionTime } from "../session.svelte";
   import type { Manifest, Slot } from "../apps/model";
   import PlanPreview, { type Workflow } from "../runs/PlanPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
@@ -73,7 +73,7 @@
       failure = "This review link is incomplete. Ask your agent for a new one.";
       return;
     }
-    let started = Date.now();
+    const started = Date.now();
     busy = true;
     failure = "";
     stale = undefined;
@@ -89,11 +89,9 @@
       } else if (error instanceof RequestError && [403, 404, 410].includes(error.status)) {
         failure = "This request expired or is unavailable. Check your signed-in account or ask your agent for a new link.";
       } else if (error instanceof RequestError && error.status === 409 && approve === undefined) {
-        const inbox = await refreshInbox();
-        const item = inbox?.requests.find(item => item.id === id);
-        if (inbox && item?.status === "pending") {
-          started = inbox.started;
-          stale = item;
+        const { decision_due_at, server_time } = error.details ?? {};
+        if (typeof decision_due_at === "number" && typeof server_time === "number") {
+          stale = { decision_due_at, server_time };
         }
         failure = errorMessage(error);
       } else {

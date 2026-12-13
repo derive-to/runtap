@@ -192,6 +192,13 @@ async function checkReceipts(app) {
   await page.reload();
   await page.getByText("Schedule cancelled.").waitFor();
   assert.equal(await page.getByRole("link", { name: "View schedule" }).count(), 0);
+  const conflict = await page.request.get(origin + "/api/mcp/requests/" + stale.request_id);
+  assert.equal(conflict.status(), 409);
+  const closed = await conflict.json();
+  assert.deepEqual(Object.keys(closed).sort(), ["decision_due_at", "error", "server_time"]);
+  assert.ok(closed.decision_due_at > closed.server_time);
+  const offline = route => route.fulfill({ status: 503, json: { error: "Inbox unavailable" } });
+  await page.route(origin + "/api/mcp/pending", offline);
   await page.goto(stale.approval_url);
   await page.getByRole("alert").filter({ hasText: /no longer available/ }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Approve request" }).count(), 0);
@@ -200,6 +207,7 @@ async function checkReceipts(app) {
   await page.goto(pending.approval_url);
   await page.getByRole("button", { name: "Deny request" }).waitFor();
   await page.getByText(/Decide by/).waitFor();
+  await page.unroute(origin + "/api/mcp/pending", offline);
   setExpiry(pending, 0);
   await page.clock.fastForward(900_001);
   await page.getByRole("alert").filter({ hasText: /expired/ }).waitFor();

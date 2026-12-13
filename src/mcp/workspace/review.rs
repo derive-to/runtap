@@ -670,7 +670,7 @@ async fn get_request(
     Extension(ws): Extension<Arc<Workspace>>,
     user: Principal,
     Path(id): Path<String>,
-) -> Reply<Json<Value>> {
+) -> Reply<(StatusCode, Json<Value>)> {
     let request = ws.request(&id, &user)?;
     let mut result = display(&request);
     let agent = request.actor;
@@ -687,18 +687,26 @@ async fn get_request(
                 .ok_or_else(ApiError::internal)?,
             control["action"].as_str().ok_or_else(ApiError::internal)?,
         )
-        .await.map_err(|error| {
-            if error.0 == StatusCode::NOT_FOUND {
-                ApiError(StatusCode::CONFLICT, "This schedule is no longer available. Deny the request or ask your agent for a new one.")
-            } else { error }
-        })?;
-        if current["execution"] != control["execution"] {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Schedule or accounts changed. Ask your agent for a new request.",
-            ));
+        .await;
+        let message = match current {
+            Ok(now) if now["execution"] == control["execution"] => {
+                review["control"] = now;
+                None
+            }
+            Ok(_) => Some("Schedule or accounts changed. Ask your agent for a new request."),
+            Err(ApiError(StatusCode::NOT_FOUND, _)) => Some(
+                "This schedule is no longer available. Deny the request or ask your agent for a new one.",
+            ),
+            Err(ApiError(StatusCode::CONFLICT, reason)) => Some(reason),
+            Err(error) => return Err(error),
+        };
+        if let Some(message) = message {
+            let mut conflict = json!({"error": message});
+            if let Some(deadline) = request.decision_due_at {
+                decision_deadline(&mut conflict, deadline);
+            }
+            return Ok((StatusCode::CONFLICT, Json(conflict)));
         }
-        review["control"] = current;
     }
     if let Some(app) = review["app"].as_str()
         && matches!(review["action"].as_str(), Some("access" | "deploy"))
@@ -733,7 +741,7 @@ async fn get_request(
         }
         review["linked"] = Value::Object(labels);
     }
-    Ok(Json(result))
+    Ok((StatusCode::OK, Json(result)))
 }
 
 #[derive(Deserialize)]

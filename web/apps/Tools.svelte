@@ -185,7 +185,7 @@
       await track(proposal.id, signal);
     } catch (failure) {
       if (signal.aborted) return;
-      if (!(failure instanceof RequestError) || failure.status >= 500 || failure.reason === "approval_closed") {
+      if (!(failure instanceof RequestError) || failure.status >= 500 || failure.details?.reason === "approval_closed") {
         await track(proposal.id, signal, true);
       } else if (approved && failure.status === 409) {
         run = { state: "review", proposal, deciding: false, blocked: true };
