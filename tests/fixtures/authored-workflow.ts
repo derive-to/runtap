@@ -12,6 +12,10 @@ export default defineApp({
   accounts: { reporter: { scope: "personal", origin: "https://reporter.example.test" } },
   migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
   workflows: {
+    delayed: workflow({ input: note }, async ({ step }, input) => {
+      await step.sleep("wait", "1 hour");
+      return step.runMutation("save", "record", input);
+    }),
     summary: workflow({ input: note, output: note }, async ({ step }, input) =>
       step.do("format", async () => ({ text: input.text.toUpperCase() }))),
     quick: workflow({ input: note, output: note }, async ({ step }, input) =>

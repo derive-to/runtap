@@ -81,7 +81,9 @@ staged revision. Staging keeps the current source, up to two unused revisions by
 
 A deployment that changes permissions, applies migrations, or affects pinned
 work can require review. The active build continues serving calls while the
-review is pending.
+review is pending. A workflow keeps its starting build. Let running workflows
+finish before a database migration. Later steps from the old build stop before
+accessing the new schema. Completed writes keep their original receipts.
 
 In **Deployments**, choose the build under **Retained build** and select
 **Activate build**. Inspect the changes and affected work before confirming.

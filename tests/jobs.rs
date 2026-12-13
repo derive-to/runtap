@@ -387,6 +387,101 @@ async fn interrupt_reviewed_write(
     Host::start(profile).await
 }
 
+async fn start_fixture_workflow(host: &Host, name: &str) -> String {
+    let path = "/api/apps/workflow-ledger/workflow-runs";
+    let request = json!({"workflow": name, "input":{"text":"A"}});
+    let run = value(
+        host.admin(Method::POST, path, Some(request)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    format!("{path}/{}", run["id"].as_str().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn delayed_mutation_keeps_the_reviewed_schema_after_activation() {
+    for changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let host = Host::start(&profile).await;
+        let app = "/api/apps/workflow-ledger";
+        deploy_authored(&host, app).await;
+        let path = start_fixture_workflow(&host, "delayed").await;
+        let waiting = wait_workflow(&host, &path, |r| {
+            r["status"] == "waiting" && r["step"] == "wait"
+        })
+        .await;
+        let code = include_str!("fixtures/authored-workflow.ts");
+        let update = if changed {
+            code.replace(
+                r#"NOT NULL)"]"#,
+                r#"NOT NULL)", "ALTER TABLE records RENAME COLUMN text TO recipient"]"#,
+            )
+        } else {
+            code.replace("Workflow ledger", "Updated ledger")
+        };
+        assert_ne!(code, update);
+        let source = format!("{app}/source");
+        let mut files = value(host.admin(Method::GET, &source, None).await, StatusCode::OK).await;
+        files["files"][0]["base64"] = json!(STANDARD.encode(update));
+        let saved = value(
+            host.admin(Method::PUT, &source, Some(files)).await,
+            StatusCode::OK,
+        )
+        .await;
+        let deploy = host
+            .admin(Method::POST, &format!("{app}/deploy"), Some(saved))
+            .await;
+        assert_eq!(deploy.status(), StatusCode::ACCEPTED);
+        {
+            let preview = value(deploy, StatusCode::ACCEPTED).await;
+            assert_eq!(preview["review"]["migrations"], u8::from(changed));
+            let jobs = &preview["review"]["affected"]["jobs"];
+            assert_eq!(jobs["count"], 1);
+            assert_eq!(jobs["sample"][0]["id"], waiting["id"]);
+            let approve = json!({"token":preview["review"]["token"]});
+            value(
+                host.admin(
+                    Method::POST,
+                    &format!("{app}/activation-review"),
+                    Some(approve),
+                )
+                .await,
+                StatusCode::OK,
+            )
+            .await;
+        }
+        drop(host.daemon);
+        assert_eq!(
+            rusqlite::Connection::open(profile.join("jobs.sqlite"))
+                .unwrap()
+                .execute(
+                    "UPDATE scheduled_jobs SET due_at=0 WHERE id=?1 AND state='pending'",
+                    [waiting["id"].as_str().unwrap()]
+                )
+                .unwrap(),
+            1
+        );
+        let resumed = Host::start(&profile).await;
+        let outcome = wait_workflow(&resumed, &path, |r| {
+            matches!(r["status"].as_str(), Some("complete" | "errored"))
+        })
+        .await;
+        let count = resumed
+            .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+            .await;
+        let total = value(count, StatusCode::OK).await;
+        if changed {
+            assert_eq!(total["total"], 0, "{outcome}");
+            assert_eq!(outcome["error"], "app schema changed");
+        } else {
+            assert_eq!(outcome["output"], json!({"text":"A"}));
+            assert_eq!(total["total"], 1);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn receipt_recovery_does_not_authorize_another_workflow_step() {

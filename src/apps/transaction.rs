@@ -20,13 +20,23 @@ pub(super) struct InvocationTransaction(Mutex<Option<Transaction>>);
 #[derive(Clone)]
 pub(super) enum Mode {
     Active(Option<String>),
-    Pinned(Option<String>),
+    Workflow {
+        receipt: Option<String>,
+        migrations: usize,
+    },
     Snapshot,
 }
 
 impl Mode {
     pub(super) fn has_receipt(&self) -> bool {
-        matches!(self, Self::Active(Some(_)) | Self::Pinned(Some(_)))
+        matches!(
+            self,
+            Self::Active(Some(_))
+                | Self::Workflow {
+                    receipt: Some(_),
+                    ..
+                }
+        )
     }
 }
 
@@ -35,15 +45,31 @@ impl InvocationTransaction {
         let mut db = store.app(app)?;
         let gate = sql::Gate::install(&mut db)?;
         db.execute_batch(match mode {
-            Mode::Snapshot => "PRAGMA query_only=ON; BEGIN",
+            Mode::Snapshot | Mode::Workflow { receipt: None, .. } => "PRAGMA query_only=ON; BEGIN",
             _ => "BEGIN IMMEDIATE",
         })?;
-        if !matches!(mode, Mode::Pinned(_)) {
-            require_active(&db, version)?;
-        }
         let job = match mode {
-            Mode::Active(job) | Mode::Pinned(job) => job,
-            Mode::Snapshot => None,
+            Mode::Workflow {
+                receipt,
+                migrations,
+            } => {
+                let applied: i64 =
+                    db.query_row("SELECT count(*) FROM __runtap_migrations", [], |row| {
+                        row.get(0)
+                    })?;
+                if applied != migrations as i64 {
+                    return Err(StoreError::IncompatibleMigrations);
+                }
+                receipt
+            }
+            Mode::Active(job) => {
+                require_active(&db, version)?;
+                job
+            }
+            Mode::Snapshot => {
+                require_active(&db, version)?;
+                None
+            }
         };
         Ok(Self(Mutex::new(Some(Transaction {
             db,

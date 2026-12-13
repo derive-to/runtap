@@ -605,22 +605,20 @@ impl AppStore {
         digest: &str,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
-        self.data_transaction(id, Some(digest), TransactionBehavior::Immediate, operation)
+        self.data_transaction(id, digest, TransactionBehavior::Immediate, operation)
     }
 
     fn data_transaction<T>(
         &self,
         id: &str,
-        active: Option<&str>,
+        active: &str,
         behavior: TransactionBehavior,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
         let mut db = self.app(id)?;
         let gate = sql::Gate::install(&mut db)?;
         let tx = db.transaction_with_behavior(behavior)?;
-        if let Some(version) = active {
-            require_active(&tx, version)?;
-        }
+        require_active(&tx, active)?;
         let result = gate.restricted(&tx, sql::Access::Data, |db| operation(AppData(db)))?;
         tx.commit()?;
         Ok(result)

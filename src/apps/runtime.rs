@@ -980,9 +980,13 @@ impl AppRuntime {
         let form_input = forms.map(FormInput::new);
         let input_clock = form_input.as_ref().map(|input| input.clock.clone());
         let transaction =
-            (receipt_key.is_some() || !manifest.events.is_empty()).then(OnceCell::new);
+            (workflow.is_some() || receipt_key.is_some() || !manifest.events.is_empty())
+                .then(OnceCell::new);
         let transaction_mode = if workflow.is_some() {
-            Mode::Pinned(receipt_key)
+            Mode::Workflow {
+                receipt: receipt_key,
+                migrations: manifest.migrations.len(),
+            }
         } else if transaction.is_some()
             && receipt_key.is_none()
             && tool.read_only
@@ -1754,7 +1758,6 @@ impl ApplicationContext {
         let caller = self.caller.clone();
         let tool = self.tool.clone();
         let read_only = self.read_only;
-        let pinned = matches!(self.authority, ExecutionAuthority::Workflow(_));
         let lease = Arc::new(AtomicBool::new(true));
         let _expiry = SqlLease(Arc::clone(&lease));
         Ok(tokio::task::spawn_blocking(move || {
@@ -1770,9 +1773,7 @@ impl ApplicationContext {
             };
             match transaction {
                 Some(transaction) => transaction.sql(checked),
-                None => {
-                    store.data_transaction(&app, (!pinned).then_some(&version), behavior, checked)
-                }
+                None => store.data_transaction(&app, &version, behavior, checked),
             }
         })
         .await

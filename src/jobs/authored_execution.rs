@@ -379,6 +379,9 @@ async fn advance(
         .await
     {
         Ok(output) => checkpoint(&name, tag, output, now_millis()),
+        Err(InvocationError::Store(crate::apps::StoreError::IncompatibleMigrations)) => {
+            Progress::Fail("app schema changed")
+        }
         Err(InvocationError::ApprovalRequired)
             if spec.review.is_none() && claim.job().identity.subject().is_some() =>
         {

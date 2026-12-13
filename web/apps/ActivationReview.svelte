@@ -49,6 +49,9 @@
         {/if}
       {:else}
         <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
+        {#if review.migrations && review.affected.jobs.count}
+          <p>Workflows started on the current build will stop before their next database operation. Let them finish before applying this change.</p>
+        {/if}
       {/if}
       <ul id="affected-work" aria-label="Affected work">{@render work(review.affected, "affected", review.continues_schedules)}</ul>
     </div>
