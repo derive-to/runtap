@@ -19,13 +19,14 @@ MCP = ROOT / "tests/journeys/mcp"
 FIXTURES = ROOT / "tests/fixtures"
 CARGO = ["cargo", "test", "--locked"]
 LANES = [
-    ["source", "unit", "runner-extra", "clippy", "sdk", "sdk-types", "version", "jobs", "runner", "updates"],
-    ["approvals", "forms", "tool-input", "groups", "diagnostics", "installed"],
+    ["source", "unit", "runner-extra", "project-cli", "clippy", "sdk", "sdk-types", "version", "jobs", "runner", "updates"],
+    ["approvals", "forms", "groups", "diagnostics", "installed", "hosted-navigation"],
     ["remote", "providers", "sso", "telemetry", "mcp"],
     ["catalog", "lifecycle", "git", "release", "cli", "connection", "first-run"],
+    ["portfolio"],
     ["tool-forms", "managed-webhook-browser", "local-members", "app-copy", "authored-workflow-browser"],
 ]
-FIRST = ["programs", "approval-entrypoints"]
+FIRST = ["programs", "approval-entrypoints", "tool-input"]
 CHECKS = FIRST + [name for lane in LANES for name in lane]
 
 
@@ -36,6 +37,7 @@ def logged(log, command, env, cwd=ROOT):
 
 def prepare(out, catalog, revision):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RUNTAP_", "OTEL_"))}
+    env.pop("PYTHONOPTIMIZE", None)
     if cache := os.environ.get("RUNTAP_ARCHIVE_DIR"):
         env["RUNTAP_ARCHIVE_DIR"] = str(Path(cache).resolve())
     env.update(
@@ -83,9 +85,9 @@ def prepare(out, catalog, revision):
         RUNTAP_BROWSER_EXECUTABLE=executable, RUNTAP_MCP_BROWSER_EXECUTABLE=executable,
         RUNTAP_CLI_CHROMIUM=executable, RUNTAP_TEST_CHROMIUM=executable,
         RUNTAP_RUNNER_ASSETS=assets, RUNTAP_TEST_ASSETS=assets, RUNTAP_CLI_TEST_BIN=str(binary / "runtap"),
-        RUNTAP_DISTRIBUTION=str(bundle),
+        RUNTAP_DISTRIBUTION=str(bundle), RUNTAP_DISTRIBUTION_SHA=sha256(bundle),
     )
-    (out / "SHA256SUMS").write_text(f"{sha256(bundle)}  {bundle.name}\n")
+    (out / "SHA256SUMS").write_text(f"{env['RUNTAP_DISTRIBUTION_SHA']}  {bundle.name}\n")
     return env
 
 
@@ -108,6 +110,10 @@ def command(name, env, out):
         return ["sh", script[name]]
     if name in ("jobs", "runner"):
         return [*CARGO, "--test", name, "--", "--ignored", "--test-threads=1"]
+    if name == "project-cli":
+        return [*CARGO, "--test", "project_cli", "--", "--ignored"]
+    if name == "portfolio":
+        return ["node", "--test", "--test-concurrency=1", *sorted((MCP / "packed").glob("*.test.mjs"))]
     if name == "runner-extra":
         return [*CARGO, "--lib", "--", "--ignored", "--test-threads=1", "retired_tool_can",
                 "scheduled_app_runs_recover", "broken_catalog_source_leaves", "busy_app_does",
@@ -145,7 +151,7 @@ def run_checks(names, env, out):
                                 RUNTAP_MCP_BROWSER_EVIDENCE=screenshots)
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd=ROOT / "sdk" if name == "sdk" else ROOT)
-            minimum = {"unit": 144, "source": 144, "runner-extra": 6, "jobs": 8, "runner": 1,
+            minimum = {"unit": 144, "source": 144, "project-cli": 1, "runner-extra": 6, "jobs": 8, "runner": 1,
                        "updates": 2, "providers": 6, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))

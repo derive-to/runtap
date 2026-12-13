@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { workspace } from "./workspace.mjs";
+import { join } from "node:path";
+async function invite(page, browser, origin) {
+  await page.getByLabel("Name", { exact: true }).fill("Mira");
+  await page.getByRole("button", { name: "Create invitation" }).click();
+  const invite = await page
+    .locator("#invite-link")
+    .filter({ hasText: /^http:/ })
+    .innerText();
+  const member = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  member.setDefaultTimeout(7500);
+  await member.goto(invite);
+  for (const name of ["Accept invitation", "Continue to sign in", "Sign in"])
+    await member.getByRole("button", { name, exact: true }).click();
+  await member.locator("#install-ledger").waitFor();
+  const { subject } = await (await member.request.get(origin + "/api/session")).json();
+
+  return { member, subject };
+}
+
+workspace("Share an integration", async ({ page, url, api, browser, out, capture, install }) => {
+  const { origin } = url;
+  await page.goto(url.href);
+  await page.getByText("Install Ledger", { exact: true }).waitFor();
+  const go = async (path) => {
+    await page.goto(origin + path);
+    await page.waitForLoadState("networkidle");
+    await page.setViewportSize({ width: 1366, height: 900 });
+  };
+  install("github");
+  await go("/apps");
+  await page.getByText("Build your first app").waitFor();
+  assert.equal(await page.locator("#app-list li").count(), 0);
+  await page.getByRole("button", { name: "Install Ledger" }).waitFor();
+  await capture("integration-only");
+  console.log("PASS integration-only workspace offers first app, no provider rows");
+  const app = "project";
+  const files = {
+    "app.ts": `import {defineApp} from '@runtap/sdk'; export default defineApp({
+  name:"Project brief",accounts:{mine:{scope:"personal",origin:"https://personal.example.com"},team:{scope:"app",origin:"https://shared.example.com"}},
+  tools:{status:{readOnly:true,input:{type:"object"},run(){return {phase:"Review"}}},broken:{input:{type:"object"},run(){throw new Error("Missing project")}}}
+})`,
+  };
+  await api("apps", { id: app });
+  const saved = await api(
+    "apps/project/source",
+    { files: Object.entries(files).map(([path, value]) => ({ path, base64: Buffer.from(value).toString("base64") })) },
+    "PUT",
+  );
+  await api("apps/project/deploy", { revision: saved.revision });
+
+  await go("/apps");
+  await page.locator("#app-list li").first().waitFor();
+  assert.equal(await page.locator("#app-list li").count(), 1);
+  assert.match(await page.locator("#app-list").innerText(), /project/i);
+  console.log("PASS authored tools remain in Apps");
+  await go("/connection?view=members");
+  const { member, subject } = await invite(page, browser, origin);
+  await api("apps/github/members/" + subject, { role: "user" }, "PUT");
+  await member.goto(origin + "/accounts");
+  await member
+    .getByRole("list", { name: "Installed integrations" })
+    .getByRole("link", { name: /github/i })
+    .click();
+  await member.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
+  const [item] = await (await member.request.get(origin + "/api/apps")).json();
+  assert.equal(item.integration, true);
+  assert.equal(item.editable, false);
+  assert.equal(item.catalog, undefined);
+  assert.equal(await member.getByRole("button", { name: "Deployments" }).count(), 0);
+  await member.screenshot({ path: join(out, "member.png") });
+  await api("apps/github/members/" + subject, { role: null }, "PUT");
+  await member.getByText(/no longer have access/i).waitFor({ timeout: 15000 });
+  assert.equal(await member.locator("#app-workspace").count(), 0);
+  console.log("PASS shared integration opens, private catalog metadata absent, no editing, revocation closes it");
+});
+workspace("Operate a busy workspace", async ({ page, url, api, browser, out, capture, cli }) => {
+  const { origin } = url;
+  await page.goto(url.href);
+  await page.getByText("Install Ledger", { exact: true }).waitFor();
+  await page.locator("#install-ledger").click();
+  await page.locator("#run-tool").waitFor();
+  const app = "project";
+  const files = {
+    "app.ts": `import {defineApp} from '@runtap/sdk'; export default defineApp({
+  name:"Project brief",accounts:{mine:{scope:"personal",origin:"https://personal.example.com"},team:{scope:"app",origin:"https://shared.example.com"}},
+  tools:{status:{readOnly:true,input:{type:"object"},run(){return {phase:"Review"}}},broken:{input:{type:"object"},run(){throw new Error("Missing project")}}}
+})`,
+    "page.html": "<!doctype html><h1>Project brief</h1><p>Next milestone · Review the weekly report</p>",
+  };
+  await api("apps", { id: app });
+  const saved = await api(
+    "apps/project/source",
+    { files: Object.entries(files).map(([path, value]) => ({ path, base64: Buffer.from(value).toString("base64") })) },
+    "PUT",
+  );
+  await api("apps/project/deploy", { revision: saved.revision });
+  console.log("PASS custom app deployed");
+  for (let i = 0; i < 44; i++)
+    await api("apps/ledger/schedules", {
+      run_as: "personal",
+      tool: "record",
+      input: { message: "Reminder " + i },
+      cron: { expression: i === 43 ? "0 9 * * MON" : i + " 10 * * FRI", timezone: "UTC" },
+    });
+  const scheduled = await api("apps/ledger/jobs", {
+    run_as: "personal",
+    tool: "record",
+    input: { message: "Send out monthly report" },
+    due_at: Date.now() + 3600000,
+    approval_required: true,
+  });
+  assert.equal(scheduled.state, "awaiting_approval");
+  for (let i = 0; i < 6; i++)
+    cli("app", "call", "ledger", "record", "--input", JSON.stringify({ message: "Draft " + i }));
+  assert.throws(() => cli("app", "call", "project", "broken", "--input", "{}"));
+  const go = async (path) => {
+    await page.goto(origin + path);
+    await page.waitForLoadState("networkidle");
+    await page.setViewportSize({ width: 1366, height: 900 });
+  };
+  await go("/apps");
+  await capture("workspace");
+  {
+    await page.getByRole("link", { name: /Open (project|Project brief)/ }).click();
+    await page.frameLocator("iframe").getByRole("heading", { name: "Project brief" }).waitFor();
+    console.log("PASS directory launches real sandboxed page");
+  }
+  await go("/automations");
+  await capture("all");
+  {
+    const search = page.getByRole("searchbox", { name: "Find a schedule" });
+    await page.getByRole("button", { name: "Show more schedules" }).click();
+    await search.fill("Mon at 09");
+    const pauseButton = page.getByRole("button", { name: /^Pause / });
+    await page.keyboard.press("Tab");
+    await pauseButton.focus();
+    const outline = await pauseButton.evaluate((e) => [
+      e.matches(":focus-visible"),
+      getComputedStyle(e).outlineStyle,
+      getComputedStyle(e).outlineWidth,
+    ]);
+    console.log("Keyboard focus on pause", outline);
+    assert.ok(outline[0] && outline[1] !== "none" && parseInt(outline[2]) >= 2);
+    await page.getByRole("button", { name: /^Pause / }).click();
+    await page.getByRole("button", { name: /^Resume / }).waitFor();
+    await go("/automations");
+    await page.getByLabel("Automation status").selectOption("paused");
+    await capture("paused");
+    await page.getByRole("button", { name: /^Resume / }).click();
+    await page.getByText("No matching automations.", { exact: false }).waitFor();
+    console.log("PASS 44 recurring schedules, search, pause, reload, paused filter, resume");
+  }
+  await go("/activity");
+  await capture("history");
+  {
+    await page.getByLabel("Run outcome").selectOption("failed");
+    await page.getByText("project.broken", { exact: true }).click();
+    await capture("failed");
+    assert.equal(await page.getByText("ledger.record", { exact: true }).count(), 0);
+    console.log("PASS failed run isolated and inspected");
+  }
+  await go("/connection?view=approvals");
+  await capture("inbox");
+  {
+    await page.getByRole("link", { name: /ledger.record/ }).click();
+    const job = page.locator("#run-" + scheduled.id);
+    await job.getByRole("button", { name: "Review run input" }).click();
+    await job.getByText("Send out monthly report", { exact: false }).waitFor();
+    console.log("PASS one-off review opens exact payload");
+  }
+  await go("/connection?view=members");
+  const { member, subject } = await invite(page, browser, origin);
+  await api("apps/project/members/" + subject, { role: "user" }, "PUT");
+  await member.goto(origin + "/accounts");
+  await member.waitForLoadState("networkidle");
+  await member.screenshot({ path: join(out, "member-390.png") });
+  {
+    const services = await (await member.request.get(origin + "/api/apps?connections=true")).json();
+    assert.deepEqual(services.find((x) => x.id === app).connection, { total: 1, linked: 0, reconnect: 0 });
+    const pending = await (await member.request.get(origin + "/api/mcp/pending")).json();
+    assert.deepEqual(pending, { subject, jobs: [], requests: [], tools: 0 });
+    await member.getByRole("link", { name: "Connect account", exact: true }).click();
+    await member.waitForURL(/app=project&view=access/);
+    console.log("PASS shared app connection for member, private slot only and zero leaked requests");
+  }
+});

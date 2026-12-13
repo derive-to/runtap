@@ -120,6 +120,7 @@ async function listGrants() {
   const grants = await response.json();
   for (const grant of grants) {
     const keys = ["audience", "client", "expires_at", "id", "permissions", "tools", "transport"];
+    if (grant.client !== null) keys.splice(2, 0, "client_id");
     if (grant.app_tools) keys.unshift("app_tools");
     assert.deepEqual(Object.keys(grant).sort(), keys);
     assert.deepEqual(grant.permissions, {
@@ -284,8 +285,11 @@ async function authorize(tool, redirect, label = "Runtap OAuth " + tool, account
       return fetch(input, init);
     },
   }));
+  const runtime = execFileSync(binary, ["--version"], { encoding: "utf8" }).trim();
+  assert.equal("runtap " + mcp.getServerVersion().version, runtime);
   const created = (await listGrants()).filter(grant => !before.has(grant.id));
   assert.equal(created.length, 1);
+  assert.equal(created[0].client_id, clientId);
   return {
     mcp, token: tokens.access_token, clientId, authProvider, grant: created[0],
     waitForRefresh(handler) { onRefresh = handler; },

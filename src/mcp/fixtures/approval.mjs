@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -378,6 +378,18 @@ await tools.ledger.record({message:"must not run"});
       await page.getByRole("button", { name: "Run tool", exact: true }).click();
       await page.getByRole("heading", { name: "Review tool request" }).waitFor();
       await page.locator("#tool-approval").getByText("ledger.conditional", { exact:true }).waitFor();
+      const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
+      if (evidence) {
+        await mkdir(evidence, { recursive: true });
+        for (const width of [1366, 390]) {
+          await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+          await page.getByRole("heading", { name: "Review tool request" })
+            .evaluate(element => element.scrollIntoView({ block: "center" }));
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+          await page.screenshot({ path: join(evidence, `proposal-${width}.png`) });
+        }
+        await page.setViewportSize({ width: 1366, height: 900 });
+      }
       let schedules = 0;
       page.on("request", r => { if (r.method() === "POST" && /\/(jobs|schedules)$/.test(r.url())) schedules++; });
       await page.getByText("Schedule this tool", { exact: true }).click();

@@ -1,0 +1,39 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { hosted } from "./hosted.mjs";
+
+const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
+if (screens) await mkdir(screens, { recursive: true });
+await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
+  for (const [role, page, width] of [
+    ["operator", operator, 1366],
+    ["member", member, 390],
+  ]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(origin + "/connection");
+    await page.getByRole("button", { name: "Connect Claude Desktop", exact: true }).click();
+    await page.getByRole("button", { name: "Copy Server URL", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Copy Client ID", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Create 12-hour connection" }).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await page.getByRole("button", { name: "Connect Claude Code", exact: true }).click();
+    await page.getByText(/claude mcp add --scope user/).waitFor();
+    await page.getByRole("button", { name: "Scoped tokens", exact: true }).click();
+    await page.getByRole("button", { name: "Connect agent over HTTP", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Connect agent over stdio" }).count(), 0);
+    const nav = page.getByRole("navigation", { name: "Workspace", exact: true });
+    if (width < 961) await page.getByRole("button", { name: "Toggle navigation" }).click();
+    await nav.getByRole("link", { name: "Your profile" }).waitFor();
+    assert.equal(await nav.getByRole("link", { name: "Members & groups" }).count(), role === "member" ? 0 : 1);
+    const session = await (await page.request.get(origin + "/api/session")).json();
+    assert.equal(session.subject, role === "operator" ? operatorId : memberId);
+    if (screens) await page.screenshot({ path: join(screens, role + "-connections.png") });
+    await nav.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByText("You’re signed out.").waitFor();
+    assert.equal((await page.request.get(origin + "/api/session")).status(), 401);
+    if (screens) await page.screenshot({ path: join(screens, role + "-signed-out.png") });
+    console.log("PASS hosted navigation, role links and sign out", role);
+    console.log("PASS hosted loopback HTTPS", role, width, "Chat connector, Code command, HTTP only");
+  }
+});
