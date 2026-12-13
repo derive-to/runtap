@@ -76,6 +76,15 @@
     };
   });
 
+  $effect(() => {
+    const next = session.inbox?.requests.find(item => item.status === "pending");
+    if (!next) return;
+    const timer = setTimeout(() => {
+      if (!document.hidden) void refreshInbox();
+    }, next.decision_due_at - next.server_time);
+    return () => clearTimeout(timer);
+  });
+
   async function follow(id: string) {
     controller?.abort();
     const request = new AbortController();
@@ -126,12 +135,13 @@
       <h2 class="pr-10 text-base">Agent requests</h2>
       <ul class="divide-y border-t">
         {#each session.inbox.requests as item (item.id)}
+          {@const review = item.status === "pending" ? item : undefined}
           <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={"/connection?request=" + item.id}>
             <span class="grid min-w-0 gap-0.5 wrap-anywhere">
-              <span>{actions[item.command ?? item.action] ?? item.action} <bdi>{item.app}</bdi></span>
-              {#if item.name}<bdi class="font-normal">{item.name}</bdi>{/if}
+              <span>{actions[review?.command ?? item.action] ?? item.action} <bdi>{item.app}</bdi></span>
+              {#if review?.name}<bdi class="font-normal">{review.name}</bdi>{/if}
               <span class="text-[13px] font-normal text-muted-foreground">
-                {#if item.decision_due_at}<DecisionDeadline at={item.decision_due_at} id={item.id}/>
+                {#if review}<DecisionDeadline at={review.decision_due_at} id={item.id}/>
                 {:else}Request <code>{item.id.slice(0, 8)}</code>{/if}
               </span>
             </span>

@@ -7,10 +7,10 @@ type Inbox = {
   subject: string;
   tools: number;
   jobs: {id:string; app:string; tool:string; account_change?:string; workflow?:{id:string; step:string}}[];
-  requests: {
-    id: string; app: string; action: string; status: "pending" | "uncertain";
-    name?: string | null; command?: string | null; decision_due_at?: number;
-  }[];
+  requests: ({ id: string; app: string; action: string } & (
+    | { status: "pending"; name: string | null; command: string | null; decision_due_at: number; server_time: number }
+    | { status: "uncertain" }
+  ))[];
 };
 let revision = 0;
 export async function refreshInbox() {

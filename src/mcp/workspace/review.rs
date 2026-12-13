@@ -414,8 +414,7 @@ impl Workspace {
                 "SELECT r.id,r.review->>'action',r.review->>'app',r.receipt->>'status',
                         min(r.expires_at,g.expires_at) AS deadline,
                         coalesce(r.review->>'$.workflow.plan.name',r.review->>'$.control.schedule.name',
-                                 r.review->>'$.workflow.steps[0].tool',r.review->>'$.control.schedule.tool',
-                                 r.review->>'$.tools[0]'),
+                                 CASE WHEN json_array_length(r.review,'$.tools')=1 THEN r.review->>'$.tools[0]' END),
                         r.review->>'$.control.action'
                  FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
                  WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2
@@ -429,7 +428,7 @@ impl Workspace {
                 "app":row.get::<_, String>(2)?, "status":row.get::<_, String>(3)?,
             });
             if item["status"] == "pending" {
-                item["decision_due_at"] = json!(row.get::<_, i64>(4)?);
+                decision_deadline(&mut item, row.get(4)?);
                 item["name"] = json!(row.get::<_, Option<String>>(5)?);
                 item["command"] = json!(row.get::<_, Option<String>>(6)?);
             }
@@ -576,13 +575,18 @@ fn missing() -> ApiError {
         "Request unavailable. Check your account, grant and request expiry.",
     )
 }
+
+fn decision_deadline(item: &mut Value, deadline: i64) {
+    item["decision_due_at"] = json!(deadline);
+    item["server_time"] = json!(now_millis());
+}
+
 fn display(request: &Request) -> Value {
     let mut result = request.receipt.clone();
     result["review"] = request.review.clone();
     result["grant"] = request.grant.clone();
     if let Some(deadline) = request.decision_due_at {
-        result["decision_due_at"] = json!(deadline);
-        result["server_time"] = json!(now_millis());
+        decision_deadline(&mut result, deadline);
     }
     result
 }
@@ -926,15 +930,22 @@ mod tests {
             .unwrap();
         drop(workspace);
         let workspace = open();
+        let before = now_millis();
         let inbox = workspace.pending(&owner).ok().unwrap();
         assert_eq!(inbox.len(), 2);
         let request = workspace.request(&pending, &owner).ok().unwrap();
         let deadline = &request.grant["expires_at"];
         assert_eq!(display(&request)["decision_due_at"], *deadline);
-        assert!(inbox.contains(
-            &json!({"id":pending,"app":"summary","action":"access","status":"pending",
-            "decision_due_at":deadline,"name":"list","command":null})
-        ));
+        let item = inbox.iter().find(|item| item["id"] == pending).unwrap();
+        let listed = item["server_time"].as_i64().unwrap();
+        assert!((before..=now_millis()).contains(&listed));
+        assert_eq!(
+            *item,
+            json!({
+                "id":pending,"app":"summary","action":"access","status":"pending",
+                "decision_due_at":deadline,"server_time":listed,"name":"list","command":null,
+            })
+        );
         assert!(inbox.contains(
             &json!({"id":interrupted,"app":"summary","action":"access","status":"uncertain"})
         ));
