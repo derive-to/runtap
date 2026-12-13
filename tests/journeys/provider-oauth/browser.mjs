@@ -85,13 +85,16 @@ async function session(cookie, second = false) {
 }
 
 try {
-  const page = await session(fixture.cookie);
+  const page = await session(fixture.member ?? fixture.cookie, Boolean(fixture.member));
   if (fixture.automatic) {
     const { automaticConsent } = await import("./team.mjs");
     await automaticConsent(fixture.origin, page);
   } else if (fixture.members) {
     const { teamConsent } = await import("./team.mjs");
     await teamConsent(fixture.origin, page, await session(fixture.members[0]), await session(fixture.members[1], true));
+  } else if (fixture.member) {
+    const { recoverAccounts } = await import("./recovery.mjs");
+    await recoverAccounts(fixture.origin, page, await session(fixture.cookie, true), fixture.recovery, fixture.restore);
   } else if (fixture.slotsApp === "path-credential") {
     await page.goto(`${fixture.origin}/apps?app=path-credential&view=access`);
     await page.getByText("The provider may record it in URL logs.", { exact: false }).waitFor();

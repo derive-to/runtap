@@ -36,6 +36,7 @@ EVENT_MESSAGES = []
 
 
 DISCOVERY_DRIFT = None
+SHARED_SECRET = "original"
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -54,9 +55,13 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        global DISCOVERY_DRIFT
+        global DISCOVERY_DRIFT, SHARED_SECRET
         url = urlsplit(self.path)
         with LOCK:
+            if url.path in {"/test-retire-shared-secret", "/test-restore-shared-secret"}:
+                SHARED_SECRET = "replacement" if url.path == "/test-retire-shared-secret" else "original"
+                self.reply({})
+                return
             if url.path.startswith("/test-oauth-discovery/"):
                 mode = url.path.rsplit("/", 1)[-1]
                 assert mode in {"original", "token", "registration"}
@@ -125,7 +130,7 @@ class Provider(BaseHTTPRequestHandler):
                 assert url.path == "/authorize/custom"
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 client = query["client_id"]
-                assert client in {"custom-client", "public-custom"} or client in REGISTERED_CUSTOM_CLIENTS
+                assert client in {"custom-client", "public-custom", "shared-client"} or client in REGISTERED_CUSTOM_CLIENTS
                 assert re.fullmatch(r"https://runtap\.test/api/provider-oauth/custom/callback/[a-f0-9]{64}", query["redirect_uri"])
                 if client in REGISTERED_CUSTOM_CLIENTS:
                     assert query["redirect_uri"] == REGISTERED_CUSTOM_CLIENTS[client]
@@ -294,10 +299,15 @@ class Provider(BaseHTTPRequestHandler):
                     form = {key: values[0] for key, values in parse_qs(body.decode()).items()}
                 authorization = self.headers.get("Authorization", "")
                 if authorization:
-                    expected = "Basic " + base64.b64encode(b"custom-client:custom-fixture-secret").decode()
-                    assert authorization == expected
                     assert "client_id" not in form and "client_secret" not in form
-                    client = "custom-client"
+                    assert authorization.startswith("Basic ")
+                    client, secret = base64.b64decode(authorization[6:], validate=True).decode().split(":", 1)
+                    if client == "shared-client":
+                        if secret != SHARED_SECRET:
+                            self.reply({"error":"invalid_client"}, 401)
+                            return
+                    else:
+                        assert (client, secret) == ("custom-client", "custom-fixture-secret")
                 else:
                     client = form["client_id"]
                     if client == "machine-custom":
@@ -381,7 +391,7 @@ class Provider(BaseHTTPRequestHandler):
             refresh = "fixture-refresh-" + secrets.token_urlsafe(27)
             REFRESH_TOKENS[refresh] = (scenario, access)
             CUSTOM_CREDENTIALS[refresh] = client
-            tokens.update(expires_in=expire, refresh_token=refresh)
+            tokens.update(expires_in=20 if client == "shared-client" else expire, refresh_token=refresh)
         self.reply(tokens)
 
 

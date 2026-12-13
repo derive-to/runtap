@@ -22,6 +22,8 @@ use crate::{
 
 use super::*;
 
+mod recovery;
+
 const ORIGIN: &str = "https://runtap.test";
 const KEY: [u8; 32] = [1; 32];
 
