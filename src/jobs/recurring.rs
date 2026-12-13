@@ -106,6 +106,8 @@ pub struct RecurringSchedule {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_approval: Option<bool>,
     pub next_due: Option<i64>,
+    #[serde(skip)]
+    pub(super) saved_due: Option<i64>,
     pub created_at: i64,
     pub cancelled_at: Option<i64>,
     pub last_job: Option<String>,
@@ -203,6 +205,7 @@ impl RecurringSchedule {
             cadence: crate::sqlite::json(row, 4)?,
             approval_required: row.get(5)?,
             next_due: if paused { None } else { next_due },
+            saved_due: next_due,
             created_at: row.get(7)?,
             cancelled_at,
             last_job: row.get(9)?,

@@ -216,6 +216,7 @@
       <section>
         <h3>{#if plan.name}<bdi>{plan.name}</bdi>{" · "}{/if}{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
         {#if plan.due_at != null}<p>Starts {new Date(plan.due_at).toLocaleString()}</p>{/if}
+        {#if plan.every_seconds}<p>If the start time has passed, one run is due on approval.</p>{/if}
         <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
         <p>This workflow can run after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>
       </section>

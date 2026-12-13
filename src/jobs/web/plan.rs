@@ -406,7 +406,7 @@ impl WorkflowRequest {
             .collect::<Vec<_>>();
         let mut plan = json!(rule.cadence);
         if matches!(rule.cadence, Cadence::Interval { .. }) {
-            plan["due_at"] = json!(rule.next_due);
+            plan["due_at"] = json!(rule.saved_due);
         }
         plan["name"] = json!(rule.name);
         plan["run_as"] = json!(rule.run_as);
