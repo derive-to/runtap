@@ -243,7 +243,7 @@ async fn advance(
             Progress::Fail("checkpoint size")
         }
     };
-    if let Some(name) = &spec.unfinished_step {
+    if let Some(name) = &spec.pending_mutation {
         match runtime.authored_receipt(claim.job(), key(name)).await {
             Ok(Some(output)) => return checkpoint(name, "mutation", output, now_millis()),
             Ok(None) => {}
@@ -309,7 +309,9 @@ async fn advance(
             .history
             .iter()
             .any(|receipt| receipt["step"]["name"] == name)
-        || store.begin_authored_step(claim, &name).is_err()
+        || store
+            .begin_authored_step(claim, &name, matches!(kind, Step::Mutation { .. }))
+            .is_err()
     {
         return Progress::Fail("workflow step");
     }

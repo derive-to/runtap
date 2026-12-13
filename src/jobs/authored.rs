@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS authored_workflow_runs (
     review_id TEXT UNIQUE,
     review TEXT CHECK(review IS NULL OR json_valid(review)),
     attempts INTEGER NOT NULL DEFAULT 0,
-    in_flight INTEGER NOT NULL DEFAULT 0 CHECK(in_flight IN (0,1)),
+    dispatch TEXT CHECK(dispatch IN ('mutation','child','external')),
     error TEXT,
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
     CHECK((review IS NULL) = (review_id IS NULL)),
@@ -136,7 +136,7 @@ pub(crate) struct WorkflowAccess {
 
 pub(crate) struct AuthoredState {
     pub access: WorkflowAccess,
-    pub(super) unfinished_step: Option<String>,
+    pub(super) pending_mutation: Option<String>,
     pub(super) stopped: bool,
     pub attempts: u32,
     pub history: Vec<Value>,
@@ -329,7 +329,7 @@ impl JobStore {
     fn read_authored(&self, db: &rusqlite::Connection, job: Job) -> Result<AuthoredRun> {
         let (step, error, stopped, review, in_flight) = db
             .query_row(
-                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool',in_flight
+                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool',dispatch IS 'external'
                  FROM authored_workflow_runs WHERE job=?1",
                 [&job.summary.id],
                 |row| {
@@ -386,7 +386,9 @@ impl JobStore {
         let id = &claim.job.summary.id;
         let Some((access, attempts, review, step, stopped)) = db
             .query_row(
-                "SELECT origin_tool,bindings,attempts,review,current_step,stopped
+                "SELECT origin_tool,bindings,attempts,review,
+                        CASE WHEN dispatch IN ('mutation','child') OR review->>'$.action.kind'='mutation'
+                             THEN current_step END,stopped
                  FROM authored_workflow_runs WHERE job=?1",
                 [id],
                 |row| {
@@ -419,8 +421,7 @@ impl JobStore {
         }
         Ok(Some(AuthoredState {
             access,
-            unfinished_step: step
-                .filter(|name| history.last().is_none_or(|r| r["step"]["name"] != *name)),
+            pending_mutation: step,
             attempts,
             stopped,
             history,
@@ -439,18 +440,23 @@ impl JobStore {
         )?)
     }
 
-    pub(super) fn begin_authored_step(&self, claim: &Claim, step: &str) -> Result<()> {
+    pub(super) fn begin_authored_step(
+        &self,
+        claim: &Claim,
+        step: &str,
+        mutation: bool,
+    ) -> Result<()> {
         self.transition(
-            "UPDATE authored_workflow_runs SET current_step=?3,in_flight=0
+            "UPDATE authored_workflow_runs SET current_step=?3,dispatch=CASE WHEN ?4 THEN 'mutation' END
              WHERE job=?1 AND stopped=0 AND EXISTS (SELECT 1 FROM scheduled_jobs
                  WHERE id=?1 AND generation=?2 AND state='dispatched')",
-            params![claim.job.summary.id, claim.generation, step],
+            params![claim.job.summary.id, claim.generation, step, mutation],
         )
     }
 
     pub(crate) fn mark_authored_in_flight(&self, claim: &Claim) -> Result<()> {
         self.transition(
-            "UPDATE authored_workflow_runs SET in_flight=1
+            "UPDATE authored_workflow_runs SET dispatch='external'
              WHERE job=?1 AND stopped=0 AND EXISTS (SELECT 1 FROM scheduled_jobs
                  WHERE id=?1 AND generation=?2 AND state='dispatched')",
             params![claim.job.summary.id, claim.generation],
@@ -466,7 +472,7 @@ impl JobStore {
         let pending = self.write(|tx| {
             let id = &claim.job.summary.id;
             let (stopped, in_flight, deadlines, retired): (bool, bool, i64, bool) = tx.query_row(
-                "SELECT stopped,in_flight,deferrals,retired.app IS NOT NULL
+                "SELECT stopped,dispatch IS 'external',deferrals,retired.app IS NOT NULL
                  FROM authored_workflow_runs JOIN scheduled_jobs ON id=job
                  LEFT JOIN retired_job_apps AS retired ON retired.app=app_id WHERE job=?1",
                 [id],
@@ -504,7 +510,7 @@ impl JobStore {
             let resume = retry || matches!(next, Progress::Defer(_));
             let deadlines = match next {
                 Progress::Defer(Deferral::ReplayDeadline) => deadlines + 1,
-                Progress::Checkpoint { .. } => 0,
+                _ if checkpoint => 0,
                 _ => deadlines,
             };
             let (review_id, review) = match next {
@@ -540,12 +546,12 @@ impl JobStore {
                 )?;
             }
             tx.execute(
-                "UPDATE authored_workflow_runs SET error=?2,in_flight=0,
+                "UPDATE authored_workflow_runs SET error=?2,dispatch=CASE WHEN ?8 THEN dispatch END,
                     review_id=CASE WHEN ?4 THEN review_id ELSE ?5 END,
                     review=CASE WHEN ?4 THEN review ELSE ?6 END,
                     attempts=CASE WHEN ?3 THEN 0 WHEN ?7 THEN attempts+1 ELSE attempts END WHERE job=?1",
                 params![
-                    id, error, checkpoint, resume, review_id, review, retry
+                    id, error, checkpoint, resume, review_id, review, retry, recovering && resume
                 ],
             )?;
             Ok(state == "pending")

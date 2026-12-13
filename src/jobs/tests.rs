@@ -1887,7 +1887,7 @@ fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
         let run = local_authored_run(&store);
         let claim = store.claim_due(10).unwrap().unwrap();
         store.mark_dispatched(&claim, 11).unwrap();
-        store.begin_authored_step(&claim, "send").unwrap();
+        store.begin_authored_step(&claim, "send", false).unwrap();
         let retry = authored::Progress::Retry(12);
         store.mark_authored_in_flight(&claim).unwrap();
         if stopping {
@@ -1949,7 +1949,7 @@ fn stopped_query_does_not_require_a_mutation_receipt_after_restart() {
     let run = local_authored_run(&store);
     let claim = store.claim_due(10).unwrap().unwrap();
     store.mark_dispatched(&claim, 11).unwrap();
-    store.begin_authored_step(&claim, "preview").unwrap();
+    store.begin_authored_step(&claim, "preview", false).unwrap();
     store
         .terminate_authored("ledger", &run.id, |_| true)
         .unwrap();
@@ -1960,7 +1960,7 @@ fn stopped_query_does_not_require_a_mutation_receipt_after_restart() {
     let claim = store.claim_due(13).unwrap().unwrap();
     let state = JobStore::authored_state_on(&db, &claim).unwrap().unwrap();
     assert!(state.stopped);
-    assert_eq!(state.unfinished_step, None);
+    assert_eq!(state.pending_mutation, None);
 }
 
 #[test]
@@ -1969,7 +1969,7 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     let run = local_authored_run(&store);
     let claim = store.claim_due(10).unwrap().unwrap();
     store.mark_dispatched(&claim, 11).unwrap();
-    store.begin_authored_step(&claim, "save").unwrap();
+    store.begin_authored_step(&claim, "save", true).unwrap();
     assert_eq!(store.recover(12).unwrap().queued, 1);
     let stopped = store
         .terminate_authored("ledger", &run.id, |_| true)
@@ -1987,7 +1987,7 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     store.mark_dispatched(&resumed, 17).unwrap();
     assert!(!store.authored_live(&resumed).unwrap());
     assert!(matches!(
-        store.begin_authored_step(&resumed, "copy"),
+        store.begin_authored_step(&resumed, "copy", true),
         Err(JobError::Conflict)
     ));
     let progress = authored::Progress::Checkpoint {
@@ -2026,7 +2026,7 @@ fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
         let run = store.start_authored(request, true).unwrap();
         let claim = store.claim_due(now_millis()).unwrap().unwrap();
         store.mark_dispatched(&claim, now_millis()).unwrap();
-        store.begin_authored_step(&claim, "send").unwrap();
+        store.begin_authored_step(&claim, "send", false).unwrap();
         store.mark_authored_in_flight(&claim).unwrap();
         let stopped = store
             .terminate_authored("ledger", &run.id, |_| true)
