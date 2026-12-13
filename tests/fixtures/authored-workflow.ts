@@ -49,6 +49,8 @@ export default defineApp({
     }),
     gated: workflow({ input: note }, async ({ step }, input) =>
       step.runMutation("requires approval", "restricted", input)),
+    retrySave: workflow({ input: note }, async ({ step }, input) =>
+      step.runMutation("save", "restricted", input, { retries: { limit: 1, delay: "1 hour" } })),
     followup: workflow({ input: note }, async ({ step }, input) => {
       const saved = await step.runMutation("save", "restricted", input);
       return step.runMutation("copy", "record", saved);

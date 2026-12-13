@@ -410,6 +410,36 @@ async fn start_fixture_workflow(host: &Host, name: &str) -> String {
     format!("{path}/{}", run["id"].as_str().unwrap())
 }
 
+fn step_review(run: &Value) -> String {
+    format!(
+        "/api/apps/workflow-ledger/jobs/{}",
+        run["review"]["id"].as_str().unwrap()
+    )
+}
+
+async fn rotate_reporter_token(host: &Host, work: &str) {
+    let rotated = host
+        .admin(
+            Method::PUT,
+            &format!("/api/accounts/{work}"),
+            Some(json!({"token":"synthetic-replacement"})),
+        )
+        .await;
+    assert_eq!(rotated.status(), StatusCode::NO_CONTENT);
+}
+
+fn set_workflow_due(profile: &Path, run: &Value, state: &str, due: i64) {
+    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE scheduled_jobs SET due_at=?3 WHERE id=?1 AND state=?2",
+            rusqlite::params![run["id"].as_str().unwrap(), state, due],
+        )
+        .unwrap(),
+        1
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn termination_waits_for_a_local_commit_that_passed_its_final_live_check() {
@@ -681,40 +711,21 @@ async fn authored_step_needs_fresh_approval_after_a_token_change_before_dispatch
     link_reporter(&host, &work).await;
     let run = start_fixture_workflow(&host, "gated").await;
     let waiting = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
-    let decision = |run: &Value| format!("{app}/jobs/{}", run["review"]["id"].as_str().unwrap());
-    let original = decision(&waiting);
+    let original = step_review(&waiting);
     let proposal = value(
         host.admin(Method::GET, &format!("{original}/approval"), None)
             .await,
         StatusCode::OK,
     )
     .await;
-    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
-    let defer_dispatch = |due: i64| {
-        assert_eq!(
-            db.execute(
-                "UPDATE scheduled_jobs SET due_at=?2 WHERE id=?1",
-                rusqlite::params![waiting["id"].as_str().unwrap(), due],
-            )
-            .unwrap(),
-            1
-        );
-    };
-    defer_dispatch(i64::MAX);
+    set_workflow_due(&profile, &waiting, "awaiting_approval", i64::MAX);
     assert_eq!(
         host.decide(&original, &proposal["token"]).await,
         StatusCode::NO_CONTENT
     );
-    let rotated = host
-        .admin(
-            Method::PUT,
-            &format!("/api/accounts/{work}"),
-            Some(json!({"token":"synthetic-replacement"})),
-        )
-        .await;
-    assert_eq!(rotated.status(), StatusCode::NO_CONTENT);
+    rotate_reporter_token(&host, &work).await;
     drop(host.daemon);
-    defer_dispatch(0);
+    set_workflow_due(&profile, &waiting, "pending", 0);
 
     let host = Host::start(&profile).await;
     let next = wait_workflow(&host, &run, |r| {
@@ -727,7 +738,7 @@ async fn authored_step_needs_fresh_approval_after_a_token_change_before_dispatch
     assert_eq!(next["status"], "waiting", "{next}");
     assert_eq!(next["step"], waiting["step"]);
     assert_eq!(next["review"]["tool"], "restricted");
-    let renewed = decision(&next);
+    let renewed = step_review(&next);
     assert_ne!(renewed, original);
     assert_eq!(
         host.decide(&original, &proposal["token"]).await,
@@ -760,6 +771,71 @@ async fn authored_step_needs_fresh_approval_after_a_token_change_before_dispatch
     assert_eq!(done["output"], json!({"text":"A"}));
     let rows = host.admin(Method::POST, &count, Some(json!({}))).await;
     assert_eq!(value(rows, StatusCode::OK).await["total"], 1);
+    assert_eq!(mutation_receipts(&profile), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn renewed_approval_preserves_the_remaining_step_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let work = personal_reporter(&host, "Work").await;
+    link_reporter(&host, &work).await;
+    rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_write BEFORE INSERT ON records
+             BEGIN SELECT RAISE(ABORT, 'temporarily unavailable'); END;",
+        )
+        .unwrap();
+    let run = start_fixture_workflow(&host, "retrySave").await;
+    let first = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
+    assert_eq!(
+        host.approve(&step_review(&first)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    wait_workflow(&host, &run, |r| {
+        r["status"] == "waiting" && r.get("review").is_none()
+    })
+    .await;
+    rotate_reporter_token(&host, &work).await;
+    drop(host.daemon);
+    set_workflow_due(&profile, &first, "pending", 0);
+
+    let host = Host::start(&profile).await;
+    let renewed = wait_workflow(&host, &run, |r| {
+        r["review"].is_object() || r["status"] == "errored"
+    })
+    .await;
+    assert_eq!(renewed["review"]["tool"], "restricted", "{renewed}");
+    assert_ne!(step_review(&first), step_review(&renewed));
+    let activity = value(
+        host.admin(Method::GET, "/api/activity", None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        activity
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["tool"] == "restricted")
+            .count(),
+        1
+    );
+    assert_eq!(
+        host.approve(&step_review(&renewed)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let failed = wait_workflow(&host, &run, |r| {
+        r["status"] == "waiting" || r["status"] == "errored"
+    })
+    .await;
+    assert_eq!(failed["error"], "app operation", "{failed}");
+    assert!(failed.get("review").is_none());
     assert_eq!(mutation_receipts(&profile), 0);
 }
 
