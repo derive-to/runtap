@@ -33,7 +33,7 @@
   import ActivationReview from "./apps/ActivationReview.svelte";
 
   import Mark from "./catalog/Mark.svelte";
-  import { installedEntry } from "./catalog/installed.svelte";
+  import { installationStatus, installedEntry, type InstallationEntry } from "./catalog/installed.svelte";
   import { searchCatalog } from "./catalog/search";
   import { connectionLabel, type Installation } from "./apps/account";
 
@@ -67,7 +67,8 @@
   let requestedTool = $state<string>();
   const reviewedTool = $derived(preview?.tools.find(tool => tool.name === requestedTool));
   let entries = $state<CatalogEntry[]>([]);
-  let installed = $state<Installation[]>([]);
+  let inventory = $state<InstallationEntry[]>([]);
+  const { installed, unavailable, warning } = $derived(installationStatus(inventory));
   let pending = $state(false);
   let title = $state<HTMLHeadingElement>();
   let heading = $state<HTMLHeadingElement>();
@@ -96,16 +97,20 @@
     return a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
   }
 
-  const installations = () => api<Installation[]>("/api/apps?connections=true");
+  const installations = () => api<InstallationEntry[]>("/api/apps?connections=true");
 
   async function refresh() {
     if (pending || failure || document.hidden) return;
-    const previous = installed;
+    const previous = inventory;
     try {
       const apps = await installations();
-      if (installed === previous && !pending) installed = apps;
+      if (inventory === previous && !pending) {
+        const unknown = warning && selected && !current && !byEntry.has(selected.id);
+        inventory = apps;
+        if (selected && (current ? unavailable.has(current.id) : unknown && byEntry.has(selected.id))) await back();
+      }
     } catch (error) {
-      if (installed === previous && !pending) failure = errorMessage(error);
+      if (inventory === previous && !pending) failure = errorMessage(error);
     }
   }
 
@@ -121,7 +126,7 @@
         installations(),
       ]);
       entries = list.sort((a,b) => a.title.localeCompare(b.title));
-      installed = apps;
+      inventory = apps;
       feed = source;
       url = source === "local" ? "" : source ?? "";
       if (showSources) {
@@ -222,12 +227,18 @@
 <svelte:window onpageshow={event => { if (event.persisted) void refresh(); }}/>
 
 <section id="catalog" class="stack">
+  {#if warning}
+    <p class="wrap-anywhere text-sm" role="status">
+      {warning} {selected && !current ? "Installing creates a new app." : "Some installed integrations may be missing."}
+      <Button size="sm" variant="link" disabled={pending} onclick={refresh}>Retry</Button>
+    </p>
+  {/if}
   <div hidden={!!selected}>
     <div class="mb-4 flex items-center gap-1 sm:gap-2">
       <div class="catalog-search relative flex min-w-0 flex-1 items-center">
         <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
         <Input type="search" class="pl-9 sm:pr-24" aria-label="Search catalog" placeholder="Search catalog" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
-        <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + " available"}</small>
+        <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (warning ? " entries" : " available")}</small>
       </div>
       {#if feed || sources.includes("local")}
         {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
@@ -280,8 +291,9 @@
                 {#if matches.length}
                   <Badge class="mr-9" variant="secondary">Installed</Badge>
                 {:else}
+                  {@const action = (warning ? "Review new installation of " : "Install ") + entry.title}
                   <span class="w-5" aria-hidden="true"></span>
-                  <Button variant="ghost" size="icon" class="absolute inset-0 size-full items-start justify-end rounded-xl p-4 pt-6 text-muted-foreground hover:bg-transparent" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={"Install " + entry.title} title={"Install " + entry.title}><Plus/></Button>
+                  <Button variant="ghost" size="icon" class="absolute inset-0 size-full items-start justify-end rounded-xl p-4 pt-6 text-muted-foreground hover:bg-transparent" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={action} title={action}><Plus/></Button>
                 {/if}
               </div>
               {#if !matches.length || search.trim()}

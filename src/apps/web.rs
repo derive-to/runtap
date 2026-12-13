@@ -227,32 +227,21 @@ struct ListOptions {
     connections: bool,
 }
 
-fn connections(
+fn read_app(
     state: &HostState,
-    actor: &Principal,
-    app: &AppSummary,
-    editable: bool,
-) -> Reply<Option<super::manifest::Connections>> {
-    let Some((version, requirements)) = state
-        .apps
-        .active_manifest::<super::manifest::Requirements>(&app.id)?
-    else {
-        return Ok(None);
+    options: &ListOptions,
+    id: &str,
+) -> super::Result<(AppSummary, Option<super::manifest::Requirements>)> {
+    let summary = state.apps.get(id)?;
+    let requirements = match &summary.active {
+        Some(active) if options.connections => state
+            .apps
+            .active_manifest(id)?
+            .filter(|(version, _)| version == &active.digest)
+            .map(|(_, requirements)| requirements),
+        _ => None,
     };
-    if app
-        .active
-        .as_ref()
-        .is_none_or(|active| active.digest != version)
-    {
-        return Ok(None);
-    }
-    Ok(Some(requirements.resolve(
-        &state.accounts,
-        crate::access::Caller::User(actor),
-        &app.id,
-        &version,
-        editable,
-    )?))
+    Ok((summary, requirements))
 }
 
 #[derive(Serialize)]
@@ -277,7 +266,17 @@ fn listing(
     options: &ListOptions,
     access: crate::access::AppAccess,
 ) -> Reply<Listing> {
-    let mut summary = state.apps.get(&access.id)?;
+    let app = read_app(state, options, &access.id)?;
+    visible_listing(state, actor, options, access, app)
+}
+
+fn visible_listing(
+    state: &HostState,
+    actor: &Principal,
+    options: &ListOptions,
+    access: crate::access::AppAccess,
+    (mut summary, requirements): (AppSummary, Option<super::manifest::Requirements>),
+) -> Reply<Listing> {
     let integration = summary.catalog.is_some() && !summary.page;
     let mut instance_entry = None;
     if !access.editable {
@@ -290,8 +289,14 @@ fn listing(
             instance_entry = Some(release.entry);
         }
     }
-    let connection = if options.connections && summary.active.is_some() {
-        connections(state, actor, &summary, access.editable)?
+    let connection = if let (Some(active), Some(requirements)) = (&summary.active, requirements) {
+        Some(requirements.resolve(
+            &state.accounts,
+            crate::access::Caller::User(actor),
+            &summary.id,
+            &active.digest,
+            access.editable,
+        )?)
     } else {
         None
     };
@@ -326,21 +331,22 @@ async fn list(
     blocking(move || {
         let mut apps = Vec::new();
         for access in state.accounts.native_apps(&actor)? {
-            let id = access.id.clone();
-            let name = access.name.clone();
-            match listing(&state, &actor, &options, access) {
-                Ok(app) => apps.push(DirectoryEntry::Available(Box::new(app))),
-                Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
-                Err(ApiError(
-                    StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE,
-                    _,
-                )) if !options.connections => {
+            let app = match read_app(&state, &options, &access.id) {
+                Ok(app) => app,
+                Err(StoreError::NotFound(_)) => continue,
+                Err(StoreError::Sql(_) | StoreError::Io(_) | StoreError::Manifest(_)) => {
                     apps.push(DirectoryEntry::Unavailable {
-                        id,
-                        name,
+                        id: access.id,
+                        name: access.name,
                         unavailable: true,
                     });
+                    continue;
                 }
+                Err(error) => return Err(error.into()),
+            };
+            match visible_listing(&state, &actor, &options, access, app) {
+                Ok(app) => apps.push(DirectoryEntry::Available(Box::new(app))),
+                Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
                 Err(error) => return Err(error),
             }
         }

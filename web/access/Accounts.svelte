@@ -9,19 +9,24 @@
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
-  import { accountNames, connectionLabel, type Account, type Installation } from "../apps/account";
-  import { localCatalog } from "../catalog/installed.svelte";
+  import { accountNames, connectionLabel, type Account } from "../apps/account";
+  import { installationStatus, localCatalog, type InstallationEntry } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import AccountEditor from "./AccountEditor.svelte";
   import { grantName, accessByApp, type Grant } from "./client-scope";
 
-  let apps = $state<Installation[] | null>();
-  const entryFor = localCatalog(() => apps);
+  let apps = $state<InstallationEntry[] | null>();
+  const { installed: available, unavailable: unreadable, warning } = $derived(installationStatus(apps ?? []));
+  const entryFor = localCatalog(() => available);
   let grants = $state<Grant[] | null>();
-  const access = $derived(accessByApp(grants ?? []));
-  const installed = $derived(new Map(apps?.map(app => [app.id, app])));
+  const access = $derived.by(() => {
+    const byApp = accessByApp(apps === undefined ? [] : grants ?? []);
+    for (const id of unreadable.keys()) byApp.delete(id);
+    return byApp;
+  });
+  const installed = $derived(new Map(available.map(app => [app.id, app])));
   const listed = $derived(new Set([
-    ...(apps ?? []).filter(app => app.integration || app.connection?.total).map(app => app.id),
+    ...available.filter(app => app.integration || app.connection?.total).map(app => app.id),
     ...access.keys(),
   ]));
 
@@ -71,7 +76,7 @@
       }
     }
     await Promise.all([
-      (!retry || apps === null) && read<Installation>("/api/apps?connections=true", data => apps = data),
+      (!retry || apps === null) && read<InstallationEntry>("/api/apps?connections=true", data => apps = data),
       (!retry || grants === null) && read<Grant>("/api/mcp/grants", data => grants = data),
     ]);
   }
@@ -158,10 +163,13 @@
       <h2 id="installed-integrations">Installed integrations</h2>
       <Button variant="outline" size="sm" href="/catalog"><Plus/>{session.user?.catalog ? "Add integration" : "Browse catalog"}</Button>
     </div>
+    {#if warning}
+      <p class="wrap-anywhere text-sm" role="status">{warning} <Button size="sm" variant="link" onclick={() => loadAccess()}>Retry</Button></p>
+    {/if}
     {#if integrations.length}
       {@render rows(integrations, "Installed integrations")}
-      {#if grants && !access.size}<small class="block">No active agent grants for these integrations.</small>{/if}
-    {:else if apps}
+      {#if grants && !access.size && !warning}<small class="block">No active agent grants for these integrations.</small>{/if}
+    {:else if apps && !warning}
       <p class="muted">No integrations installed.</p>
     {/if}
   </Card>

@@ -1,7 +1,23 @@
 import { api } from "../api";
-import type { App } from "../apps/model";
+import type { Installation } from "../apps/account";
+import type { App, UnavailableApp } from "../apps/model";
 import type { CatalogEntry } from "../Catalog.svelte";
 import { session } from "../session.svelte";
+
+export type InstallationEntry = Installation | UnavailableApp;
+
+export function installationStatus(entries: InstallationEntry[]) {
+  const installed: Installation[] = [];
+  const unavailable = new Map<string, string>();
+  for (const app of entries) {
+    if ("unavailable" in app) unavailable.set(app.id, app.name ? `${app.name} (${app.id})` : app.id);
+    else installed.push(app);
+  }
+  const warning = unavailable.size
+    ? `Installation details are temporarily unavailable for ${[...unavailable.values()].join(", ")}.`
+    : "";
+  return { installed, unavailable, warning };
+}
 
 export function installedEntry(app: App, feed: string) {
   return app.catalog?.feed === feed ? app.catalog.entry
