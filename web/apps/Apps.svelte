@@ -22,7 +22,8 @@
   let creating = $state(false);
   let filter = $state("");
   let newId = $state("");
-  let currentRead: symbol | undefined;
+  let generation = 0;
+  let latest: Promise<boolean>;
   const app = $derived(apps?.find(item => item.id === selected));
 
   function entryFor(item: App) {
@@ -32,12 +33,17 @@
     [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
 
-  async function refresh() {
+  function refresh() {
+    latest = readApps(++generation);
+    return latest;
+  }
+
+  async function readApps(request: number): Promise<boolean> {
     if (signal.aborted) return false;
-    const request = currentRead = Symbol();
     try {
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
-      if (signal.aborted || request !== currentRead) return false;
+      if (signal.aborted) return false;
+      if (request !== generation) return latest;
       if (!requestedCatalog && current.some(item => item.catalog?.feed === "local")) {
         requestedCatalog = true;
         void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
@@ -53,7 +59,8 @@
       }
       return true;
     } catch (error) {
-      if (signal.aborted || request !== currentRead) return false;
+      if (signal.aborted) return false;
+      if (request !== generation) return latest;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Your session ended. Sign in again to continue.";
@@ -61,13 +68,12 @@
         report(error);
       }
       return false;
-    } finally {
-      if (currentRead === request) currentRead = undefined;
+
     }
   }
 
   function visible() {
-    if (!document.hidden && !currentRead) void refresh();
+    if (!document.hidden) void refresh();
   }
 
   function navigate() {
@@ -99,7 +105,7 @@
 
   async function open(id: string, view = "") {
     selectApp(id, view);
-    await refresh();
+    if (!app) await refresh();
     await tick();
     if (selected === id && !signal.aborted) document.getElementById("app-detail-title")?.focus({ preventScroll: true });
   }
