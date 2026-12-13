@@ -190,7 +190,8 @@ history alone cannot tell you what happened.
    Check the app’s pending work with the new owner.
 2. In **Automations**, pause recurring schedules that could repeat work.
    In each app's **Runs**, cancel pending runs or terminate workflows that
-   might already have run. Pausing a schedule leaves existing runs in place.
+   might already have run. Do the same for work that needs a removed
+   account. Pausing a schedule leaves existing runs in place.
 3. Check webhook deliveries with the provider and recipients. In
    **Connections**, revoke grants for subscriptions that should no longer
    deliver events. Check for access revoked after the backup.
@@ -205,7 +206,9 @@ sudo /srv/runtap/runtap-host status
 ```
 
 Check that `/ready` returns 204. Refresh the dashboard and check the run
-history. Confirm that your agent can read the original Ledger entry.
+history. Reconnect any missing accounts before reactivating schedules.
+Recreate cancelled runs only after checking which actions are still needed.
+Confirm that your agent can read the original Ledger entry.
 
 ## Remove
 

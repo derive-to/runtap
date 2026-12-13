@@ -80,9 +80,11 @@ the backup in place.
    Revoking stops personal work and removes account links. Check app-owned
    work separately. Compare **Automations** and each app’s **Runs** with
    provider records. Cancel pending actions that already happened.
-   Pause schedules you need to investigate. Keep work on hold if unsure.
+   For work that needs a removed account, pause schedules and cancel
+   queued runs. Keep work on hold if unsure.
 4. Run `runtap resume-restored` when you’re ready. Check `runtap status`
-   and reconnect clients. Use the same profile for every command.
+   and reconnect clients. Restore missing account links before restarting
+   schedules or recreating runs. Use the same profile for every command.
 
 The local port persists across restarts. If another process claims it, use
 the `--port 49152` option on the start command with an available port and
