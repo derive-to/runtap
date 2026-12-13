@@ -258,6 +258,37 @@ impl Accounts {
         valid.then_some(()).ok_or(AccountError::Forbidden)
     }
 
+    pub(crate) fn workspace_covers(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        version: &str,
+        tools: &[&str],
+        edit: bool,
+    ) -> Result<bool> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if !workspace_current(&tx, actor)?
+            || !super::accounts::can_use(&tx, app, actor.principal().subject(), edit)?
+        {
+            return Ok(false);
+        }
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_apps w
+             WHERE w.grant_id=?1 AND w.app=?2 AND w.version=?3 AND (w.maintenance OR NOT ?4)
+             AND NOT EXISTS(SELECT value FROM json_each(?5)
+                            EXCEPT SELECT tool FROM tool_access WHERE grant_id=?1 AND app=?2))",
+            params![
+                actor.grant_id(),
+                app,
+                version,
+                edit,
+                serde_json::json!(tools).to_string()
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn workspace_editor(&self, actor: &AuthorizedAgent, app: &str) -> Result<bool> {
         let db = self.db()?;
         Ok(workspace_current(&db,actor)? && super::accounts::can_use(&db,app,actor.principal().subject(),true)?
@@ -736,6 +767,40 @@ pub(super) fn now() -> i64 {
 mod tests {
     use super::*;
     use crate::access::AppRole;
+
+    #[test]
+    fn workspace_consent_requires_one_current_version_with_every_tool() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Accounts::open(home.path()).unwrap();
+        let user = crate::access::users::fixture_principal(home.path(), "owner");
+        db.register_app("journal", &user).unwrap();
+        let url = "https://runtap.example/mcp";
+        let grant = db
+            .issue_workspace(&user, url, Transport::Http, Duration::from_secs(60))
+            .unwrap();
+        let agent = db
+            .authenticate_agent(grant.token(), url, Transport::Http)
+            .unwrap();
+        let covers = |version: &str, tools: &[&str], edit: bool| {
+            db.workspace_covers(&agent, "journal", version, tools, edit)
+                .unwrap()
+        };
+        let approve = |version: &str, name: &str, edit: bool| {
+            db.grant_workspace_tools(&agent, &user, "journal", &[name.to_owned()], version, edit)
+                .unwrap()
+        };
+        assert!(!covers("one", &["record"], false));
+        approve("one", "record", false);
+        assert!(covers("one", &["record"], false));
+        assert!(!covers("one", &["record"], true));
+        assert!(!covers("one", &["record", "erase"], false));
+        approve("two", "list", true);
+        assert!(!covers("one", &["record"], false));
+        assert!(!covers("two", &["record"], false));
+        assert!(covers("two", &["list"], true));
+        db.revoke_agent(&user, &grant.id).unwrap();
+        assert!(!covers("two", &["list"], false));
+    }
 
     #[test]
     fn workspace_discovery_is_explicit_and_revocable_without_installed_apps() {

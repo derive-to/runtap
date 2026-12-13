@@ -271,7 +271,7 @@
             <div>
               <strong>{account.scope === "app" ? "Shared" : "Personal"} account · {name}</strong>
               {#if review.linked?.[name]}
-                <p>Currently linked · <bdi>{review.linked[name].join(", ") || "No account linked"}</bdi></p>
+                <p>Available to this agent · <bdi>{review.linked[name].join(", ") || "No account available"}</bdi></p>
               {/if}
               <p><bdi>{account.origin}</bdi>{#if account.authorization} · {account.authorization}{/if}</p>
               {#if account.oauth}

@@ -36,6 +36,36 @@ pub(crate) struct Install {
     pub(crate) origin: Option<String>,
 }
 
+impl Install {
+    pub(crate) async fn select(
+        state: &HostState,
+        entry: &str,
+        id: &str,
+        origin: Option<String>,
+    ) -> Reply<(Self, Catalog)> {
+        let bundled = Catalog::bundled().map_err(catalog_issue)?;
+        let (feed, index) = if bundled.get(entry).is_ok() {
+            (None, bundled)
+        } else {
+            let feed = super::suggested().ok_or_else(ApiError::not_found)?;
+            let index = catalog(&state.public_http, Some(&feed)).await?;
+            index.get(entry).map_err(catalog_issue)?;
+            (Some(feed), index)
+        };
+        Ok((
+            Self {
+                feed,
+                entry: entry.into(),
+                id: id.into(),
+                origin,
+                index_digest: Some(index.digest().to_owned()),
+                reviewed: None,
+            },
+            index,
+        ))
+    }
+}
+
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .route("/api/catalog", get(list))
@@ -76,6 +106,9 @@ async fn list(
                 }
                 if let Some(onboarding) = &entry.onboarding {
                     listing["onboarding"] = json!(onboarding);
+                }
+                if !entry.without_account.is_empty() {
+                    listing["without_account"] = json!(entry.without_account);
                 }
                 if input.suggested {
                     listing["feed"] = json!(feed);

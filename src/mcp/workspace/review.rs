@@ -92,6 +92,19 @@ impl Workspace {
         proposal: Proposal,
     ) -> Reply<Value> {
         let host = &self.host;
+        let proposal = match proposal {
+            Proposal::Access {
+                app,
+                tools,
+                edit: false,
+            } if !tools.is_empty() && !host.accounts.app_exists(&app)? => Proposal::Install {
+                app,
+                tools,
+                entry: None,
+                origin: None,
+            },
+            other => other,
+        };
         let (change, mut review, app, tools) = match proposal {
             Proposal::Control {
                 app,
@@ -149,29 +162,9 @@ impl Workspace {
                 }
                 let mut review = json!({"action":"install","origin":origin});
                 let entry = entry.unwrap_or_else(|| app.clone());
-                let feed = if catalog::Catalog::bundled()
-                    .map_err(|_| ApiError::internal())?
-                    .get(&entry)
-                    .is_ok()
-                {
-                    None
-                } else {
-                    Some(
-                        catalog::suggested()
-                            .ok_or_else(|| invalid("Search the available catalog first."))?,
-                    )
-                };
-                let index = catalog::web::catalog(&host.public_http, feed.as_deref()).await?;
+                let (mut install, _) = Install::select(host, &entry, &app, origin).await?;
                 review["entry"] = json!(entry);
-                review["feed"] = json!(feed.as_deref().unwrap_or("built-in"));
-                let mut install = Install {
-                    feed,
-                    entry,
-                    id: app.clone(),
-                    origin,
-                    index_digest: Some(index.digest().to_owned()),
-                    reviewed: None,
-                };
+                review["feed"] = json!(install.feed.as_deref().unwrap_or("built-in"));
                 let manifest = catalog::web::preview(host, &install).await?;
                 install.reviewed = Some(
                     manifest["reviewed"]
@@ -188,7 +181,15 @@ impl Workspace {
                 {
                     return Err(ApiError::not_found());
                 }
-                let (version, manifest) = host.runtime()?.active_manifest(&app)?;
+                let (version, mut manifest) = host.runtime()?.active_manifest(&app)?;
+                if !edit {
+                    let mut scope: crate::runner::Manifest =
+                        serde_json::from_value(manifest).map_err(|_| ApiError::internal())?;
+                    scope
+                        .retain_tool_network(&tools.iter().map(String::as_str).collect::<Vec<_>>());
+                    scope.tools.retain(|tool| tools.contains(&tool.name));
+                    manifest = json!(scope);
+                }
                 (
                     Change::Access(version),
                     json!({"action":"access","edit":edit,"manifest":manifest}),
@@ -214,6 +215,21 @@ impl Workspace {
             return Err(invalid(
                 "Unknown tool. Search for the integration and use its exact tool names without the app prefix.",
             ));
+        }
+        if let Change::Access(version) = &change
+            && host.accounts.workspace_covers(
+                actor,
+                &app,
+                version,
+                &tools.iter().map(String::as_str).collect::<Vec<_>>(),
+                review["edit"] == true,
+            )?
+            && host.apps.active_digest(&app)?.as_ref() == Some(version)
+        {
+            let mut receipt =
+                json!({"status":"approved","app":app,"tools":tools,"already_granted":true});
+            self.next_tool(actor, &mut receipt)?;
+            return Ok(receipt);
         }
         review["app"] = json!(app);
         review["tools"] = json!(tools);
@@ -279,7 +295,41 @@ impl Workspace {
             "SELECT receipt FROM workspace_requests WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3)",
             params![id,actor.grant_id(),now_millis()], |row| row.get(0)
         ).optional().map_err(internal)?.ok_or_else(missing)?;
-        serde_json::from_str(&value).map_err(|_| ApiError::internal())
+        drop(db);
+        let mut result: Value = serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
+        if result["status"] == "approved" {
+            self.next_tool(actor, &mut result)?;
+        }
+        Ok(result)
+    }
+
+    fn next_tool(&self, actor: &AuthorizedAgent, receipt: &mut Value) -> Reply<()> {
+        let Some([item]) = receipt["tools"].as_array().map(Vec::as_slice) else {
+            return Ok(());
+        };
+        let name = item.as_str().ok_or_else(ApiError::internal)?;
+        let app = receipt["app"]
+            .as_str()
+            .ok_or_else(ApiError::internal)?
+            .to_owned();
+        if self.host.accounts.can_use(&app, actor.principal())?
+            && let Some((version, manifest)) = self.host.apps.active_manifest::<Value>(&app)?
+            && self
+                .host
+                .accounts
+                .workspace_covers(actor, &app, &version, &[name], false)?
+            && let Some(tool) = manifest::tool(&manifest, name)
+        {
+            if super::fits(tool.definition) {
+                receipt["tool"] = tool.definition.clone();
+                self.annotate_tool(actor, &app, Some(&version), &manifest, receipt)?;
+            }
+        } else {
+            receipt["next"] = json!(
+                "Access has changed since this approval. Search again to check current access."
+            );
+        }
+        Ok(())
     }
 
     fn request(&self, id: &str, user: &Principal) -> Reply<Request> {
@@ -510,7 +560,19 @@ async fn get_request(
             let slot = crate::access::Slot::for_account(name, &declaration);
             match ws.host.accounts.linked_accounts(app, &user, &slot) {
                 Ok(links) => {
-                    let names = links.into_iter().map(|link| link.label).collect::<Vec<_>>();
+                    let available = match ws.host.accounts.linked_account_ids(
+                        app,
+                        crate::access::Caller::Agent(&agent),
+                        &slot,
+                    ) {
+                        Err(crate::access::AccountError::OutsideConnection) => Vec::new(),
+                        other => other?,
+                    };
+                    let names = links
+                        .into_iter()
+                        .filter(|link| available.contains(&link.id))
+                        .map(|link| link.label)
+                        .collect::<Vec<_>>();
                     labels.insert(name.clone(), json!(names));
                 }
                 Err(crate::access::AccountError::Forbidden) => continue,

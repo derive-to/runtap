@@ -56,6 +56,7 @@ pub struct Entry {
     pub title: String,
     icon: Option<Icon>,
     pub(crate) capabilities: Vec<String>,
+    pub(crate) without_account: Vec<String>,
     pub description: String,
     pub onboarding: Option<String>,
     pub release: semver::Version,
@@ -127,6 +128,8 @@ struct IndexEntry {
     icon: Option<Icon>,
     #[serde(default)]
     capabilities: Vec<String>,
+    #[serde(default)]
+    without_account: Vec<String>,
     id: String,
     title: String,
     description: String,
@@ -304,6 +307,7 @@ impl Catalog {
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
                 })
+                || app.without_account.iter().any(|name| !names.remove(name))
             {
                 return Err(CatalogError::Invalid("app capabilities"));
             }
@@ -339,6 +343,7 @@ impl Catalog {
                 title: app.title,
                 icon: app.icon,
                 capabilities: app.capabilities,
+                without_account: app.without_account,
                 description: app.description,
                 onboarding: app.onboarding,
                 release,

@@ -219,25 +219,16 @@ struct ListOptions {
     connections: bool,
 }
 
-#[derive(Default, Serialize)]
-struct ConnectionSummary {
-    total: usize,
-    linked: usize,
-    reconnect: usize,
-}
-
 fn connections(
     state: &HostState,
     actor: &Principal,
     app: &AppSummary,
     editable: bool,
-) -> Reply<Option<ConnectionSummary>> {
-    use crate::access::{HealthCheck, HealthState, Slot};
-    #[derive(Deserialize)]
-    struct Slots {
-        accounts: std::collections::BTreeMap<String, crate::runner::AccountSlot>,
-    }
-    let Some((version, slots)) = state.apps.active_manifest::<Slots>(&app.id)? else {
+) -> Reply<Option<super::manifest::Connections>> {
+    let Some((version, requirements)) = state
+        .apps
+        .active_manifest::<super::manifest::Requirements>(&app.id)?
+    else {
         return Ok(None);
     };
     if app
@@ -247,42 +238,13 @@ fn connections(
     {
         return Ok(None);
     }
-    let mut status = ConnectionSummary::default();
-    for (name, declaration) in &slots.accounts {
-        let slot = Slot::for_account(name, declaration);
-        if !editable && slot.scope == crate::access::SlotScope::App {
-            continue;
-        }
-        let accounts = state.accounts.linked_accounts(&app.id, actor, &slot)?;
-        status.total += 1;
-        status.linked += usize::from(!accounts.is_empty());
-        if !declaration.health {
-            continue;
-        }
-        for account in accounts {
-            let check = HealthCheck {
-                app: &app.id,
-                actor,
-                version: &version,
-                account: &account.id,
-                slot: Slot::for_account(name, declaration),
-            };
-            match state.accounts.account_health(&check) {
-                Ok(Some(health))
-                    if matches!(
-                        health.state,
-                        HealthState::Rejected | HealthState::MissingPermissions
-                    ) =>
-                {
-                    status.reconnect += 1;
-                    break;
-                }
-                Ok(_) | Err(AccountError::Forbidden) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    Ok(Some(status))
+    Ok(Some(requirements.resolve(
+        &state.accounts,
+        crate::access::Caller::User(actor),
+        &app.id,
+        &version,
+        editable,
+    )?))
 }
 
 #[derive(Serialize)]
@@ -290,7 +252,7 @@ struct Listing {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     integration: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    connection: Option<ConnectionSummary>,
+    connection: Option<super::manifest::Connections>,
     #[serde(flatten)]
     summary: AppSummary,
     editable: bool,
@@ -619,7 +581,17 @@ async fn manifest(
             .apps
             .active_manifest_record::<serde_json::Value>(&id, Some(super::page::ENTRY_FILE))?
             .ok_or(InvocationError::Undeployed)?;
+        let requirements = super::manifest::Requirements::deserialize(&manifest)
+            .map_err(|_| ApiError::internal())?;
+        let connections = requirements.resolve(
+            &state.accounts,
+            crate::access::Caller::User(&actor),
+            &id,
+            &digest,
+            state.accounts.can_edit(&id, &actor)?,
+        )?;
         if let Some(fields) = manifest.as_object_mut() {
+            fields.insert("connections".into(), json!(connections.tools));
             fields.remove("migrations");
             fields.insert("digest".into(), json!(digest));
             fields.insert("page".into(), json!(page));

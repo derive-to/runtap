@@ -122,6 +122,27 @@ try {
   const denied = await install();
   const url = id => origin + "/api/mcp/requests/" + id;
   const decide = (id, approve) => page.request.post(url(id), { headers: { origin }, data: { approve } });
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    const ambiguous = await call("runtap_search", {query:"led.list"});
+    assert.match(ambiguous.next,/No exact app ID/);
+    const search = await call("runtap_search", {query:"github.get_repository"});
+    const hinted = search.integrations.find(app => app.id === "github");
+    assert.deepEqual(hinted.without_account, ["get_public_repository"]);
+    const lookup = await call("runtap_read", {topic:"app",app:"github",tool:"get_repository"});
+    assert.equal(lookup.account,"connect");
+    assert.deepEqual(lookup.without_account, ["get_public_repository"]);
+    assert.equal(lookup.alternative.name, "get_public_repository");
+    const publicTool = await call("runtap_read", {topic:"app",app:"github",tool:hinted.without_account[0]});
+    assert.equal(publicTool.account, "no_account");
+    assert.equal(publicTool.tool.name, lookup.alternative.name);
+    const setup = await call("runtap_request", {action:"access",app:"github",tools:lookup.without_account});
+    assert.equal(setup.status, "pending");
+    const review = (await (await page.request.get(url(setup.request_id))).json()).review;
+    assert.equal(review.action,"install");
+    assert.deepEqual(review.tools, ["get_public_repository"]);
+    assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
+    assert.equal((await (await decide(setup.request_id,false)).json()).status,"denied");
+  }
   assert.equal(denied.status, "pending");
   assert.equal((await (await decide(denied.request_id, false)).json()).status, "denied");
   assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
@@ -142,6 +163,12 @@ try {
   await page.getByRole("button", { name: "Approve request" }).press("Enter");
   const accepted = await (await approval).json();
   assert.equal(accepted.status, "approved", accepted.error);
+  const reused = await call("runtap_request", {action:"access",app:"journal",tools:["list"]});
+  assert.equal(reused.tool.name,"list");
+  assert.equal(reused.account,"no_account");
+  assert.equal(reused.already_granted, true);
+  assert.equal(reused.status,"approved");
+  assert.equal(reused.approval_url, undefined);
   const user = await (await page.request.get(origin + "/api/session")).json();
   assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { subject:user.subject, tools: 0, requests: [], jobs: [] });
   assert.equal((await decide(proposed.request_id, true)).status(), 409);

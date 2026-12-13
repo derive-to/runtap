@@ -81,20 +81,13 @@ impl Workspace {
             }
             Read::App { app, tool, origin } => {
                 let installed = host.accounts.can_use(&app, actor.principal())?;
-                let manifest = if installed {
-                    host.runtime()?.active_manifest(&app)?.1
+                let (version, manifest) = if installed {
+                    let (version, manifest) = host.runtime()?.active_manifest(&app)?;
+                    (Some(version), manifest)
                 } else {
-                    let feed = if catalog::Catalog::bundled()
-                        .map_err(|_| ApiError::internal())?
-                        .get(&app)
-                        .is_ok()
-                    {
-                        None
-                    } else {
-                        Some(catalog::suggested().ok_or_else(ApiError::not_found)?)
-                    };
-                    let index = catalog::web::catalog(&host.public_http, feed.as_deref()).await?;
-                    if origin.is_none()
+                    let (input, index) =
+                        catalog::web::Install::select(host, &app, &app, origin).await?;
+                    if input.origin.is_none()
                         && let Some(config) = &index
                             .get(&app)
                             .map_err(|_| ApiError::not_found())?
@@ -104,15 +97,7 @@ impl Workspace {
                             json!({"app":app,"configuration":config,"next":"Choose the user's HTTPS service origin, then include origin for inspection and installation."}),
                         );
                     }
-                    let input = catalog::web::Install {
-                        entry: app.clone(),
-                        id: app.clone(),
-                        feed,
-                        index_digest: Some(index.digest().to_owned()),
-                        origin,
-                        reviewed: None,
-                    };
-                    catalog::web::preview(host, &input).await?
+                    (None, catalog::web::preview(host, &input).await?)
                 };
                 if let Some(name) = tool {
                     let tool = manifest::tool(&manifest, &name)
@@ -124,13 +109,22 @@ impl Workspace {
                             axum::http::StatusCode::BAD_REQUEST,
                             "Tool not found. Omit tool to list this app's tools.",
                         ))?;
-                    Ok(json!({"app":app,"installed":installed,"tool":tool.definition}))
+                    let mut response =
+                        json!({"app":app,"installed":installed,"tool":tool.definition});
+                    self.annotate_tool(actor, &app, version.as_deref(), &manifest, &mut response)?;
+                    Ok(response)
                 } else {
                     let tools: Vec<_> = manifest::tools(&manifest).map(|t| t.name).collect();
                     let mut result = json!({
                         "app": app, "installed": installed, "tools": tools, "name": manifest["name"],
                         "next": "Use topic app with tool for a specific input schema. Use runtap_request with the app ID and only the tool names needed. For source or updates, request action access with edit=true."
                     });
+                    let requirements = manifest::Requirements::deserialize(&manifest)
+                        .map_err(|_| ApiError::internal())?;
+                    let options = requirements.account_free_reads();
+                    if !options.is_empty() && options.len() < tools.len() {
+                        result["without_account"] = json!(options);
+                    }
                     let capabilities: BTreeMap<_, _> = manifest::tools(&manifest)
                         .map(|tool| {
                             let info = ["description", "readOnly", "approval", "approvalPolicy"]
@@ -160,5 +154,70 @@ impl Workspace {
                 "Request access with edit=true from an app editor to maintain this app.",
             ))
         }
+    }
+
+    pub(super) fn annotate_tool(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        version: Option<&str>,
+        manifest: &Value,
+        response: &mut Value,
+    ) -> Reply<()> {
+        use manifest::Connection::*;
+        let requirements =
+            manifest::Requirements::deserialize(manifest).map_err(|_| ApiError::internal())?;
+        let name = response["tool"]["name"]
+            .as_str()
+            .ok_or_else(ApiError::internal)?;
+        let accounts = &self.host.accounts;
+        let state = match (requirements.preview(name), version) {
+            (Connect, Some(version))
+                if accounts.workspace_covers(actor, app, version, &[name], false)? =>
+            {
+                let states = requirements.resolve(
+                    accounts,
+                    crate::access::Caller::Agent(actor),
+                    app,
+                    version,
+                    false,
+                )?;
+                *states.tools.get(name).ok_or_else(ApiError::internal)?
+            }
+            (Connect, Some(_)) => MayUse,
+            (state, _) => state,
+        };
+        response["account"] = json!(state);
+        if matches!(state, NoAccount | Connected | Choose | Shared) {
+            return Ok(());
+        }
+        if state == Unavailable {
+            response["setup_url"] = json!(format!(
+                "{}/connection?grant={}",
+                self.host.origin(),
+                actor.grant_id()
+            ));
+            response["next"] = json!(
+                "No personal account is available to this connection. The user can connect an account or adjust agent access if the task needs one."
+            );
+        }
+        if state == Reconnect {
+            response["setup_url"] =
+                json!(format!("{}/apps?app={app}&view=access", self.host.origin()));
+            response["next"] = json!("Share setup_url so the user can reconnect the account.");
+        }
+        if response["tool"]["readOnly"] == true {
+            let choices = requirements.account_free_reads();
+            if !choices.is_empty() {
+                response["without_account"] = json!(choices);
+                if let [name] = choices.as_slice()
+                    && let Some(tool) = manifest::tool(manifest, name)
+                    && super::fits(tool.definition)
+                {
+                    response["alternative"] = tool.definition.clone();
+                }
+            }
+        }
+        Ok(())
     }
 }

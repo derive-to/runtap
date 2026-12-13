@@ -53,7 +53,7 @@ pub(super) fn definitions() -> Vec<Tool> {
         ),
         describe(
             REQUEST,
-            "Request installation, access, deployment or workflow changes. Share approval_url and wait for the user.",
+            "Use access for tools. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. Share approval_url when pending and wait for the user.",
             json!({
                 "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
                 "app":{"type":"string","description":"App ID, usually the catalog ID."},
@@ -204,7 +204,8 @@ impl Mcp {
         actor: &AuthorizedAgent,
         args: JsonObject,
     ) -> Result<Value, ErrorData> {
-        let host = &self.workspace(actor)?.host;
+        let workspace = self.workspace(actor)?;
+        let host = &workspace.host;
         #[derive(serde::Deserialize, Default)]
         #[serde(default, deny_unknown_fields)]
         struct Search {
@@ -296,6 +297,9 @@ impl Mcp {
                         continue;
                     }
                     result["tools"] = json!(tools);
+                    if !entry.without_account.is_empty() {
+                        result["without_account"] = json!(entry.without_account);
+                    }
                     if let Some(configuration) = &entry.configuration {
                         result["configuration"] = json!(configuration);
                     }
@@ -417,7 +421,7 @@ impl Mcp {
         } else if ids.is_empty() {
             "Try fewer words or omit query to browse. For custom apps use runtap_read topic starter."
         } else if installed.is_empty() {
-            "Inspect via runtap_read topic app, then runtap_request install with app and bare tool names."
+            "Prefer a matching tool in without_account. Use runtap_request action access with app and tools for one installation and access review."
         } else if matched_tools.values().all(Vec::is_empty) {
             "No installed tools matched. Try a different task or check whether the app has been deployed."
         } else {
@@ -431,10 +435,24 @@ impl Mcp {
             response["matches"] = json!(matched_tools);
             if next_after.is_none()
                 && let [app] = installed.as_slice()
-                && let Some((_, manifest)) = preview
+                && let Some((version, manifest)) = preview
                 && (dotted.is_none() || qualified.is_some())
             {
                 inline_tools(&mut response, app, &manifest, &matched_tools[app], &granted);
+                if response.get("tool").is_some() {
+                    workspace
+                        .annotate_tool(actor, app, Some(&version), &manifest, &mut response)
+                        .map_err(|e| ErrorData::internal_error(e.1, None))?;
+                }
+            }
+            if response.get("without_account").is_some() {
+                response["next"] = json!(
+                    "For a matching public task prefer a tool in without_account. Request only the tool needed with runtap_request action access."
+                );
+            } else if !granted.is_empty() && response.get("setup_url").is_some() {
+                response["next"] = json!(
+                    "Share setup_url so the user can resolve account access before using the tool."
+                );
             }
         }
         if !unverified.is_empty() {
@@ -449,6 +467,10 @@ impl Mcp {
     }
 }
 
+fn fits(value: &impl serde::Serialize) -> bool {
+    serde_json::to_writer(&mut [0u8; INLINE_TOOL_BYTES][..], value).is_ok()
+}
+
 fn inline_tools(
     response: &mut Value,
     app: &str,
@@ -456,9 +478,6 @@ fn inline_tools(
     matches: &[String],
     granted: &[crate::access::ToolAccess],
 ) {
-    fn fits(value: &impl serde::Serialize) -> bool {
-        serde_json::to_writer(&mut [0u8; INLINE_TOOL_BYTES][..], value).is_ok()
-    }
     if let [name] = matches {
         if let Some(tool) = crate::apps::manifest::tool(manifest, name)
             && fits(tool.definition)
