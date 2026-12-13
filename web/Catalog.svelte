@@ -228,7 +228,7 @@
         <h2 class="text-base">Catalog sources</h2>
         <div class="flex flex-wrap gap-1 empty:hidden">
           {#each sources.filter(source => feed || source !== "local") as source}
-            <Button size="sm" variant={feed===source ? "secondary" : "ghost"} aria-pressed={feed===source} disabled={feed===source && !failure} class="disabled:opacity-100" aria-disabled={pending || undefined} onclick={() => { if (!pending) void load(source); }}>{titleOf(source)}</Button>
+            <Button size="sm" variant={feed===source ? "secondary" : "ghost"} aria-pressed={feed===source} disabled={feed===source && !failure && !pending} class="disabled:opacity-100" aria-disabled={pending || undefined} onclick={() => { if (!pending) void load(source); }}>{titleOf(source)}</Button>
           {/each}
         </div>
         <form id="catalog-feed" onsubmit={event => {event.preventDefault(); if (!pending) void load(url.trim());}}>
