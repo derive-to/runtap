@@ -94,9 +94,9 @@ async function checkResultAccess({ api, authorize }) {
   console.log("PASS SDK controls honor separate scheduling and run-read grants on lookup, list, replay and termination.");
 }
 
-async function checkResultPolicy(api, authorize, work, home) {
+async function checkResultPolicy({ api, authorize, owner, page, origin }, work, home) {
   const app = sourceApp;
-  const { client, select } = await authorize("Mailbox reader", {
+  const { client, client_id, select } = await authorize("Mailbox reader", {
     app_tools: [{ app, mode: "all" }], permissions: { schedule: true, read: true },
   }, { app, account: work });
   const call = async (name, args = {}) => {
@@ -106,6 +106,21 @@ async function checkResultPolicy(api, authorize, work, home) {
   };
   try {
     const { run } = await call("__runtap.schedule", { tool: app + ".read", due_at: Date.now() + 1000 });
+    const review = await call("__runtap.schedule", {
+      tool: app + ".read", due_at: Date.now() + 60_000, approval_required: true,
+    });
+    const job = "apps/" + app + "/jobs/" + review.run.id;
+    await owner(job + "/approval", "GET", undefined, 404);
+    const grant = (await api("mcp/grants")).find(item => item.client_id === client_id);
+    await page.goto(new URL(review.approval_page, origin).href);
+    const row = page.locator("#run-" + review.run.id);
+    await row.getByRole("button", { name: "Review run input" }).click();
+    await row.getByRole("button", { name: "Approve run" }).waitFor();
+    const details = await row.innerText();
+    assert.ok(details.includes("Mailbox reader · " + grant.id.slice(0, 12)), details);
+    assert.ok(details.includes("Work") && details.includes(service), details);
+    await api(job, "DELETE");
+    console.log("PASS Only the member sees the requesting agent, grant, account and destination on the scheduled review.");
     const report = await call(app + ".report");
     const lookup = (tool) => call(app + "." + tool, { run: report.id });
     await waitFor(api, "apps/" + app + "/workflow-runs/" + report.id, (row) => row.status === "complete");
@@ -131,7 +146,8 @@ async function checkResultPolicy(api, authorize, work, home) {
   }
 }
 
-async function checkLineage({ api, authorize }, owner, subject) {
+async function checkLineage(session, subject) {
+  const { api, authorize, owner } = session;
   const app = sourceApp;
   const connect = async (label) => {
     const { id } = await api("accounts", "POST", { origin: service, label, token: randomBytes(32).toString("hex") });
@@ -140,7 +156,6 @@ async function checkLineage({ api, authorize }, owner, subject) {
   };
   const work = await connect("Work");
   const home = await connect("Personal");
-  await checkResultPolicy(api, authorize, work, home);
   const { client, select } = await authorize("Report agent", { workspace: true }, { app, account: work });
   const use = async (tool, input = {}) => {
     const plan = {
@@ -157,6 +172,7 @@ async function checkLineage({ api, authorize }, owner, subject) {
     return job;
   };
   try {
+    await checkResultPolicy(session, work, home);
     const wake = Date.now() + 20000;
     const first = (await use("start", { key: "first", wake })).result.id;
     const second = (await use("start", { key: "second", wake })).result.id;
@@ -209,7 +225,7 @@ export async function authoredChildren({ browser, page, origin, profileDatabase 
       await owner(base + "/members/" + invite.id, "PUT", { role: "user" });
     }
     const session = dashboardSession(member, origin);
-    await checkLineage(session, owner, invite.id);
+    await checkLineage({ ...session, owner, page: member, origin }, invite.id);
     await checkResultAccess(session);
     await blockedChild(member, session, origin, profileDatabase);
   } finally {
