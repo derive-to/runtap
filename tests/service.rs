@@ -861,6 +861,93 @@ fn hosted_vault_can_be_enabled_once_and_cannot_lose_its_binding() {
     assert!(fs::read(host).unwrap() == before);
 }
 
+fn deployment_check(profile: &Path) -> Output {
+    use std::fs;
+
+    let check = ["host", "--origin", "https://team.example", "--check"];
+    let marker = profile.join("instance-mode");
+    let local = fs::read_to_string(&marker).unwrap();
+    let hosted = format!(
+        "{}https://team.example",
+        local.strip_suffix("local").unwrap()
+    );
+    let key_id = fs::read_to_string(profile.join("vault-id")).unwrap();
+    let key = profile.parent().unwrap().join(".runtap-keys").join(key_id);
+    fs::write(&marker, hosted).unwrap();
+    let output = command(profile)
+        .args(check)
+        .env("RUNTAP_VAULT_KEY_FILE", key)
+        .output()
+        .unwrap();
+    fs::write(marker, local).unwrap();
+    output
+}
+
+#[test]
+fn deployment_requires_the_core_tables_in_each_store() {
+    use std::fs;
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    successful(deployment_check(&profile));
+    for (name, table) in [
+        ("host.sqlite", "hosted_users"),
+        ("jobs.sqlite", "scheduled_jobs"),
+        ("activity.sqlite", "tool_runs"),
+        ("events.sqlite", "event_subscriptions"),
+    ] {
+        let path = profile.join(name);
+        let original = fs::read(&path).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA foreign_keys=OFF; DROP TABLE {table}"))
+            .unwrap();
+        let broken = fs::read(&path).unwrap();
+        let result = deployment_check(&profile);
+        assert!(!result.status.success(), "accepted {name} without {table}");
+        assert!(fs::read(&path).unwrap() == broken);
+        fs::write(path, original).unwrap();
+    }
+    successful(deployment_check(&profile));
+}
+
+#[test]
+fn app_checks_require_a_recoverable_deployment() {
+    use std::fs;
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["app", "create", "notes"]));
+    successful(cli(&profile, &["stop"]));
+    let path = profile.join("apps/notes.sqlite3");
+    let draft = fs::read(&path).unwrap();
+    successful(deployment_check(&profile));
+    for change in [
+        "DROP TABLE __runtap_app; CREATE TABLE __runtap_app(id); INSERT INTO __runtap_app VALUES(1)",
+        "ALTER TABLE __runtap_app RENAME TO original; CREATE VIEW __runtap_app AS SELECT * FROM original",
+        "UPDATE __runtap_app SET schedule_predecessor='prior',active_digest='missing'",
+    ] {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA foreign_keys=OFF; {change}"))
+            .unwrap();
+        let broken = fs::read(&path).unwrap();
+        for check in [
+            deployment_check(&profile),
+            cli(&profile, &["diagnostics", "health"]),
+        ] {
+            assert!(!check.status.success(), "accepted {change}");
+            assert!(String::from_utf8_lossy(&check.stderr).contains("database for notes"));
+        }
+        assert!(fs::read(&path).unwrap() == broken);
+        fs::write(&path, &draft).unwrap();
+    }
+    successful(cli(&profile, &["diagnostics", "health"]));
+}
+
 #[test]
 fn interrupted_app_preserves_its_id_but_cannot_pass_a_backup_check() {
     use std::{fs, os::unix::fs::symlink};
@@ -875,39 +962,20 @@ fn interrupted_app_preserves_its_id_but_cannot_pass_a_backup_check() {
     let app = profile.join("apps/notes.sqlite3");
     let backup = home.path().join("saved");
     fs::rename(&app, &backup).unwrap();
-    let check = ["host", "--origin", "https://team.example", "--check"];
-    let marker = profile.join("instance-mode");
-    let local = fs::read_to_string(&marker).unwrap();
-    let hosted = format!(
-        "{}https://team.example",
-        local.strip_suffix("local").unwrap()
-    );
-    let key_id = fs::read_to_string(profile.join("vault-id")).unwrap();
-    let key = home.path().join(".runtap-keys").join(key_id);
-    let preflight = || {
-        fs::write(&marker, &hosted).unwrap();
-        let output = command(&profile)
-            .args(check)
-            .env("RUNTAP_VAULT_KEY_FILE", &key)
-            .output()
-            .unwrap();
-        fs::write(&marker, &local).unwrap();
-        output
-    };
     for linked in [false, true] {
         if linked {
             symlink(&backup, &app).unwrap();
         }
         assert!(!cli(&profile, &["start"]).status.success());
         assert!(!cli(&profile, &health).status.success());
-        assert!(!preflight().status.success());
+        assert!(!deployment_check(&profile).status.success());
         assert_eq!(app.is_symlink(), linked);
     }
     fs::remove_file(&app).unwrap();
     for len in [0, 512] {
         let truncated = &fs::read(&backup).unwrap()[..len];
         fs::write(&app, truncated).unwrap();
-        for check in [cli(&profile, &health), preflight()] {
+        for check in [cli(&profile, &health), deployment_check(&profile)] {
             assert!(!check.status.success());
             assert!(String::from_utf8_lossy(&check.stderr).contains("database for notes"));
         }
@@ -920,7 +988,7 @@ fn interrupted_app_preserves_its_id_but_cannot_pass_a_backup_check() {
         assert!(fs::read(&app).unwrap() == truncated);
     }
     fs::rename(backup, app).unwrap();
-    successful(preflight());
+    successful(deployment_check(&profile));
     successful(cli(&profile, &health));
 }
 
