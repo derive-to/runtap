@@ -412,6 +412,80 @@ async fn start_fixture_workflow(host: &Host, name: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn termination_waits_for_a_local_commit_that_passed_its_final_live_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    deploy_authored(&host, "/api/apps/workflow-ledger").await;
+    drop(host.daemon);
+    let app = profile.join("apps/workflow-ledger.sqlite3");
+    let mut reader = Daemon(
+        Command::new("node")
+            .args([
+                "--input-type=module",
+                "-e",
+                r#"
+                import { DatabaseSync } from "node:sqlite";
+                const db = new DatabaseSync(process.argv[1]);
+                db.exec("PRAGMA journal_mode=DELETE; BEGIN");
+                console.log(db.prepare("SELECT count(*) AS total FROM records").get().total);
+                process.stdin.resume();
+            "#,
+            ])
+            .arg(&app)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(reader.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "0");
+    let host = Host::start(&profile).await;
+    let probe = rusqlite::Connection::open(&app).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    let path = start_fixture_workflow(&host, "quick").await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match probe.query_row("SELECT count(*) FROM records", [], |row| {
+                row.get::<_, i64>(0)
+            }) {
+                Err(error)
+                    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+                {
+                    break;
+                }
+                count => assert_eq!(count.unwrap(), 0),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the mutation needs an exclusive commit lock while the reader holds its snapshot");
+    let stop = value(
+        host.admin(Method::DELETE, &path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    drop(reader);
+    probe.busy_timeout(Duration::from_secs(3)).unwrap();
+    let done = wait_workflow(&host, &path, |r| r["status"] == "terminated").await;
+    assert_eq!(done["step"], "save");
+    assert_eq!(
+        probe
+            .query_row("SELECT count(*) FROM records", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(stop["status"], "terminating");
+    assert_eq!(mutation_receipts(&profile), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn full_history_stops_a_child_before_it_starts() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");

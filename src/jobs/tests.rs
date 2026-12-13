@@ -1887,7 +1887,7 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
     let stopped = store
         .terminate_authored("ledger", &run.id, |_| true)
         .unwrap();
-    assert_eq!(stopped.status, "terminated");
+    assert_eq!(stopped.status, "terminating");
     let interrupted = store.claim_due(13).unwrap().unwrap();
     drop(store);
     let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
@@ -1913,6 +1913,13 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
         .record_authored_progress(&resumed, 0, &progress)
         .unwrap();
     assert_eq!(store.get(&run.id).unwrap().summary.state, State::Cancelled);
+    assert_eq!(
+        store
+            .authored_run("ledger", &run.id, |_| true)
+            .unwrap()
+            .status,
+        "terminated"
+    );
     assert_eq!(store.next_due().unwrap(), None);
 }
 
