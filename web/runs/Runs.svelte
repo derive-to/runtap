@@ -10,6 +10,7 @@
   import { api, appPath, RequestError } from "../api";
   import type { App, Manifest } from "../apps/model";
   import Approval from "./Approval.svelte";
+  import ActionPreview from "../ActionPreview.svelte";
   import Authored from "./Authored.svelte";
   import Managed from "./Managed.svelte";
   import Workflows from "./Workflows.svelte";
@@ -22,7 +23,7 @@
   } = $props();
 
   type Job = { id: string; version: string; tool: string; state: string; due_at: number };
-  type Declared = { name: string; tool: string; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
+  type Declared = { name: string; version: string; tool: string; input: unknown; run_as: string; cadence: Cadence; can_control: boolean; schedule?: Schedule };
   const base = $derived(appPath(app.id));
   const schedulePath = (s: Schedule) => base + "/schedules/" + encodeURIComponent(s.id);
   const dueJob = (state: string | null) => state === "pending" || state === "claimed" || state === "dispatched";
@@ -34,7 +35,7 @@
   let inspected = $state(target);
   const declaresSchedules = $derived(Object.keys(manifest.schedules ?? {}).length > 0);
   let cancelling = $state("");
-  let modes = $state<Record<string, string>>({});
+  let review = $state({key: "", mode: "browser"});
 
   const recheckPermissions = () => onPermissionError();
 
@@ -270,7 +271,7 @@
       {@render readFeedback(declared, "app schedules", !declared.data)}
       <ul class="record-list">
         {#each declared.data ?? [] as d (d.name)}
-          {@const endpoint = base + "/declared-schedules/enable"}
+          {@const key = d.version + ":" + d.name}
           <li id={d.schedule && "schedule-" + d.schedule.id} tabindex="-1">
             <div class="run-row">
               <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
@@ -278,23 +279,37 @@
                 <span class="muted">{d.tool} · {cadence(d.cadence)} · {d.run_as === "app" ? "App schedule" : "Your schedule"}</span>
                 {#if d.schedule && scheduleDetail(d.schedule)}<span class="muted">{scheduleDetail(d.schedule)}</span>{/if}
               </div>
-              <RunState state={d.schedule ? scheduleState(d.schedule) : "Paused"}/>
+              <RunState state={d.schedule ? scheduleState(d.schedule) : "Not enabled"}/>
               {#if d.can_control}
                 {#if d.schedule}
                   {@render controls(d.schedule, true)}
                 {:else}
-                  <div class="actions schedule-enable">
-                    {#if d.run_as === "personal"}
-                      <NativeSelect aria-label={"Approval mode for " + d.name} bind:value={modes[d.name]}>
-                        <option value="automatic">Skip approvals</option><option value="browser">Browser approvals</option>
-                      </NativeSelect>
-                    {/if}
-                    <Button variant="outline" type="button" disabled={mutating(d.name)} onclick={() => changeSchedule(endpoint, "POST", true,
-                      { name: d.name, browser_approval: modes[d.name] === "browser" }, d.name)}>Enable</Button>
-                  </div>
+                  <Button variant="outline" type="button" disabled={mutating(key)} aria-expanded={review.key === key}
+                    onclick={() => review = {key: review.key === key ? "" : key, mode: "browser"}}>
+                    {review.key === key ? "Close review" : "Review schedule"}
+                  </Button>
                 {/if}
               {/if}
             </div>
+            {#if d.can_control && !d.schedule && review.key === key}
+              <div class="mt-3 grid gap-3">
+                <h4>Proposed input</h4>
+                <ActionPreview input={d.input} exact={JSON.stringify(d.input, null, 2)}/>
+                <div class="actions schedule-enable">
+                  {#if d.run_as === "personal"}
+                    <NativeSelect aria-label={"Approval mode for " + d.name} bind:value={review.mode}>
+                      <option value="browser">Browser approvals</option>
+                      <option value="automatic">Skip approvals</option>
+                    </NativeSelect>
+                  {/if}
+                  <Button type="button" disabled={mutating(key)} onclick={() => {
+                    changeSchedule(base + "/declared-schedules/enable", "POST", true,
+                      { name: d.name, version: d.version, browser_approval: review.mode === "browser" }, key);
+                    review.key = "";
+                  }}>Enable schedule</Button>
+                </div>
+              </div>
+            {/if}
           </li>
         {/each}
       </ul>

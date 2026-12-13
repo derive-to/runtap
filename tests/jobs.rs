@@ -1185,7 +1185,7 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
         StatusCode::OK,
     )
     .await;
-    value(
+    let original = value(
         host.admin(
             Method::POST,
             &format!("{app}/deploy"),
@@ -1215,8 +1215,25 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
         json!([])
     );
 
+    assert!(
+        choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["version"] == original["digest"])
+    );
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &format!("{path}/enable"),
+            Some(json!({"name":"automatic","browser_approval":false}))
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     for (name, browser) in [("automatic", false), ("reviewed", true)] {
-        let body = json!({"name":name,"browser_approval":browser});
+        let body = json!({"name":name,"version":original["digest"],"browser_approval":browser});
         let rule = value(
             host.admin(Method::POST, &format!("{path}/enable"), Some(body.clone()))
                 .await,
@@ -1334,10 +1351,23 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
     )
     .await;
     let before = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
-    let revised = value(host.admin(Method::PUT, &format!("{app}/source"), Some(json!({
-        "revision":saved["revision"],
-        "files":[{"path":"app.ts","base64":STANDARD.encode(source.replace("migrations:", "name: 'Renamed', migrations:"))}],
-    }))).await, StatusCode::OK).await;
+    let revision = source
+        .replace("migrations:", "name: 'Renamed', migrations:")
+        .replace("list: { input:", "archive: { input: schema, approval: async () => 'user-approval', run: (_ctx, input) => input }, list: { input:")
+        .replace(r#"reviewed: { tool: "record", input: { note: "reviewed" }"#, r#"reviewed: { tool: "archive", input: { note: "replacement" }"#);
+    let revised = value(
+        host.admin(
+            Method::PUT,
+            &format!("{app}/source"),
+            Some(json!({
+                "revision":saved["revision"],
+                "files":[{"path":"app.ts","base64":STANDARD.encode(revision)}],
+            })),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
     let review = value(
         host.admin(
             Method::POST,
@@ -1358,7 +1388,28 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
         StatusCode::OK,
     )
     .await;
+    assert_eq!(
+        host.admin(
+            Method::POST,
+            &format!("{path}/enable"),
+            Some(json!({
+                "name":"reviewed","version":original["digest"],"browser_approval":false
+            }))
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT,
+    );
     let after = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+    let revised = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "reviewed")
+        .unwrap();
+    assert_eq!(revised["tool"], "archive");
+    assert_eq!(revised["input"], json!({"note":"replacement"}));
+    assert_eq!(revised["version"], active["digest"]);
     assert_eq!(after.as_array().unwrap().len(), 2);
     assert!(
         after
@@ -1388,7 +1439,7 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
         host.admin(
             Method::POST,
             &format!("{path}/enable"),
-            Some(json!({"name":"reviewed","browser_approval":true})),
+            Some(json!({"name":"reviewed","version":revised["version"]})),
         )
         .await,
         StatusCode::CREATED,
@@ -1423,6 +1474,14 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
     })
     .await;
     assert_eq!(waiting["job"]["version"], active["digest"]);
+    assert_eq!(waiting["job"]["tool"], "archive");
+    let approval = value(
+        host.admin(Method::GET, &format!("{next}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(approval["input"], revised["input"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

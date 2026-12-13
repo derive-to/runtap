@@ -86,6 +86,7 @@ pub(super) fn reserve(
 #[derive(Serialize)]
 struct View {
     name: String,
+    version: String,
     #[serde(flatten)]
     definition: DeclaredSchedule,
     pub can_control: bool,
@@ -96,8 +97,8 @@ struct View {
 #[serde(deny_unknown_fields)]
 struct Enable {
     name: String,
-    #[serde(default)]
-    browser_approval: bool,
+    version: String,
+    browser_approval: Option<bool>,
 }
 
 pub(super) fn routes() -> Router<HostState> {
@@ -127,6 +128,7 @@ async fn list(request: JobRequest) -> std::result::Result<Json<Vec<View>>, ApiEr
                     .map(|(name, definition)| {
                         let schedule = records.remove(&name);
                         View {
+                            version: version.clone(),
                             can_control: definition.run_as == RunMode::Personal || shared,
                             name,
                             definition,
@@ -149,6 +151,12 @@ async fn enable(
             state, store, app, ..
         } = scope;
         let (version, mut manifest) = active_target(state, app)?;
+        if version != request.version {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The app changed. Review the current schedule and inputs before enabling it.",
+            ));
+        }
         let declaration = manifest
             .schedules
             .remove(&request.name)
@@ -159,7 +167,8 @@ async fn enable(
         let effect = effect(&manifest, tool, declaration.run_as != RunMode::App);
         let registration = super::recurring::ScheduleName::Declared {
             name: &request.name,
-            automatic: declaration.run_as == RunMode::Personal && !request.browser_approval,
+            automatic: declaration.run_as == RunMode::Personal
+                && request.browser_approval == Some(false),
         };
         let now = now_millis();
         let due_at = match &declaration.cadence {
