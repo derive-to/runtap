@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
@@ -300,7 +301,7 @@
     {/if}
     <div class="actions">
       <button disabled={busy} onclick={() => load(false)}>Deny request</button>
-      <button class="primary" disabled={busy} onclick={() => load(true)}>Approve request</button>
+      <Button type="submit" disabled={busy} onclick={() => load(true)}>Approve request</Button>
     </div>
   {/if}
 </section>

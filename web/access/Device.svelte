@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
@@ -78,7 +79,7 @@
     <form id="device-enter-code" class="panel" method="post" onsubmit={check}>
       <label for="device-code">Code from your terminal</label>
       <input id="device-code" type="text" autocomplete="off" spellcheck={false} maxlength="16" required readonly={pending || Boolean(review)} bind:value={code} bind:this={codeInput} />
-      <button id="check-device-code" class="primary" disabled={pending || Boolean(review)}>Review access</button>
+      <Button type="submit" id="check-device-code" disabled={pending || Boolean(review)}>Review access</Button>
     </form>
     {#if review}
       <form id="device-review" class="panel" method="post" onsubmit={event => { event.preventDefault(); void decide(true); }}>
@@ -103,7 +104,7 @@
           <option value="terminal">In the terminal</option>
         </select>
         <div class="actions">
-          <button id="approve-device" class="primary" disabled={pending}>Connect device</button>
+          <Button type="submit" id="approve-device" disabled={pending}>Connect device</Button>
           <button id="deny-device" type="button" disabled={pending} onclick={() => decide(false)}>Deny</button>
           <button type="button" disabled={pending} onclick={changeCode}>Change code</button>
         </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
@@ -128,7 +129,7 @@
     <input id="member-label" required maxlength="96" bind:value={label} />
     <label for="invitation-role">Invitation role</label>
     <select id="invitation-role" bind:value={role}><option value="member">Member</option><option value="admin">Admin</option></select>
-    <button class="primary" type="submit" disabled={pending.invite}>Create invitation</button>
+    <Button type="submit" disabled={pending.invite}>Create invitation</Button>
     {#if invite}
       <div id="invite-result" class="stack">
         <p><strong>Invitation for {invite.label}</strong></p>

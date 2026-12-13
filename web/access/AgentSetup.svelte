@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
   import { Copy, Check, Terminal, Monitor } from "@lucide/svelte";
@@ -63,11 +64,11 @@
   <p>Agents can see services, installed apps and personal schedules. You decide which tools and accounts they can use.</p>
   <div class="choices">
     {#each Object.keys(callbacks) as agent}
-      <button type="button" class:primary={selected === agent} aria-pressed={selected === agent}
+      <Button class="w-full" variant={selected === agent ? "default" : "outline"} aria-pressed={selected === agent}
         disabled={pending.connect} onclick={() => connect(agent as Agent)}>
         {#if agent === "Claude Desktop"}<Monitor size={17} aria-hidden="true"/>{:else}<Terminal size={17} aria-hidden="true"/>{/if}
         Connect {agent}
-      </button>
+      </Button>
     {/each}
   </div>
   {#if selected}
@@ -102,9 +103,9 @@
 {#snippet snippetValue(label: string, value: string)}
   <div class="value">
     <code>{value}</code>
-    <button class="primary" type="button" aria-live="polite" onclick={() => copy(value)}>
+    <Button type="button" aria-live="polite" onclick={() => copy(value)}>
       {#if copied === value}<Check size={16}/>Copied{:else}<Copy size={16}/>Copy {label}{/if}
-    </button>
+    </Button>
   </div>
 {/snippet}
 
@@ -112,13 +113,12 @@
   .setup h2 { margin:0 }
   .setup > p { max-width:64ch }
   .choices {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:10px}
-  .choices button {width:100%}
-  .value button {min-width:154px}
+  .value :global(button) {min-width:154px}
   h3 { border-top:1px solid var(--color-line); padding-top:16px; scroll-margin-block:24px }
   .value { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--color-paper); border:1px solid var(--color-line); padding:12px; border-radius:12px }
   code { overflow-wrap:anywhere; font-size:13px }
   .value code { flex:1 1 270px }
-  button, summary { min-height:44px }
-  summary { line-height:44px }
-  @media(max-width:580px) { button { width:100% } }
+  button, summary { min-height:var(--control) }
+  summary { line-height:var(--control) }
+  @media(max-width:580px) { .setup :global(button) { width:100% } }
 </style>

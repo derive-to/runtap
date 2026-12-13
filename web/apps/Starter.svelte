@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { ArrowRight, NotebookPen, Search } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
   import { report, session } from "../session.svelte";
@@ -33,7 +34,7 @@
     <div><h2>Start with your agent</h2>
       <p>Ask for a Monday project update, a shared dashboard or a daily digest.</p>
     </div>
-    <a class="button-link primary" href="/connection">Connect an agent <ArrowRight size={16}/></a>
+    <Button href="/connection">Connect an agent <ArrowRight size={16}/></Button>
   </div>
   <div class="section-heading">
     <h3>Explore services</h3>
@@ -73,9 +74,9 @@
     <section class="example">
       <NotebookPen size={21} />
       <div><h3>Try {starter.title} offline</h3><p>{starter.onboarding}</p></div>
-      <button id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
+      <Button variant="outline" id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
         {installing ? "Installing…" : "Install " + starter.title}
-      </button>
+      </Button>
     </section>
   {/if}
 {:catch error}
@@ -85,24 +86,24 @@
 <style>
   .welcome {display:grid;gap:10px}
   .agent,.example {display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-  .agent {padding:8px 0 30px;border-bottom:1px solid var(--color-line);margin-bottom:14px}
+  .agent {padding:0 0 18px;border-bottom:1px solid var(--color-line);margin-bottom:6px}
   .agent div,.example div {flex:1 1 270px}
-  .agent h2 {font-size:clamp(23px,3vw,32px);letter-spacing:-.04em}
+  .agent h2 {font-size:clamp(21px,2.1vw,25px);letter-spacing:-.04em}
   p {color:var(--color-subtle);margin-top:5px;font-size:14px}
   .finder,.services a,.browse {display:flex;align-items:center;gap:12px}
-  .finder {padding:2px 4px 2px 16px;box-shadow:var(--lift);border-radius:11px;background:white;color:var(--color-subtle)}
+  .finder {padding:0 3px 0 12px;box-shadow:var(--lift);border-radius:7px;background:white;color:var(--color-subtle)}
   .finder:focus-within {box-shadow:0 0 0 2px var(--accent)}
-  .finder input {border:none;outline:0;box-shadow:none;padding:0;color:var(--color-ink);font-size:16px;margin:0}
-  .finder button {width:44px;padding:0;flex:none;box-shadow:none}
+  .finder input {border:none;outline:0;box-shadow:none;padding:0;color:var(--color-ink);font-size:14px;margin:0}
+  .finder button {width:var(--control);padding:0;flex:none;box-shadow:none}
   .services {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 22px}
-  .services a {padding:11px 12px;color:var(--color-ink);border-radius:9px;font-weight:600}
+  .services a {padding:8px 9px;color:var(--color-ink);border-radius:9px;font-weight:600}
   .services span {min-width:0}
   .services small {display:block;line-height:1.4;margin-top:3px;font-weight:400}
-  .browse {font-size:14px;min-height:44px;gap:5px}
-  .example {padding:20px 0;border-top:1px solid var(--color-line)}
+  .browse {font-size:13px;min-height:var(--control);gap:5px}
+  .example {padding:14px 0;border-top:1px solid var(--color-line)}
   @media(hover:hover){.services a:hover {background:var(--color-paper);text-decoration:none}}
   @media(max-width:640px){
-    .agent {gap:14px;padding-bottom:22px;margin-bottom:4px}
+    .agent {gap:14px;padding-bottom:14px;margin-bottom:4px}
     .services {grid-template-columns:minmax(0,1fr)}
     .services a {padding:9px 4px}
     .example {gap:10px}

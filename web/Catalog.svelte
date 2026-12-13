@@ -14,6 +14,8 @@
 </script>
 
 <script lang="ts">
+  import Button from "./ui/button.svelte";
+  import Input from "./ui/input.svelte";
   import { tick } from "svelte";
   import { ArrowLeft, ArrowUpRight, Search, Plus, PackageOpen } from "@lucide/svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "./api";
@@ -58,7 +60,7 @@
   let title = $state<HTMLHeadingElement>();
   let heading = $state<HTMLHeadingElement>();
   let trigger: HTMLElement | undefined;
-  let finder = $state<HTMLInputElement>();
+  let finder = $state<HTMLInputElement | null>(null);
   const filtered = $derived(searchCatalog(entries, search));
 
   const sources = $derived([...new Set([session.user?.catalog, ...installed.map(app => app.catalog?.feed)].filter((value): value is string => !!value))]);
@@ -195,7 +197,7 @@
   <div hidden={!!selected}>
     <div class="catalog-search">
       <Search size={19} class="absolute left-4 text-subtle"/>
-      <input type="search" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:this={finder} bind:value={search} oninput={() => visible=pageSize}/>
+      <Input type="search" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
       <small role="status">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
     </div>
     <div class="sources row">
@@ -206,7 +208,7 @@
       <details bind:this={custom}>
         <summary>Custom catalog</summary>
         <form class="panel" id="catalog-feed" onsubmit={event => {event.preventDefault(); void load(url.trim());}}>
-          <label>Custom catalog URL<input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json"></label>
+          <label>Custom catalog URL<Input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json" /></label>
           <div class="row"><button disabled={pending}>Load catalog</button></div>
         </form>
       </details>
@@ -289,7 +291,7 @@
           {#if !current}
             <details bind:open={editId}>
               <summary>App ID · {id}</summary>
-              <label>App ID<input id="install-id" bind:value={id} required maxlength="64" disabled={pending} /></label>
+              <label>App ID<Input id="install-id" bind:value={id} required maxlength={64} disabled={pending} /></label>
             </details>
           {/if}
           {#if selected.configuration}
@@ -335,7 +337,7 @@
             </details>
             <details><summary>Full app declaration</summary><pre>{JSON.stringify(preview,null,2)}</pre></details>
           {/if}
-          <button class="primary" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</button>
+          <Button type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</Button>
         </form>
       {/if}
     </section>
@@ -345,24 +347,24 @@
 
 <style>
   .catalog-search {display:flex;position:relative;align-items:center}
-  .catalog-search input {min-height:50px;padding:8px 84px 8px 46px;border-radius:12px;box-shadow:var(--lift);border:none;font-size:16px}
+  .catalog-search :global(input) {padding-inline:40px 84px}
   .catalog-search small {position:absolute;right:16px;pointer-events:none}
-  .sources {gap:0 20px;margin:6px 0 14px}
+  .sources {gap:0 20px;margin:4px 0 10px}
   .sources button {box-shadow:none;background:none;padding:0;color:var(--color-subtle)}
   .sources button[aria-pressed=true] {opacity:1;color:var(--accent)}
   .sources details[open] {width:100%;margin-bottom:12px}
-  a {display:inline-flex;align-items:center;gap:4px;min-height:44px}
-  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:0 32px}
-  .catalog-item {border-top:1px solid var(--color-line);padding:18px 0}
+  a {display:inline-flex;align-items:center;gap:4px;min-height:var(--control)}
+  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:0 24px}
+  .catalog-item {border-top:1px solid var(--color-line);padding:12px 0}
   .catalog-item button {padding:8px 12px;flex:none;max-width:45%}
   .catalog-item .another {box-shadow:none;background:none;padding:6px 0;color:var(--color-subtle);font-size:13px}
   .installation .button-link {padding:8px 12px}
   .installation {margin-top:14px;border-top:1px solid var(--color-line);padding-top:6px;font-size:14px;gap:0 8px}
   @media(max-width:580px) {
-    .catalog-search input {font-size:15px;padding-right:10px}
+    .catalog-search :global(input) {font-size:15px;padding-right:10px}
     .catalog-search small {width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
     .sources {gap:0 14px}
     .sources a {margin-left:0}
-    .catalog-item {padding:14px 0}
+    .catalog-item {padding:10px 0}
   }
 </style>

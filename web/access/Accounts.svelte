@@ -198,6 +198,6 @@
 </section>
 
 <style>
-  .grant-link {display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; min-height:44px; font-size:14px}
+  .grant-link {display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; min-height:var(--control); font-size:14px}
   .grant-link .muted {font-weight:400}
 </style>

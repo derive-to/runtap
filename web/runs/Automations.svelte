@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "../ui/input.svelte";
   import { CalendarClock, ChevronRight, CircleAlert, Pause, Play, RefreshCw } from "@lucide/svelte";
   import { api, appPath, appUrl } from "../api";
   import { displayName } from "../apps/Field.svelte";
@@ -102,7 +103,7 @@
   <section aria-label="Recurring schedules">
     <div class="actions">
       {#if items.length}
-        <input type="search" aria-label="Find a schedule" placeholder="Search by app, tool or day" bind:value={filter} oninput={() => limit = 40}>
+        <Input type="search" aria-label="Find a schedule" placeholder="Search by app, tool or day" bind:value={filter} oninput={() => limit = 40} />
         <select aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
           <option value="">All automations ({items.length})</option>
           <option value="attention">Needs attention ({attention})</option>
@@ -158,8 +159,8 @@
 
 <style>
   section {display:grid; gap:14px}
-  button {min-width:44px}
-  .actions input {flex:1 1 16rem}
+  button {min-width:var(--control)}
+  .actions :global(input) {flex:1 1 16rem}
   .actions select {width:auto;flex:auto;max-width:16rem}
   li {display:flex;align-items:center;gap:12px}
   li button {min-width:104px;box-shadow:none;color:var(--color-subtle)}
@@ -167,17 +168,17 @@
   @media(min-width:621px){ .rule:only-child {margin-right:116px} }
   .summary,.rule {display:flex;align-items:center;gap:12px;padding:14px;border-radius:12px;font-variant-numeric:tabular-nums}
   .summary {background:#edf6f2;font-size:14px}
-  .rule {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,35%) auto;color:var(--color-ink);padding:12px 8px;overflow-wrap:anywhere}
+  .rule {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,35%) auto;color:var(--color-ink);padding:8px;overflow-wrap:anywhere}
   @media(hover:hover) { .rule:hover {text-decoration:none;background:var(--color-paper)} }
   .rule strong {display:flex;align-items:center;gap:6px;font-weight:580}
-  .rule small {display:block;margin-top:3px;font-weight:420}
+  .rule small {display:block;margin-top:1px;font-weight:420}
   li + li {border-top:1px solid var(--color-line)}
   .when {text-align:right;font-size:14px}
   .when strong {justify-content:flex-end}
   .attention {color:#92400e}
   @media(max-width:620px){
     .actions select {max-width:none}
-    li {gap:8px;padding:12px 0}
+    li {gap:8px;padding:8px 0}
     li button {min-width:62px;padding:0;font-size:13px}
     li button :global(svg) {display:none}
     .rule {grid-template-columns:minmax(0,1fr) auto;padding:0;gap:4px}

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Badge from "./ui/badge.svelte";
+  import Button from "./ui/button.svelte";
+  import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { CalendarClock, Activity, Blocks, Cable, CircleUserRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
   import { api, RequestError } from "./api";
@@ -153,9 +156,9 @@
   <header class="bar"><div class="rail">
     <a class="brand" href="/">
       {#if session.instance?.icon_version != null}
-        <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="28" height="28">
+        <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="24" height="24">
       {:else}
-        <span id="brand-mark"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" fill="currentColor">
+        <span id="brand-mark"><svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true" fill="currentColor">
           <path d="M3 5a2 2 0 0 1 2-2h10a9 9 0 0 1 3.8 17.15L24 25h-8l-7-8h6a4 4 0 0 0 0-8H3z"/>
           <path d="M3 12h10l-10 13z" fill="var(--accent)"/>
         </svg></span>
@@ -169,8 +172,8 @@
       <nav class:expanded={menu} id="navigation" aria-label="Workspace">
         {#each nav as [href, label, Icon]}
           <a {href} title={label} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
-            <Icon size={17} strokeWidth={1.8}/><span>{label}</span>
-            {#if href === inbox && count}<strong class="badge" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</strong>{/if}
+            <Icon size={16} strokeWidth={1.8}/><span>{label}</span>
+            {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
           </a>
         {/each}
       </nav>
@@ -180,7 +183,7 @@
   <main id="workspace" tabindex="-1">
     <div class="page-title row justify-between">
       <h1 id="heading">{title}</h1>
-      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<button id="leave" disabled={busy} onclick={leave}>Sign out</button>{/if}
+      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="outline" id="leave" disabled={busy} onclick={leave}>Sign out</Button>{/if}
     </div>
     {#if session.user && title === "Connections"}
       <nav class="tabs" aria-label="Connections">
@@ -210,21 +213,21 @@
         {#if issued}
           <div id="enrollment-key" class="stack">
             <p>Save your user ID and key. You’ll need them each time you sign in.</p>
-            <label>New sign-in key<input id="issued-key" value={issued} autocomplete="off" readonly></label>
-            <button id="continue-sign-in" onclick={async () => {key = issued; issued = ""; await tick(); document.getElementById("sign-in-key")?.focus()}}>Continue to sign in</button>
+            <label>New sign-in key<Input id="issued-key" value={issued} autocomplete="off" readonly /></label>
+            <Button variant="outline" id="continue-sign-in" onclick={async () => {key = issued; issued = ""; await tick(); document.getElementById("sign-in-key")?.focus()}}>Continue to sign in</Button>
           </div>
         {:else if invitation}
           <form id="enroll" method="post" onsubmit={authenticate}>
             <p>Accept this invitation to create your sign-in key.</p>
-            <button class="primary" disabled={busy}>Accept invitation</button>
+            <Button type="submit" disabled={busy}>Accept invitation</Button>
           </form>
         {:else}
           {#if !session.instance?.hosted}<p id="pairing-help">Run <code>runtap pair</code> in your terminal, then open the link it prints here.</p>{/if}
-          {#if sso}<button id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</button>{/if}
+          {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
-            <label>User ID<input id="subject" bind:value={subject} autocomplete="username" required></label>
-            <label>Sign-in key<input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required></label>
-            <button class="primary" disabled={busy}>Sign in</button>
+            <label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></label>
+            <label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></label>
+            <Button type="submit" disabled={busy}>Sign in</Button>
           </form>
         {/if}
       </section>

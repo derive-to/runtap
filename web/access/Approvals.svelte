@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, RequestError } from "../api";
   import { report, session, refreshInbox } from "../session.svelte";
@@ -174,7 +175,7 @@
             </details>
           {/if}
           <div class="actions">
-            <button type="button" class="primary" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</button>
+            <Button type="button" disabled={(!!editable && !draft) || pending[approval.id]} onclick={() => decide(approval.id, "approve")}>Approve call</Button>
             <button type="button" disabled={pending[approval.id]} onclick={() => decide(approval.id, "deny")}>Deny call</button>
           </div>
         {:else}

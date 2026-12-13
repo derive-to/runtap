@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { api, appPath, RequestError, errorMessage } from "../api";
   import type { App } from "../apps/model";
   import { onDestroy } from "svelte";
@@ -72,7 +73,7 @@
         <option value="personal">Personal account</option><option value="app">Shared app account</option>
       </select></div>
     {/if}
-    <button id="schedule-tool-button" disabled={pending || stale} class="primary">Schedule tool</button>
+    <Button type="submit" id="schedule-tool-button" disabled={pending || stale}>Schedule tool</Button>
     <p role="status">{error}</p>
   </form>
 </details>

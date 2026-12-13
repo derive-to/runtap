@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { tick, onMount } from "svelte";
   import { GitCommitHorizontal, Box } from "@lucide/svelte";
   import { appChange } from "./change.svelte";
@@ -110,7 +111,7 @@
     {#if staged}
       <div class="row justify-between">
         <p>Staged revision <code>{app.source_revision?.slice(0,12)}</code></p>
-        <button class="primary" disabled={change.busy} onclick={event => activation("/deploy", {revision:app.source_revision}, "App deployed.", event.currentTarget)}>Deploy revision</button>
+        <Button type="submit" disabled={change.busy} onclick={event => activation("/deploy", {revision:app.source_revision}, "App deployed.", event.currentTarget)}>Deploy revision</Button>
       </div>
     {/if}
     {#if versions.length > 1}

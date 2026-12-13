@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onDestroy, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import ToolInput from "./ToolInput.svelte";
@@ -71,7 +72,7 @@
         <ToolInput schema={current.form.requestedSchema} disabled={answering} bind:this={input} />
       {/key}
       <div class="actions">
-        <button class="primary" disabled={unavailable}>Continue</button>
+        <Button type="submit" disabled={unavailable}>Continue</Button>
         <button type="button" disabled={unavailable} onclick={() => answer("decline")}>Decline input</button>
         <button type="button" disabled={unavailable} onclick={() => answer("cancel")}>Cancel input</button>
       </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, RequestError } from "../api";
   import { report, session } from "../session.svelte";
@@ -179,7 +180,7 @@
       <p>Loading apps…</p>
     {/if}
     {#if (apps?.length ?? 0) > 5 || filter}
-      <label class="find-app"><Search size={16}/><input aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter}></label>
+      <label class="find-app"><Search size={16}/><Input aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></label>
     {/if}
     <ul id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}
@@ -207,7 +208,7 @@
       <summary><Plus size={16}/>New app</summary>
       <form id="create-app" method="post" onsubmit={create}>
         <label for="app-id">App ID</label>
-        <input id="app-id" required autocomplete="off" maxlength="64" bind:value={newId}>
+        <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
         <button disabled={creating}>Create app</button>
       </form>
     </details>

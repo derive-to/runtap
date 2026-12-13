@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "./ui/button.svelte";
+  import Input from "./ui/input.svelte";
   import { onDestroy } from "svelte";
   import { RefreshCw } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "./api";
@@ -113,8 +115,8 @@
       {/if}
       <label>{diagnostics ? "Trace ID" : "Run or trace reference"}<input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""}></label>
       {#if instance}
-        <label>App ID<input bind:value={app} maxlength="64" autocomplete="off" spellcheck="false"></label>
-        <label>Caller<input bind:value={caller} maxlength="32" autocomplete="off" placeholder="User ID, me or shared" spellcheck="false"></label>
+        <label>App ID<Input bind:value={app} maxlength={64} autocomplete="off" spellcheck="false" /></label>
+        <label>Caller<Input bind:value={caller} maxlength={32} autocomplete="off" placeholder="User ID, me or shared" spellcheck="false" /></label>
         <div><label for="filter-outcome">Outcome</label><select id="filter-outcome" bind:value={outcome}>
           <option value="">All outcomes</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option>
         </select></div>
@@ -122,13 +124,13 @@
       <div><label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</label><select id="activity-hours" bind:value={hours}>
         <option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option>
       </select></div>
-      <button class="primary">{diagnostics ? "Search diagnostics" : "Search activity"}</button>
+      <Button type="submit">{diagnostics ? "Search diagnostics" : "Search activity"}</Button>
     </form>
   {/if}
   {#if !instance && !diagnostics}
     <div class="actions">
       {#if records.length}
-        <input type="search" aria-label="Filter recent runs" placeholder="Search recent runs" bind:value={filter}/>
+        <Input type="search" aria-label="Filter recent runs" placeholder="Search recent runs" bind:value={filter} />
         <select aria-label="Run outcome" bind:value={outcome}>
           <option value="">Recent runs ({records.length})</option>
           <option value="failed">Failed ({failures})</option>
@@ -195,18 +197,18 @@
 
 <style>
   #activity-views {gap:16px;border-bottom:1px solid var(--color-line)}
-  #activity-views a {display:flex;align-items:center;min-height:44px;color:var(--color-subtle);font-size:14px}
+  #activity-views a {display:flex;align-items:center;min-height:var(--control);color:var(--color-subtle);font-size:14px}
   #activity-views a[aria-current] {color:var(--accent);box-shadow:inset 0 -2px}
-  .actions input {flex:1 1 16rem}
+  .actions :global(input) {flex:1 1 16rem}
   .actions select {width:auto;flex:auto;max-width:16rem}
-  #refresh-activity {min-width:44px}
+  #refresh-activity {min-width:var(--control)}
   #run-list > li:first-child {border-top:none;padding-top:0}
   #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
   #run-list small {color:var(--color-subtle);font-size:13px}
   #activity-status:empty {display:none}
   #run-list:has(.run-line) {padding:0;box-shadow:none}
   #run-list > li:has(.run-line) {padding:0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:14px 0;font-weight:450;font-variant-numeric:tabular-nums}
+  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:9px 0;font-weight:450;font-variant-numeric:tabular-nums}
   .operation strong {font-weight:600}
   details[open] {padding-bottom:18px}
   details[open] p {font-size:14px;margin-top:6px}
@@ -215,7 +217,7 @@
   details[open] .inspect {text-decoration:underline}
   @media(max-width:800px) {
     .actions select {max-width:none}
-    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:12px 0}
+    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:9px 0}
     .run-line > small:last-of-type {grid-column:2;grid-row:1;text-align:right}
     .inspect {text-align:right}
   }

@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import Textarea from "../ui/textarea.svelte";
   import { tick, untrack } from "svelte";
   import FieldControl from "./Field.svelte";
   import { isRecord } from "./model";
@@ -133,8 +134,8 @@
     {:else if field.kind === "number" || field.kind === "integer"}
       <input {id} {required} type="number" step="any" value={text} oninput={event => text = event.currentTarget.value} aria-describedby={hint}>
     {:else}
-      <textarea {id} rows={field.kind === "string" ? 1 : 4} class:plain={field.kind === "string"} spellcheck={field.kind === "string"}
-        required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></textarea>
+      <Textarea {id} rows={field.kind === "string" ? 1 : 4} class={field.kind === "string" ? "max-h-48" : "font-mono field-sizing-fixed"} spellcheck={field.kind === "string"}
+        required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></Textarea>
     {/if}
     {#if field.description}<span id={hint} class="tool-field-hint">{field.description}</span>{/if}
   </div>
@@ -145,8 +146,6 @@
   .field-heading label::first-letter {text-transform:uppercase}
   .field-heading span {font-size:12px; font-weight:400; color:var(--color-subtle)}
   .field-heading span {margin-left:auto}
-  textarea.plain {field-sizing:content; max-height:12rem}
-  textarea:not(.plain) {font-family:monospace}
   .field-stack { display:grid; gap:14px; }
   .field-stack[hidden] { display:none; }
   .tool-field-hint { color:var(--color-subtle); font-size:13px; }

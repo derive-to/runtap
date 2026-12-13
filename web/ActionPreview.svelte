@@ -75,7 +75,7 @@
   dl > div { min-width: 0; padding: 10px 14px; }
   dl > div + div { border-top: 1px solid var(--color-line); }
   dt { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; }
-  textarea, select { font: inherit; margin: 0; min-height: 44px; }
+  textarea, select { font: inherit; margin: 0; min-height: var(--control); }
   textarea { field-sizing: content; }
   @media (pointer: coarse) { textarea, select { font-size: 16px; } }
   @media (max-width: 560px) {

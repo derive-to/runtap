@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
   import { api } from "../api";
   import type { Failure } from "./model";
@@ -102,5 +103,5 @@
   {:else if current && target !== current.id}
     <p role="status">Connecting {target ? "the selected account" : "a new account"} replaces <bdi>{display(current)}</bdi> {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
-  <button class="primary" disabled={busy}>{machine ? "Connect service account" : "Continue to provider"}</button>
+  <Button type="submit" disabled={busy}>{machine ? "Connect service account" : "Continue to provider"}</Button>
 </form>

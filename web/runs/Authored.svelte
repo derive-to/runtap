@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { api } from "../api";
   import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
@@ -49,7 +50,7 @@
         <option value="personal">Personal accounts</option>
         {#if shared}<option value="app">Shared app accounts</option>{/if}
       </select></div>
-      <button class="primary" disabled={runs.busy}>Start workflow</button>
+      <Button type="submit" disabled={runs.busy}>Start workflow</Button>
     </form>
   {/if}
   <p role="status">{runs.status}</p>

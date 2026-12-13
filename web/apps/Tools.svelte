@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "../api";
   import type { App, Tool } from "./model";
@@ -205,7 +206,7 @@
       </select>
       <small class="tool-description">{tool.readOnly ? "Read only" : "May write"}{tool.description ? " · " + tool.description : ""}</small>
       <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
-      <button id="run-tool-button" class="primary" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</button>
+      <Button type="submit" id="run-tool-button" disabled={locked || stale}><Play size={14} fill="currentColor"/>{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</Button>
       {#if run.state === "unknown"}
         <button type="button" onclick={run.retry}>Check run status</button>
       {/if}
@@ -228,8 +229,8 @@
           <ActionPreview exact={run.proposal.input_json} input={run.proposal.input} destinations={run.proposal.destinations} />
           <details><summary>Exact JSON</summary><pre id="tool-proposed-input">{run.proposal.input_json}</pre></details>
           <div class="actions">
-            <button type="button" id="approve-tool-call" disabled={run.deciding || run.blocked} onclick={() => decide(true)}>Approve and run</button>
-            <button type="button" id="deny-tool-call" disabled={run.deciding} onclick={() => decide(false)}>Decline</button>
+            <Button type="button" id="approve-tool-call" disabled={run.deciding || run.blocked} onclick={() => decide(true)}>Approve and run</Button>
+            <Button variant="outline" type="button" id="deny-tool-call" disabled={run.deciding} onclick={() => decide(false)}>Decline</Button>
           </div>
         </section>
       {:else if run.state !== "complete"}
@@ -268,7 +269,7 @@
 </div>
 
 <style>
-  #run-tool {display:grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); gap:0; border-radius:14px; background:white; box-shadow:var(--lift)}
+  #run-tool {display:grid; grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); gap:0; border-radius:9px; background:white; box-shadow:var(--lift)}
   #tool-name {margin-top:-8px}
   .picker {display:grid; grid-template-columns:1fr auto; align-items:baseline}
   .picker details {display:contents}
@@ -278,19 +279,19 @@
   .matches {max-height:16rem; overflow:auto; padding:4px; font-size:14px}
   .matches button {display:block; text-align:left; width:100%; box-shadow:none; padding:10px}
   .matches span {display:block; color:var(--color-subtle); font-weight:400}
-  .tool-request {gap:14px; padding:24px}
-  .response {grid-template-columns:minmax(0,1fr); background:var(--color-paper); border-left:1px solid var(--color-line); display:grid; border-radius:0 14px 14px 0}
+  .tool-request {gap:10px; padding:16px}
+  .response {grid-template-columns:minmax(0,1fr); background:var(--color-paper); border-left:1px solid var(--color-line); display:grid; border-radius:0 9px 9px 0}
   .empty-result {align-self:center; padding:40px 24px; text-align:center; font-size:14px}
   .empty-result :global(svg) {margin:0 auto 12px; color:var(--accent)}
   .empty-result h3 {margin-bottom:5px}
   .tool-description {font-size:14px; line-height:1.45}
-  #tool-feedback {padding:16px 22px; background:none}
+  #tool-feedback {padding:14px 16px; background:none}
   #tool-feedback button {padding:0; width:44px; background:none; box-shadow:none}
   #tool-feedback pre {padding:12px; background:white; font-size:12px}
   @media(max-width:1060px) {
     #run-tool {grid-template-columns: minmax(0,1fr)}
-    .response {border:none; border-top:1px solid var(--color-line); border-radius:0 0 14px 14px}
+    .response {border:none; border-top:1px solid var(--color-line); border-radius:0 0 9px 9px}
     .response:has(.empty-result) {display:none}
-    .tool-request {padding:18px}
+    .tool-request {padding:14px}
   }
 </style>

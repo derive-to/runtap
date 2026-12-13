@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { cadence, type Cadence, type Schedule } from "./cadence";
   import { Plus } from "@lucide/svelte";
   import { api, appPath, RequestError } from "../api";
@@ -170,7 +171,7 @@
   <section class="panel runs-panel" aria-labelledby="scheduled-runs-title">
     <div class="section-heading">
       <h3 id="scheduled-runs-title" tabindex="-1">Scheduled runs</h3>
-      {#if manifest.tools.length}<button id="show-schedule" class="primary" type="button" onclick={onSchedule}><Plus size={16} aria-hidden="true" /> Schedule a tool</button>{/if}
+      {#if manifest.tools.length}<Button id="show-schedule" type="button" onclick={onSchedule}><Plus size={16} aria-hidden="true" /> Schedule a tool</Button>{/if}
     </div>
     {@render readFeedback(jobs, "scheduled runs", !jobs.data)}
     {#if jobs.data?.length === 0}<p id="no-scheduled-runs" class="muted">No scheduled runs yet.</p>{/if}

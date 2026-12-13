@@ -132,10 +132,10 @@
 </div>
 
 <style>
-  .switcher {display:flex;position:relative;align-items:center;gap:6px;min-height:44px}
+  .switcher {display:flex;position:relative;align-items:center;gap:6px;min-height:var(--control)}
   .switcher select {position:absolute;inset:0;height:100%;opacity:0}
   .switcher:focus-within {outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
-  .agent-link {display:inline-flex;gap:7px;align-items:center;margin-left:auto;min-height:44px;font-size:14px}
+  .agent-link {display:inline-flex;gap:7px;align-items:center;margin-left:auto;min-height:var(--control);font-size:14px}
   .agent-link + #open-app-page {margin-left:8px}
   @media(max-width:600px){.agent-link + #open-app-page {margin:0}}
 </style>

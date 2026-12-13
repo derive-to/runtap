@@ -104,5 +104,5 @@
 <style>
   .picker { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)) }
   .picker label { min-width:0 }
-  .picker select { min-height:44px }
+  .picker select { min-height:var(--control) }
 </style>

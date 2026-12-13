@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
@@ -310,7 +311,7 @@
           <div class="transports">
             {#if !hosted}
               <div>
-                <button class="primary" id="stdio-grant" type="button" disabled={pending.issue || !!grantResult || !tokenTools.trim()} onclick={() => issue("stdio")}>Create scoped stdio grant</button>
+                <Button id="stdio-grant" type="button" disabled={pending.issue || !!grantResult || !tokenTools.trim()} onclick={() => issue("stdio")}>Create scoped stdio grant</Button>
                 <small>On this machine · 12 hours</small>
               </div>
             {/if}
@@ -415,18 +416,18 @@
   [hidden] { display:none }
   li:focus { outline:2px solid var(--accent); outline-offset:4px; border-radius:6px }
   li { scroll-margin-block:96px }
-  nav button { min-height:44px; padding:6px 2px; color:var(--color-subtle); box-shadow:none; background:none }
+  nav button { min-height:var(--control); padding:6px 2px; color:var(--color-subtle); box-shadow:none; background:none }
   nav button[aria-expanded=true] { color:var(--accent); background:var(--color-paper) }
   #agent-registration-result { white-space: pre-wrap; overflow-wrap: anywhere; }
   .grant-fields { display:grid; gap:14px; max-width:none }
   .extra { border-top:1px solid var(--color-line); padding-top:16px; margin-top:4px }
   .extra fieldset { display:flex; flex-wrap:wrap; gap:0 20px; max-width:none }
   .extra legend { font-size:15px; margin-bottom:4px }
-  fieldset label:has(input[type=checkbox]) { min-height:44px }
+  fieldset label:has(input[type=checkbox]) { min-height:var(--control) }
   .transports { display:flex; flex-wrap:wrap; gap:14px }
   .transports div { display:grid; gap:5px }
   #agent-grants:empty { display:none }
-  #client-tools, .workspace-choice { min-height:44px }
+  #client-tools, .workspace-choice { min-height:var(--control) }
   .workspace-choice { display:flex; align-items:center; gap:8px; cursor:pointer }
   .grant-form h2 { margin-bottom:0 }
   @media (max-width:580px) {
