@@ -1089,6 +1089,7 @@ pub(super) struct WorkflowBody {
 #[serde(deny_unknown_fields)]
 struct WorkflowStepBody {
     app_id: Option<String>,
+    version: Option<String>,
     tool: String,
     input: Value,
     #[serde(default)]
@@ -1242,6 +1243,12 @@ pub(super) async fn submit_workflow(
                         entry.insert(active_target(state, target)?)
                     }
                 };
+                if step.version.as_ref().is_some_and(|expected| expected != version) {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "A workflow step targets a different build. Check the active versions and review the plan again.",
+                    ));
+                }
                 let tool = tool_definition(manifest, &step.tool)?;
                 step.validate_input(&tool.input)?;
                 if step.from_previous.is_empty() && tool.approval_policy.is_some() {

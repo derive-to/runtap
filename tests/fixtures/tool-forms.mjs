@@ -229,7 +229,7 @@ try {
   const [{digest}] = cli("versions", "form-tools");
   assert.match(digest, /^[0-9a-f]{64}$/);
   await writeFile(plan, JSON.stringify({
-    run_as: "personal", every_seconds: 3600,
+    run_as: "personal", due_at: Date.now() + 3600000, every_seconds: 3600,
     steps: [
       { tool: "record", input: { ...typed, reference: "RT-42" } },
       { tool: "record", version: "0".repeat(64), input: { ...typed, reference: "RT-43" } },

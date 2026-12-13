@@ -127,7 +127,10 @@ use its `last_workflow` ID with `runtap app workflow updates --run ID`.
 Use Runs in the dashboard to review, pause or stop it. A stopped agent is
 fine. The daemon must be running to execute work.
 
-Use at most 16 steps. Omit app_id for the current app. Keys in from_previous
+Use at most 16 steps. Omit `app_id` for the current app. Each step uses the
+active build when you submit the plan. To require a build you inspected,
+set the step’s `version` to its full digest. A mismatch rejects the entire plan.
+Keys in `from_previous`
 are input fields, values are JSON pointers into the immediately preceding
 result. Inspect each tool's schema before composing it. Choose personal for
 your own identity or app for explicitly shared access. Never put credentials
