@@ -183,6 +183,10 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
                 input:{ type:"object", anyOf:[{required:["email"]}, {required:["phone"]}] },
                 run: (_, input) => input,
             },
+            priority: {
+                input:{ type:"object", properties:{ priority:{oneOf:[{type:"number"}, {type:"integer"}]} } },
+                run: (_, input) => input,
+            },
             address: {
                 input:{ type:"object", oneOf:[{required:["person"]}, {required:["team"]}] },
                 run: (_, input) => input,
@@ -202,10 +206,15 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
         let reply = host.admin(Method::POST, path, Some(plan)).await;
         assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     }
-    for tool in ["deliver", "contact", "address"] {
+    for (tool, input) in [
+        ("deliver", json!({})),
+        ("contact", json!({})),
+        ("address", json!({})),
+        ("priority", json!({"priority":1})),
+    ] {
         let incomplete = json!({"due_at":0,"steps":[
             {"tool":"record","input":{"message":"first"}},
-            {"app_id":"policy","tool":tool,"input":{},"from_previous":{"message":"/saved"}}
+            {"app_id":"policy","tool":tool,"input":input,"from_previous":{"message":"/saved"}}
         ]});
         let rejected = host.admin(Method::POST, path, Some(incomplete)).await;
         assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{tool}");
