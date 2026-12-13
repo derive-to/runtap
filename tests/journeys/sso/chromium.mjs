@@ -55,10 +55,23 @@ try {
     const { result } = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     return result.value;
   }
-  await call("Page.navigate", { url: origin });
-  await until(() => evaluate("document.querySelector('#sso-sign-in')?.checkVisibility()"), "The company sign-in control was not visible");
-  await evaluate("document.querySelector('#sso-sign-in').click()");
-  await until(() => evaluate("location.pathname === '/apps' && document.querySelector('#message')?.textContent.includes('Signed in as employee@example.test')"), "The provider callback did not sign Chromium into Runtap");
+  async function signIn(path, destination = path) {
+    await call("Page.navigate", { url: origin + path });
+    await until(() => evaluate("document.querySelector('#sso-sign-in')?.checkVisibility()"), "The company sign-in control was not visible");
+    await evaluate("document.querySelector('#sso-sign-in').click()");
+    await until(() => evaluate("document.querySelector('#message')?.textContent.includes('Signed in as employee@example.test')"), "The provider callback did not sign Chromium into Runtap");
+    assert.equal(await evaluate("location.href"), origin + destination);
+  }
+
+  async function signOut() {
+    await until(() => evaluate("document.querySelector('#menu')?.checkVisibility()"), "The account menu was not visible");
+    await evaluate("document.querySelector('#menu').click()");
+    await until(() => evaluate("document.querySelector('#leave')?.checkVisibility()"), "The authenticated connection controls were not visible");
+    await evaluate("document.querySelector('#leave').click()");
+    await until(() => evaluate("fetch('/api/session').then(response => response.status === 401)"), "The Chromium session was not revoked on sign-out");
+  }
+
+  await signIn("/", "/apps");
   const session = await evaluate("fetch('/api/session').then(response => response.json())");
   assert.equal(session.role, "member");
   assert.equal(session.label, "employee@example.test");
@@ -74,12 +87,18 @@ try {
   assert.ok(cookies.every(cookie => cookie.name !== "__Host-runtap-sso"));
   await call("Page.navigate", { url: `${origin}/connection` });
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-  await until(() => evaluate("document.querySelector('#menu')?.checkVisibility()"), "The account menu was not visible");
-  await evaluate("document.querySelector('#menu').click()");
-  await until(() => evaluate("document.querySelector('#leave')?.checkVisibility()"), "The authenticated connection controls were not visible");
-  await evaluate("document.querySelector('#leave').click()");
-  await until(() => evaluate("fetch('/api/session').then(response => response.status === 401)"), "The Chromium session was not revoked on sign-out");
-  console.log("Chromium signed in through the independent OIDC provider, opened an app granted by group membership, and signed out.");
+  await signOut();
+
+  const approval = "a".repeat(64);
+  await signIn(`/connection?approval=${approval}`);
+  await until(() => evaluate(`document.activeElement.id === "approval-${approval}" && document.activeElement.innerText.includes("company-ledger.record")`), "Sign-in did not focus the requested approval");
+  await signOut();
+
+  const access = "/apps?app=company-ledger&view=access&purpose=work&tool=record";
+  await signIn(access + "&extra=ignore#unused", access);
+  await until(() => evaluate("document.querySelector('#app-detail-title')?.textContent === 'company-ledger' && document.querySelector('[data-app-pane=access]')?.checkVisibility()"), "Sign-in did not open the requested app’s access settings");
+  await signOut();
+  console.log("Chromium signed in through the independent OIDC provider, opened Apps, returned to a pending approval and app access, and signed out.");
 } finally {
   socket?.close();
   const exited = new Promise(resolve => child.once("exit", resolve));

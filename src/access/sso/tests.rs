@@ -1,7 +1,6 @@
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, process::Command, sync::Arc};
 
 use axum::{
-    Router,
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
 };
@@ -15,6 +14,7 @@ use crate::{
         Accounts,
         users::{User, UserError, UserRole, Users, now_secs},
     },
+    mcp,
     service::{Profile, hosted_test_state, router},
 };
 
@@ -303,7 +303,19 @@ async fn oidc_provider_and_chromium() {
         &origin,
     );
     state.apps.create("company-ledger").unwrap();
-    let routes = router(state, Router::new());
+    let dispatch = Arc::new(mcp::PublishedTools::for_host(&state).unwrap());
+    let routes = router(
+        state,
+        mcp::routes(accounts.clone(), dispatch, origin.as_str().into()),
+    );
+    rusqlite::Connection::open(directory.path().join("host.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT INTO mcp_approvals(id,owner,grant_id,app,tool,version,input,state,created_at)
+             VALUES(?1,?2,'','company-ledger','record','v1','{}','waiting',unixepoch()*1000)",
+            rusqlite::params!["a".repeat(64), company.user.id],
+        )
+        .unwrap();
     let request = |method: Method, path: &str, body: Value| {
         Request::builder()
             .method(method)
