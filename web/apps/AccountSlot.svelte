@@ -13,13 +13,14 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, definition, replacement, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; definition: Slot; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
+  let { path, version, name, definition, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
+    path: string; version:string; name: string; definition: Slot; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
   let authorization = $state<AppOAuth>();
   let loading = $state(true);
+  let adding = $state(false);
   let failed = $state(false);
   let stale = $state(false);
   let status = $state("");
@@ -86,6 +87,7 @@
 
   async function changed(check?:string) {
     await load(check);
+    adding = false;
     if (!signal.aborted) onChanged();
   }
 
@@ -150,7 +152,11 @@
   function recovery(account: Account) {
     if (loading || locked) return;
     if (!definition.oauth) return () => editor.open(account, display(account), "Replace token");
-    if (oauth?.accounts.some(option => option.id === account.id)) return () => authorization?.reconnect(account.id);
+    if (oauth?.accounts.some(option => option.id === account.id)) return async () => {
+      adding = true;
+      await tick();
+      authorization?.reconnect(account.id);
+    };
   }
 
   function save(event: SubmitEvent) {
@@ -170,7 +176,7 @@
   {/if}
 {/snippet}
 
-<Card as="section" id="link-account" class="min-w-0 sm:p-5">
+<Card as="section" id="link-account" class="min-w-0 max-w-3xl sm:p-5">
   <h3>{definition.scope === "app" ? "Shared account" : "Personal account"}</h3>
   <p class="text-sm leading-relaxed text-muted-foreground">{definition.scope === "app" ? "Anyone who can use this app can use this account." : "For you and the agents you allow."} Requests go to <bdi class="text-foreground">{definition.origin}</bdi>.</p>
   {@render children()}
@@ -214,25 +220,26 @@
   {/if}
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load()}>Retry account lookup</Button>{/if}
   <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
-  {#if !definition.oauth && !loading && !failed}
-    {#if accounts.length || current}
-      <details class="border-t pt-2">
-        <summary>Connect another account</summary>
+  {#if !loading && !failed && (!definition.oauth || oauth)}
+    {#if linked.length || (!definition.oauth && accounts.length)}
+      <details class="border-t pt-2" bind:open={adding}>
+        <summary>{oauth ? "Connect or reconnect an account" : "Connect another account"}</summary>
         {@render credentials()}
       </details>
     {:else}
       {@render credentials()}
     {/if}
   {/if}
-  {#if oauth}
-    {#key oauth.configuration}
-      <AppOAuth bind:this={authorization} {linked} many={definition.many} {display} path={path + "/authorize"} {name} options={oauth}
-        shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
-    {/key}
-  {/if}
 </Card>
 
 {#snippet credentials()}
+  {#if oauth}
+    {#key oauth.configuration}
+      <AppOAuth bind:this={authorization} bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {setup} options={oauth}
+        shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
+    {/key}
+  {:else}
+    {#if setup}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
     <form method="post" onsubmit={connectToken} class="gap-2 pt-1.5">
       {#if pathPrefix}
         <p id="app-path-token-risk" class="muted">This integration sends the token in the request URL to {definition.origin}. The provider may record it in URL logs.</p>
@@ -245,4 +252,5 @@
       <Input id="app-path-account-token" disabled={locked} type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
       <Button class="mt-2 max-sm:w-full" variant={direct ? "default" : "outline"} type="submit" disabled={locked}>{locked ? "Saving…" : direct ? "Connect account" : "Save token account"}</Button>
     </form>
+  {/if}
 {/snippet}

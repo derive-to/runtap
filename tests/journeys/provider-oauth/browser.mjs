@@ -123,6 +123,7 @@ try {
 
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access&purpose=work&tool=whoami`);
+    await page.getByText("Connect or reconnect an account", { exact: true }).click();
     const connect = page.locator("#connect-custom-provider");
     await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
     await connect.getByLabel("OAuth client", { exact: true }).selectOption({ label: "Browser fixture client" });
@@ -139,6 +140,8 @@ try {
     assert.notEqual(await account.inputValue(), "");
     assert.equal(new URL(page.url()).searchParams.get("purpose"), "work");
     assert.equal(new URL(page.url()).searchParams.get("tool"), "whoami");
+    await page.getByText("Connect or reconnect an account", { exact: true }).waitFor();
+    assert.equal(await connect.isVisible(), false);
     await page.getByRole("button", { name: "Tools", exact: true }).click();
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("first-fixture-user", { exact: true }).waitFor();

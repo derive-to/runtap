@@ -34,28 +34,20 @@
         {/each}
       </section>
     {/if}
-    <div class={app.integration && setup ? "grid items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]" : "grid gap-3"}>
-      {#key JSON.stringify([slot[0], manifest.digest])}
-        <AccountSlot replacement={manifest.replacements?.includes(slot[0])} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
-          name={names[slots.indexOf(slot)]} definition={slot[1]} bind:locked {onChanged} {onError}>
-          {#if slots.length > 1}
-            <Label for="slot-name">Account purpose</Label>
-            <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>
-              {#each slots as [name, definition], i (name)}<option value={name}>{purposeLabel(names[i], definition.scope)}</option>{/each}
-            </NativeSelect>
-            {#if purpose.length}
-              <small>{purpose.slice(0,3).map(tool => displayName(tool.name)).join(" · ")}{purpose.length > 3 ? " +" + (purpose.length - 3) : ""}</small>
-            {/if}
+    {#key JSON.stringify([slot[0], manifest.digest])}
+      <AccountSlot replacement={manifest.replacements?.includes(slot[0])} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
+        name={names[slots.indexOf(slot)]} setup={app.integration ? setup : undefined} definition={slot[1]} bind:locked {onChanged} {onError}>
+        {#if slots.length > 1}
+          <Label for="slot-name">Account purpose</Label>
+          <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>
+            {#each slots as [name, definition], i (name)}<option value={name}>{purposeLabel(names[i], definition.scope)}</option>{/each}
+          </NativeSelect>
+          {#if purpose.length}
+            <small>{purpose.slice(0,3).map(tool => displayName(tool.name)).join(" · ")}{purpose.length > 3 ? " +" + (purpose.length - 3) : ""}</small>
           {/if}
-        </AccountSlot>
-      {/key}
-      {#if app.integration && setup}
-        <aside class="grid content-start gap-1.5 p-1 text-sm lg:px-3 lg:pt-4">
-          <h3>Connection guide</h3>
-          <p class="leading-relaxed text-muted-foreground">{setup}</p>
-        </aside>
-      {/if}
-    </div>
+        {/if}
+      </AccountSlot>
+    {/key}
   {/if}
   {#if app.owned}
     {#if app.integration && slot}
