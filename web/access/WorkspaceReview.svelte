@@ -198,7 +198,14 @@
       <section>
         <h3>{#if schedule.name}<bdi>{schedule.name}</bdi>{" · "}{/if}{cadence(schedule)}</h3>
         <p>Schedule ID <code>{schedule.id}</code></p>
-        <p>{schedule.run_as === "personal" ? "Personal account" : "Shared app account"} · {review.control.retired ? "Retired version" : schedule.suspended ? "Suspended" : schedule.paused ? "Paused" : "Active schedule"}</p>
+        <p>
+          {schedule.run_as === "personal" ? "Personal account" : "Shared app account"}
+          {#if review.control.retired} · Retired version
+          {:else if schedule.suspended} · Suspended
+          {:else if schedule.paused} · Paused
+          {:else if !schedule.version_unavailable} · Active schedule{/if}
+          {#if schedule.version_unavailable} · Version unavailable{/if}
+        </p>
         {#if workflow}
           <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi></p>
         {:else if schedule.steps}

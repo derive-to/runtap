@@ -143,6 +143,23 @@ impl AppStore {
         targets: impl IntoIterator<Item = (String, String)>,
         enqueue: impl FnOnce() -> T,
     ) -> Result<T> {
+        self.with_version_locks(targets, require_active, enqueue)
+    }
+
+    pub(crate) fn pin_recurring_versions<T>(
+        &self,
+        targets: impl IntoIterator<Item = (String, String)>,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T> {
+        self.with_version_locks(targets, Self::require_active_manifest, enqueue)
+    }
+
+    fn with_version_locks<T>(
+        &self,
+        targets: impl IntoIterator<Item = (String, String)>,
+        check: fn(&Connection, &str) -> Result<()>,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T> {
         let mut ordered = BTreeMap::new();
         for (app, version) in targets {
             if ordered
@@ -161,11 +178,19 @@ impl AppStore {
             .zip(ordered.values())
             .map(|(db, version)| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                require_active(&tx, version)?;
+                check(&tx, version)?;
                 Ok(tx)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(enqueue())
+    }
+
+    pub(super) fn require_active_manifest(db: &Connection, version: &str) -> Result<()> {
+        let current = Self::read_active_manifest::<crate::runner::Manifest>(db, None)?;
+        if current.is_none_or(|(active, _, _)| active != version) {
+            return Err(StoreError::StaleVersion);
+        }
+        Ok(())
     }
 
     pub(crate) fn with_active_version<T>(

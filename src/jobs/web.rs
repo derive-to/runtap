@@ -552,9 +552,12 @@ pub(crate) async fn workspace_schedule(
         {
             return Err(ApiError::not_found());
         }
-        let retired = mark_retired(scope.state, &mut BTreeMap::new(), &mut rule).map_err(job_error)?;
+        let retired = describe_schedule(scope.state, &mut BTreeMap::new(), &mut rule, None).map_err(job_error)?;
         let mut review = json!({"action": command, "schedule":rule, "retired":retired});
         if matches!(command.as_str(), "run" | "resume") {
+            if rule.version_unavailable {
+                return Err(SCHEDULE_UNAVAILABLE);
+            }
             if retired || rule.suspended {
                 return Err(ApiError(StatusCode::CONFLICT,
                     "This schedule is retired or suspended. Review the current app and create a replacement."));
@@ -812,6 +815,18 @@ async fn schedule_control<T: Send + 'static>(
     .await
 }
 
+const SCHEDULE_UNAVAILABLE: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "An app version for this schedule is unavailable. Try again when it is restored.",
+);
+
+fn schedule_version_error(error: ApiError) -> ApiError {
+    match error {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, _) => SCHEDULE_UNAVAILABLE,
+        other => other,
+    }
+}
+
 enum ScheduleUse<'a> {
     Direct,
     Inspect,
@@ -853,7 +868,7 @@ fn with_schedule_execution<T>(
             if !scope.state.accounts.can_use(&app, scope.actor)? {
                 return Err(ApiError::not_found());
             }
-            let target = active_target(scope.state, &app)?;
+            let target = active_target(scope.state, &app).map_err(schedule_version_error)?;
             if target.0 != version {
                 return Err(crate::apps::StoreError::StaleVersion.into());
             }
@@ -1380,7 +1395,7 @@ impl JobScope<'_> {
         action: impl FnOnce(JobLinks<'_>) -> Reply<T>,
     ) -> Reply<T> {
         let pins: Vec<_> = pins.into_iter().collect();
-        self.state.apps.pin_versions(pins.iter().cloned(), || {
+        let submit = || {
             let apps = std::iter::once(self.app)
                 .chain(
                     pins.iter()
@@ -1397,7 +1412,16 @@ impl JobScope<'_> {
             self.state
                 .accounts
                 .with_job_access(apps, self.actor, editing, workspace, action)
-        })??
+        };
+        let targets = pins.iter().cloned();
+        if rule.is_some() {
+            self.state
+                .apps
+                .pin_recurring_versions(targets, submit)
+                .map_err(|error| schedule_version_error(error.into()))??
+        } else {
+            self.state.apps.pin_versions(targets, submit)??
+        }
     }
 
     fn schedule<'a>(&'a self, id: &'a str) -> Reply<(ScheduleAccess<'a>, RecurringSchedule)> {
