@@ -102,4 +102,10 @@ To renew or rotate a key, send the same selector, arguments, callback URL, and b
 
 Each delivery has `eventId`, `name`, `timestamp`, `data`, and a null `cursor`. The signed `webhook-id` matches the payload’s `eventId` and remains stable across retries. A `410` or `413` ends retries for that delivery. Use the same HTTPS receiver policy for Local and Self-host.
 
+A provider can send the same notification more than once. Each accepted
+notification can produce a new Runtap event. Before acting on it, deduplicate
+by the source and the provider’s delivery ID as well. The GitHub
+`repository_event` and Slack `channel_message` payloads include that ID in
+`id`.
+
 A successful managed webhook handler can emit app events through the same outbox. The receiving connection needs current event access to the app. Delivery also checks that the account used to authorize the inbound hook is still linked, including when the handler did not make a provider API call.

@@ -24,6 +24,22 @@ For TypeScript diagnostics use your editor or `tsc --noEmit`.
 The SDK types come with the starter. Run `runtap sdk` to restore them after
 cloning. See [the SDK](../sdk/README.md) for workflows and scheduled work.
 
+## When writes commit
+
+Ask for input before accessing storage. Keep related changes in one SQL
+operation when possible. A later exception can leave earlier writes in place.
+
+- Ordinary calls commit each SQL operation separately. This keeps a slow
+  provider request from holding the database writer.
+- An app that declares events commits writes and emitted events together on
+  success. A scheduled local write commits its recovery receipt with the data.
+  An app-authored workflow commits each local mutation at its own checkpoint.
+  In these cases the host starts a transaction on first use and can roll it
+  back if the step fails.
+- An external send can succeed even if its response gets lost. Use a provider
+  idempotency key when available. Check the destination before retrying an
+  uncertain run.
+
 ## Deploy a Git commit
 
 Start Runtap or [sign in to a hosted instance](integrations.md#connect-a-hosted-cli-or-an-agent).
