@@ -367,7 +367,9 @@ export async function selectedWorkflows({ page, origin, restart, call }) {
   assert.equal(stopped.job.dispatched_at, null);
   console.log("PASS local gate uses no accounts. Unattended next step stops before dispatch when Work changes.");
   await staleDecision(stale, /reviewed personal account changed/);
-  await api(schedulePath + "/run", "POST", undefined, 409);
+  const controlError = (await api(schedulePath + "/run", "POST", undefined, 409)).error;
+  assert.match(controlError, /if the credential is unchanged/);
+  assert.match(controlError, /Otherwise request fresh approval/);
   await api(schedulePath, "PATCH", { paused: true });
   await api(schedulePath, "PATCH", { paused: false }, 409);
   await api(path + "/accounts/inbox", "PUT", { unlink: work });

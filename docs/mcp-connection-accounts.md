@@ -18,9 +18,9 @@ The OAuth consent page shows the current selection on the app’s saved personal
 
 A workflow you approve for an agent runs under the displayed owner. When the agent has access to selected personal accounts, the workflow can use only the personal accounts shown during review. If you approve Work, linking Personal later won’t add it to the workflow. That limit also applies to runs it starts, including **Run now**. Shared accounts still follow the app’s links. Account choices control which credentials an app can use. The app controls who can read saved data.
 
-Unlinking Work blocks steps that need it. You can restore the original link before a step runs. Renewing OAuth for the same verified identity keeps the link. Replacing a pasted token requires a new review because Runtap cannot verify that it represents the same identity. For a suspended automation, ask your agent to propose a replacement and cancel the old one.
+Unlinking Work blocks steps that need it. Earlier steps can still run. Restore the original link before the affected step runs, or renew OAuth for the same verified identity. Replacing a pasted token requires a new review because Runtap cannot verify that it represents the same identity. For a suspended automation, ask your agent to propose a replacement and cancel the old one.
 
-Disconnecting the agent or changing its account selection affects future requests. To stop an approved automation, pause or cancel it in **Automations**.
+Disconnecting an agent or changing its account selection affects future requests. In **Automations**, pause a schedule to stop future runs. Open it to skip a waiting run or cancel the schedule and its pending steps. Changes already sent to a service can still take effect.
 
 ## Dashboard API
 

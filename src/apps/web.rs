@@ -78,7 +78,7 @@ impl From<AccountError> for ApiError {
             ),
             AccountError::StaleApproval => Self(
                 StatusCode::CONFLICT,
-                "A reviewed personal account changed or is unavailable. Restore its link or approve a replacement automation.",
+                "A reviewed personal account changed or is unavailable. Restore its link if the credential is unchanged. Otherwise request fresh approval with the current account.",
             ),
             AccountError::Forbidden => Self::not_found(),
             AccountError::Invalid => Self(StatusCode::BAD_REQUEST, "Invalid account settings."),
@@ -107,7 +107,7 @@ impl From<InvocationError> for ApiError {
             ),
             InvocationError::Account(AccountError::StaleApproval) => Self(
                 StatusCode::CONFLICT,
-                "A reviewed account changed. Restore the original link or request a new run with the current account.",
+                "A reviewed account changed. Restore its link if the credential is unchanged. Otherwise request a new run with the current account.",
             ),
             InvocationError::Account(AccountError::Reconnect) => Self(
                 StatusCode::CONFLICT,
