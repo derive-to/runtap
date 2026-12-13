@@ -34,6 +34,7 @@
   let filter = $state("");
   let newId = $state("");
   let resumed = $state(0);
+  let resumePending = false;
   let generation = 0;
   let latest: Promise<boolean>;
   const app = $derived(apps?.find(item => item.id === selected));
@@ -71,6 +72,10 @@
       const next = current.find(item => item.id === selected);
       initialFailure = "";
       apps = current;
+      if (resumePending) {
+        resumePending = false;
+        resumed++;
+      }
       if (next || !selected) lost = undefined;
       if (previous && !next) {
         lost = previous.id;
@@ -108,8 +113,10 @@
     visible();
   }
 
-  async function resume() {
-    if (!document.hidden && await refresh()) resumed++;
+  function resume() {
+    if (document.hidden) return;
+    resumePending = true;
+    void refresh();
   }
 
   onMount(() => {
@@ -202,7 +209,7 @@
 </script>
 
 <svelte:document onvisibilitychange={resume} />
-<svelte:window onpageshow={event => { if (event.persisted) void resume(); }} onpopstate={navigate} />
+<svelte:window onpageshow={event => { if (event.persisted) resume(); }} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
   {#if selected && apps && !app}
     <section class="grid max-w-md justify-items-start gap-2 py-4" role="status">

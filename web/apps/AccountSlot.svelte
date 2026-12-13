@@ -32,9 +32,10 @@
   let healthRevision = $state(0);
   let nameForToken = $state("");
   let token = $state("");
+  let confirmLink = $state(false);
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
   const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
-  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !current && !replacement && !definition.many && definition.scope === "personal");
+  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !confirmLink && !current && !replacement && !definition.many && definition.scope === "personal");
   const expectedLink = $derived(definition.many ? undefined : current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
@@ -58,13 +59,16 @@
     }
     failed = false;
     status = "";
+    let linksLoaded = false;
     try {
       const [saved, links] = await Promise.all([
         api<Account[]>("/api/accounts", "GET", undefined, signal),
         api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
       ]);
       if (signal.aborted) return;
+      linksLoaded = true;
       const draft = preserve && selected !== current;
+      if (current && (nameForToken || token)) confirmLink = true;
       visible = saved;
       linked = Array.isArray(links) ? links : links ? [links] : [];
       stale = false;
@@ -84,7 +88,8 @@
     } catch (error) {
       if (signal.aborted) return;
       failed = true;
-      status = loading ? "Could not load the saved account link." : errorMessage(error);
+      if (!linksLoaded) stale = true;
+      status = linksLoaded ? errorMessage(error) : "Could not load the saved account link.";
       onError(error);
     } finally { if (!signal.aborted) loading = false; }
   }
@@ -92,7 +97,7 @@
   $effect(() => {
     if (locked || lastResume === resumed) return;
     lastResume = resumed;
-    untrack(() => void load(undefined, !loading && !failed));
+    untrack(() => void load(undefined, !loading));
   });
   onDestroy(() => { lifecycle.abort(); locked = false; });
 
@@ -150,6 +155,7 @@
       await load();
       if (signal.aborted || failed) return;
       nameForToken = "";
+      confirmLink = false;
       selected = account.id;
       session.message = "Account saved. Use the link button to connect it to this app.";
     } catch (error) {
@@ -161,7 +167,7 @@
   }
 
   function recovery(account: Account) {
-    if (loading || locked) return;
+    if (loading || locked || stale || failed) return;
     if (!definition.oauth) return () => editor.open(account, display(account), "Replace token");
     if (oauth?.accounts.some(option => option.id === account.id)) return async () => {
       adding = true;
@@ -194,7 +200,7 @@
   {#if replacement}
     <p role="status">Earlier account links don’t match this version. Choosing an account replaces those links. Your saved accounts stay in Connections.</p>
   {/if}
-  {#if definition.many && linked.length}
+  {#if !stale && definition.many && linked.length}
     <ul id="linked-accounts" class="record-list" aria-label="Linked accounts">
       {#each linked as account (account.id)}
         <li>
@@ -206,7 +212,7 @@
         </li>
       {/each}
     </ul>
-  {:else if linked[0]}
+  {:else if !stale && linked[0]}
     <div id="account-health">
       <p>Currently linked · <strong><bdi>{display(linked[0])}</bdi></strong></p>
       {@render health(linked[0])}
@@ -215,7 +221,7 @@
   {#if choices.length || loading || failed || linked.length}
   <form method="post" onsubmit={save}>
   <Label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</Label>
-  {#if loading || (failed && !linked.length && !accounts.length)}
+  {#if loading || stale}
     <NativeSelect id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></NativeSelect>
   {:else}
     <NativeSelect id="account-id" bind:value={selected} disabled={locked || stale}>
@@ -223,23 +229,25 @@
       {#each choices as account (account.id)}<option value={account.id}>{display(account)}</option>{/each}
     </NativeSelect>
   {/if}
-  {#if !loading && selected !== current && current}
+  {#if !loading && !stale && selected !== current && current}
     <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(linked[0])}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
   <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</Button>
   </form>
   {/if}
-  {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load()}>Retry account lookup</Button>{/if}
+  {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load(undefined, true)}>Retry account lookup</Button>{/if}
   <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
-  {#if !loading && !failed && (!definition.oauth || oauth)}
-    {#if linked.length || (!definition.oauth && accounts.length)}
-      <details class="border-t pt-2" bind:open={adding}>
-        <summary>{oauth ? "Connect or reconnect an account" : "Connect another account"}</summary>
+  {#if !loading && (!definition.oauth || oauth)}
+    <div hidden={stale || failed}>
+      {#if linked.length || (!definition.oauth && accounts.length)}
+        <details class="border-t pt-2" bind:open={adding}>
+          <summary>{oauth ? "Connect or reconnect an account" : "Connect another account"}</summary>
+          {@render credentials()}
+        </details>
+      {:else}
         {@render credentials()}
-      </details>
-    {:else}
-      {@render credentials()}
-    {/if}
+      {/if}
+    </div>
   {/if}
 </Card>
 
