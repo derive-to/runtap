@@ -22,7 +22,7 @@ impl VaultKey {
     pub(crate) fn verify(db: &Connection, key: Option<&Self>) -> Result<bool> {
         let sealed = db
             .query_row(
-                "SELECT nonce,ciphertext FROM vault_check WHERE singleton=1",
+                "SELECT nonce,ciphertext FROM vault_check WHERE singleton=1 AND nonce IS NOT NULL",
                 [],
                 |row| {
                     Ok(Sealed {
@@ -44,7 +44,16 @@ impl VaultKey {
             }
             return Ok(true);
         }
-        Ok(false)
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vault_check WHERE singleton=1 AND nonce IS NULL AND ciphertext IS NULL)
+                AND NOT EXISTS(SELECT 1 FROM provider_accounts)
+                AND NOT EXISTS(SELECT 1 FROM provider_oauth_clients WHERE ciphertext IS NOT NULL)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(false);
+        }
+        Err(AccountError::Cipher)
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
@@ -97,18 +106,14 @@ pub(super) struct Vault(Mutex<Option<VaultKey>>);
 impl Vault {
     pub(super) fn unlock(&self, db: &Connection, key: VaultKey) -> Result<()> {
         if !VaultKey::verify(db, Some(&key))? {
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_accounts)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )? {
+            let sealed = Sealed::encrypt(&key, KEY_CHECK, KEY_CHECK)?;
+            if db.execute(
+                "UPDATE vault_check SET nonce=?1,ciphertext=?2 WHERE singleton=1 AND nonce IS NULL",
+                params![sealed.nonce, sealed.ciphertext],
+            )? != 1
+            {
                 return Err(AccountError::Cipher);
             }
-            let sealed = Sealed::encrypt(&key, KEY_CHECK, KEY_CHECK)?;
-            db.execute(
-                "INSERT INTO vault_check VALUES (1,?1,?2)",
-                params![sealed.nonce, sealed.ciphertext],
-            )?;
         }
         *self.0.lock().map_err(|_| AccountError::Store)? = Some(key);
         Ok(())

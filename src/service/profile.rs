@@ -195,7 +195,7 @@ impl Profile {
         let key = super::configured_key(local.then_some(self), true)?;
         let sealed =
             crate::access::VaultKey::verify(&db, key.as_ref()).map_err(super::vault_error)?;
-        if key.is_some() && !sealed {
+        if local && !sealed {
             return Err(INVALID_PROFILE.into());
         }
         let apps = self.dir().join("apps");
@@ -256,12 +256,13 @@ impl Profile {
     }
 
     pub fn hosted_origin(&self) -> Result<String> {
-        self.read_mode()?
+        let origin = self
+            .read_mode()?
             .filter(|(mode, ready)| *ready && mode.starts_with("https://"))
             .map(|(mode, _)| mode)
-            .ok_or_else(|| {
-                "Start the self-hosted service before issuing an operator invitation".into()
-            })
+            .ok_or("Start the self-hosted service before issuing an operator invitation")?;
+        self.check_contents(false)?;
+        Ok(origin)
     }
 
     pub fn is_active(&self) -> io::Result<bool> {

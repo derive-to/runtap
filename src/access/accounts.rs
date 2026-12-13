@@ -231,8 +231,10 @@ pub(super) const SCHEMAS: &[&str] = &[
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS vault_check (
                  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                 nonce BLOB NOT NULL, ciphertext BLOB NOT NULL
+                 nonce BLOB, ciphertext BLOB,
+                 CHECK ((nonce IS NULL) = (ciphertext IS NULL))
              );
+             INSERT INTO vault_check(singleton) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM vault_check);
              CREATE TABLE IF NOT EXISTS provider_accounts (
                  id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL CHECK(owner <> ''), provider TEXT NOT NULL,
                  label TEXT NOT NULL, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL
@@ -302,7 +304,7 @@ impl Accounts {
 
     pub(crate) fn has_vault(&self) -> Result<bool> {
         Ok(self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM vault_check) OR EXISTS(SELECT 1 FROM provider_accounts)",
+            "SELECT nonce IS NOT NULL FROM vault_check WHERE singleton=1",
             [],
             |row| row.get(0),
         )?)

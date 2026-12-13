@@ -762,6 +762,74 @@ fn local_profile_retains_origin_and_requires_its_original_vault() {
 }
 
 #[test]
+fn hosted_vault_can_be_enabled_once_and_cannot_lose_its_binding() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let key = home.path().join("key");
+    fs::write(&key, "af".repeat(32)).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let hosted = |keyed| {
+        let mut cli = command(&profile);
+        if keyed {
+            cli.env("RUNTAP_VAULT_KEY_FILE", &key);
+        }
+        cli
+    };
+    let args = [
+        "host",
+        "--origin",
+        "https://team.example",
+        "--bind",
+        "127.0.0.1:0",
+    ];
+    for keyed in [false, true, true] {
+        let mut child = ChildGuard(
+            hosted(keyed)
+                .args(args)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut ready = String::new();
+        BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "Ready https://team.example");
+        successful(
+            Command::new("kill")
+                .arg("-TERM")
+                .arg(child.0.id().to_string())
+                .output()
+                .unwrap(),
+        );
+        assert!(child.0.wait().unwrap().success());
+        successful(hosted(keyed).args(args).arg("--check").output().unwrap());
+    }
+    assert!(
+        !hosted(false)
+            .args(args)
+            .arg("--check")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let host = profile.join("host.sqlite");
+    let db = rusqlite::Connection::open(&host).unwrap();
+    db.execute("DELETE FROM vault_check", []).unwrap();
+    drop(db);
+    let before = fs::read(&host).unwrap();
+    let check = ["host", "--origin", "https://team.example", "--check"];
+    for action in [&check[..], &["operator-invite"], &["operator-reset"]] {
+        let refused = hosted(true).args(action).output().unwrap();
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("original key"));
+    }
+    assert!(fs::read(host).unwrap() == before);
+}
+
+#[test]
 fn remote_connectors_survive_restart_without_a_native_app_store() {
     let home = TempDir::new().unwrap();
     let profile = home.path().join("profile");
