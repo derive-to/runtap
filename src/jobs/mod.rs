@@ -44,7 +44,8 @@ const MAX_PAYLOAD_DEPTH: usize = 96;
 const LOCAL_RETRY_DELAY_MS: i64 = 1000;
 const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
-    approval_bindings,subject,grant_id,workflow,selected_accounts";
+    approval_bindings,subject,grant_id,workflow,selected_accounts,
+    (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope";
 const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
 const CANCEL_JOB: &str =
     "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
@@ -63,6 +64,7 @@ const RUNNABLE: &str = "ready.state='pending' AND NOT EXISTS (
 
 pub type Result<T> = std::result::Result<T, JobError>;
 pub(crate) type ApprovalBindings = BTreeMap<String, String>;
+pub(crate) type WorkflowSelections = BTreeMap<String, ApprovalBindings>;
 
 #[derive(Debug, Error)]
 pub enum JobError {
@@ -783,6 +785,7 @@ impl JobStore {
 
 enum Origin<'a> {
     Direct(&'a RunIdentity),
+    Authored(&'a RunIdentity),
     Step {
         workflow: &'a str,
         ordinal: usize,
@@ -802,7 +805,7 @@ fn insert_job(
         Origin::Direct(RunIdentity::Workflow { .. }) => {
             return Err(JobError::Invalid("detached workflow identity"));
         }
-        Origin::Direct(identity) => {
+        Origin::Direct(identity) | Origin::Authored(identity) => {
             let grant = match identity {
                 RunIdentity::Agent { grant, .. } => Some(grant),
                 _ => None,

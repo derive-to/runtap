@@ -118,6 +118,29 @@ impl WorkflowApproval {
     }
 }
 
+impl InvokeAs {
+    fn authored_identity(&self) -> RunIdentity {
+        match self {
+            Self::Agent(agent) | Self::ScheduledAgent(agent) => RunIdentity::agent(agent),
+            Self::ScheduledWorkflow {
+                actor,
+                personal,
+                apps,
+                selected_by_app,
+                ..
+            } => RunIdentity::Workflow {
+                subject: actor.subject().into(),
+                personal: *personal,
+                apps: apps.to_vec(),
+                selected_by_app: (**selected_by_app).clone(),
+            },
+            _ => self
+                .principal()
+                .map_or(RunIdentity::App, RunIdentity::personal),
+        }
+    }
+}
+
 impl AppRuntime {
     pub(crate) fn with_jobs(mut self, jobs: Option<JobStore>) -> Self {
         self.jobs = jobs;
@@ -174,12 +197,7 @@ impl AppRuntime {
             .get(&request.workflow)
             .ok_or(InvocationError::Forbidden)?;
         validate_tool_input(&definition.input, &request.input)?;
-        let identity = match caller {
-            InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => RunIdentity::agent(agent),
-            _ => caller
-                .principal()
-                .map_or(RunIdentity::App, RunIdentity::personal),
-        };
+        let identity = caller.authored_identity();
         let slots = review_slots(manifest, caller, None);
         let enqueue = |active: Option<&str>| {
             self.accounts.with_workflow_links(
@@ -256,7 +274,11 @@ impl AppRuntime {
                 )?;
                 InvokeAs::ScheduledAgent(actor)
             }
-            RunIdentity::Workflow { .. } => return Err(InvocationError::Forbidden),
+            RunIdentity::Workflow { .. } => {
+                let caller = self.scheduled_caller(job)?;
+                caller.confirm(&self.accounts, &summary.app_id, &summary.tool, None)?;
+                caller
+            }
         };
         if !self.accounts.with_workflow_links(
             &summary.app_id,
@@ -477,9 +499,12 @@ impl ApplicationContext {
                     .accounts
                     .require_agent_permission(agent, AgentPermission::ReadRun)?;
             }
+            let scope = caller.authored_identity();
             let visible = |job: &Job| match (&caller, &job.identity) {
-                (InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent), _) => {
-                    job.identity == RunIdentity::agent(agent)
+                (InvokeAs::Agent(_) | InvokeAs::ScheduledAgent(_), _)
+                | (_, RunIdentity::Workflow { .. }) => {
+                    job.identity == scope
+                        && job.selected_accounts.as_ref() == caller.selected_accounts()
                 }
                 (_, RunIdentity::App) => caller
                     .principal()

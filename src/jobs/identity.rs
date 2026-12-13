@@ -5,7 +5,7 @@ use crate::access::{AccountError, Accounts, AgentPermission, AuthorizedAgent, Pr
 
 use super::{Job, JobError, JobStore, JobSummary, Result, SUMMARY_FIELDS};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum RunIdentity {
     #[default]
     App,
@@ -20,6 +20,7 @@ pub enum RunIdentity {
         subject: String,
         personal: bool,
         apps: Vec<String>,
+        selected_by_app: super::WorkflowSelections,
     },
 }
 
@@ -78,6 +79,7 @@ impl RunIdentity {
                 subject,
                 personal,
                 apps,
+                ..
             } if subject == actor.subject() => {
                 Ok(accounts.can_run_workflow(apps, actor, !personal)?)
             }
@@ -87,6 +89,10 @@ impl RunIdentity {
     }
 
     pub(super) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let scope = row.as_ref().column_index("authored_scope")?;
+        if let Some(identity) = crate::sqlite::optional_json(row, scope)? {
+            return Ok(identity);
+        }
         Ok(match row.get("subject")? {
             None => Self::App,
             Some(subject) => match row.get("grant_id")? {
@@ -108,16 +114,26 @@ impl RunIdentity {
             return Ok(Self::App);
         };
         let mut targets = db.prepare(
-            "SELECT app_id FROM workflows WHERE id=?1 UNION
-             SELECT app_id FROM scheduled_jobs WHERE workflow=?1 ORDER BY app_id",
+            "SELECT app_id,NULL FROM workflows WHERE id=?1 UNION ALL
+             SELECT app_id,selected_accounts FROM scheduled_jobs WHERE workflow=?1 ORDER BY app_id",
         )?;
-        let apps = targets
-            .query_map([id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut rows = targets.query([id])?;
+        let mut apps = Vec::new();
+        let mut selected_by_app = super::WorkflowSelections::new();
+        while let Some(row) = rows.next()? {
+            let app: String = row.get(0)?;
+            if apps.last() != Some(&app) {
+                apps.push(app.clone());
+            }
+            if let Some(pins) = crate::sqlite::optional_json::<super::ApprovalBindings>(row, 1)? {
+                selected_by_app.entry(app).or_default().extend(pins);
+            }
+        }
         Ok(Self::Workflow {
             subject,
             personal,
             apps,
+            selected_by_app,
         })
     }
 }
@@ -211,7 +227,7 @@ impl JobStore {
     ) -> Result<Vec<serde_json::Value>> {
         let db = self.connect(false)?;
         let mut query = db.prepare(
-            "SELECT id,app_id,tool,subject,grant_id,workflow,stored_id,current_step FROM job_reviews
+            "SELECT id,app_id,tool,subject,grant_id,workflow,stored_id,current_step,authored_scope FROM job_reviews
              WHERE coalesce(subject, (SELECT subject FROM workflows WHERE id=job_reviews.workflow), ?1)=?1
              ORDER BY created_at,id",
         )?;

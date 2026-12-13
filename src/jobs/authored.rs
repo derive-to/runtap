@@ -11,7 +11,7 @@ pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS authored_workflow_runs (
     job TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_jobs(id),
     idempotency TEXT,
-    scope TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK(json_valid(scope)),
     app TEXT NOT NULL,
     origin_tool TEXT,
     bindings TEXT NOT NULL CHECK(json_valid(bindings)),
@@ -30,7 +30,7 @@ CREATE VIEW IF NOT EXISTS job_reviews AS
 SELECT j.id AS stored_id,coalesce(w.review_id,j.id) AS id,j.app_id,
        CASE WHEN w.job IS NULL THEN j.tool ELSE w.review->>'$.action.tool' END AS tool,
        CASE WHEN w.job IS NULL THEN j.input ELSE w.review->'$.action.input' END AS input,
-       j.created_at,j.subject,j.grant_id,j.workflow,w.current_step,w.origin_tool,w.bindings
+       j.created_at,j.subject,j.grant_id,j.workflow,w.current_step,w.origin_tool,w.bindings,w.scope AS authored_scope
 FROM scheduled_jobs AS j LEFT JOIN authored_workflow_runs AS w ON w.job=j.id
 WHERE j.state='awaiting_approval' AND j.pending_inputs IS NULL
       AND (w.job IS NULL OR w.review_id IS NOT NULL);
@@ -148,7 +148,7 @@ impl JobStore {
         {
             return Err(JobError::Invalid("workflow idempotency key"));
         }
-        let scope = authored_scope(&identity)?;
+        let scope = serde_json::to_string(&identity)?;
         let now = now_millis();
         let mut db = self.connect(false)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -173,7 +173,7 @@ impl JobStore {
             &target,
             now,
             false,
-            super::Origin::Direct(&identity),
+            super::Origin::Authored(&identity),
             selected_accounts.as_ref(),
         )?;
         tx.execute(
@@ -480,15 +480,4 @@ impl JobStore {
         }
         Ok(())
     }
-}
-
-fn authored_scope(identity: &RunIdentity) -> Result<String> {
-    Ok(match identity {
-        RunIdentity::App => "app".into(),
-        RunIdentity::Personal { subject } => format!("user:{subject}"),
-        RunIdentity::Agent { subject, grant } => format!("agent:{subject}:{grant}"),
-        RunIdentity::Workflow { .. } => {
-            return Err(JobError::Invalid("authored workflow identity"));
-        }
-    })
 }

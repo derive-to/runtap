@@ -101,6 +101,7 @@ pub enum InvokeAs {
         actor: Principal,
         personal: bool,
         apps: Arc<[String]>,
+        selected_by_app: Arc<crate::jobs::WorkflowSelections>,
         selected_accounts: Option<Arc<ApprovalBindings>>,
     },
 }
@@ -791,10 +792,12 @@ impl AppRuntime {
                 subject,
                 personal,
                 apps,
+                selected_by_app,
             } => InvokeAs::ScheduledWorkflow {
                 actor: Principal::new(subject.clone()),
                 personal: *personal,
                 apps: Arc::from(apps.clone()),
+                selected_by_app: Arc::new(selected_by_app.clone()),
                 selected_accounts: job.selected_accounts.clone().map(Arc::new),
             },
             RunIdentity::Agent { subject, grant } => {

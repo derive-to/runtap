@@ -1092,6 +1092,47 @@ fn an_unavailable_workflow_binding_stops_its_successors() {
 }
 
 #[test]
+fn authored_child_preserves_the_source_selection_and_key_scope_after_restart() {
+    let (dir, store) = temp_store();
+    let start = |account: &str| {
+        let mut plan = workflow_request(Effect::Local, false);
+        plan.owner = Some(WorkflowOwner {
+            subject: "editor".into(),
+            personal: true,
+        });
+        plan.steps[0].selected_accounts =
+            Some(ApprovalBindings::from([("inbox".into(), account.into())]));
+        plan.steps[1].target.app_id = "handoff".into();
+        plan.steps[1].selected_accounts = Some(ApprovalBindings::new());
+        let target = plan.steps[1].target.clone();
+        let flow = store.create_workflow(plan, 10).unwrap();
+        let step = store.get(&flow.steps[1].id).unwrap();
+        let child = store
+            .start_authored(
+                AuthoredStart {
+                    target,
+                    identity: step.identity.clone(),
+                    key: Some("ticket".into()),
+                    origin_tool: None,
+                    bindings: ApprovalBindings::new(),
+                    selected_accounts: step.selected_accounts,
+                },
+                true,
+            )
+            .unwrap();
+        (step.identity, child.id)
+    };
+    let (work, child) = start("work");
+    assert_eq!(start("work").1, child);
+    let (personal, other) = start("personal");
+    assert_ne!(child, other);
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert_eq!(store.get(&child).unwrap().identity, work);
+    assert_eq!(store.get(&other).unwrap().identity, personal);
+}
+
+#[test]
 fn revoking_upstream_access_hides_cross_app_workflow_steps_from_its_owner() {
     use crate::access::{Accounts, AppRole, users::Users};
 
@@ -1567,7 +1608,8 @@ fn recurring_workflow_rebinds_approvals_and_coalesces_missed_weeks() {
         RunIdentity::Workflow {
             subject: "operator".into(),
             personal: true,
-            apps: vec!["digest".into(), "github".into(), "slack".into()]
+            apps: vec!["digest".into(), "github".into(), "slack".into()],
+            selected_by_app: Default::default(),
         }
     );
     let last = &flow.steps[2].id;
