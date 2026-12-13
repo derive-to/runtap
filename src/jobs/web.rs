@@ -737,14 +737,18 @@ fn with_schedule_execution<T>(
         .iter()
         .map(|s| (s.app_id.clone(), s.version.clone()))
         .chain([(scope.app.into(), rule.version.clone())]);
+    let mut steps: Vec<_> = rule
+        .steps
+        .iter()
+        .map(|s| (s.app_id.as_str(), s.tool.as_str()))
+        .collect();
+    if steps.is_empty() {
+        steps.push((scope.app, rule.tool.as_str()));
+    }
     let mut targets = BTreeMap::new();
     if preview || rule.restricted() {
         for (app, version) in pins.clone() {
-            if targets.contains_key(&app)
-                || (app == scope.app
-                    && !rule.steps.is_empty()
-                    && !rule.steps.iter().any(|s| s.app_id == app))
-            {
+            if targets.contains_key(&app) || !steps.iter().any(|(id, _)| *id == app) {
                 continue;
             }
             if !scope.state.accounts.can_use(&app, scope.actor)? {
@@ -754,21 +758,10 @@ fn with_schedule_execution<T>(
             if target.0 != version {
                 return Err(crate::apps::StoreError::StaleVersion.into());
             }
-            let (version, mut manifest) = target;
-            let tools = if rule.steps.is_empty() {
-                vec![rule.tool.as_str()]
-            } else {
-                rule.steps
-                    .iter()
-                    .filter(|step| step.app_id == app)
-                    .map(|step| step.tool.as_str())
-                    .collect()
-            };
-            manifest.retain_tool_network(&tools);
-            targets.insert(app, (version, manifest));
+            targets.insert(app, target);
         }
     }
-    let slots = workflow_slots(&targets, !editing);
+    let slots = workflow_slots(&targets, &steps, !editing);
     scope.with_pins(pins, editing, &slots, agent, Some(rule), |links| {
         if !preview {
             return apply(Value::Null);
@@ -1084,15 +1077,22 @@ async fn create_workflow(
     Ok((StatusCode::CREATED, Json(workflow)))
 }
 
-fn workflow_slots(
-    targets: &BTreeMap<String, (String, Manifest)>,
+fn workflow_slots<'a>(
+    targets: &'a BTreeMap<String, (String, Manifest)>,
+    steps: &[(&str, &str)],
     personal: bool,
-) -> BTreeMap<&str, Vec<Slot<'_>>> {
+) -> BTreeMap<&'a str, Vec<Slot<'a>>> {
     let mut slots = BTreeMap::new();
     for (id, (_, manifest)) in targets {
+        let tools: Vec<_> = manifest
+            .tools
+            .iter()
+            .filter(|tool| steps.contains(&(id.as_str(), tool.name.as_str())))
+            .collect();
         let allowed = manifest
             .accounts
             .iter()
+            .filter(|(name, _)| tools.iter().any(|tool| tool.permits_account(name)))
             .map(|(name, declaration)| Slot::for_account(name, declaration))
             .filter(|slot| personal || slot.scope == SlotScope::App)
             .collect();
@@ -1242,8 +1242,7 @@ fn save_workflow(
     } else {
         None
     };
-    let mut slots = BTreeMap::new();
-    if review.is_some() {
+    let slots = if review.is_some() {
         if let Some(mut timing) = cadence.clone() {
             timing
                 .initial_due(request.steps[0].target.due_at, now_millis())
@@ -1252,17 +1251,15 @@ fn save_workflow(
         for step in &request.steps {
             super::schedule_input(&step.target, now_millis()).map_err(job_error)?;
         }
-        for (app, (_, manifest)) in &mut targets {
-            let tools: Vec<_> = request
-                .steps
-                .iter()
-                .filter(|step| &step.target.app_id == app)
-                .map(|step| step.target.tool.as_str())
-                .collect();
-            manifest.retain_tool_network(&tools);
-        }
-        slots = workflow_slots(&targets, personal);
-    }
+        let steps: Vec<_> = request
+            .steps
+            .iter()
+            .map(|s| (s.target.app_id.as_str(), s.target.tool.as_str()))
+            .collect();
+        workflow_slots(&targets, &steps, personal)
+    } else {
+        BTreeMap::new()
+    };
     let pins = targets
         .iter()
         .map(|(app, (version, _))| (app.clone(), version.clone()));
