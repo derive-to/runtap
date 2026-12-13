@@ -30,7 +30,7 @@ pub(super) struct WorkflowLease {
 struct Writes {
     sent: usize,
     acknowledged: usize,
-    refused: Option<u16>,
+    last_status: Option<u16>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -51,8 +51,7 @@ impl ExternalStep {
         let mut open = self.writes.lock().map_err(|_| InvocationError::Uncertain)?;
         if let Some(writes) = open.as_mut() {
             writes.acknowledged += 1;
-            writes.refused =
-                matches!(status, 400 | 401 | 403..=405 | 410 | 412..=415 | 422).then_some(status);
+            writes.last_status = Some(status);
         }
         Ok(())
     }
@@ -61,11 +60,13 @@ impl ExternalStep {
         let Some(writes) = self.writes.lock().ok().and_then(|mut slot| slot.take()) else {
             return WriteDelivery::Unconfirmed;
         };
-        if writes.sent != writes.acknowledged || self.retrying && writes.sent == 0 {
+        if writes.sent != writes.acknowledged
+            || self.retrying && !matches!(writes.last_status, Some(200..=299))
+        {
             WriteDelivery::Unconfirmed
-        } else if !self.retrying
-            && writes.sent == 1
-            && let Some(status) = writes.refused
+        } else if writes.sent == 1
+            && let Some(status @ (400 | 401 | 403..=405 | 410 | 412..=415 | 422)) =
+                writes.last_status
         {
             WriteDelivery::Refused(status)
         } else {
@@ -260,7 +261,7 @@ pub(super) fn write_digest(
     method: &Method,
     via: &Destination,
     url: &Url,
-    account: Option<&str>,
+    approval_key: Option<&str>,
     headers: &HeaderMap,
     body: &str,
 ) -> Result<[u8; 32]> {
@@ -269,7 +270,7 @@ pub(super) fn write_digest(
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_bytes()))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let request = (method.as_str(), via, url.as_str(), account, fields);
+    let request = (method.as_str(), via, url.as_str(), approval_key, fields);
     let encoded = serde_json::to_vec(&request).map_err(|_| InvocationError::Input)?;
     Ok(Sha256::new()
         .chain_update(encoded)

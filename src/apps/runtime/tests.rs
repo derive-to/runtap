@@ -1385,7 +1385,7 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
             .unwrap();
         serde_json::from_slice::<Value>(&reply).unwrap()
     };
-    for mode in ["decline", "plainDecline"] {
+    for mode in ["decline", "plainDecline", "laterRefusal"] {
         let run = start(mode);
         assert_eq!(
             terminal(&store, &run.id).await.summary.state,
@@ -1393,6 +1393,9 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
             "{mode}"
         );
     }
+    let receipts = requests().await;
+    let refused = receipts["/workflow-laterRefusal"].as_array().unwrap();
+    assert!(refused.len() >= 2 && refused.iter().all(|write| *write == refused[0]));
     for mode in [
         "keyedBadInput",
         "plainBadInput",

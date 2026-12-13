@@ -1951,7 +1951,9 @@ impl ApplicationContext {
                 &method,
                 &via,
                 &url,
-                account.as_ref().map(|(selected, ..)| selected.id.as_str()),
+                account
+                    .as_ref()
+                    .and_then(|(.., approved)| approved.as_deref()),
                 &headers,
                 init.body.as_deref().unwrap_or_default(),
             )?)
