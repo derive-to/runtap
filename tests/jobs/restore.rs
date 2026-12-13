@@ -5,6 +5,7 @@ use super::*;
 async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
     enum Cancel {
         Live,
+        Restart,
         Restored,
         Keep,
     }
@@ -14,6 +15,8 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
         (false, Cancel::Keep),
         (false, Cancel::Live),
         (true, Cancel::Live),
+        (false, Cancel::Restart),
+        (true, Cancel::Restart),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
@@ -62,7 +65,7 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
                 .any(|r| r["tool"] == "record")
         })
         .await;
-        if matches!(cancel, Cancel::Live) {
+        if matches!(cancel, Cancel::Live | Cancel::Restart) {
             let response = host.admin(Method::DELETE, &schedule, None).await;
             assert_eq!(response.status(), StatusCode::NO_CONTENT);
         }
@@ -85,17 +88,22 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
         jobs.execute_batch("DROP TRIGGER interrupt").unwrap();
         app.execute_batch("DROP TRIGGER IF EXISTS reject_write")
             .unwrap();
-        let hold = profile.join("restore-hold");
-        std::fs::write(&hold, b"").unwrap();
-        let review = Host::start(&profile).await;
-        if matches!(cancel, Cancel::Restored) {
-            let response = review.admin(Method::DELETE, &schedule, None).await;
-            assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        }
         let path = format!("/api/apps/ledger/jobs/{id}");
-        let held = value(review.admin(Method::GET, &path, None).await, StatusCode::OK).await;
-        drop(review.daemon);
-        std::fs::remove_file(hold).unwrap();
+        let held = if matches!(cancel, Cancel::Restart) {
+            None
+        } else {
+            let hold = profile.join("restore-hold");
+            std::fs::write(&hold, b"").unwrap();
+            let review = Host::start(&profile).await;
+            if matches!(cancel, Cancel::Restored) {
+                let response = review.admin(Method::DELETE, &schedule, None).await;
+                assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            }
+            let held = value(review.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+            drop(review.daemon);
+            std::fs::remove_file(hold).unwrap();
+            Some(held)
+        };
         let resumed = Host::start(&profile).await;
         let result = wait_workflow(&resumed, &path, |job| {
             matches!(
@@ -111,13 +119,16 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
         if !matches!(cancel, Cancel::Keep) && !committed {
             assert_eq!(notes, json!({"notes":[]}));
             assert_eq!(result["job"]["state"], "cancelled");
-            assert_eq!(held["job"]["state"], "cancelled");
+            if let Some(held) = held {
+                assert_eq!(held["job"]["state"], "cancelled");
+            }
         } else {
             assert_eq!(
                 notes,
                 json!({"notes":[{"id":1,"message":"before restore"}]})
             );
             assert_eq!(result["result"], json!({"id":1,"saved":"before restore"}));
+            let Some(held) = held else { continue };
             if committed {
                 assert_eq!(held["result"], result["result"]);
                 assert_eq!(held["job"]["state"], "completed");
