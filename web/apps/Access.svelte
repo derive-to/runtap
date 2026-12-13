@@ -4,8 +4,7 @@
   import Button from "../ui/button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import { appPath } from "../api";
-  import type { App, Failure, Manifest } from "./model";
-  import { displayName, labelsFor } from "./Field.svelte";
+  import { type App, type Failure, type Manifest, displayName, labelsFor } from "./model";
   import AccountSlot from "./AccountSlot.svelte";
   import Sharing from "./Sharing.svelte";
 

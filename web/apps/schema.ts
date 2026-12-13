@@ -43,7 +43,7 @@ export function describeField(schema: unknown, depth = 0, budget = { fields: 48 
           name,
           field: describeField(child, depth + 1, budget, inArray),
           required: Array.isArray(required) && required.includes(name),
-        })),
+        })).sort((a,b) => Number(b.required) - Number(a.required)),
       };
     }
   }

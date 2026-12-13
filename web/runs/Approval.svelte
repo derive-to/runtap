@@ -1,8 +1,9 @@
 <script lang="ts">
   import Button from "../ui/button.svelte";
   import { onDestroy, onMount, tick, type Snippet } from "svelte";
-  import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
+  import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { api, errorMessage } from "../api";
+  import { isRecord } from "../apps/model";
 
   let { path, reload, kind = "plan", children }: {
     path: string; reload: () => Promise<void>; kind?: "plan" | "run" | "step"; children?: Snippet;
@@ -13,6 +14,7 @@
   let trigger = $state<HTMLButtonElement>();
   let status = $state("");
   let busy = $state(false);
+  let exact = $state(false);
   const lifetime = new AbortController();
   const { signal } = lifetime;
   onDestroy(() => lifetime.abort());
@@ -40,6 +42,7 @@
       } else {
         const next = await api<Proposal>(path + "/approval", "GET", undefined, signal);
         if (signal.aborted) return;
+        exact = false;
         proposal = next;
         if (kind !== "step") {
           await tick();
@@ -59,9 +62,15 @@
 
 <div class="job-approval mt-2.5 grid gap-2.5">
   {#if proposal}
-    <div class="approval-proposal grid gap-2">
+    <div class="approval-proposal grid min-w-0 gap-3 rounded-xl border bg-muted/50 p-3 sm:p-4">
       <h4 tabindex="-1" bind:this={heading}>Prepared input</h4>
-      <ActionPreview input={kind === "step" ? proposal.input : undefined} exact={proposal.input_json} destinations={proposal} />
+      <ActionPreview input={proposal.input} exact={proposal.input_json} destinations={proposal} />
+      {#if isRecord(proposal.input) && !needsExact(proposal.input)}
+        <details bind:open={exact}>
+          <summary>Exact JSON</summary>
+          {#if exact}<pre>{proposal.input_json}</pre>{/if}
+        </details>
+      {/if}
     </div>
   {/if}
 

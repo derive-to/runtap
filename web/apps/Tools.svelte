@@ -6,11 +6,10 @@
   import Button from "../ui/button.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import { api, appPath, errorMessage, RequestError } from "../api";
-  import type { App, Manifest, Tool } from "./model";
+  import { type App, type Manifest, type Tool, labelsFor } from "./model";
   import { approvalPath, followApproval, type Review } from "../approval";
   import { ArrowRight, Play, Copy, Check, CircleCheck, LoaderCircle } from "@lucide/svelte";
   import ActionPreview from "../ActionPreview.svelte";
-  import { labelsFor } from "./Field.svelte";
   import ToolResult from "./ToolResult.svelte";
   import ToolInput from "./ToolInput.svelte";
   import ToolPrompt from "./ToolPrompt.svelte";

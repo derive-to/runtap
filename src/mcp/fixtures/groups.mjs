@@ -555,6 +555,12 @@ try {
   await workflow.getByText("https://messages.example.com", { exact: false }).waitFor();
   assert.equal(await approve.isEnabled(), true);
   await screenshot(operator, "handoff-proposal-reviewed");
+  const prepared = workflow.locator(".approval-proposal");
+  assert.deepEqual(await prepared.locator("dt").allTextContents(), ["Channel", "Message"]);
+  assert.deepEqual(await prepared.locator("dd").allTextContents(), [handoff.channel, handoff.message]);
+  await prepared.getByText("Exact JSON", { exact: true }).click();
+  assert.deepEqual(JSON.parse(await prepared.locator("pre").innerText()), handoff);
+  await prepared.getByText("Exact JSON", { exact: true }).click();
 
   const replacement = await (await api(operator, origin, "/api/accounts", "POST", {
     origin: "https://messages.example.com", label: "Replacement Messaging fixture", token: "disposable-fixture-only",

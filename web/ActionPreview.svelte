@@ -12,7 +12,7 @@
 <script lang="ts">
   import NativeSelect from "./ui/native-select.svelte";
   import Textarea from "./ui/textarea.svelte";
-  import { isRecord } from "./apps/model";
+  import { displayName, isRecord, labelsFor } from "./apps/model";
   let { input, exact, destinations, edit, disabled }: {
     input?: unknown;
     exact: string;
@@ -21,16 +21,25 @@
     disabled?: boolean;
   } = $props();
   const fields = $derived(isRecord(input) ? Object.entries(input) : []);
+  const labels = $derived(labelsFor(fields.map(([name]) => name)));
+
+  function displayValue(value: unknown, text?: string) {
+    if (text && text.trim() === text && !/^(?:true|false|null|[+-]?[0-9]|[{"\[])/.test(text)) return text;
+    return JSON.stringify(value, null, 2);
+  }
 </script>
 
 <div class="preview grid min-w-0 gap-4 wrap-anywhere">
   {#if destinations && (destinations.accounts.length || destinations.public_origins.length)}
     <div>
-      <h4 class="text-sm font-medium">Declared accounts and destinations</h4>
-      <ul class="destinations mt-2 grid gap-2 text-sm [&_span]:block [&_span]:text-[13px] [&_span]:text-muted-foreground [&_strong]:font-medium">
+      <h4 class="text-[13px] font-medium text-muted-foreground">Accounts and destinations this tool can use</h4>
+      <ul class="mt-1.5 grid gap-2 text-sm [&_span]:block [&_span]:text-[13px] [&_span]:text-muted-foreground [&_strong]:font-medium">
         {#each destinations.accounts as account}
-          <li><strong><bdi>{account.label ?? "No account available. Check the link and agent permissions."}</bdi></strong>{#if account.hint} <small>· {account.hint}</small>{/if}
-            <span>{account.slot} · {account.scope === "app" ? "Shared app account" : "Personal account"} · {account.origin}</span>
+          <li>
+            <strong><bdi>{account.label ?? "No account available"}</bdi></strong>{" · "}{account.scope === "app" ? "Shared" : "Personal"}
+            {#if account.hint}<small>{" · "}{account.hint}</small>{/if}
+            <span><bdi title={account.slot}>{displayName(account.slot)}</bdi>{" · "}<bdi>{account.origin}</bdi></span>
+            {#if !account.label}<span>Check the account and agent permissions.</span>{/if}
           </li>
         {/each}
         {#each destinations.public_origins as origin}
@@ -43,11 +52,11 @@
     <pre>{exact}</pre>
   {:else if fields.length}
     <dl class="divide-y rounded-lg border bg-card [&>div]:px-3 [&>div]:py-2.5">
-      {#each fields as [name, value] (name)}
+      {#each fields as [name, value], i (name)}
         {@const text = typeof value === "string" && !/[\u0000-\u0008\u000b-\u001f]/.test(value) ? value : undefined}
         <div>
-          <dt class="mb-1 flex flex-wrap items-baseline gap-1.5"><bdi>{name}</bdi>{#if typeof value === "string" && !edit} <small>Text</small>{/if}</dt>
-          <dd dir="auto" class="min-w-0 whitespace-pre-wrap [unicode-bidi:plaintext]">
+          <dt class="mb-1 text-[13px] font-medium text-muted-foreground"><bdi title={name}>{name && name.trim() === name ? labels[i] : JSON.stringify(name)}</bdi></dt>
+          <dd class="min-w-0">
             {#if edit && text !== undefined && name.trim()}
               <Textarea aria-label={name} {disabled} value={text} rows={text.split("\n").length} oninput={event => edit?.(name, event.currentTarget.value)} />
               {#if text.trim() !== text || text === ""}<small>Exact text: <code>{JSON.stringify(text)}</code></small>{/if}
@@ -57,7 +66,7 @@
                 <option value="false">False</option>
               </NativeSelect>
             {:else}
-              {text?.trim() ? text : JSON.stringify(value, null, 2)}
+              <div dir="auto" class="whitespace-pre-wrap [unicode-bidi:plaintext]">{displayValue(value, text)}</div>
             {/if}
           </dd>
         </div>

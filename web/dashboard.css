@@ -185,7 +185,6 @@
   #schedule-options {padding-block:8px}
   #schedule-options[open] {padding-bottom:24px}
   #schedule-options > summary {width:100%; justify-content:start}
-  .approval-proposal {@apply space-y-3 rounded-xl border bg-muted/50 p-4}
   .tool-error {@apply text-destructive}
   [data-slot=card] form, [data-slot=card] fieldset {max-width:680px}
   [data-slot=card]:has(>h2) > h2 {margin-bottom:8px}

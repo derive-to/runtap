@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { isRecord } from "./model";
-  import { displayName, labelsFor } from "./Field.svelte";
+  import { displayName, isRecord, labelsFor } from "./model";
 
   let { result, id }: { result: unknown; id?: string } = $props();
   const list = $derived.by(() => {

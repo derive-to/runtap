@@ -1,16 +1,3 @@
-<script module lang="ts">
-  export function displayName(name: string) {
-    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .replace(/[_-]+/g, " ").trim()
-      .replace(/\b(id|url|api)\b/gi, word => word.toUpperCase())
-      .replace(/^./, c => c.toUpperCase()) || name;
-  }
-
-  export function labelsFor(names: string[], labels = names.map(displayName)) {
-    return new Set(labels).size === names.length ? labels : names;
-  }
-</script>
-
 <script lang="ts">
   import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
@@ -20,7 +7,7 @@
   import Textarea from "../ui/textarea.svelte";
   import { tick, untrack } from "svelte";
   import FieldControl from "./Field.svelte";
-  import { isRecord } from "./model";
+  import { displayName, isRecord, labelsFor } from "./model";
   import { readJson, type Field } from "./schema";
 
   let { field, name, required, initial, label }: { label?: string; field: Field; name: string; required: boolean; initial?: unknown } = $props();
