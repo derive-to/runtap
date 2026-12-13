@@ -31,5 +31,10 @@ export function runsUrl(app: string, run?: string, schedule?: string) {
   if (schedule) query.set("schedule", schedule);
   return "/apps?" + query;
 }
+export const workflowUrl = (app: string, id: string) => runsUrl(app, "workflow-" + id);
+export function workflowTarget() {
+  const run = new URLSearchParams(location.search).get("run") ?? "";
+  return /^workflow-([a-f0-9]{32})$/.exec(run)?.[1];
+}
 export const appPath = (id: string) => "/api/apps/" + encodeURIComponent(id);
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);

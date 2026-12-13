@@ -6,7 +6,7 @@
   import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
-  import { api, appPath, RequestError } from "../api";
+  import { api, appPath, RequestError, workflowTarget } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
   import { report } from "../session.svelte";
   import type { App, Manifest } from "./model";
@@ -149,9 +149,16 @@
     </div>
   {/if}
   {#if pane === "runs" && manifest}
-    {#await import("../runs/Runs.svelte") then { default: Runs }}
-      <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
-    {/await}
+    {@const target = workflowTarget()}
+    {#if target}
+      {#await import("../runs/Authored.svelte") then { default: Authored }}
+        <Authored {app} {target} onPermissionError={refreshPermissions}/>
+      {/await}
+    {:else}
+      {#await import("../runs/Runs.svelte") then { default: Runs }}
+        <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
+      {/await}
+    {/if}
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
       <Access {app} {manifest} bind:selected={accountPurpose} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />

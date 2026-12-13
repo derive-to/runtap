@@ -39,7 +39,7 @@ try {
   const request = async (method, path, data, status) => {
     const response = await page.request.fetch(origin + path, { method, data, headers: { Origin: origin } });
     assert.equal(response.status(), status, await response.text());
-    return response.json();
+    if (status !== 204) return response.json();
   };
   await request("POST", "/api/apps", { id: "workflow-ledger" }, 201);
   const saved = await request("PUT", "/api/apps/workflow-ledger/source", { files: [{ path: "app.ts", base64: source }] }, 200);
@@ -63,8 +63,79 @@ try {
   await panel.getByText("later · Waiting", { exact: true }).waitFor();
   await panel.getByRole("button", { name: "Terminate run", exact: true }).click();
   await panel.getByText("later · Terminated", { exact: true }).waitFor();
+
+  async function startReview(panel, workflow, text) {
+    await panel.getByLabel("Workflow", { exact: true }).selectOption(workflow);
+    await panel.getByLabel("text", { exact: true }).fill(text);
+    await panel.getByRole("button", { name: "Start workflow", exact: true }).click();
+    await panel.getByText(workflow + " · Review required", { exact: true }).waitFor();
+    return panel.getByRole("link", { name: "Review step", exact: true });
+  }
+  const action = await startReview(panel, "reviewed", "Share a note");
+  const url = new URL(await action.getAttribute("href"), origin).href;
+  await page.getByRole("link", { name: /^Approvals/ }).first().click();
+  const entry = page.getByRole("link", { name: /preview.*workflow-ledger\.inspect/ });
+  assert.equal(new URL(await entry.getAttribute("href"), origin).href, url);
+  const approve = panel.getByRole("button", { name: "Approve step", exact: true });
+  const held = Promise.withResolvers();
+  await page.route("**/jobs/*/approval", route => held.promise.then(() => route.continue()), { times: 1 });
+  await entry.click();
+  await panel.getByText("Step: preview", { exact: true }).waitFor();
+  assert.ok(await approve.isHidden());
+  held.resolve();
+  const count = async () => (await request("POST", "/api/apps/workflow-ledger/tools/count", {}, 200)).total;
+  for (const [step, text] of [["preview", "Share a note"], ["confirm", "Share a note"], ["save", "SHARE A NOTE"]]) {
+    await panel.getByText("Step: " + step, { exact: true }).waitFor();
+    await panel.getByText(text, { exact: true }).waitFor();
+    assert.equal(page.url(), url);
+    assert.equal(await count(), 1);
+    await approve.click();
+  }
+  await panel.getByText("reviewed · Complete", { exact: true }).waitFor();
+  await page.reload();
+  await panel.getByText("reviewed · Complete", { exact: true }).waitFor();
+  assert.ok(await approve.isHidden());
+  assert.equal(await count(), 2);
+
+  await panel.getByRole("link", { name: "All workflows" }).click();
+  await (await startReview(panel, "gated", "Do not save")).click();
+  await panel.getByText("Do not save", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Decline and stop" }).click();
+  await panel.getByText("gated · Terminated", { exact: true }).waitFor();
+  await page.reload();
+  await panel.getByText("gated · Terminated", { exact: true }).waitFor();
+  assert.ok(await approve.isHidden());
+  assert.equal(await count(), 2);
+
+  const invite = await request("POST", "/api/members", { label: "Mira" }, 201);
+  const member = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  member.setDefaultTimeout(12_000);
+  member.on("pageerror", error => errors.push(error.message));
+  await member.goto(invite.link);
+  for (const name of ["Accept invitation", "Continue to sign in", "Sign in"]) {
+    await member.getByRole("button", { name, exact: true }).click();
+  }
+  await member.getByRole("link", { name: "Apps", exact: true }).first().waitFor();
+  const membership = "/api/apps/workflow-ledger/members/" + invite.id;
+  await request("PUT", membership, { role: "user" }, 204);
+  await member.goto(origin + "/apps?app=workflow-ledger&view=runs");
+  const mine = member.getByRole("region", { name: "App workflows" });
+  await (await startReview(mine, "gated", "My personal decision")).click();
+  await mine.getByText("My personal decision", { exact: true }).waitFor();
+  const [job] = (await (await member.request.get(origin + "/api/mcp/pending")).json()).jobs;
+  const path = origin + "/api/apps/workflow-ledger/jobs/" + job.id;
+  const review = await (await member.request.get(path + "/approval")).json();
+  assert.equal(review.input.text, "My personal decision");
+  assert.deepEqual((await request("GET", "/api/mcp/pending", undefined, 200)).jobs, []);
+  assert.equal((await page.request.get(path + "/approval")).status(), 404);
+  const decide = owner => owner.request.post(path + "/approve", { headers: { Origin: origin }, data: { token: review.token } });
+  assert.equal((await decide(page)).status(), 404);
+  await request("PUT", membership, { role: null }, 204);
+  assert.ok([403, 404].includes((await decide(member)).status()));
+  await mine.getByRole("button", { name: "Approve step" }).waitFor({ state: "detached" });
+  assert.equal(await count(), 2);
   assert.deepEqual(errors, []);
-  console.log("PASS Chromium started an authored workflow with schema fields, read its result, and terminated a waiting run");
+  console.log("PASS Chromium started, reviewed, resumed and terminated workflows, including three distinct decisions on one URL, one reviewed write, no denied write and loss of member access");
 } finally {
   await browser?.close();
   if (daemon.exitCode === null) {

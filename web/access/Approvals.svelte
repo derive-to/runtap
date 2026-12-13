@@ -5,7 +5,7 @@
   import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
-  import { api, appUrl, RequestError } from "../api";
+  import { api, RequestError, runsUrl, workflowUrl } from "../api";
   import { report, session, refreshInbox } from "../session.svelte";
   import { approvalPath as path, followApproval } from "../approval";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
@@ -116,7 +116,7 @@
 <div class="relative">
   <Button variant="ghost" size="icon" id="refresh-approvals" class="absolute top-2 right-2 text-muted-foreground" aria-label="Refresh approvals" title="Refresh approvals" onclick={() => load().catch(report)}><RefreshCw/></Button>
   {#if session.inbox === null}
-    <p class="min-h-14 py-3 pr-14" role="alert">Couldn’t load requests and scheduled runs. Refresh approvals to try again.</p>
+    <p class="min-h-14 py-3 pr-14" role="alert">Couldn’t load requests and runs. Refresh approvals to try again.</p>
   {:else if session.inbox?.requests.length}
     <Card as="section" class="mb-5">
       <h2 class="pr-10 text-base">Agent requests</h2>
@@ -131,11 +131,15 @@
   {/if}
   {#if session.inbox?.jobs.length}
     <Card as="section" class="mb-5">
-      <h2 class="pr-10 text-base">Scheduled runs</h2>
+      <h2 class="pr-10 text-base">{session.inbox.jobs.some(job => job.workflow) ? "Run approvals" : "Scheduled runs"}</h2>
       <ul class="divide-y border-t">
         {#each session.inbox.jobs as job (job.id)}
-          <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={appUrl(job.app) + "&view=runs&run=" + job.id}>
-            <bdi>{job.app}.{job.tool}</bdi><span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">Review <ArrowRight size={15} aria-hidden="true" /></span>
+          <li><Button variant="ghost" class="h-auto min-h-12 w-full justify-between px-1 text-left" href={job.workflow ? workflowUrl(job.app, job.workflow.id) : runsUrl(job.app, job.id)}>
+            <span class="grid min-w-0 gap-0.5 whitespace-normal wrap-anywhere">
+              {#if job.workflow}<bdi>{job.workflow.step}</bdi>{/if}
+              <bdi class={job.workflow ? "text-[13px] font-normal text-muted-foreground" : ""}>{job.app}.{job.tool}</bdi>
+            </span>
+            <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">Review <ArrowRight size={15} aria-hidden="true" /></span>
           </Button></li>
         {/each}
       </ul>

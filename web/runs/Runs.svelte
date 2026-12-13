@@ -213,7 +213,7 @@
               <p>This run targets an earlier app version. Cancel it or restore that version before reviewing.</p>
               <Button variant="outline" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
             {:else}
-              <Approval {path} reload={refreshRuns} job>
+              <Approval {path} reload={refreshRuns} kind="run">
                 <Button variant="ghost" type="button" disabled={jobs.pending.has(path)} onclick={() => jobs.change(() => api(path, "DELETE"), path)}>Cancel run</Button>
               </Approval>
             {/if}
@@ -317,7 +317,7 @@
   {/if}
 
   {#if manifest.workflows && Object.keys(manifest.workflows).length}
-    <Authored path={base + "/workflow-runs"} definitions={manifest.workflows} shared={app.editable}/>
+    <Authored {app} definitions={manifest.workflows} onPermissionError={recheckPermissions}/>
   {/if}
   <Managed path={base + "/managed-webhooks"} {manifest} shared={app.editable}/>
   {#if !app.editable && workflows.status}<p role="status">{workflows.status}</p>{/if}

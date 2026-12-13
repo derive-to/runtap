@@ -80,7 +80,7 @@
         </div>
         {#if run && active && !step.retired && index === current && job?.state === "awaiting_approval"}
           {#key job.id}
-            <Approval job path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
+            <Approval kind="run" path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
               <Button variant="outline" type="button" disabled={runs.pending.has(run.id)} onclick={() => skip(run.id)}>Skip this run</Button>
             </Approval>
           {/key}
