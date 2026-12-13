@@ -411,6 +411,13 @@ try {
   assert.equal(await member.getByRole("button", { name: "ledger", exact: true }).count(), 0);
   assert.equal(await member.getByRole("button", { name: "Run tool", exact: true }).isVisible(), false);
   await screenshot(member, "member-access-removed");
+  assert.equal(await member.getByRole("region", { name: "Sample app" }).count(), 0);
+  assert.equal(await member.getByRole("button", { name: "Install Ledger" }).count(), 0);
+  assert.equal(await member.locator("#create-app-options").count(), 0);
+  await member.reload();
+  await member.getByRole("heading", { name: "App unavailable" }).waitFor();
+  assert.equal(await member.getByRole("button", { name: "Install Ledger" }).count(), 0);
+  await member.getByRole("link", { name: "Back to apps" }).waitFor();
   console.log("PASS open member view removes Ledger and its tool after operator removes group access");
   assert.ok(!(await client.listTools()).tools.some(tool => tool.name === "ledger.record"));
   await assert.rejects(record("Denied after group removal"));

@@ -22,6 +22,7 @@
   const { signal } = lifecycle;
   let apps = $state<App[]>();
   let initialFailure = $state("");
+  let lost = $state<string>();
   let requestedCatalog = false;
   let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
@@ -69,8 +70,9 @@
       const next = current.find(item => item.id === selected);
       initialFailure = "";
       apps = current;
+      if (next || !selected) lost = undefined;
       if (previous && !next) {
-        session.message = `You no longer have access to ${previous.id}. Ask the app owner if you need access again.`;
+        lost = previous.id;
       } else if (previous && next && (previous.editable !== next.editable || previous.owned !== next.owned)) {
         session.message = `Your permissions for ${next.id} changed.`;
       }
@@ -201,17 +203,37 @@
 <svelte:document onvisibilitychange={visible} />
 <svelte:window onpageshow={restore} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
-  {#if !app}
+  {#if selected && apps && !app}
+    <section class="grid max-w-md justify-items-start gap-2 py-4" role="status">
+      <h2>App unavailable</h2>
+      <p class="text-sm leading-relaxed text-muted-foreground">
+        {#if lost === selected}
+          You no longer have access to {selected}. Ask the app owner if you need access again.
+        {:else}
+          Check which account you’re signed in with or ask the owner to share the app with you.
+        {/if}
+      </p>
+      <Button class="mt-2" variant="outline" href="/apps">Back to apps</Button>
+    </section>
+  {:else if !app}
   <aside class="grid gap-4" aria-label="App directory">
     {#if apps?.length === 0}
       <Starter/>
     {:else if apps}
       <AutomationSummary/>
       {#if !directory.length}
-        <div class="space-y-2 py-2">
-          <h2>Build your first app</h2>
-          <p class="text-muted-foreground">Ask your agent to build an app using your <a href="/accounts">integrations</a>, or try the sample below.</p>
-        </div>
+        <section class="grid items-center gap-4 py-2 min-[1100px]:grid-cols-2" aria-labelledby="create-first">
+          <div class="space-y-2">
+            <h2 id="create-first" class="text-xl font-semibold tracking-tight">Build your first app</h2>
+            <p class="max-w-sm text-sm leading-relaxed text-muted-foreground">
+              You have <a href="/accounts">{apps.length} {apps.length === 1 ? "integration" : "integrations"}</a> in Connections.
+              Ask your agent to build something you can open here.
+            </p>
+          </div>
+          <div class="rounded-xl bg-muted/60 p-4">
+            <AgentTask task="Build a private dashboard using my Runtap integrations. Ask what I want to track, then show me the data sources and permissions before deploying."/>
+          </div>
+        </section>
         <Sample/>
       {/if}
     {:else if initialFailure}
@@ -254,9 +276,11 @@
     {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options" class="group w-full max-w-sm">
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
-      <div class="my-3 rounded-lg bg-muted/60 p-4">
-        <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
-      </div>
+      {#if directory.length || !apps?.length}
+        <div class="my-3 rounded-lg bg-muted/60 p-4">
+          <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
+        </div>
+      {/if}
       <form id="create-app" method="post" onsubmit={create}>
         <Label for="app-id">App ID</Label>
         <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />

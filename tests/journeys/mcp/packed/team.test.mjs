@@ -33,6 +33,10 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   await page.getByText("Build your first app").waitFor();
   assert.equal(await page.locator("#app-list li").count(), 0);
   await page.getByRole("button", { name: "Install Ledger" }).waitFor();
+  const connections = page.getByRole("link", { name: "1 integration", exact: true });
+  assert.equal(await connections.count(), 1);
+  assert.equal(await connections.getAttribute("href"), "/accounts");
+  await page.getByRole("region", { name: "Build your first app" }).getByRole("button", { name: "Copy prompt" }).waitFor();
   await capture("integration-only");
   console.log("PASS integration-only workspace offers first app, no provider rows");
   const app = "project";
