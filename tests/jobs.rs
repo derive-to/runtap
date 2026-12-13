@@ -2436,13 +2436,8 @@ async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
     assert_eq!(stored_jobs.as_array().unwrap().len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
-async fn app_declared_schedules_start_paused_and_apply_personal_approval_preference() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = Host::start(&dir.path().join("profile")).await;
+async fn deploy_declared_ledger(host: &Host, source: &str) -> (Value, Value) {
     let app = "/api/apps/declared-ledger";
-    let path = format!("{app}/declared-schedules");
     value(
         host.admin(
             Method::POST,
@@ -2453,26 +2448,6 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
         StatusCode::CREATED,
     )
     .await;
-    let source = r#"
-        import { defineApp } from "@runtap/sdk";
-        const schema = { type: "object", properties: { note: { type: "string" } }, required: ["note"] };
-        export default defineApp({
-          migrations: ["CREATE TABLE records (note TEXT)"],
-          tools: {
-            record: { input: schema, approval: async () => "user-approval",
-              async run(ctx, { note }) {
-                await ctx.sql.execute("INSERT INTO records VALUES (?)", [note]);
-                return { note };
-              },
-            },
-            list: { input: true, readOnly: true, run: ctx => ctx.sql.query("SELECT note FROM records ORDER BY rowid") },
-          },
-          schedules: {
-            automatic: { tool: "record", input: { note: "automatic" }, run_as: "personal", cadence: { every_seconds: 3600 } },
-            reviewed: { tool: "record", input: { note: "reviewed" }, run_as: "personal", cadence: { cron: { expression: "0 9 * * *" } } },
-          },
-        });
-    "#;
     let saved = value(
         host.admin(
             Method::PUT,
@@ -2497,6 +2472,154 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
         StatusCode::OK,
     )
     .await;
+    (saved, original)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn declared_browser_approval_gates_each_personal_write_even_when_the_tool_allows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    let app = "/api/apps/declared-ledger";
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        const schedule = (note, tool = "record", run_as = "personal") =>
+          ({ tool, input: { note }, run_as, cadence: { every_seconds: 3600 } });
+        const record = {
+          input: { type: "object", properties: { note: { type: "string" } }, required: ["note"] },
+          async run(ctx, { note }) {
+            await ctx.sql.execute("INSERT INTO records VALUES (?)", [note]);
+            return { note };
+          },
+        };
+        export default defineApp({
+          migrations: ["CREATE TABLE records (note TEXT)"],
+          tools: {
+            record,
+            checked: { ...record, approval: async ({ toolInput }) => toolInput.note === "denied" ? "denied" : "approved" },
+            list: { input: true, readOnly: true, run: ctx => ctx.sql.query("SELECT note FROM records ORDER BY rowid") },
+          },
+          schedules: {
+            browser: schedule("browser"), implicit: schedule("implicit"),
+            automatic: schedule("automatic"), shared: schedule("shared", "record", "app"),
+            allowed: schedule("allowed", "checked"), denied: schedule("denied", "checked"),
+          },
+        });
+    "#;
+    let (_, version) = deploy_declared_ledger(&host, source).await;
+    let enable = async |mut request: Value, status| {
+        request["version"] = version["digest"].clone();
+        value(
+            host.admin(
+                Method::POST,
+                &format!("{app}/declared-schedules/enable"),
+                Some(request),
+            )
+            .await,
+            status,
+        )
+        .await
+    };
+    let run_now = async |rule: &Value| {
+        let path = format!("{app}/schedules/{}/run", rule["id"].as_str().unwrap());
+        let job = value(
+            host.admin(Method::POST, &path, None).await,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        format!("{app}/jobs/{}", job["id"].as_str().unwrap())
+    };
+    let records = async || {
+        value(
+            host.admin(Method::POST, &format!("{app}/tools/list"), Some(json!({})))
+                .await,
+            StatusCode::OK,
+        )
+        .await
+    };
+
+    let browser = enable(
+        json!({"name":"browser","browser_approval":true}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for prior in [json!([]), json!([{"note":"browser"}])] {
+        let run = run_now(&browser).await;
+        let view = wait_workflow(&host, &run, |v| {
+            matches!(
+                v["job"]["state"].as_str(),
+                Some("awaiting_approval" | "completed")
+            )
+        })
+        .await;
+        assert_eq!(records().await, prior);
+        assert_eq!(view["job"]["state"], "awaiting_approval");
+        assert!(view["job"]["dispatched_at"].is_null());
+        assert_eq!(host.approve(&run).await.status(), StatusCode::NO_CONTENT);
+        wait_workflow(&host, &run, |v| v["job"]["state"] == "completed").await;
+    }
+    for request in [
+        json!({"name":"implicit"}),
+        json!({"name":"allowed","browser_approval":true}),
+    ] {
+        let rule = enable(request, StatusCode::CREATED).await;
+        let run = run_now(&rule).await;
+        let view = value(host.admin(Method::GET, &run, None).await, StatusCode::OK).await;
+        assert_eq!(view["job"]["state"], "awaiting_approval");
+    }
+    for request in [
+        json!({"name":"automatic","browser_approval":false}),
+        json!({"name":"shared","browser_approval":true}),
+    ] {
+        let rule = enable(request, StatusCode::CREATED).await;
+        let run = run_now(&rule).await;
+        wait_workflow(&host, &run, |v| v["job"]["state"] == "completed").await;
+    }
+    for browser in [true, false] {
+        let denied = enable(
+            json!({"name":"denied","browser_approval":browser}),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assert_eq!(
+            denied["error"],
+            "The app's approval rule denied this input."
+        );
+    }
+    assert_eq!(
+        records().await,
+        json!([{"note":"browser"},{"note":"browser"},{"note":"automatic"},{"note":"shared"}])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn app_declared_schedules_start_paused_and_apply_personal_approval_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(&dir.path().join("profile")).await;
+    let app = "/api/apps/declared-ledger";
+    let path = format!("{app}/declared-schedules");
+    let source = r#"
+        import { defineApp } from "@runtap/sdk";
+        const schema = { type: "object", properties: { note: { type: "string" } }, required: ["note"] };
+        export default defineApp({
+          migrations: ["CREATE TABLE records (note TEXT)"],
+          tools: {
+            record: { input: schema, approval: async () => "user-approval",
+              async run(ctx, { note }) {
+                await ctx.sql.execute("INSERT INTO records VALUES (?)", [note]);
+                return { note };
+              },
+            },
+            list: { input: true, readOnly: true, run: ctx => ctx.sql.query("SELECT note FROM records ORDER BY rowid") },
+          },
+          schedules: {
+            automatic: { tool: "record", input: { note: "automatic" }, run_as: "personal", cadence: { every_seconds: 3600 } },
+            reviewed: { tool: "record", input: { note: "reviewed" }, run_as: "personal", cadence: { cron: { expression: "0 9 * * *" } } },
+          },
+        });
+    "#;
+    let (saved, original) = deploy_declared_ledger(&host, source).await;
     let choices = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
     assert_eq!(choices.as_array().unwrap().len(), 2);
     assert!(
