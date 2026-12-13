@@ -9,7 +9,7 @@ use crate::{
     apps::{
         StoreError,
         events::ToolOutput,
-        runtime::{AppRuntime, InvocationError, StepAccess},
+        runtime::{AppRuntime, InvocationError, StepAccess, WriteDelivery},
     },
     runner::RunnerError,
 };
@@ -320,7 +320,11 @@ async fn advance(
     if spec.review.is_some() && !matches!(kind, Step::Query { .. } | Step::Mutation { .. }) {
         return Progress::Fail("invalid reviewed step");
     }
-    if name.is_empty()
+    if let Some(pending) = &spec.pending_write {
+        if *pending != name || !matches!(kind, Step::External { .. }) {
+            return Progress::Uncertain;
+        }
+    } else if name.is_empty()
         || name.len() > 200
         || spec
             .history
@@ -336,9 +340,10 @@ async fn advance(
         Ok(caller) => caller,
         Err(error) => return Progress::Fail(reason(&error)),
     };
-    let retry = |options: &Options, reason| match options.retry_time(spec.attempts) {
-        Some(due) => Progress::Retry(due),
-        None => Progress::Fail(reason),
+    let retry_or = |options: &Options, failure| {
+        options
+            .retry_time(spec.attempts)
+            .map_or(failure, Progress::Retry)
     };
     let tag = kind.tag();
     let Some(budget) = CheckpointBudget::for_step(spec.remaining_bytes, &name, tag) else {
@@ -374,36 +379,35 @@ async fn advance(
                     Some((&name, &key, caller, options.timeout())),
                 )
                 .await;
-            let retry_unknown = || {
-                options
-                    .retry_time(spec.attempts)
-                    .map_or(Progress::Uncertain, Progress::Retry)
-            };
             return match output {
                 Ok(replay) => match serde_json::from_value::<ExternalReply>(replay.reply) {
                     Ok(ExternalReply::Failed {
                         failed: true,
-                        retryable: false,
+                        retryable,
                     }) => {
-                        if replay.pending_writes {
-                            Progress::Uncertain
+                        let failure = match replay.delivery {
+                            WriteDelivery::Refused(_) => return Progress::ExternalRefusal,
+                            WriteDelivery::Unconfirmed => Progress::Uncertain,
+                            WriteDelivery::Acknowledged => Progress::Fail("external step"),
+                        };
+                        if retryable {
+                            retry_or(&options, failure)
                         } else {
-                            Progress::Fail("external step")
+                            failure
                         }
                     }
-                    _ if replay.pending_writes => retry_unknown(),
+                    _ if replay.delivery == WriteDelivery::Unconfirmed => {
+                        retry_or(&options, Progress::Uncertain)
+                    }
                     Ok(ExternalReply::Complete { output }) => {
                         checkpoint(&name, tag, output.into(), now_millis())
                     }
-                    Ok(ExternalReply::Failed {
-                        failed: true,
-                        retryable: true,
-                    }) => retry(&options, "external step"),
                     _ => Progress::Fail("external step response"),
                 },
                 Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
-                Err(InvocationError::Uncertain) => retry_unknown(),
-                _ => retry(&options, "external step"),
+                Err(InvocationError::ProviderStatus { .. }) => Progress::ExternalRefusal,
+                Err(InvocationError::Uncertain) => retry_or(&options, Progress::Uncertain),
+                _ => retry_or(&options, Progress::Fail("external step")),
             };
         }
         Step::Query {
@@ -433,7 +437,7 @@ async fn advance(
     };
     let failed = |reason| {
         if retryable {
-            retry(&options, reason)
+            retry_or(&options, Progress::Fail(reason))
         } else {
             Progress::Fail(reason)
         }

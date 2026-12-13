@@ -35,7 +35,7 @@ impl<'db> QueueRecovery<'db> {
             authored: db.prepare(
                 "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
                  WHERE state='dispatched' AND id IN (
-                     SELECT job FROM authored_workflow_runs WHERE dispatch='external')",
+                     SELECT job FROM authored_workflow_runs WHERE dispatch='external' OR dispatch GLOB 'keyed:*')",
             )?,
             requeue: db.prepare(
                 "UPDATE scheduled_jobs SET state='pending', claimed_at=NULL, generation=generation+1
@@ -52,6 +52,7 @@ impl<'db> QueueRecovery<'db> {
 struct Revocation<'db> {
     schedules: Statement<'db>,
     jobs: Statement<'db>,
+    running: Statement<'db>,
     hooks: Statement<'db>,
 }
 
@@ -68,6 +69,12 @@ impl<'db> Revocation<'db> {
                    AND (subject IN (SELECT value FROM json_each(?1))
                      OR workflow IN (SELECT w.id FROM workflows AS w
                         WHERE w.subject IN (SELECT value FROM json_each(?1))))",
+            )?,
+            running: db.prepare(
+                "UPDATE authored_workflow_runs SET stopped=1
+                 WHERE (dispatch IS NULL OR dispatch GLOB 'keyed:*') AND job IN (
+                     SELECT id FROM scheduled_jobs WHERE state='dispatched'
+                     AND subject IN (SELECT value FROM json_each(?1)))",
             )?,
             hooks: db.prepare(
                 "UPDATE managed_webhooks SET status='removal_required'
@@ -120,6 +127,7 @@ impl JobStore {
             let mut work = Revocation::prepare(tx)?;
             work.schedules.execute(params![ids.subjects, now])?;
             work.jobs.execute(params![ids.subjects, now])?;
+            work.running.execute([&ids.subjects])?;
             work.hooks.execute(params![ids.subjects, ids.accounts])?;
             Ok(())
         })

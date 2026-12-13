@@ -1111,20 +1111,22 @@ async fn inactive_workflow_steps_never_offer_new_reviews_or_retry_an_obsolete_de
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn interrupted_mutation_recovers_its_receipt_without_starting_another_child() {
-    enum Case {
-        LiveFailure,
-        Interrupted,
-        Rotated,
-        Committed,
+    enum Recovery {
+        Live,
+        Restart,
+        RotateAndRestart,
     }
-    for case in [
-        Case::LiveFailure,
-        Case::Interrupted,
-        Case::Rotated,
-        Case::Committed,
+    for (recovery, committed, expected) in [
+        (Recovery::Live, false, "errored"),
+        (Recovery::Restart, false, "errored"),
+        (Recovery::RotateAndRestart, false, "errored"),
+        (Recovery::RotateAndRestart, true, "complete"),
+        (Recovery::Live, false, "terminated"),
+        (Recovery::Restart, false, "terminated"),
+        (Recovery::Restart, true, "terminated"),
     ] {
-        let committed = matches!(case, Case::Committed);
-        let interrupted = !matches!(case, Case::LiveFailure);
+        let stopped = expected == "terminated";
+        let interrupted = !matches!(recovery, Recovery::Live);
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         let host = Host::start(&profile).await;
@@ -1135,7 +1137,7 @@ async fn interrupted_mutation_recovers_its_receipt_without_starting_another_chil
         let run = start_fixture_workflow(&host, "delegate").await;
         let first = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
         let jobs = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
-        if interrupted {
+        if interrupted || stopped {
             jobs.execute_batch(
                 "CREATE TRIGGER withhold_result BEFORE UPDATE OF state ON scheduled_jobs
                  WHEN OLD.tool='delegate' AND OLD.state='dispatched'
@@ -1171,8 +1173,12 @@ async fn interrupted_mutation_recovers_its_receipt_without_starting_another_chil
         .await;
         assert_eq!(child["items"].as_array().unwrap().len(), 1);
         assert_eq!(mutation_receipts(&profile), i64::from(committed));
-        if matches!(case, Case::Rotated | Case::Committed) {
+        if matches!(recovery, Recovery::RotateAndRestart) {
             rotate_reporter_token(&host, &work).await;
+        }
+        if stopped {
+            let stop = host.admin(Method::DELETE, &run, None).await;
+            assert_eq!(value(stop, StatusCode::OK).await["status"], "terminating");
         }
         let host = if interrupted {
             drop(host.daemon);
@@ -1182,23 +1188,45 @@ async fn interrupted_mutation_recovers_its_receipt_without_starting_another_chil
             }
             Host::start(&profile).await
         } else {
+            if stopped {
+                jobs.execute_batch("DROP TRIGGER withhold_result").unwrap();
+            }
             host
         };
         let result = wait_workflow(&host, &run, |r| {
             matches!(
                 r["status"].as_str(),
-                Some("waiting" | "errored" | "complete")
+                Some("waiting" | "errored" | "complete" | "terminated")
             )
         })
         .await;
+        assert_eq!(result["status"], expected, "{result}");
+        assert_eq!(result["step"], "report");
+        let history: String = jobs
+            .query_row(
+                "SELECT json_group_array(json(receipt)) FROM authored_workflow_checkpoints WHERE job=?1",
+                [result["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let history: Value = serde_json::from_str(&history).unwrap();
         if committed {
-            assert_eq!(result["output"], json!({"text":"A"}), "{result}");
-        } else {
             assert_eq!(
-                result["error"],
-                "A child workflow started before this step failed. Check that run before trying again.",
-                "{result}"
+                history,
+                json!([{"step":{"name":"report","kind":"mutation"},"output":{"text":"A"}}])
             );
+            assert!(result.get("error").is_none());
+            if !stopped {
+                assert_eq!(result["output"], json!({"text":"A"}), "{result}");
+            }
+        } else {
+            assert_eq!(history, json!([]));
+            let message = if stopped {
+                "A child workflow started before this run stopped. Check that run before trying again."
+            } else {
+                "A child workflow started before this step failed. Check that run before trying again."
+            };
+            assert_eq!(result["error"], message);
         }
         assert!(result.get("review").is_none());
         let current = wait_workflow(&host, &children, |runs| {

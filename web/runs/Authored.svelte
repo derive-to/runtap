@@ -82,7 +82,7 @@
     {@const date = new Date(run.created_at)}
     {#snippet details()}
       <time class="text-[13px] text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
-      {#if run.step && run.status !== "complete" && run.status !== "terminated"}
+      {#if run.step && run.status !== "complete" && (run.status !== "terminated" || run.error)}
         <div class="flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-muted-foreground">
           <span>Step: <bdi class="text-foreground">{run.step}</bdi></span>
           {#if run.review}<span>Tool: <bdi class="text-foreground">{run.review.tool}</bdi></span>{/if}
@@ -92,7 +92,7 @@
         <p>Waiting for the current step to finish. Its changes may still be saved.</p>
       {/if}
       {#if "output" in run}<h4>Result</h4><ToolResult result={run.output}/>{/if}
-      {#if run.error}<p>Failure reason: {run.error}</p>{/if}
+      {#if run.error}<p>{#if run.status !== "terminated"}Failure reason: {/if}{run.error}</p>{/if}
       {#if run.review && !run.review.account_change && !paused}
         {#if target}
           {#key run.review.id}

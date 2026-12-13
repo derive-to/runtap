@@ -1869,10 +1869,14 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
 }
 
 fn local_authored_run(store: &JobStore) -> AuthoredRun {
+    authored_run_as(store, RunIdentity::App)
+}
+
+fn authored_run_as(store: &JobStore, identity: RunIdentity) -> AuthoredRun {
     let request = AuthoredStart {
         sources: Default::default(),
         target: schedule(10, Effect::Local),
-        identity: RunIdentity::App,
+        identity,
         origin_tool: None,
         key: None,
         bindings: Default::default(),
@@ -1890,7 +1894,7 @@ fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
         store.mark_dispatched(&claim, 11).unwrap();
         store.begin_authored_step(&claim, "send", false).unwrap();
         let retry = authored::Progress::Retry(12);
-        store.mark_authored_in_flight(&claim).unwrap();
+        store.mark_authored_in_flight(&claim, None, false).unwrap();
         if stopping {
             store
                 .terminate_authored("ledger", &run.id, |_| true)
@@ -1900,6 +1904,142 @@ fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
         assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
         assert!(store.claim_due(12).unwrap().is_none());
     }
+}
+
+fn ready_to_send(store: &JobStore) -> (AuthoredRun, Claim) {
+    let run = authored_run_as(
+        store,
+        RunIdentity::Personal {
+            subject: "writer".into(),
+        },
+    );
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "send", false).unwrap();
+    (run, claim)
+}
+
+fn keyed_write(store: &JobStore) -> (AuthoredRun, Claim) {
+    let (run, claim) = ready_to_send(store);
+    store
+        .mark_authored_in_flight(&claim, Some([1; 32]), false)
+        .unwrap();
+    (run, claim)
+}
+
+#[test]
+fn keyed_delivery_stays_uncertain_if_stopped_during_backoff_or_retry() {
+    for during_backoff in [true, false] {
+        let (dir, store) = temp_store();
+        let (run, claim) = keyed_write(&store);
+        store
+            .record_authored_progress(&claim, 0, &authored::Progress::Retry(20))
+            .unwrap();
+        drop(store);
+        let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+        assert_eq!(store.recover(12).unwrap().uncertain, 0);
+        assert!(store.claim_due(19).unwrap().is_none());
+        if during_backoff {
+            store
+                .terminate_authored("ledger", &run.id, |_| true)
+                .unwrap();
+        } else {
+            let retry = store.claim_due(20).unwrap().unwrap();
+            let saved = JobStore::authored_state_on(&store.connect(false).unwrap(), &retry)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.attempts, 1);
+            assert_eq!(saved.pending_write.as_deref(), Some("send"));
+            store.mark_dispatched(&retry, 21).unwrap();
+            assert!(matches!(
+                store.mark_authored_in_flight(&retry, Some([2; 32]), true),
+                Err(JobError::Conflict)
+            ));
+            store
+                .mark_authored_in_flight(&retry, Some([1; 32]), true)
+                .unwrap();
+            let stop = store
+                .terminate_authored("ledger", &run.id, |_| true)
+                .unwrap();
+            assert_eq!(stop.status, "terminating");
+            store
+                .record_authored_progress(&retry, 0, &authored::Progress::Retry(30))
+                .unwrap();
+        }
+        let status = store.authored_run("ledger", &run.id, |_| true).unwrap();
+        assert_eq!(status.status, "uncertain");
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+        assert!(store.claim_due(30).unwrap().is_none());
+    }
+}
+
+#[test]
+fn retiring_an_app_or_revoking_a_member_preserves_an_unanswered_send() {
+    let retire = |store: &JobStore| store.stop_retired_app("ledger", 13);
+    let revoke = |store: &JobStore| {
+        store.stop_revoked_work(
+            Some(crate::access::users::Revocations {
+                subjects: r#"["writer"]"#.into(),
+                accounts: "[]".into(),
+            }),
+            13,
+        )
+    };
+    for cancel in [retire, revoke] {
+        use authored::Progress;
+        for outcome in [
+            Progress::Retry(20),
+            Progress::Fail("external step"),
+            Progress::Checkpoint {
+                due: 20,
+                receipt: authored::step_receipt("send", "external", json!("fallback")),
+                sources: Default::default(),
+                mutation_key: None,
+            },
+        ] {
+            let (_dir, store) = temp_store();
+            let (run, claim) = ready_to_send(&store);
+            cancel(&store).unwrap();
+            assert!(matches!(
+                store.mark_authored_in_flight(&claim, Some([1; 32]), false),
+                Err(JobError::Conflict)
+            ));
+            store.record_authored_progress(&claim, 0, &outcome).unwrap();
+            assert_eq!(store.get(&run.id).unwrap().summary.state, State::Cancelled);
+            let saved = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+                .unwrap()
+                .unwrap();
+            assert!(saved.history.is_empty());
+            assert!(store.claim_due(20).unwrap().is_none());
+        }
+
+        for in_flight in [false, true] {
+            let (_dir, store) = temp_store();
+            let (run, claim) = keyed_write(&store);
+            if in_flight {
+                cancel(&store).unwrap();
+            }
+            store
+                .record_authored_progress(&claim, 0, &authored::Progress::Retry(20))
+                .unwrap();
+            if !in_flight {
+                cancel(&store).unwrap();
+            }
+            assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+            assert!(store.claim_due(20).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn interrupted_keyed_delivery_cannot_bypass_the_retry_limit() {
+    let (dir, store) = temp_store();
+    let (run, _claim) = keyed_write(&store);
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert_eq!(store.recover(12).unwrap().uncertain, 1);
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+    assert!(store.claim_due(13).unwrap().is_none());
 }
 
 #[test]
@@ -2027,39 +2167,45 @@ fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
 }
 
 #[test]
-fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
-    for restart in [true, false] {
+fn stopping_an_authored_workflow_waits_for_the_provider_outcome() {
+    let receipt = authored::step_receipt("send", "external", json!({"status":201}));
+    let acknowledged = authored::Progress::Checkpoint {
+        due: 12,
+        receipt: receipt.clone(),
+        sources: Default::default(),
+        mutation_key: None,
+    };
+    for (progress, expected, history) in [
+        (Some(acknowledged), "terminated", vec![receipt]),
+        (Some(authored::Progress::Uncertain), "uncertain", vec![]),
+        (None, "uncertain", vec![]),
+    ] {
         let (_dir, store) = temp_store();
-        let request = authored::AuthoredStart {
-            sources: Default::default(),
-            target: schedule(now_millis(), Effect::Local),
-            identity: RunIdentity::App,
-            origin_tool: None,
-            key: None,
-            bindings: Default::default(),
-            selected_accounts: None,
-        };
-        let run = store.start_authored(request, true, None).unwrap();
-        let claim = store.claim_due(now_millis()).unwrap().unwrap();
-        store.mark_dispatched(&claim, now_millis()).unwrap();
+        let run = local_authored_run(&store);
+        let claim = store.claim_due(10).unwrap().unwrap();
+        store.mark_dispatched(&claim, 11).unwrap();
         store.begin_authored_step(&claim, "send", false).unwrap();
-        store.mark_authored_in_flight(&claim).unwrap();
+        store.mark_authored_in_flight(&claim, None, false).unwrap();
         let stopped = store
             .terminate_authored("ledger", &run.id, |_| true)
             .unwrap();
-        assert_eq!(stopped.status, "uncertain");
+        assert_eq!(stopped.status, "terminating");
         assert!(!store.authored_live(&claim).unwrap());
-        if restart {
-            assert_eq!(store.recover(now_millis()).unwrap().uncertain, 1);
-        } else {
+        if let Some(progress) = progress {
             store
-                .record_authored_progress(&claim, 0, &authored::Progress::Uncertain)
+                .record_authored_progress(&claim, 0, &progress)
                 .unwrap();
+        } else {
+            assert_eq!(store.recover(12).unwrap().uncertain, 1);
         }
         let status = store.authored_run("ledger", &run.id, |_| true).unwrap();
-        assert_eq!(status.status, "uncertain");
+        assert_eq!(status.status, expected);
         assert_eq!(status.step.as_deref(), Some("send"));
-        assert!(store.claim_due(now_millis()).unwrap().is_none());
+        let saved = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.history, history);
+        assert!(store.claim_due(12).unwrap().is_none());
     }
 }
 

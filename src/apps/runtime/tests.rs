@@ -1240,7 +1240,8 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
             publicOrigins: ["PROVIDER"],
             workflows: {
                 publish: workflow({input:{type:"object"}}, async ({step}, {mode}) => {
-                    await step.do("send", { retries: { limit: 2, delay: 1 } }, async ({http, idempotencyKey}) => {
+                    const retries = { limit: mode === "interrupted" ? 0 : 2, delay: 1 };
+                    await step.do("send", { retries }, async ({http, idempotencyKey}) => {
                         const post = path => http.fetch("PROVIDER/workflow-" + path, { method: "POST" });
                         if (mode === "lost") {
                             try {
@@ -1253,16 +1254,61 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
                             await http.fetch("PROVIDER/workflow-received");
                         } else if (mode === "ack") {
                             await Promise.all([post("ack"), post("ack")]);
+                        } else if (mode === "decline" || mode === "plainDecline") {
+                            await http.fetch("PROVIDER/workflow-ack", {
+                                method: "POST",
+                                headers: mode === "decline" ? { "Idempotency-Key": idempotencyKey } : {},
+                            });
+                            throw new NonRetryableError("declined");
+                        } else if (mode.endsWith("BadInput")) {
+                            const reply = await http.fetch("PROVIDER/changed-token", {
+                                method: "POST",
+                                headers: mode.startsWith("plain") ? {} : { "Idempotency-Key": idempotencyKey },
+                            });
+                            if (reply.status === 400) {
+                                if (mode.includes("Retry")) throw new Error("declined");
+                                throw new NonRetryableError("declined");
+                            }
+                        } else if (["skip", "body", "destination", "unkeyed", "wrongKey", "header", "GET", "HEAD"].includes(mode)) {
+                            const sent = (await (await http.fetch("PROVIDER/requests")).json())["/workflow-refuse"];
+                            const retry = sent.some(([key]) => key === idempotencyKey);
+                            if (retry && mode === "skip") return "fallback";
+                            if (retry && (mode === "GET" || mode === "HEAD")) {
+                                await http.fetch("PROVIDER/leak", {
+                                    method: mode, headers: { "Idempotency-Key": idempotencyKey },
+                                });
+                                if (mode === "HEAD") await http.fetch("PROVIDER/leak");
+                                return "fallback";
+                            }
+                            const path = retry && mode === "destination" ? "ack" : "refuse";
+                            const key = retry && mode === "wrongKey" ? "other" : idempotencyKey;
+                            await http.fetch("PROVIDER/workflow-" + path, {
+                                method: "POST",
+                                headers: retry && mode === "unkeyed" ? {} : {
+                                    "Idempotency-Key": key,
+                                    "If-Match": retry && mode === "header" ? "changed" : "same",
+                                },
+                                body: retry && mode === "body" ? "different" : mode,
+                            });
                         } else {
                             const keyed = path => http.fetch("PROVIDER/workflow-" + path, {
                                 method: "POST",
                                 headers: { "Idempotency-Key": idempotencyKey },
                                 body: "payload-" + path,
                             });
+                            if (mode === "interrupted") return keyed("lost");
                             try {
                                 await keyed(mode === "split" ? "first" : mode);
                             } catch {
-                                if (mode === "refuse") throw new NonRetryableError("stop");
+                                if (mode === "refuse") {
+                                    await http.fetch("PROVIDER/leak", {
+                                        headers: { "Idempotency-Key": idempotencyKey },
+                                    }).catch(() => null);
+                                    await http.fetch("PROVIDER/leak", {
+                                        method: "OPTIONS", headers: { "Idempotency-Key": idempotencyKey },
+                                    }).then(() => http.fetch("PROVIDER/leak")).catch(() => null);
+                                    throw new NonRetryableError("stop");
+                                }
                                 if (mode === "split") await keyed("second").catch(() => "fallback");
                                 return "fallback";
                             }
@@ -1278,9 +1324,8 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     deploy(&runtime, &owner, "notes", &source).await;
     let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
     let scheduler = Scheduler::spawn(store.clone(), runtime.clone()).unwrap();
-    let mut outcomes = Vec::new();
-    for mode in ["ack", "lost", "slow", "retry", "exhaust", "refuse", "split"] {
-        let run = runtime
+    let start = |mode: &str| {
+        runtime
             .begin_authored_run(
                 &store,
                 &owner,
@@ -1292,12 +1337,109 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
                     key: None,
                 },
             )
-            .unwrap();
+            .unwrap()
+    };
+    let mut outcomes = Vec::new();
+    let db = rusqlite::Connection::open(dir.path().join("jobs.sqlite")).unwrap();
+    let changed = [
+        "skip",
+        "body",
+        "destination",
+        "unkeyed",
+        "wrongKey",
+        "header",
+        "GET",
+        "HEAD",
+    ];
+    for mode in ["ack", "lost", "slow", "retry", "exhaust", "refuse", "split"]
+        .into_iter()
+        .chain(changed)
+    {
+        let run = start(mode);
         let job = terminal(&store, &run.id).await;
         let view = store.authored_run("notes", &run.id, |_| true).unwrap();
-        outcomes.push((job.summary.state, view.step, view.output));
+        if changed.contains(&mode) {
+            assert_eq!(job.summary.state, State::Uncertain, "{mode}");
+            assert_eq!(view.step.as_deref(), Some("send"));
+            assert!(view.output.is_none());
+            let (attempts, checkpoints): (i64, i64) = db.query_row(
+                "SELECT attempts,(SELECT count(*) FROM authored_workflow_checkpoints WHERE job=?1)
+                 FROM authored_workflow_runs WHERE job=?1",
+                [&run.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert!(attempts > 0, "{mode}");
+            assert_eq!(checkpoints, 0, "{mode}");
+        } else {
+            outcomes.push((job.summary.state, view.step, view.output));
+        }
     }
+    let requests = async || {
+        let reply = client
+            .get(format!("{provider}/requests"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    for mode in ["decline", "plainDecline"] {
+        let run = start(mode);
+        assert_eq!(
+            terminal(&store, &run.id).await.summary.state,
+            State::Uncertain,
+            "{mode}"
+        );
+    }
+    for mode in [
+        "keyedBadInput",
+        "plainBadInput",
+        "keyedRetryBadInput",
+        "plainRetryBadInput",
+    ] {
+        let before = requests().await["unreviewed_endpoint"]
+            .as_u64()
+            .unwrap_or_default();
+        let run = start(mode);
+        assert_eq!(
+            terminal(&store, &run.id).await.summary.state,
+            State::Failed,
+            "{mode}"
+        );
+        assert_eq!(
+            requests().await["unreviewed_endpoint"],
+            before + 1,
+            "{mode}"
+        );
+    }
+    db.execute_batch(
+        "CREATE TRIGGER withhold_result BEFORE UPDATE OF state ON scheduled_jobs
+         WHEN OLD.state='dispatched' BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;",
+    )
+    .unwrap();
+    let interrupted = start("interrupted");
+    let counts = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let counts = requests().await;
+            if counts["/workflow-lost"] == 2 {
+                break counts;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("provider received the interrupted send");
     scheduler.stop().await;
+    db.execute_batch("DROP TRIGGER withhold_result").unwrap();
+    let recovered = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    assert_eq!(recovered.recover(now_millis()).unwrap().uncertain, 1);
+    assert_eq!(
+        recovered.get(&interrupted.id).unwrap().summary.state,
+        State::Uncertain
+    );
+    assert!(recovered.claim_due(now_millis()).unwrap().is_none());
     client
         .get(format!("{provider}/release"))
         .send()
@@ -1305,25 +1447,21 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let reply = client
-        .get(format!("{provider}/requests"))
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let counts = serde_json::from_slice::<Value>(&reply).unwrap();
-    assert_eq!(counts["/workflow-ack"], 3);
-    assert_eq!(counts["/workflow-lost"], 1);
+    assert_eq!(counts["redirect_followed"], 0);
+    assert_eq!(counts["/workflow-ack"], 5);
+    assert_eq!(counts["unreviewed_endpoint"], 4);
+    assert_eq!(counts["/workflow-lost"], 2);
     assert_eq!(counts["/workflow-slow"], 1);
-    for (mode, expected) in [
-        ("retry", 2),
-        ("exhaust", 3),
-        ("refuse", 1),
-        ("first", 1),
-        ("second", 1),
-    ] {
+    let refused = counts["/workflow-refuse"].as_array().unwrap();
+    assert_eq!(refused.len(), 1 + changed.len());
+    for (write, mode) in refused
+        .iter()
+        .zip(std::iter::once("payload-refuse").chain(changed))
+    {
+        assert!(write[0].as_str().unwrap().starts_with("workflow-"));
+        assert_eq!(write[1], mode);
+    }
+    for (mode, expected) in [("retry", 2), ("exhaust", 3), ("first", 1), ("second", 1)] {
         let writes = counts[format!("/workflow-{mode}")].as_array().unwrap();
         assert_eq!(writes.len(), expected, "{mode} {outcomes:?}");
         assert!(writes[0][0].as_str().unwrap().starts_with("workflow-"));

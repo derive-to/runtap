@@ -30,28 +30,47 @@ pub(super) struct WorkflowLease {
 struct Writes {
     sent: usize,
     acknowledged: usize,
+    refused: Option<u16>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum WriteDelivery {
+    Unconfirmed,
+    Refused(u16),
+    Acknowledged,
 }
 
 pub(super) struct ExternalStep {
     key: String,
+    retrying: bool,
     writes: Mutex<Option<Writes>>,
 }
 
 impl ExternalStep {
-    pub(super) fn acknowledge(&self) -> Result<()> {
+    pub(super) fn acknowledge(&self, status: u16) -> Result<()> {
         let mut open = self.writes.lock().map_err(|_| InvocationError::Uncertain)?;
         if let Some(writes) = open.as_mut() {
             writes.acknowledged += 1;
+            writes.refused =
+                matches!(status, 400 | 401 | 403..=405 | 410 | 412..=415 | 422).then_some(status);
         }
         Ok(())
     }
 
-    fn close_and_confirm(&self) -> bool {
-        let Ok(mut open) = self.writes.lock() else {
-            return false;
+    fn close(&self) -> WriteDelivery {
+        let Some(writes) = self.writes.lock().ok().and_then(|mut slot| slot.take()) else {
+            return WriteDelivery::Unconfirmed;
         };
-        open.take()
-            .is_some_and(|writes| writes.sent == writes.acknowledged)
+        if writes.sent != writes.acknowledged || self.retrying && writes.sent == 0 {
+            WriteDelivery::Unconfirmed
+        } else if !self.retrying
+            && writes.sent == 1
+            && let Some(status) = writes.refused
+        {
+            WriteDelivery::Refused(status)
+        } else {
+            WriteDelivery::Acknowledged
+        }
     }
 }
 
@@ -179,22 +198,46 @@ impl WorkflowLease {
     pub(super) fn before_fetch(
         &self,
         method: &Method,
-        idempotent: bool,
+        keyed: Option<[u8; 32]>,
     ) -> Result<Option<&ExternalStep>> {
-        if matches!(*method, Method::GET | Method::HEAD) {
-            return Ok(None);
-        }
         let step = self.external.as_deref().ok_or(InvocationError::Forbidden)?;
         let mut open = step.writes.lock().map_err(|_| InvocationError::Uncertain)?;
         let writes = open.as_mut().ok_or(InvocationError::Forbidden)?;
-        if !idempotent || writes.sent > 0 {
-            self.store
-                .mark_authored_in_flight(&self.claim)
-                .map_err(workflow_error)?;
+        if method.is_safe() {
+            if keyed.is_some() && (step.retrying || writes.sent != writes.acknowledged) {
+                return Err(InvocationError::Uncertain);
+            }
+            return Ok(None);
         }
+        let single = keyed.filter(|_| writes.sent == 0);
+        self.store
+            .mark_authored_in_flight(&self.claim, single, step.retrying)
+            .map_err(workflow_error)?;
         writes.sent += 1;
         Ok(Some(step))
     }
+}
+
+pub(super) fn write_digest(
+    method: &Method,
+    via: &Destination,
+    url: &Url,
+    account: Option<&str>,
+    headers: &HeaderMap,
+    body: &str,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let fields = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let request = (method.as_str(), via, url.as_str(), account, fields);
+    let encoded = serde_json::to_vec(&request).map_err(|_| InvocationError::Input)?;
+    Ok(Sha256::new()
+        .chain_update(encoded)
+        .chain_update(body)
+        .finalize()
+        .into())
 }
 
 pub(crate) struct AuthoredCaller {
@@ -204,11 +247,12 @@ pub(crate) struct AuthoredCaller {
 
 pub(crate) struct WorkflowReplay {
     pub reply: Value,
-    pub pending_writes: bool,
+    pub delivery: WriteDelivery,
 }
 
 pub(crate) struct AuthoredExecution {
     runtime: AppRuntime,
+    retrying_write: bool,
     build: Arc<WorkerdBuild>,
     lease: WorkflowLease,
 }
@@ -462,6 +506,7 @@ impl AppRuntime {
         };
         Ok(AuthoredExecution {
             runtime: self.clone(),
+            retrying_write: spec.pending_write.is_some(),
             build,
             lease,
         })
@@ -495,6 +540,7 @@ impl AuthoredExecution {
         let step = external.as_ref().map(|(_, key, ..)| {
             Arc::new(ExternalStep {
                 key: (*key).into(),
+                retrying: self.retrying_write,
                 writes: Mutex::new(Some(Writes::default())),
             })
         });
@@ -534,14 +580,17 @@ impl AuthoredExecution {
                 .unwrap_or(Err(RunnerError::Deadline)),
             None => run.await,
         };
-        let pending_writes = step.is_some_and(|step| !step.close_and_confirm());
+        let delivery = step.map_or(WriteDelivery::Acknowledged, |step| step.close());
         match result {
-            Ok(reply) => Ok(WorkflowReplay {
-                reply,
-                pending_writes,
+            Ok(reply) => Ok(WorkflowReplay { reply, delivery }),
+            Err(error) => Err(match delivery {
+                WriteDelivery::Unconfirmed => InvocationError::Uncertain,
+                WriteDelivery::Refused(status) => InvocationError::ProviderStatus {
+                    status,
+                    retry_after_seconds: None,
+                },
+                WriteDelivery::Acknowledged => error.into(),
             }),
-            Err(_) if pending_writes => Err(InvocationError::Uncertain),
-            Err(error) => Err(error.into()),
         }
     }
 

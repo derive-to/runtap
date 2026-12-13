@@ -57,7 +57,7 @@ pub(crate) enum DeploymentInput {
 }
 
 mod authored;
-pub(crate) use authored::StepAccess;
+pub(crate) use authored::{StepAccess, WriteDelivery};
 mod health;
 mod managed_hook;
 pub(crate) use managed_hook::{HookAction, managed_definition, managed_slot};
@@ -1947,6 +1947,20 @@ impl ApplicationContext {
                 HeaderValue::from_str(&value).map_err(|_| NetworkError::Destination)?,
             );
         }
+        let keyed = if matches!(self.authority, ExecutionAuthority::Workflow(_))
+            && headers.contains_key("idempotency-key")
+        {
+            Some(authored::write_digest(
+                &method,
+                &via,
+                &url,
+                account.as_ref().map(|(selected, ..)| selected.id.as_str()),
+                &headers,
+                init.body.as_deref().unwrap_or_default(),
+            )?)
+        } else {
+            None
+        };
         let mut redaction = None;
         if let Some((account, ..)) = &account {
             if let Some(trace) = &self.trace {
@@ -1958,13 +1972,11 @@ impl ApplicationContext {
         }
         self.confirm()?;
         let write = match &self.authority {
-            ExecutionAuthority::Workflow(workflow) => {
-                workflow.before_fetch(&method, headers.contains_key("idempotency-key"))?
-            }
+            ExecutionAuthority::Workflow(workflow) => workflow.before_fetch(&method, keyed)?,
             _ => None,
         };
         let body = init.body.unwrap_or_default().into_bytes();
-        if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        if !method.is_safe() {
             self.effect_started.store(true, Ordering::Release);
         }
         let reply = self
@@ -1991,7 +2003,7 @@ impl ApplicationContext {
         };
         let reply = provider_reply(reply, redaction)?;
         if let Some(write) = write {
-            write.acknowledge()?;
+            write.acknowledge(status)?;
         }
         match status {
             401 if account.as_ref().is_some_and(|(account, ..)| account.oauth) => {

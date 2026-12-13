@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS authored_workflow_runs (
     review_id TEXT UNIQUE,
     review TEXT CHECK(review IS NULL OR json_valid(review)),
     attempts INTEGER NOT NULL DEFAULT 0,
-    dispatch TEXT CHECK(dispatch IN ('mutation','child','external')),
+    dispatch TEXT CHECK(dispatch IN ('mutation','child','external') OR
+        (length(dispatch)=70 AND dispatch GLOB 'keyed:*' AND substr(dispatch,7) NOT GLOB '*[^0-9a-f]*')),
     error TEXT,
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
     CHECK((review IS NULL) = (review_id IS NULL)),
@@ -38,6 +39,13 @@ CREATE TRIGGER IF NOT EXISTS discard_cancelled_review
 AFTER UPDATE OF state ON scheduled_jobs WHEN NEW.state='cancelled'
 BEGIN
     UPDATE authored_workflow_runs SET review_id=NULL, review=NULL WHERE job=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS preserve_unconfirmed_write
+AFTER UPDATE OF state ON scheduled_jobs
+WHEN NEW.state='cancelled' AND OLD.state<>'dispatched'
+ AND EXISTS(SELECT 1 FROM authored_workflow_runs WHERE job=NEW.id AND dispatch GLOB 'keyed:*')
+BEGIN
+    UPDATE scheduled_jobs SET state='uncertain' WHERE id=NEW.id;
 END;
 CREATE TABLE IF NOT EXISTS authored_workflow_checkpoints (
     job TEXT NOT NULL REFERENCES authored_workflow_runs(job),
@@ -140,6 +148,7 @@ pub(crate) struct WorkflowAccess {
 pub(crate) struct AuthoredState {
     pub access: WorkflowAccess,
     pub(super) pending_mutation: Option<String>,
+    pub(crate) pending_write: Option<String>,
     pub(super) child_started: bool,
     pub(super) stopped: bool,
     pub attempts: u32,
@@ -167,6 +176,7 @@ pub(super) enum Progress {
     Defer(Deferral),
     Stopped,
     Fail(&'static str),
+    ExternalRefusal,
     Uncertain,
 }
 
@@ -343,9 +353,9 @@ impl JobStore {
     }
 
     fn read_authored(&self, db: &rusqlite::Connection, job: Job) -> Result<AuthoredRun> {
-        let (step, error, stopped, review, in_flight) = db
+        let (step, error, stopped, review) = db
             .query_row(
-                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool',dispatch IS 'external'
+                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool'
                  FROM authored_workflow_runs WHERE job=?1",
                 [&job.summary.id],
                 |row| {
@@ -357,19 +367,12 @@ impl JobStore {
                         }),
                         _ => None,
                     };
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get::<_, bool>(2)?,
-                        review,
-                        row.get::<_, bool>(5)?,
-                    ))
+                    Ok((row.get(0)?, row.get(1)?, row.get::<_, bool>(2)?, review))
                 },
             )
             .optional()?
             .ok_or(JobError::NotFound)?;
         let status = match job.summary.state {
-            State::Dispatched if stopped && in_flight => "uncertain",
             State::Pending | State::Claimed | State::Dispatched if stopped => "terminating",
             State::Pending if job.summary.due_at > now_millis() => "waiting",
             State::AwaitingApproval => "waiting",
@@ -400,11 +403,12 @@ impl JobStore {
         claim: &Claim,
     ) -> Result<Option<AuthoredState>> {
         let id = &claim.job.summary.id;
-        let Some((access, attempts, review, step, stopped, child_started)) = db
+        let Some((access, attempts, review, step, stopped, child_started, pending_write)) = db
             .query_row(
                 "SELECT origin_tool,bindings,attempts,review,
                         CASE WHEN dispatch IN ('mutation','child') OR review->>'$.action.kind'='mutation'
-                             THEN current_step END,stopped,dispatch IS 'child'
+                             THEN current_step END,stopped,dispatch IS 'child',
+                        CASE WHEN dispatch GLOB 'keyed:*' THEN current_step END
                  FROM authored_workflow_runs WHERE job=?1",
                 [id],
                 |row| {
@@ -419,6 +423,7 @@ impl JobStore {
                         row.get::<_, Option<String>>(4)?,
                         row.get(5)?,
                         row.get(6)?,
+                        row.get(7)?,
                     ))
                 },
             )
@@ -439,6 +444,7 @@ impl JobStore {
         Ok(Some(AuthoredState {
             access,
             pending_mutation: step,
+            pending_write,
             child_started,
             attempts,
             stopped,
@@ -472,12 +478,25 @@ impl JobStore {
         )
     }
 
-    pub(crate) fn mark_authored_in_flight(&self, claim: &Claim) -> Result<()> {
+    pub(crate) fn mark_authored_in_flight(
+        &self,
+        claim: &Claim,
+        keyed: Option<[u8; 32]>,
+        retrying: bool,
+    ) -> Result<()> {
+        let marker = keyed.map(|digest| format!("keyed:{}", hex::encode(digest)));
         self.transition(
-            "UPDATE authored_workflow_runs SET dispatch='external'
-             WHERE job=?1 AND stopped=0 AND EXISTS (SELECT 1 FROM scheduled_jobs
+            "UPDATE authored_workflow_runs SET dispatch=?3
+             WHERE job=?1 AND stopped=0 AND (NOT ?4 OR dispatch=?3)
+               AND NOT EXISTS (SELECT 1 FROM retired_job_apps WHERE app=authored_workflow_runs.app)
+               AND EXISTS (SELECT 1 FROM scheduled_jobs
                  WHERE id=?1 AND generation=?2 AND state='dispatched')",
-            params![claim.job.summary.id, claim.generation],
+            params![
+                claim.job.summary.id,
+                claim.generation,
+                marker.as_deref().unwrap_or("external"),
+                retrying
+            ],
         )
     }
 
@@ -496,19 +515,27 @@ impl JobStore {
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
+            let progress = if (stopped || retired) && dispatch.is_none() {
+                &Progress::Stopped
+            } else {
+                progress
+            };
             let checkpoint = matches!(progress, Progress::Checkpoint { .. });
             let recovering = matches!(progress, Progress::Defer(Deferral::Receipt))
                 && matches!(dispatch.as_deref(), Some("mutation" | "child"));
+            let keyed = dispatch.as_deref().is_some_and(|value| value.starts_with("keyed:"));
+            let confirmed = checkpoint || matches!(progress, Progress::ExternalRefusal);
+            let exhausted = matches!(progress, Progress::Defer(Deferral::ReplayDeadline)) && deadlines >= 3;
+            let can_resume = !stopped && !retired && !exhausted
+                && matches!(progress, Progress::Retry(_) | Progress::Defer(_));
             let next = match progress {
-                _ if dispatch.as_deref() == Some("external") && !checkpoint => &Progress::Uncertain,
-                _ if stopped && !recovering => &Progress::Stopped,
-                Progress::Defer(_) if retired => &Progress::Stopped,
+                _ if dispatch.as_deref() == Some("external") && !confirmed => &Progress::Uncertain,
+                _ if keyed && !can_resume && !confirmed => &Progress::Uncertain,
+                _ if retired || stopped && !recovering => &Progress::Stopped,
                 _ if dispatch.as_deref() == Some("child") && !checkpoint && !recovering => {
                     &Progress::Fail(CHILD_STARTED)
                 }
-                Progress::Defer(Deferral::ReplayDeadline) if deadlines >= 3 => {
-                    &Progress::Fail("workflow execution")
-                }
+                _ if exhausted => &Progress::Fail("workflow execution"),
                 progress => progress,
             };
             let (state, due, result, error) = match next {
@@ -523,8 +550,14 @@ impl JobStore {
                 Progress::Completed(output) => {
                     ("completed", now_millis(), Some(payload(output)?), None)
                 }
-                Progress::Stopped => ("cancelled", now_millis(), None, None),
+                Progress::Stopped => {
+                    let notice = (dispatch.as_deref() == Some("child") && !checkpoint).then_some(
+                        "A child workflow started before this run stopped. Check that run before trying again.",
+                    );
+                    ("cancelled", now_millis(), None, notice)
+                }
                 Progress::Fail(reason) => ("failed", now_millis(), None, Some(*reason)),
+                Progress::ExternalRefusal => ("failed", now_millis(), None, Some("external step")),
                 Progress::Uncertain => ("uncertain", now_millis(), None, Some("external outcome unknown")),
             };
             let retry = matches!(next, Progress::Retry(_));
@@ -572,7 +605,7 @@ impl JobStore {
                     review=CASE WHEN ?4 THEN review ELSE ?6 END,
                     attempts=CASE WHEN ?3 THEN 0 WHEN ?7 THEN attempts+1 ELSE attempts END WHERE job=?1",
                 params![
-                    id, error, checkpoint, resume, review_id, review, retry, recovering && resume
+                    id, error, checkpoint, resume, review_id, review, retry, (recovering || keyed) && resume
                 ],
             )?;
             Ok(state == "pending")
