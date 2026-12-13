@@ -324,7 +324,7 @@ impl ServerHandler for Mcp {
                 .enable_prompts()
                 .build(),
         )
-        .with_instructions("For saved data or connected integrations, start with runtap_search if listed. Otherwise call listed tools directly. Stay within this connection. Share action_url for account setup and approval_url for review. Wait for the user. Never ask for credentials. Check the returned status tool instead of retrying a write. If available, __runtap.execute runs multiple calls. Earlier calls can commit before a pause.")
+        .with_instructions("For saved data or connected integrations, start with runtap_search if listed. Otherwise call listed tools directly. Stay within this connection. End your turn with action_url for account setup or approval_url for review. Never ask for credentials. Check the returned status tool instead of retrying a write. If available, __runtap.execute runs multiple calls. Earlier calls can commit before a pause.")
         .with_server_info(
             Implementation::new("runtap", env!("RUNTAP_VERSION")).with_title("Runtap"),
         )

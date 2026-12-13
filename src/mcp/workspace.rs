@@ -53,7 +53,7 @@ pub(super) fn definitions() -> Vec<Tool> {
         ),
         describe(
             REQUEST,
-            "Use access for tools. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. Share approval_url when pending and wait for the user.",
+            "Use access for tools. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. If pending, end your turn with approval_url.",
             json!({
                 "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
                 "app":{"type":"string","description":"App ID, usually the catalog ID."},

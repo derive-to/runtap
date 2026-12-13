@@ -27,10 +27,10 @@ If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.
 
-- For a new integration request `install` through `runtap_request`. For an
-  installed app or an entry in `needs_review`, request `access`. Include
-  only the bare tool names you need to call interactively. Send the user
-  the returned link, wait for their decision and check `runtap_status` by
+- Use `runtap_request` with `action: "access"`, the app ID and the bare names
+  of the tools you need. This includes installation when needed. Use `install`
+  to choose a custom ID or API origin. For a pending review, end your turn
+  with the approval link. Once the user replies, check `runtap_status` by
   request ID. Respect a denial. Use `runtap_query` for declared reads
   and `runtap_call` for writes, with `tool: "app.tool"` and an input object. Access approval does not approve an individual write.
 - To build, read topic `starter` for files or `sdk` for examples by section.

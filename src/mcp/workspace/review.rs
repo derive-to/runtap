@@ -240,7 +240,12 @@ impl Workspace {
     fn submit(&self, actor: &AuthorizedAgent, review: Value, change: Change) -> Reply<Value> {
         let id = random_secret().map_err(|_| ApiError::internal())?;
         let now = now_millis();
-        let receipt = json!({"status":"pending","request_id":id,"approval_url":format!("{}/connection?request={id}",self.host.origin()),"next":"Give this link to the user. Wait for their decision, then use runtap_status. Requests expire in 15 minutes."});
+        let receipt = json!({
+            "status":"pending",
+            "request_id":id,
+            "approval_url":format!("{}/connection?request={id}",self.host.origin()),
+            "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. Expires in 15 minutes."
+        });
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
