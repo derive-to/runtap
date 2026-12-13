@@ -8,8 +8,10 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
         Restart,
         Restored,
         Keep,
+        Remove,
     }
     for (committed, cancel) in [
+        (true, Cancel::Remove),
         (false, Cancel::Restored),
         (true, Cancel::Restored),
         (false, Cancel::Keep),
@@ -31,10 +33,15 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
         assert_eq!(install.status(), StatusCode::OK);
         let jobs = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
         let app = rusqlite::Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
-        jobs.execute_batch(
-            "CREATE TRIGGER interrupt BEFORE UPDATE OF state ON scheduled_jobs
+        let interrupted = if matches!(cancel, Cancel::Remove) {
+            "result"
+        } else {
+            "state"
+        };
+        jobs.execute_batch(&format!(
+            "CREATE TRIGGER interrupt BEFORE UPDATE OF {interrupted} ON scheduled_jobs
              WHEN OLD.state='dispatched' BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;",
-        )
+        ))
         .unwrap();
         if !committed {
             app.execute_batch(
@@ -68,6 +75,35 @@ async fn cancelling_a_restored_schedule_preserves_only_committed_work() {
         if matches!(cancel, Cancel::Live | Cancel::Restart) {
             let response = host.admin(Method::DELETE, &schedule, None).await;
             assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        if matches!(cancel, Cancel::Remove) {
+            let receipts: i64 = app
+                .query_row("SELECT count(*) FROM __runtap_job_receipts", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(receipts, 1);
+            drop(app);
+            let removed = host.admin(Method::DELETE, "/api/apps/ledger", None).await;
+            assert_eq!(removed.status(), StatusCode::OK);
+            assert!(!profile.join("apps/ledger.sqlite3").exists());
+            drop(host.daemon);
+            jobs.execute_batch("DROP TRIGGER interrupt").unwrap();
+            std::fs::write(profile.join("restore-hold"), b"").unwrap();
+            let review = Host::start(&profile).await;
+            let inbox = review.admin(Method::GET, "/api/mcp/pending", None).await;
+            assert_eq!(inbox.status(), StatusCode::OK);
+            let state: String = jobs
+                .query_row(
+                    "SELECT state FROM scheduled_jobs WHERE app_id='ledger'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, "uncertain");
+            assert!(!profile.join("apps/ledger.sqlite3").exists());
+            drop(review.daemon);
+            continue;
         }
         drop(host.daemon);
         let id: String = jobs

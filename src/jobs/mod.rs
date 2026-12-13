@@ -301,6 +301,12 @@ impl JobStore {
              WHERE app_id=?1 AND dispatched_at IS NULL AND state IN ('claimed','pending','awaiting_approval')",
                 params![app, now],
             )?;
+            tx.execute(
+                "UPDATE scheduled_jobs SET state='uncertain',finished_at=?2
+                 WHERE app_id=?1 AND finished_at IS NULL AND dispatched_at IS NOT NULL AND effect='local'
+                   AND NOT EXISTS(SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)",
+                params![app, now],
+            )?;
             recurring::retire(tx,app,now)?;
             tx.execute(
                 "UPDATE webhooks SET revoked_at=?2 WHERE app_id=?1 AND revoked_at IS NULL",
