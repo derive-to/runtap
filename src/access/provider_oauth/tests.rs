@@ -25,6 +25,33 @@ use super::*;
 const ORIGIN: &str = "https://runtap.test";
 const KEY: [u8; 32] = [1; 32];
 
+#[test]
+fn client_authentication_defaults_do_not_split_an_oauth_identity() {
+    let contract = |method: Option<&str>| {
+        let mut declaration = json!({
+            "authorizationEndpoint": "https://provider.test/authorize",
+            "tokenEndpoint": "https://provider.test/token",
+            "scopes": ["read"]
+        });
+        if let Some(method) = method {
+            declaration["clientAuthentication"] = json!(method);
+        }
+        let mut oauth: server::OAuthAccount = serde_json::from_value(declaration).unwrap();
+        let provider = oauth.prepare(ORIGIN).unwrap();
+        let family = oauth.family(ORIGIN).unwrap();
+        if let Some(method) = method {
+            assert_eq!(json!(oauth)["clientAuthentication"], method);
+        }
+        (provider, family)
+    };
+    assert_eq!(contract(None), contract(Some("client_secret_basic")));
+    assert_eq!(contract(None), contract(Some("client_secret_post")));
+    assert!(
+        serde_json::from_value::<server::OAuthAccount>(json!({"clientAuthentication":"invalid"}))
+            .is_err()
+    );
+}
+
 struct HostFixture {
     host: crate::service::HostState,
     path: tempfile::TempDir,

@@ -29,6 +29,12 @@ account. Declare each slot's personal or app scope and HTTPS origin. Use
 Broker responses expose `ok`, `status`, `headers`, `text()`, and `json()`.
 Check and narrow JSON response data before using it.
 
+For OAuth, set `oauth.clientAuthentication` to the method recommended by
+the provider for a manual client. Use `client_secret_basic` for HTTP Basic,
+`client_secret_post` for the request body or `none` for a public client.
+This selects the initial form value. Saved clients keep their own method.
+Keep the client secret in Runtap and out of the app source.
+
 Declare `many: true` on a personal or app slot to let the caller or app
 editor link several accounts. `await ctx.accounts(slot)` returns handles
 with an opaque `id` and an origin-bound `fetch`. Use the IDs for a tool's

@@ -14,6 +14,7 @@ export type Account = AccountLink & { provider: string; oauth: boolean; grants?:
 export type OAuth = {
   version: string;
   configuration: string;
+  client_authentication?: "none" | "client_secret_basic" | "client_secret_post";
   registration_endpoint: string | null;
   origin: string;
   provider: string;

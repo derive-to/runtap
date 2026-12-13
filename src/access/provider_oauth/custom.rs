@@ -76,6 +76,8 @@ pub(super) struct Options {
     version: String,
     configuration: String,
     registration_endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_authentication: Option<Authentication>,
     origin: String,
     provider: String,
     profile_endpoint: Option<String>,
@@ -165,6 +167,7 @@ pub(super) async fn options(
         }
     };
     Ok(Options {
+        client_authentication: declaration.client_authentication,
         profile_endpoint: declaration.profile_endpoint.clone(),
         provider: account.slot.provider().into(),
         origin: account.slot.origin,

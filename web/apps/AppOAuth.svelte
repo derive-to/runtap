@@ -18,7 +18,7 @@
   } = $props();
   const machine = $derived(options.grant === "client_credentials");
   const scope = $derived(options.scopes.join(", ") || "the provider’s default access");
-  let authentication = $state(untrack(() => machine ? "client_secret_basic" : "none"));
+  let authentication = $state<string>(untrack(() => options.client_authentication ?? (machine ? "client_secret_basic" : "none")));
   let client = $state(untrack(() => machine ? "" : options.clients?.[0]?.id ?? (options.automatic ? "automatic" : "")));
   let target = $state("");
   const current = $derived(many ? undefined : linked[0]);

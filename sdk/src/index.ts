@@ -43,6 +43,7 @@ export interface OAuthAccount {
   readonly grant?: "authorization_code" | "client_credentials";
   readonly issuer?: string;
   readonly authorizationEndpoint?: string;
+  readonly clientAuthentication?: "none" | "client_secret_basic" | "client_secret_post";
   readonly tokenEndpoint?: string;
   readonly scopes?: readonly string[];
   readonly optionalScopes?: readonly string[];
