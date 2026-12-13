@@ -43,6 +43,11 @@ pub enum StoreError {
     AlreadyExists,
     #[error("build requires a different migration history")]
     IncompatibleMigrations,
+    #[error("migration {number} failed: {source}")]
+    Migration {
+        number: usize,
+        source: rusqlite::Error,
+    },
     #[error("app's active version changed")]
     StaleVersion,
     #[error("the working source changed")]
@@ -60,6 +65,22 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    fn migration(number: usize, source: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::*;
+        match source.sqlite_error_code() {
+            None
+            | Some(
+                Unknown
+                | ConstraintViolation
+                | TypeMismatch
+                | TooBig
+                | AuthorizationForStatementDenied
+                | OperationInterrupted,
+            ) => Self::Migration { number, source },
+            _ => Self::Sql(source),
+        }
+    }
+
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self,
@@ -729,7 +750,8 @@ fn stage_activation(tx: &Connection, gate: &sql::Gate, digest: &str) -> Result<V
     let (applied, hashes) = migration_progress(tx, &migrations)?;
     let protected = reserved_schema(tx)?;
     for (index, migration) in migrations.iter().enumerate().skip(applied) {
-        gate.restricted(tx, sql::Access::Migration, |db| db.execute_batch(migration))?;
+        gate.restricted(tx, sql::Access::Migration, |db| db.execute_batch(migration))
+            .map_err(|error| StoreError::migration(index + 1, error))?;
         validate_migrated_schema(tx, &protected)?;
         tx.execute(
             "INSERT INTO __runtap_migrations(position,digest) VALUES (?1,?2)",

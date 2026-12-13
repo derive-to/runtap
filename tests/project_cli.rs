@@ -354,10 +354,11 @@ fn check_then_deploy_then_call_from_a_clean_checkout() {
     )
     .unwrap();
     commit(&renamed, "Invalid migration");
-    failure(
-        run(&renamed, &profile, &["deploy", "--new", "broken"]),
-        "Run runtap check",
-    );
+    let failed = run(&renamed, &profile, &["deploy", "--new", "broken"]);
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(error.contains("A database migration failed"));
+    assert!(!error.contains("CREATE TABLE"));
+    failure(failed, "Run runtap check");
     let list: Value =
         serde_json::from_str(&success(run(&renamed, &profile, &["app", "list"]))).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 2);
@@ -443,6 +444,8 @@ fn offline_checks_run_migrations_and_tools_without_accounts_or_side_effects() {
     "#,
     )
     .unwrap();
-    failure(check(&["check"]), "Check your migrations");
+    let failed = check(&["check"]);
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("migration 1 failed"));
+    failure(failed, "Check your migrations");
     assert!(!profile.exists());
 }

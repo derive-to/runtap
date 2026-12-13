@@ -240,7 +240,12 @@ fn staged_artifact_is_durable_and_failed_migrations_keep_the_previous_release() 
             "INSERT INTO missing VALUES (1)",
         ],
     );
-    assert!(reopened.activate("ledger", &broken.digest).is_err());
+    let failure = reopened.activate("ledger", &broken.digest).unwrap_err();
+    assert!(matches!(failure, StoreError::Migration { number: 3, .. }));
+    let response = crate::service::api::ApiError::from(failure);
+    assert_eq!(response.0, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(response.1.contains("migration"));
+    assert!(!response.1.contains("missing"));
     let after_failure = profile.store();
     assert_eq!(after_failure.active("ledger").unwrap(), Some(first.clone()));
     assert_eq!(number_of_notes(&after_failure, "ledger", &first), 1);

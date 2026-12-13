@@ -36,6 +36,10 @@ impl From<StoreError> for ApiError {
         match error {
             StoreError::NotFound(_) => Self::not_found(),
             StoreError::AlreadyExists => Self(StatusCode::CONFLICT, "That app already exists."),
+            StoreError::Migration { .. } => Self(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A database migration failed. Check the SQL against the app’s current schema.",
+            ),
             StoreError::IncompatibleMigrations => Self(
                 StatusCode::CONFLICT,
                 "The retained version requires a different database schema.",
