@@ -160,9 +160,9 @@ async fn enable(
             .remove(&request.name)
             .ok_or_else(ApiError::not_found)?;
         let identity = scope.run_identity(declaration.run_as)?;
-        let effect = effect(&manifest, declaration.run_as != RunMode::App);
         super::web::check_input_numbers(&declaration.input)?;
-        validate_tool(&manifest, &declaration.tool, Some(&declaration.input))?;
+        let tool = validate_tool(&manifest, &declaration.tool, Some(&declaration.input))?;
+        let effect = effect(&manifest, tool, declaration.run_as != RunMode::App);
         let registration = Registration {
             name: &request.name,
             automatic: declaration.run_as == RunMode::Personal && !request.browser_approval,

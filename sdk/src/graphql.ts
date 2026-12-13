@@ -194,6 +194,7 @@ export function graphqlTool<const Slot extends string = never>(
   const query = `${operation} Runtap${group(variables)} { ${field}${group(args)}${selection} }`;
 
   return {
+    network: account === undefined ? { publicOrigins: [target.origin] } : { accounts: [account] },
     description: selected.description ?? undefined,
     approval: operation === "mutation" ? true : undefined,
     input,

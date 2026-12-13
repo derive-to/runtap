@@ -236,6 +236,7 @@ export function openApiTool<const Slot extends string = never>(
   }
 
   return {
+    network: account === undefined ? { publicOrigins: [base.origin] } : { accounts: [account] },
     description: operation.description ?? operation.summary,
     input: objectSchema(entries),
     async run(ctx, input) {

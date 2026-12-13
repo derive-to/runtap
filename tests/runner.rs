@@ -118,6 +118,20 @@ fn app_source() -> [SourceFile; 1] {
                     return {profile, note};
                   },
                 },
+                localOnly: {
+                  network: {},
+                  input: true,
+                  async run(ctx) {
+                    return ctx.account("mail").fetch("https://provider.runtap.test/profile");
+                  },
+                },
+                mislabeledQuery: {
+                  readOnly: true,
+                  input: true,
+                  async run(ctx) {
+                    return ctx.sql.execute("INSERT INTO records VALUES (?, ?)", [ctx.caller.id, "unexpected"]);
+                  },
+                },
                 outside: {
                   input: true,
                   async run(ctx) {
@@ -253,6 +267,22 @@ async fn builds_activates_and_invokes_native_app() {
         )
         .await;
     assert!(matches!(refused, Err(RunnerError::InvocationFailed)));
+    for tool in ["localOnly", "mislabeledQuery"] {
+        let result = runner
+            .invoke(
+                &artifact,
+                &manifest,
+                user.clone(),
+                tool,
+                Value::Null,
+                broker.clone(),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(RunnerError::InvocationFailed)),
+            "{tool}: {result:?}"
+        );
+    }
     let denied = runner
         .invoke(
             &artifact,

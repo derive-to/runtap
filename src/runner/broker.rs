@@ -26,7 +26,7 @@ const BROKER_URL: &str = "http://broker.runtap.internal/v1";
 
 pub(super) struct Authority {
     lease: String,
-    app: Option<(Caller, Arc<Manifest>)>,
+    app: Option<(Caller, Arc<Manifest>, Option<usize>)>,
     capabilities: Arc<dyn Capabilities>,
     calls: AtomicUsize,
 }
@@ -36,11 +36,12 @@ impl Authority {
         lease: String,
         caller: Caller,
         manifest: Arc<Manifest>,
+        tool_index: Option<usize>,
         capabilities: Arc<dyn Capabilities>,
     ) -> Self {
         Self {
             lease,
-            app: Some((caller, manifest)),
+            app: Some((caller, manifest, tool_index)),
             capabilities,
             calls: AtomicUsize::new(0),
         }
@@ -56,11 +57,31 @@ impl Authority {
     }
 
     fn allows(&self, request: &CapabilityRequest) -> bool {
-        let Some((caller, manifest)) = &self.app else {
+        let Some((caller, manifest, tool_index)) = &self.app else {
             return matches!(request,
                 CapabilityRequest::ProgramCall { tool, .. } | CapabilityRequest::ProgramDescribe { tool }
                     if !tool.is_empty() && tool.len() <= 256)
                 || matches!(request, CapabilityRequest::ProgramSearch { query } if query.len() <= 256);
+        };
+        let tool = tool_index.map(|index| &manifest.tools[index]);
+        if tool.is_some_and(|t| t.read_only)
+            && matches!(
+                request,
+                CapabilityRequest::SqlExecute { .. }
+                    | CapabilityRequest::Emit { .. }
+                    | CapabilityRequest::Workflow {
+                        action: super::WorkflowAction::Start { .. }
+                            | super::WorkflowAction::Terminate { .. }
+                    }
+            )
+        {
+            return false;
+        }
+        let requirement = |slot: &str| {
+            manifest
+                .accounts
+                .get(slot)
+                .filter(|_| tool.is_none_or(|t| t.permits_account(slot)))
         };
         match request {
             CapabilityRequest::SqlExecute { statement, params }
@@ -71,16 +92,17 @@ impl Authority {
                     && params.iter().all(|val| !val.is_array() && !val.is_object())
             }
             CapabilityRequest::Emit { name, .. } => manifest.events.contains_key(name),
-            CapabilityRequest::Workflow { .. } => !manifest.workflows.is_empty(),
+            CapabilityRequest::Workflow { action } => {
+                !manifest.workflows.is_empty()
+                    && !(matches!(action, super::WorkflowAction::Start { .. })
+                        && tool.is_some_and(|t| t.network.is_some()))
+            }
             CapabilityRequest::Elicit { .. } => true,
             CapabilityRequest::Accounts { slot, scope } => {
                 if *scope == AccountScope::Personal && matches!(caller, Caller::App { .. }) {
                     return false;
                 }
-                manifest
-                    .accounts
-                    .get(slot)
-                    .is_some_and(|required| required.scope == *scope && required.many)
+                requirement(slot).is_some_and(|required| required.scope == *scope && required.many)
             }
             CapabilityRequest::Fetch { via, url, init } => {
                 let Some(origin) = origin(url, false) else {
@@ -90,8 +112,8 @@ impl Authority {
                     return false;
                 }
                 match via {
-                    Destination::Public => manifest
-                        .public_origins
+                    Destination::Public => tool
+                        .map_or(manifest.public_origins.as_slice(), |t| t.origins(manifest))
                         .iter()
                         .any(|declared| self::origin(declared, true).as_ref() == Some(&origin)),
                     Destination::Account {
@@ -103,7 +125,7 @@ impl Authority {
                         {
                             return false;
                         }
-                        manifest.accounts.get(slot).is_some_and(|required| {
+                        requirement(slot).is_some_and(|required| {
                             required.scope == *scope
                                 && required.many == account.is_some()
                                 && account.as_ref().is_none_or(|id| {

@@ -233,6 +233,8 @@ impl AccountSlot {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolDefinition {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<ToolNetwork>,
     pub name: String,
     pub input: Value,
     pub description: Option<String>,
@@ -337,6 +339,50 @@ pub struct Manifest {
     pub(crate) schedules: BTreeMap<String, crate::jobs::DeclaredSchedule>,
     #[serde(skip)]
     artifact_digest: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ToolNetwork {
+    accounts: Vec<String>,
+    public_origins: Vec<String>,
+}
+
+impl ToolDefinition {
+    pub(crate) fn static_approval(&self) -> bool {
+        self.approval == Some(true) && self.approval_policy.is_none()
+    }
+
+    pub(crate) fn permits_account(&self, name: &str) -> bool {
+        self.network
+            .as_ref()
+            .is_none_or(|net| net.accounts.iter().any(|slot| slot == name))
+    }
+
+    pub(crate) fn origins<'a>(&'a self, manifest: &'a Manifest) -> &'a [String] {
+        self.network
+            .as_ref()
+            .map_or(&manifest.public_origins, |net| &net.public_origins)
+    }
+}
+
+impl Manifest {
+    pub(crate) fn retain_tool_network(&mut self, names: &[&str]) {
+        let tools: Vec<_> = self
+            .tools
+            .iter()
+            .filter(|tool| names.contains(&tool.name.as_str()))
+            .collect();
+        self.accounts
+            .retain(|name, _| tools.iter().any(|tool| tool.permits_account(name)));
+        self.public_origins.retain(|origin| {
+            tools.iter().any(|tool| {
+                tool.network
+                    .as_ref()
+                    .is_none_or(|net| net.public_origins.contains(origin))
+            })
+        });
+    }
 }
 
 pub struct BuiltApp {
@@ -558,12 +604,14 @@ impl Runner {
         prompt: Option<crate::elicitation::FormClock>,
     ) -> Result<Value> {
         let manifest = &build.manifest;
-        let command = match invocation {
+        let mut tool_index = None;
+        let mut command = match invocation {
             Invocation::Tool(index, input) => {
                 let tool = manifest
                     .tools
                     .get(index)
                     .ok_or(RunnerError::Invalid("tool name"))?;
+                tool_index = Some(index);
                 json!({"operation":"call", "tool":tool.name, "input":input})
             }
             Invocation::AccountHealth(slot, account) => {
@@ -593,31 +641,30 @@ impl Runner {
                 json!({"operation":"webhook","name":name,"invocation":invocation})
             }
         };
-        let access =
-            authority.map(|(caller, capabilities)| (manifest.clone(), caller, capabilities));
-        self.run(&build.artifact, command, access, prompt).await
-    }
-
-    async fn run(
-        &self,
-        artifact: &[u8],
-        mut command: Value,
-        access: Option<(Arc<Manifest>, Caller, Arc<dyn Capabilities>)>,
-        prompt: Option<crate::elicitation::FormClock>,
-    ) -> Result<Value> {
-        let authority = if let Some((manifest, caller, capabilities)) = access {
+        let authority = if let Some((caller, capabilities)) = authority {
             let lease = process::random_id()?;
             command["caller"] = json!(caller);
             command["lease"] = json!(lease);
             Some(broker::Authority::new(
                 lease,
                 caller,
-                manifest,
+                manifest.clone(),
+                tool_index,
                 capabilities,
             ))
         } else {
             None
         };
+        self.run(&build.artifact, command, authority, prompt).await
+    }
+
+    async fn run(
+        &self,
+        artifact: &[u8],
+        command: Value,
+        authority: Option<broker::Authority>,
+        prompt: Option<crate::elicitation::FormClock>,
+    ) -> Result<Value> {
         let duration = if command["operation"] == "webhook" {
             WEBHOOK_LIMIT
         } else {
@@ -804,6 +851,16 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
         || !manifest.tools.iter().all(|tool| {
             valid_name(&tool.name)
                 && names.insert(&tool.name)
+                && tool.network.as_ref().is_none_or(|net| {
+                    let mut slots = HashSet::new();
+                    let mut origins = HashSet::new();
+                    net.accounts
+                        .iter()
+                        .all(|slot| manifest.accounts.contains_key(slot) && slots.insert(slot))
+                        && net.public_origins.iter().all(|origin| {
+                            manifest.public_origins.contains(origin) && origins.insert(origin)
+                        })
+                })
                 && (tool.input.is_object() || tool.input.is_boolean())
                 && (tool.approval_policy.is_none() || tool.approval == Some(true))
         })
@@ -884,4 +941,60 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+#[cfg(test)]
+mod tool_network_tests {
+    use super::*;
+    use crate::{apps::runtime::effect, jobs::Effect};
+
+    fn mixed() -> Manifest {
+        serde_json::from_value(json!({
+            "accounts":{
+                "reader":{"scope":"personal","origin":"https://read.example"},
+                "writer":{"scope":"app","origin":"https://write.example"}
+            },
+            "migrations":[], "skills":{},
+            "publicOrigins":["https://public.example","https://other.example"],
+            "tools":[
+                {"name":"cache","input":true,"network":{"accounts":[],"publicOrigins":[]}},
+                {"name":"search","input":true,"network":{"accounts":[],"publicOrigins":["https://public.example"]}},
+                {"name":"profile","input":true,"network":{"accounts":["reader"],"publicOrigins":[]}},
+                {"name":"send","input":true,"network":{"accounts":["writer"],"publicOrigins":[]}},
+                {"name":"all","input":true}
+            ]
+        })).unwrap()
+    }
+
+    #[test]
+    fn reviews_and_recovery_follow_only_the_selected_tools_and_identity() {
+        let manifest = mixed();
+        validate_manifest(&manifest).unwrap();
+        for (index, personal, shared) in [
+            (0, Effect::Local, Effect::Local),
+            (1, Effect::External, Effect::External),
+            (2, Effect::External, Effect::Local),
+            (3, Effect::External, Effect::External),
+            (4, Effect::External, Effect::External),
+        ] {
+            assert_eq!(effect(&manifest, &manifest.tools[index], true), personal);
+            assert_eq!(effect(&manifest, &manifest.tools[index], false), shared);
+        }
+        let mut review = manifest.clone();
+        review.retain_tool_network(&["cache", "search", "send"]);
+        assert_eq!(review.accounts.keys().collect::<Vec<_>>(), ["writer"]);
+        assert_eq!(review.public_origins, ["https://public.example"]);
+    }
+
+    #[test]
+    fn network_can_only_narrow_the_manifest() {
+        let mut invalid = mixed();
+        let scoped = invalid.tools[0].network.as_mut().unwrap();
+        scoped.accounts.push("unknown".into());
+        assert!(validate_manifest(&invalid).is_err());
+        let mut invalid = mixed();
+        let scoped = invalid.tools[0].network.as_mut().unwrap();
+        scoped.public_origins.push("https://private.example".into());
+        assert!(validate_manifest(&invalid).is_err());
+    }
 }

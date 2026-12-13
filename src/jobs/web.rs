@@ -16,7 +16,7 @@ use crate::{
         manifest,
         runtime::{ApprovalAccount, effect, review_accounts},
     },
-    runner::Manifest,
+    runner::{Manifest, ToolDefinition},
     service::HostState,
     service::api::{ApiError, Reply, blocking},
 };
@@ -567,7 +567,18 @@ fn with_schedule_execution<T>(
             if target.0 != version {
                 return Err(crate::apps::StoreError::StaleVersion.into());
             }
-            targets.insert(app, target);
+            let (version, mut manifest) = target;
+            let tools = if rule.steps.is_empty() {
+                vec![rule.tool.as_str()]
+            } else {
+                rule.steps
+                    .iter()
+                    .filter(|step| step.app_id == app)
+                    .map(|step| step.tool.as_str())
+                    .collect()
+            };
+            manifest.retain_tool_network(&tools);
+            targets.insert(app, (version, manifest));
         }
     }
     let slots = workflow_slots(&targets, !editing);
@@ -596,16 +607,16 @@ fn schedule_target(
         return Err(crate::apps::StoreError::StaleVersion.into());
     }
     check_input_numbers(&body.input)?;
-    let requires_approval = validate_tool(&manifest, &body.tool, Some(&body.input))?;
+    let tool = validate_tool(&manifest, &body.tool, Some(&body.input))?;
     let target = Schedule {
         app_id: app.into(),
         version,
         tool: body.tool,
         input: body.input,
         due_at,
-        effect: effect(&manifest, body.run_as != RunMode::App),
+        effect: effect(&manifest, tool, body.run_as != RunMode::App),
     };
-    Ok((target, body.approval_required || requires_approval))
+    Ok((target, body.approval_required || tool.static_approval()))
 }
 
 async fn cancel(request: JobItem) -> Reply<StatusCode> {
@@ -689,7 +700,7 @@ fn with_job_review<T>(
     }
     let manifest: Manifest = serde_json::from_value(manifest).map_err(|_| ApiError::internal())?;
     let prepare_review = || {
-        runtime.with_job_account_review(job, actor, &manifest, |slots, links| {
+        runtime.with_job_account_review(job, actor, &manifest, |slots, links, origins| {
             let (accounts, bindings) = review_accounts(&manifest, slots, links)?;
             let scoped = (
                 &job.summary.id,
@@ -697,7 +708,7 @@ fn with_job_review<T>(
                 &input,
                 &accounts,
                 &bindings,
-                &manifest.public_origins,
+                origins,
             );
             let encoded = serde_json::to_vec(&scoped).map_err(|_| ApiError::internal())?;
             let token = hex::encode(Sha256::digest(encoded));
@@ -709,7 +720,7 @@ fn with_job_review<T>(
                     input,
                     input_json,
                     accounts,
-                    public_origins: manifest.public_origins.clone(),
+                    public_origins: origins.to_vec(),
                 },
                 bindings,
             )
@@ -853,17 +864,17 @@ pub(super) fn submit_workflow(
             }
         };
         let input = step.from_previous.is_empty().then_some(&step.input);
-        let requires_approval = validate_tool(manifest, &step.tool, input)?;
+        let tool = validate_tool(manifest, &step.tool, input)?;
         steps.push(WorkflowStep {
             target: Schedule {
                 app_id: target.into(),
                 version: version.clone(),
                 tool: step.tool,
                 input: step.input,
-                effect: effect(manifest, body.run_as != RunMode::App),
+                effect: effect(manifest, tool, body.run_as != RunMode::App),
                 due_at,
             },
-            approval_required: step.approval_required || requires_approval,
+            approval_required: step.approval_required || tool.static_approval(),
             from_previous: step.from_previous,
         });
     }
@@ -899,6 +910,15 @@ pub(super) fn submit_workflow(
         }
         for step in &request.steps {
             super::schedule_input(&step.target, now_millis()).map_err(job_error)?;
+        }
+        for (app, (_, manifest)) in &mut targets {
+            let tools: Vec<_> = request
+                .steps
+                .iter()
+                .filter(|step| &step.target.app_id == app)
+                .map(|step| step.target.tool.as_str())
+                .collect();
+            manifest.retain_tool_network(&tools);
         }
         slots = workflow_slots(&targets, personal);
     }
@@ -1035,7 +1055,7 @@ async fn create_webhook(
             state, store, app, ..
         } = scope;
         let (version, manifest) = active_target(state, app)?;
-        validate_tool(&manifest, &body.tool, None)?;
+        let tool = validate_tool(&manifest, &body.tool, None)?;
         let pins = [(app.to_owned(), version.clone())];
         let issued = scope.enqueue(pins, true, || {
             store.create_webhook(
@@ -1043,7 +1063,7 @@ async fn create_webhook(
                     app_id: app.into(),
                     version,
                     tool: body.tool,
-                    effect: effect(&manifest, false),
+                    effect: effect(&manifest, tool, false),
                 },
                 now_millis(),
             )
@@ -1266,7 +1286,11 @@ pub(super) fn active_target(state: &HostState, app: &str) -> Reply<(String, Mani
     ))
 }
 
-pub(super) fn validate_tool(manifest: &Manifest, tool: &str, input: Option<&Value>) -> Reply<bool> {
+pub(super) fn validate_tool<'a>(
+    manifest: &'a Manifest,
+    tool: &str,
+    input: Option<&Value>,
+) -> Reply<&'a ToolDefinition> {
     let definition = manifest
         .tools
         .iter()
@@ -1275,7 +1299,7 @@ pub(super) fn validate_tool(manifest: &Manifest, tool: &str, input: Option<&Valu
     if let Some(input) = input {
         validate_input(&definition.input, input)?;
     }
-    Ok(definition.approval == Some(true) && definition.approval_policy.is_none())
+    Ok(definition)
 }
 
 pub(super) fn check_input_numbers(input: &Value) -> Reply<()> {

@@ -69,7 +69,9 @@ fn queue(
                 app_id: app.into(),
                 version: version.digest.clone(),
                 tool: tool.into(),
-                effect: runtime.scheduled_effect(app, &version.digest).unwrap(),
+                effect: runtime
+                    .scheduled_effect(app, &version.digest, tool)
+                    .unwrap(),
                 due_at: now + delay,
                 input: json!({"note":note}),
             },
@@ -114,13 +116,15 @@ async fn scheduled_app_runs_recover_receipts_and_keep_app_identity() {
 
     let first = deploy(&runtime, &owner, "notes", NOTES).await;
     assert_eq!(
-        runtime.scheduled_effect("notes", &first.digest).unwrap(),
+        runtime
+            .scheduled_effect("notes", &first.digest, "save")
+            .unwrap(),
         Effect::Local
     );
     for mode in [RunMode::Personal, RunMode::Agent] {
         assert_eq!(
             runtime
-                .scheduled_effect_for("notes", &first.digest, mode)
+                .scheduled_effect_for("notes", &first.digest, "save", mode)
                 .unwrap(),
             Effect::External
         );

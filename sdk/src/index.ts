@@ -139,6 +139,11 @@ export type Approval<Arguments> = (request: {
 export interface Tool<Slot extends string, Schema extends JsonSchema> {
   readonly description?: string;
   readonly approval?: true | Approval<Input<Schema>>;
+  /** Narrow this tool to a subset of the app's network access. Use {} for local work. */
+  readonly network?: {
+    readonly accounts?: readonly string[];
+    readonly publicOrigins?: readonly string[];
+  };
   readonly readOnly?: boolean;
   readonly input: Schema;
   readonly run: (context: AppContext<Slot>, input: Input<Schema>) => unknown;

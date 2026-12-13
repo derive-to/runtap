@@ -648,6 +648,7 @@ fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Valu
                 "approval": input["approval"].as_bool().unwrap_or(false),
                 "approvalPolicy": input["approvalPolicy"],
                 "readOnly": tool.read_only(),
+                "network": input["network"],
             })),
         );
     }
@@ -704,11 +705,26 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                     } else {
                         "direct call"
                     };
-                    Some(if value["readOnly"] == true {
+                    let mut details = if value["readOnly"] == true {
                         format!("read-only, {call}")
                     } else {
                         call.to_owned()
-                    })
+                    };
+                    if let Some(network) = value["network"].as_object() {
+                        let access = ["accounts", "publicOrigins"]
+                            .iter()
+                            .filter_map(|field| network.get(*field)?.as_array())
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>();
+                        details.push_str(", ");
+                        if access.is_empty() {
+                            details.push_str("local only");
+                        } else {
+                            details.push_str(&format!("access to {}", access.join(", ")));
+                        }
+                    }
+                    Some(details)
                 }
                 "Managed webhook" => Some(format!(
                     "{} registration with account slot {}",
@@ -738,6 +754,23 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
 mod tests {
     use super::*;
     use crate::apps::{Build, SourceFile};
+
+    #[test]
+    fn review_exposes_wider_network_access_even_when_app_permissions_are_unchanged() {
+        let before = json!({"tools":[{"name":"lookup","input":true,"network":{"accounts":[],"publicOrigins":[]}}]});
+        let mut after = before.clone();
+        after["tools"][0]["network"]["accounts"] = json!(["work"]);
+        let changes = capability_changes(&before, &after);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].before.as_deref(),
+            Some("direct call, local only")
+        );
+        assert_eq!(
+            changes[0].after.as_deref(),
+            Some("direct call, access to work")
+        );
+    }
 
     fn stage(apps: &AppStore, input: Value) -> Version {
         let bytes = serde_json::to_vec(&input).unwrap();

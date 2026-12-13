@@ -175,7 +175,9 @@ async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
                 tool: "write".into(),
                 input: json!({"note":note,"fail":fail}),
                 due_at: now,
-                effect: runtime.scheduled_effect(app, &version.digest).unwrap(),
+                effect: runtime
+                    .scheduled_effect(app, &version.digest, "write")
+                    .unwrap(),
             },
             now,
         )

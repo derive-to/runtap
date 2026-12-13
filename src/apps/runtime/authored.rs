@@ -159,7 +159,7 @@ impl AppRuntime {
                 .principal()
                 .map_or(RunIdentity::App, RunIdentity::personal),
         };
-        let slots = review_slots(manifest, caller);
+        let slots = review_slots(manifest, caller, None);
         let enqueue = |active: Option<&str>| {
             self.accounts.with_workflow_links(
                 app,
@@ -243,7 +243,7 @@ impl AppRuntime {
             &summary.app_id,
             None,
             caller.account_caller(),
-            &review_slots(manifest, &caller),
+            &review_slots(manifest, &caller, None),
             spec.origin_tool.as_deref(),
             |links, _| links == spec.bindings,
         )? {

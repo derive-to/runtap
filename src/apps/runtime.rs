@@ -193,10 +193,12 @@ pub(crate) struct PreparedInvocation {
 impl PreparedInvocation {
     pub(crate) fn review_destinations(&mut self, accounts: &Accounts) -> Result<Option<String>> {
         let manifest = self.build.manifest();
-        if manifest.accounts.is_empty() && manifest.public_origins.is_empty() {
+        let tool = self.definition();
+        let slots = review_slots(manifest, &self.caller, Some(tool));
+        let origins = tool.origins(manifest);
+        if slots.is_empty() && origins.is_empty() {
             return Ok(None);
         }
-        let slots = review_slots(manifest, &self.caller);
         let owner = self.caller.principal().ok_or(InvocationError::Forbidden)?;
         let (labels, bindings) = accounts.with_review_links(
             &self.app,
@@ -208,8 +210,8 @@ impl PreparedInvocation {
         use sha2::{Digest, Sha256};
         let digest =
             Sha256::digest(serde_json::to_vec(&bindings).map_err(|_| InvocationError::Input)?);
+        let display = json!({"accounts":labels, "public_origins":origins});
         self.approved_bindings = Some(bindings);
-        let display = json!({"accounts":labels, "public_origins":manifest.public_origins});
         Ok(Some(
             json!({"display":display, "fingerprint":hex::encode(digest)}).to_string(),
         ))
@@ -221,11 +223,6 @@ impl PreparedInvocation {
     }
     fn definition(&self) -> &ToolDefinition {
         &self.build.manifest().tools[self.tool_index]
-    }
-
-    fn static_approval(&self) -> bool {
-        let tool = self.definition();
-        tool.approval == Some(true) && tool.approval_policy.is_none()
     }
 }
 
@@ -578,7 +575,11 @@ impl AppRuntime {
         let review = self.review_policy(&call).await? || require_review;
         let target = crate::jobs::Schedule {
             tool: call.definition().name.clone(),
-            effect: effect(call.build.manifest(), run_as != RunMode::App),
+            effect: effect(
+                call.build.manifest(),
+                call.definition(),
+                run_as != RunMode::App,
+            ),
             app_id: call.app,
             version: call.version,
             input: call.input,
@@ -641,24 +642,30 @@ impl AppRuntime {
         Ok(db)
     }
 
-    pub fn scheduled_effect(&self, app: &str, version: &str) -> Result<Effect> {
-        self.scheduled_effect_for(app, version, RunMode::App)
+    pub fn scheduled_effect(&self, app: &str, version: &str, tool: &str) -> Result<Effect> {
+        self.scheduled_effect_for(app, version, tool, RunMode::App)
     }
 
     pub fn scheduled_effect_for(
         &self,
         app: &str,
         version: &str,
+        tool: &str,
         run_as: RunMode,
     ) -> Result<Effect> {
         let (active, manifest) = self
             .apps
-            .active_manifest(app)?
+            .active_manifest::<Manifest>(app)?
             .ok_or(InvocationError::Undeployed)?;
         if active != version {
             return Err(StoreError::StaleVersion.into());
         }
-        Ok(effect(&manifest, run_as != RunMode::App))
+        let tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .ok_or(InvocationError::Forbidden)?;
+        Ok(effect(&manifest, tool, run_as != RunMode::App))
     }
 
     pub(crate) fn prepare_job(&self, job: &Job) -> Result<ScheduledInvocation> {
@@ -682,14 +689,18 @@ impl AppRuntime {
             Some(summary),
             Some(&summary.version),
         )?;
-        if prepared.static_approval() && !job.approved() {
+        if prepared.definition().static_approval() && !job.approved() {
             return Err(InvocationError::ApprovalRequired);
         }
         if let Some(bindings) = &job.approval_bindings
             && !self.accounts.approved_links_current(
                 &summary.app_id,
                 prepared.caller.account_caller(),
-                &review_slots(prepared.build.manifest(), &prepared.caller),
+                &review_slots(
+                    prepared.build.manifest(),
+                    &prepared.caller,
+                    Some(prepared.definition()),
+                ),
                 bindings,
             )?
         {
@@ -731,29 +742,28 @@ impl AppRuntime {
         job: &Job,
         approver: &Principal,
         manifest: &Manifest,
-        review: impl FnOnce(&[Slot<'_>], Vec<Vec<ReviewLink>>) -> T,
+        review: impl FnOnce(&[Slot<'_>], Vec<Vec<ReviewLink>>, &[String]) -> T,
     ) -> Result<T> {
         let summary = &job.summary;
         let caller = self.scheduled_caller(job)?;
-        let read_only = manifest
+        let tool = manifest
             .tools
             .iter()
             .find(|tool| tool.name == summary.tool)
-            .ok_or(InvocationError::Forbidden)?
-            .read_only;
+            .ok_or(InvocationError::Forbidden)?;
         caller.confirm(
             &self.accounts,
             &summary.app_id,
             &summary.tool,
-            Some(read_only),
+            Some(tool.read_only),
         )?;
-        let slots = review_slots(manifest, &caller);
+        let slots = review_slots(manifest, &caller, Some(tool));
         Ok(self.accounts.with_review_links(
             &summary.app_id,
             approver,
             caller.account_caller(),
             &slots,
-            |links| review(&slots, links),
+            |links| review(&slots, links, tool.origins(manifest)),
         )?)
     }
 
@@ -777,16 +787,17 @@ impl AppRuntime {
         }
         let build = Arc::new(WorkerdBuild::restore(build)?);
         let manifest = build.manifest();
-        if scheduled.is_some_and(|job| job.effect != effect(manifest, caller.principal().is_some()))
-        {
-            return Err(StoreError::StaleVersion.into());
-        }
         let tool_index = manifest
             .tools
             .iter()
             .position(|definition| definition.name == tool)
             .ok_or(InvocationError::Forbidden)?;
         let tool_definition = &manifest.tools[tool_index];
+        if scheduled.is_some_and(|job| {
+            job.effect != effect(manifest, tool_definition, caller.principal().is_some())
+        }) {
+            return Err(StoreError::StaleVersion.into());
+        }
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
         validate_tool_input(&tool_definition.input, &input)?;
         Ok(PreparedInvocation {
@@ -930,12 +941,11 @@ impl AppRuntime {
     }
 }
 
-pub(crate) fn effect(manifest: &Manifest, personal: bool) -> Effect {
-    let has_account = manifest
-        .accounts
-        .values()
-        .any(|slot| personal || slot.scope == AccountScope::App);
-    if !has_account && manifest.public_origins.is_empty() {
+pub(crate) fn effect(manifest: &Manifest, tool: &ToolDefinition, personal: bool) -> Effect {
+    let has_account = manifest.accounts.iter().any(|(name, slot)| {
+        tool.permits_account(name) && (personal || slot.scope == AccountScope::App)
+    });
+    if !has_account && tool.origins(manifest).is_empty() {
         Effect::Local
     } else {
         Effect::External
@@ -1135,23 +1145,17 @@ pub(crate) fn review_accounts(
     Ok((accounts, bindings))
 }
 
-fn review_slots<'a>(manifest: &'a Manifest, caller: &InvokeAs) -> Vec<Slot<'a>> {
+fn review_slots<'a>(
+    manifest: &'a Manifest,
+    caller: &InvokeAs,
+    tool: Option<&ToolDefinition>,
+) -> Vec<Slot<'a>> {
     manifest
         .accounts
         .iter()
-        .filter_map(|(name, account)| {
-            let scope = match account.scope {
-                AccountScope::App => SlotScope::App,
-                AccountScope::Personal if caller.principal().is_some() => SlotScope::Personal,
-                AccountScope::Personal => return None,
-            };
-            Some(Slot {
-                name,
-                provider: account.provider(),
-                scope,
-                many: account.many,
-            })
-        })
+        .filter(|(name, _)| tool.is_none_or(|t| t.permits_account(name)))
+        .map(|(name, account)| Slot::for_account(name, account))
+        .filter(|slot| caller.principal().is_some() || slot.scope == SlotScope::App)
         .collect()
 }
 

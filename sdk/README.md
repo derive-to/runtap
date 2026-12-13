@@ -26,7 +26,19 @@ rerun the recorded check. Connection failures leave the link available
 for the owner to reconnect.
 
 Set `readOnly: true` on tools that only read data. MCP clients receive the
-published declaration as `annotations.readOnlyHint`.
+published declaration as `annotations.readOnlyHint`. The host blocks SQL writes,
+event emission and workflow mutations from these tools. A provider decides
+what its HTTP endpoints do, so only mark an external tool read-only if its
+requests really are queries.
+
+By default a tool can use all of its app’s declared accounts and HTTPS
+origins. Narrow that access per tool when an app mixes local and remote work.
+For example, set `network: {}` on a local query, `network: { accounts: ["work"] }`
+on a publisher or `network: { publicOrigins: ["https://api.github.com"] }` on
+a public lookup. The host enforces the list. Reviews only include those
+destinations. Local scheduled writes can recover their original receipt
+after interruption. A tool with restricted network access cannot start a
+workflow with wider app access. Use an app-wide tool to start a workflow.
 
 Use `openApiTool(spec, { origin, path, method, account })` to generate a
 tool from a selected OpenAPI 3.1 operation. Omit `account` for a public
