@@ -74,6 +74,22 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   assert.equal(item.catalog, undefined);
   assert.equal(await member.getByRole("button", { name: "Deployments" }).count(), 0);
   await member.screenshot({ path: join(out, "member.png") });
+
+  const [shared] = await (await member.request.get(origin + "/api/apps?connections=true")).json();
+  assert.equal(shared.catalog, undefined);
+  await member.goto(origin + "/catalog");
+  await member.getByRole("searchbox", { name: "Search catalog" }).pressSequentially("github.get_issue");
+  const task = member.getByRole("link", { name: "Get issue · github", exact: true });
+  await task.waitFor();
+  assert.equal(await member.getByRole("button", { name: "Install GitHub", exact: true }).count(), 0);
+  await member.getByLabel("Install options for GitHub").press("Enter");
+  await member.getByText("github · Shared with you", { exact: true }).waitFor();
+  assert.equal(await member.getByRole("button", { name: "Review update" }).count(), 0);
+  await task.press("Enter");
+  assert.equal(await member.getByLabel("Tool", { exact: true }).inputValue(), "get_issue");
+  assert.equal(new URL(member.url()).searchParams.get("app"), "github");
+  console.log("PASS catalog lookup opens an existing shared GitHub tool by keyboard without release or update controls");
+
   await api("apps/github/members/" + subject, { role: null }, "PUT");
   await member.getByText(/no longer have access/i).waitFor({ timeout: 15000 });
   assert.equal(await member.locator("#app-workspace").count(), 0);
