@@ -2,6 +2,7 @@ export type Version = { digest: string; source_revision: string; created_at?: nu
 export type App = {
   page?: boolean;
   integration?: boolean;
+  instance_entry?: string;
   catalog?: { feed: string; entry: string; release: string; origin?: string };
   id: string;
   name?: string;

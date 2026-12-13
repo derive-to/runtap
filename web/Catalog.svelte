@@ -79,10 +79,12 @@
   const byEntry = $derived.by(() => {
     const groups = new Map<string,Installation[]>();
     for (const app of installed) {
-      if (!app.catalog || app.catalog.feed !== feed) continue;
-      const group = groups.get(app.catalog.entry) ?? [];
+      const entry = app.catalog?.feed === feed ? app.catalog?.entry
+        : feed === session.user?.catalog ? app.instance_entry : undefined;
+      if (!entry) continue;
+      const group = groups.get(entry) ?? [];
       group.push(app);
-      groups.set(app.catalog.entry,group);
+      groups.set(entry,group);
     }
     return groups;
   });
@@ -287,7 +289,7 @@
                 <details class="group/options">
                   <summary class="absolute right-2 top-3 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted" aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
                   {#if !search.trim()}<p class="wrap-anywhere text-sm text-muted-foreground">{entry.description}</p>{/if}
-                  {#each matches as app (app.id)}<small class="block">{app.id} · v{app.catalog?.release}</small>{/each}
+                  {#each matches as app (app.id)}<small class="block">{app.id} · {app.catalog ? "v" + app.catalog.release : "Shared with you"}</small>{/each}
                   <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={"Install another " + entry.title}>Install another</Button>
                 </details>
                 <div class="mt-auto [&>.installation+.installation]:border-t">

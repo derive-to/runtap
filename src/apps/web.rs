@@ -261,6 +261,8 @@ struct Listing {
     integration: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     connection: Option<super::manifest::Connections>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance_entry: Option<String>,
     #[serde(flatten)]
     summary: AppSummary,
     editable: bool,
@@ -277,9 +279,16 @@ fn listing(
 ) -> Reply<Listing> {
     let mut summary = state.apps.get(&access.id)?;
     let integration = summary.catalog.is_some() && !summary.page;
+    let mut instance_entry = None;
     if !access.editable {
         summary.copied_from = None;
-        summary.catalog = None;
+        if let Some(release) = summary.catalog.take()
+            && integration
+            && options.connections
+            && crate::catalog::suggested().as_ref() == Some(&release.feed)
+        {
+            instance_entry = Some(release.entry);
+        }
     }
     let connection = if options.connections && summary.active.is_some() {
         connections(state, actor, &summary, access.editable)?
@@ -289,6 +298,7 @@ fn listing(
     Ok(Listing {
         integration,
         connection,
+        instance_entry,
         summary,
         editable: access.editable,
         owned: access.owned,
@@ -339,6 +349,7 @@ async fn copy(
         Json(Listing {
             integration: false,
             connection: None,
+            instance_entry: None,
             summary,
             editable: true,
             owned: true,
