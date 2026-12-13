@@ -224,6 +224,12 @@ try {
   await button("Deploy revision").click();
   await page.getByRole("heading", { name: "Review activation", ...exact }).waitFor();
   await page.locator("#candidate-version").filter({ hasText: thirdCommit }).waitFor();
+  const provenance = page.locator("#candidate-version");
+  const fullCommit = provenance.getByText(thirdCommit, exact);
+  assert.equal(await fullCommit.isVisible(), false);
+  await provenance.locator("summary").filter({ hasText: "Commit from uploader" }).click();
+  await fullCommit.waitFor();
+  await provenance.getByRole("button", { name: "Copy Commit from uploader", ...exact }).waitFor();
   await button("Confirm activation").click();
   await activeCommit(thirdCommit).waitFor();
   assert.deepEqual(cli("call", "release", "read"), { version: 3 });
