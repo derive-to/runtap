@@ -52,7 +52,16 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert(await rename.evaluate((el) => document.activeElement === el));
     await rename.press("Enter");
     assert.equal(await dialog.getByLabel("New account name").inputValue(), "Personal");
-    await dialog.getByRole("button", { name: "Cancel" }).click();
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await cancel.evaluate(async button => {
+      const dialog = button.closest("dialog");
+      const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+      button.click();
+      document.activeElement.click();
+      await closed;
+    });
+    assert.equal(await dialog.getByLabel("New account name").inputValue(), "Personal");
+    await cancel.click();
     await page.setViewportSize({ width: 1366, height: 900 });
     console.log("PASS dialog cancel, Escape, return focus and abandon draft");
     const data = {};
