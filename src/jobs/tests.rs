@@ -2194,6 +2194,14 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         .unwrap();
     execute(&store).await;
     let deferred = store.get(&gated.id).unwrap();
+    let due = deferred.summary.due_at;
+    let interrupted = store.claim_due(due).unwrap().unwrap();
+    store.mark_dispatched(&interrupted, due).unwrap();
+    store.recover(due).unwrap();
+    execute(&store).await;
+    let resumed = store.get(&gated.id).unwrap();
+    assert_eq!(resumed.summary.dispatched_at, None);
+    assert!(resumed.approved());
     db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
         .unwrap();
     let mut occupied = saturate();
