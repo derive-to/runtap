@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AuthorizedAgent, Principal, account_policy,
-    provider_oauth::{ProviderOAuth, Target},
+    provider_oauth::{ProviderOAuth, Target, TokenBundle},
     random_secret,
     users::user_active,
 };
@@ -46,6 +46,8 @@ pub enum AccountError {
     IdentityMismatch,
     #[error("The provider setup does not cover every linked service")]
     IncompleteGrant,
+    #[error("This sign-in would disable automatic renewal")]
+    MissingRenewal,
     #[error("The account provider is temporarily unavailable")]
     ProviderUnavailable,
     #[error("Account vault is locked")]
@@ -1290,33 +1292,35 @@ impl Accounts {
         Ok(result)
     }
 
-    pub(super) fn needs_explicit_scopes(
+    pub(super) fn review_oauth(
         &self,
         actor: &Principal,
         consent: OAuthConsent<'_>,
-    ) -> Result<bool> {
+    ) -> Result<Option<i64>> {
         let Target::Existing(id) = consent.target else {
-            return Ok(false);
+            return Ok(None);
         };
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         owned_oauth_identity(&tx, actor, &consent.family, id)?;
         consent.check(&tx, actor)?;
-        let known = tx
-            .prepare_cached("SELECT 1 FROM provider_oauth_grants WHERE account=?1 AND provider=?2")?
-            .exists(params![id, consent.slot.provider])?;
-        Ok(!known)
+        consent.grant_revision(&tx)
     }
 
     pub(super) fn save_custom_oauth(
         &self,
         actor: &Principal,
         save: OAuthConsent<'_>,
-        identity: &str,
-        encoded: &[u8],
+        grant_revision: Option<i64>,
+        bundle: &TokenBundle,
     ) -> Result<Account> {
+        let identity = bundle.identity();
+        let encoded = bundle.encode()?;
         self.write(|tx| {
             let resources = save.check(tx, actor)?;
+            if save.grant_revision(tx)? != grant_revision {
+                return Err(AccountError::StaleApproval);
+            }
             let mut account = match save.target {
                 Target::New(label) => {
                     let identity = Zeroizing::new(
@@ -1347,7 +1351,18 @@ impl Accounts {
             };
             let provider = save.slot.provider;
             let aad = associated_data(&account.id, actor.subject(), provider, true);
-            let sealed = self.vault.seal(&aad, encoded)?;
+            if grant_revision.is_some() && bundle.expires_without_refresh() {
+                let current = tx.query_row(
+                    "SELECT nonce,ciphertext FROM provider_oauth_grants WHERE account=?1 AND provider=?2",
+                    params![account.id, provider],
+                    |row| Ok(Sealed { nonce: row.get(0)?, ciphertext: row.get(1)? }),
+                )?;
+                let prior = self.vault.open(&aad, &current)?;
+                if TokenBundle::decode(&prior)?.can_refresh() {
+                    return Err(AccountError::MissingRenewal);
+                }
+            }
+            let sealed = self.vault.seal(&aad, &encoded)?;
             tx.execute(
                 "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4,?5)
                  ON CONFLICT(account,provider) DO UPDATE SET resources=excluded.resources,
@@ -1409,6 +1424,21 @@ impl Accounts {
 }
 
 impl OAuthConsent<'_> {
+    pub(super) fn grant_revision(&self, db: &Connection) -> Result<Option<i64>> {
+        let Target::Existing(id) = self.target else {
+            return Ok(None);
+        };
+        Ok(db
+            .query_row(
+                "SELECT COALESCE(r.revision,0) FROM provider_oauth_grants g
+             LEFT JOIN oauth_consent_revision r USING(account)
+             WHERE g.account=?1 AND g.provider=?2",
+                params![id, self.slot.provider],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     fn check(&self, tx: &Connection, actor: &Principal) -> Result<String> {
         require_current_browser_session(tx, actor)?;
         allowed(can_use(

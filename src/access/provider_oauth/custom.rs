@@ -215,7 +215,7 @@ pub(super) struct CustomPending {
     server: Server,
     pub(super) callback_key: String,
     response_issuer: bool,
-    require_granted_scope: bool,
+    grant_revision: Option<i64>,
     client: PendingClient,
 }
 
@@ -318,9 +318,9 @@ impl ProviderOAuth {
             Choice::Saved(client) => Some((client.id.as_str(), client.revision, &request)),
             _ => None,
         };
-        let require_granted_scope = state
+        let grant_revision = state
             .accounts
-            .needs_explicit_scopes(actor, account.consent(&target, saved)?)?;
+            .review_oauth(actor, account.consent(&target, saved)?)?;
         let scopes = &declaration.scopes;
         let discovery = self
             .discover(
@@ -363,11 +363,18 @@ impl ProviderOAuth {
                     &state.public_http,
                     declaration,
                     Grant::ClientCredentials,
-                    require_granted_scope,
+                    matches!(target, Target::Existing(_)) && grant_revision.is_none(),
                 )
                 .await?;
             return self
-                .save_custom_account(state, actor, &account, target, bundle, None)
+                .save_custom_account(
+                    state,
+                    actor,
+                    &account,
+                    account.consent(&target, None)?,
+                    grant_revision,
+                    bundle,
+                )
                 .map(Started::Connected);
         }
         let (client, client_id) = match input.client {
@@ -422,7 +429,7 @@ impl ProviderOAuth {
                 client,
                 callback_key,
                 response_issuer: discovery.response_issuer,
-                require_granted_scope,
+                grant_revision,
                 version: account.version.clone(),
             },
             target,
@@ -601,6 +608,10 @@ impl ProviderOAuth {
             }
             PendingClient::Entered(client) => (None, client.clone()),
         };
+        let consent = context.consent(&flow.target, client_revision)?;
+        if consent.grant_revision(&*accounts.db()?)? != pending.grant_revision {
+            return Err(Error::ConfigurationChanged);
+        }
         let grant = CustomGrant {
             kind: GrantKind::AuthorizationCode,
             provider: slot.provider.into(),
@@ -624,11 +635,17 @@ impl ProviderOAuth {
                     verifier: &flow.verifier,
                     redirect: &flow.redirect,
                 },
-                pending.require_granted_scope,
+                matches!(flow.target, Target::Existing(_)) && pending.grant_revision.is_none(),
             )
             .await?;
-        let account =
-            self.save_custom_account(state, actor, &context, flow.target, bundle, client_revision)?;
+        let account = self.save_custom_account(
+            state,
+            actor,
+            &context,
+            consent,
+            pending.grant_revision,
+            bundle,
+        )?;
         Ok(Connected {
             account,
             app: pending.app,
@@ -642,18 +659,16 @@ impl ProviderOAuth {
         state: &HostState,
         actor: &Principal,
         context: &AppAccount,
-        target: Target,
+        consent: OAuthConsent<'_>,
+        grant_revision: Option<i64>,
         bundle: TokenBundle,
-        client_revision: Option<(&str, i64, &ClientAccess)>,
     ) -> Result<Account> {
-        let consent = context.consent(&target, client_revision)?;
-        let encoded = bundle.encode()?;
         state
             .apps
             .pin_versions([(context.app.clone(), context.version.clone())], || {
                 state
                     .accounts
-                    .save_custom_oauth(actor, consent, bundle.identity(), &encoded)
+                    .save_custom_oauth(actor, consent, grant_revision, &bundle)
             })
             .map_err(|_| Error::State)?
             .map_err(|error| match error {

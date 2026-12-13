@@ -23,7 +23,7 @@ use super::{
 };
 use custom::CustomPending;
 use server::{Discovery, GrantKind, ServerDeclaration, reject_host_origin};
-use token::TokenBundle;
+pub(super) use token::TokenBundle;
 
 const FLOW_TTL: Duration = Duration::from_secs(600);
 const MAX_PENDING: usize = 256;

@@ -387,7 +387,9 @@ class Provider(BaseHTTPRequestHandler):
             del tokens["scope"]
         CUSTOM_USERS[f"Bearer {access}"] = "second-fixture-user" if scenario == "different_identity" else "first-fixture-user"
         CUSTOM_SCOPES[f"Bearer {access}"] = scope
-        if scenario != "permanent":
+        if scenario == "short_lived":
+            tokens["expires_in"] = 1
+        elif scenario != "permanent":
             refresh = "fixture-refresh-" + secrets.token_urlsafe(27)
             REFRESH_TOKENS[refresh] = (scenario, access)
             CUSTOM_CREDENTIALS[refresh] = client

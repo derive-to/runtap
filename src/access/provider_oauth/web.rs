@@ -236,6 +236,10 @@ impl From<Error> for ApiError {
                 StatusCode::CONFLICT,
                 "This setup doesn’t cover all services using this account. Choose a setup that covers them or connect a separate account.",
             ),
+            Error::Account(AccountError::MissingRenewal) => Self(
+                StatusCode::CONFLICT,
+                "This sign-in would stop automatic renewal. We kept your existing connection. Choose a setup with offline access or connect a separate account.",
+            ),
             Error::Account(AccountError::PolicyChanged) => Self(
                 StatusCode::CONFLICT,
                 "The provider client or account changed. Start again with the current settings.",

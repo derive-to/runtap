@@ -23,6 +23,7 @@ done
 RUNTAP_PROVIDER_FIXTURE_PORT=$(cat "$fixture/port")
 RUNTAP_PROVIDER_FIXTURE_CA="$fixture/ca.pem"
 export RUNTAP_PROVIDER_FIXTURE_PORT RUNTAP_PROVIDER_FIXTURE_CA
+cargo test --locked --lib access::provider_oauth::tests::renewal:: -- --ignored --nocapture --test-threads=1
 cargo test --locked --lib access::provider_oauth::tests::changing_a_shared_api_preserves_each_editors_independent_links -- --ignored --nocapture
 cargo test --locked --lib access::provider_oauth::tests::scoped_identity_https_fixture -- --ignored --nocapture
 cargo test --locked --lib access::provider_oauth::tests::custom_https_fixture -- --ignored --nocapture
