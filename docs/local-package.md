@@ -55,7 +55,9 @@ dashboard for unfinished work before stopping or upgrading.
 
 ## Back up and restore
 
-Run `runtap stop` before copying your profile (default `~/.runtap`). Back up
+Run `runtap stop` before copying your profile (default `~/.runtap`). Copy
+the whole folder at once, preserving hard links. Never mix files from
+different snapshots. Back up
 `~/.runtap-keys` separately in encrypted storage. The profile’s `vault-id`
 identifies its key. If you set `RUNTAP_VAULT_KEY_FILE` before first start,
 save that private file instead and configure the same path on restore.

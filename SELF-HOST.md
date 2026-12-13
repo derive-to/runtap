@@ -95,8 +95,9 @@ To change configuration, edit `/srv/runtap/runtap.env` and run
 
 ## Back up
 
-Choose a new file outside the data directory. Runtap stops both services
-during the copy and resumes those that were running. The archive contains
+Choose a new file outside the data directory. Leave settings and files
+unchanged until the command finishes. Runtap stops both services during
+the copy and resumes those that were running. The archive contains
 private data and keys. Store it encrypted off the server together with
 the exact release archive used to run this instance.
 
