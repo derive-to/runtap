@@ -6,10 +6,19 @@ import { dashboardSession } from "./dashboard.mjs";
 const sourceApp = "mailroom";
 const targetApp = "reporting";
 const service = "https://runtap-lineage.invalid";
-const source = `import {defineApp} from "@runtap/sdk";
+const source = `import {defineApp,workflow} from "@runtap/sdk";
+const input={type:"object"};
+const read=async({accounts})=>({text:(await accounts("inbox"))[0].id});
 export default defineApp({
   accounts:{inbox:{origin:'${service}',scope:"personal",many:true}},
-  tools:{read:{readOnly:true,input:{type:"object"},run:async({accounts})=>({text:(await accounts("inbox"))[0].id})}}
+  workflows:{report:workflow({input},async({step})=>step.do("read",read))},
+  tools:{
+    read:{readOnly:true,input,run:read},
+    report:{input,run:({workflows})=>workflows.start({workflow:"report",input:{},key:"summary"})},
+    lookup:{readOnly:true,input,run:({workflows},args)=>workflows.get(args)},
+    children:{readOnly:true,input,run:({workflows})=>workflows.list()},
+    stop:{input,run:({workflows},args)=>workflows.terminate(args)}
+  }
 })`;
 const target = `import {defineApp,workflow} from "@runtap/sdk";
 const body={type:"object"};
@@ -85,6 +94,43 @@ async function checkResultAccess({ api, authorize }) {
   console.log("PASS SDK controls honor separate scheduling and run-read grants on lookup, list, replay and termination.");
 }
 
+async function checkResultPolicy(api, authorize, work, home) {
+  const app = sourceApp;
+  const { client, select } = await authorize("Mailbox reader", {
+    app_tools: [{ app, mode: "all" }], permissions: { schedule: true, read: true },
+  }, { app, account: work });
+  const call = async (name, args = {}) => {
+    const reply = await client.callTool({ name, arguments: args });
+    assert.ok(!reply.isError);
+    return reply.structuredContent;
+  };
+  try {
+    const { run } = await call("__runtap.schedule", { tool: app + ".read", due_at: Date.now() + 1000 });
+    const report = await call(app + ".report");
+    const lookup = (tool) => call(app + "." + tool, { run: report.id });
+    await waitFor(api, "apps/" + app + "/workflow-runs/" + report.id, (row) => row.status === "complete");
+    await waitFor(api, "apps/" + app + "/jobs/" + run.id, (row) => row.job.state === "completed");
+    const status = () => call("__runtap.run", { id: run.id });
+    assert.deepEqual((await status()).result, { text: work });
+    assert.deepEqual((await lookup("lookup")).output, { text: work });
+    await select(home);
+    assert.deepEqual(await call(app + ".read"), { text: home });
+    await assert.rejects(status(), /Run unavailable for this grant/);
+    await assert.rejects(lookup("lookup"), /request access/);
+    await assert.rejects(lookup("stop"), /request access/);
+    await assert.rejects(call(app + ".report"), /request access/);
+    assert.deepEqual((await call(app + ".children")).items, []);
+    await select();
+    await assert.rejects(call(app + ".report"), /request access/);
+    await select(work);
+    assert.deepEqual((await status()).result, { text: work });
+    assert.deepEqual((await lookup("lookup")).output, { text: work });
+    console.log("PASS Narrowing personal accounts hides old results. Reauthorizing that account restores access.");
+  } finally {
+    await client.close();
+  }
+}
+
 async function checkLineage({ api, authorize }, owner, subject) {
   const app = sourceApp;
   const connect = async (label) => {
@@ -94,6 +140,7 @@ async function checkLineage({ api, authorize }, owner, subject) {
   };
   const work = await connect("Work");
   const home = await connect("Personal");
+  await checkResultPolicy(api, authorize, work, home);
   const { client, select } = await authorize("Report agent", { workspace: true }, { app, account: work });
   const use = async (tool, input = {}) => {
     const plan = {
