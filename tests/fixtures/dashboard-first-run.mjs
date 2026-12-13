@@ -48,12 +48,14 @@ try {
   await byLink(baseline ? "Catalog" : "Connect an agent").waitFor();
   if (!baseline) {
     const sample = page.getByRole("region", { name: "Sample app" });
-    await sample.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
-    await sample.getByText("Sample app", { exact: true }).waitFor();
+    const title = sample.getByRole("heading", { name: "Ledger", exact: true });
+    const badge = sample.getByText("Sample app", { exact: true });
     const install = sample.getByRole("button", { name: "Install Ledger", exact: true });
     await install.waitFor();
     for (const width of [390, 1360]) {
       await page.setViewportSize({ width, height: 844 });
+      assert.ok(await title.isVisible());
+      assert.ok(await badge.isVisible());
       assert.ok(await install.isVisible());
       assert.ok(await install.evaluate(button => {
         const { top, bottom, left, right } = button.getBoundingClientRect();

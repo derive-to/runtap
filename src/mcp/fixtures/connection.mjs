@@ -55,7 +55,10 @@ try {
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   const tokens = page.getByRole("button", { name: "Scoped tokens" });
   await tokens.click();
-  await page.getByText("Install an app from the", { exact: false }).waitFor();
+  const empty = page.locator("#token-setup").getByText("Install tools from the catalog or add a remote connector in Integrations to give a client access to its tools.", { exact: true });
+  await empty.waitFor();
+  assert.equal(await empty.getByRole("link", { name: "catalog" }).getAttribute("href"), "/catalog");
+  assert.equal(await empty.getByRole("link", { name: "Integrations" }).getAttribute("href"), "/accounts");
   assert.equal(await page.getByRole("button", { name: "Create scoped HTTP token", exact: true }).count(), 0);
   if (evidence) {
     await mkdir(evidence, { recursive: true });
