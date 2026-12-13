@@ -2636,6 +2636,50 @@ async fn busy_claim_read_defers_without_misreporting_an_unavailable_build() {
 
 #[tokio::test]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn busy_app_does_not_fail_a_delayed_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let input = AuthoredStartInput {
+        workflow: "delayed".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    let read = || store.authored_run("ledger", &run.id, |_| true).unwrap();
+    execute_authored(&store, &runtime).await;
+    assert_eq!(read().status, "waiting");
+    let app = dir.path().join("apps/ledger.sqlite3");
+    for (lock, step) in [
+        ("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE", "wait"),
+        ("BEGIN IMMEDIATE", "save"),
+    ] {
+        let hold = Connection::open(&app).unwrap();
+        hold.execute_batch(lock).unwrap();
+        execute_authored(&store, &runtime).await;
+        drop(hold);
+        let deferred = read();
+        assert_eq!(deferred.step.as_deref(), Some(step));
+        assert_eq!(deferred.error, None);
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    }
+    execute_authored(&store, &runtime).await;
+    execute_authored(&store, &runtime).await;
+    let done = read();
+    assert_eq!(done.status, "complete");
+    assert_eq!(done.output, Some(json!({"text":"once"})));
+    let data = Connection::open(app).unwrap();
+    assert_eq!(
+        data.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_write() {
     use crate::runner::RunnerError;
     let dir = tempfile::tempdir().unwrap();
