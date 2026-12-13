@@ -671,6 +671,100 @@ async fn interrupted_mutation_stopped_before_restart_keeps_only_the_committed_st
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn authored_step_needs_fresh_approval_after_a_token_change_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let work = personal_reporter(&host, "Work").await;
+    link_reporter(&host, &work).await;
+    let run = start_fixture_workflow(&host, "gated").await;
+    let waiting = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
+    let decision = |run: &Value| format!("{app}/jobs/{}", run["review"]["id"].as_str().unwrap());
+    let original = decision(&waiting);
+    let proposal = value(
+        host.admin(Method::GET, &format!("{original}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+    let defer_dispatch = |due: i64| {
+        assert_eq!(
+            db.execute(
+                "UPDATE scheduled_jobs SET due_at=?2 WHERE id=?1",
+                rusqlite::params![waiting["id"].as_str().unwrap(), due],
+            )
+            .unwrap(),
+            1
+        );
+    };
+    defer_dispatch(i64::MAX);
+    assert_eq!(
+        host.decide(&original, &proposal["token"]).await,
+        StatusCode::NO_CONTENT
+    );
+    let rotated = host
+        .admin(
+            Method::PUT,
+            &format!("/api/accounts/{work}"),
+            Some(json!({"token":"synthetic-replacement"})),
+        )
+        .await;
+    assert_eq!(rotated.status(), StatusCode::NO_CONTENT);
+    drop(host.daemon);
+    defer_dispatch(0);
+
+    let host = Host::start(&profile).await;
+    let next = wait_workflow(&host, &run, |r| {
+        matches!(
+            r["status"].as_str(),
+            Some("waiting" | "errored" | "complete")
+        )
+    })
+    .await;
+    assert_eq!(next["status"], "waiting", "{next}");
+    assert_eq!(next["step"], waiting["step"]);
+    assert_eq!(next["review"]["tool"], "restricted");
+    let renewed = decision(&next);
+    assert_ne!(renewed, original);
+    assert_eq!(
+        host.decide(&original, &proposal["token"]).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        host.decide(&renewed, &proposal["token"]).await,
+        StatusCode::CONFLICT
+    );
+    let fresh = value(
+        host.admin(Method::GET, &format!("{renewed}/approval"), None)
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(fresh["input"], json!({"text":"A"}));
+    assert_eq!(fresh["accounts"][0]["label"], "Work");
+    assert_eq!(fresh["accounts"], proposal["accounts"]);
+    let count = format!("{app}/tools/count");
+    let rows = host.admin(Method::POST, &count, Some(json!({}))).await;
+    assert_eq!(value(rows, StatusCode::OK).await["total"], 0);
+    drop(host.daemon);
+
+    let host = Host::start(&profile).await;
+    assert_eq!(
+        host.decide(&renewed, &fresh["token"]).await,
+        StatusCode::NO_CONTENT
+    );
+    let done = wait_workflow(&host, &run, |r| r["status"] == "complete").await;
+    assert_eq!(done["output"], json!({"text":"A"}));
+    let rows = host.admin(Method::POST, &count, Some(json!({}))).await;
+    assert_eq!(value(rows, StatusCode::OK).await["total"], 1);
+    assert_eq!(mutation_receipts(&profile), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn oversized_history_rolls_back_the_mutation_and_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
