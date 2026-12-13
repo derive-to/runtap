@@ -343,23 +343,18 @@ fn mutation_receipts(profile: &Path) -> i64 {
         .unwrap()
 }
 
-async fn interrupt_reviewed_write(
-    host: Host,
-    profile: &Path,
-    run: &str,
-    save: &str,
-    token: &Value,
-    replacement: &str,
-) -> Host {
-    let count = "/api/apps/workflow-ledger/tools/count";
+fn withhold_checkpoint(profile: &Path) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER unavailable_checkpoint BEFORE INSERT ON authored_workflow_checkpoints
         BEGIN SELECT RAISE(ABORT,'checkpoint unavailable'); END;",
     )
     .unwrap();
-    let (a, b) = tokio::join!(host.decide(save, token), host.decide(save, token));
-    assert_ne!(a.is_success(), b.is_success());
+    db
+}
+
+async fn wait_for_committed_write(host: &Host, profile: &Path, run: &str) {
+    let count = "/api/apps/workflow-ledger/tools/count";
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let committed = value(
@@ -379,11 +374,28 @@ async fn interrupt_reviewed_write(
     assert_eq!(interrupted["status"], "running");
     assert_eq!(interrupted["step"], "save");
     assert_eq!(mutation_receipts(profile), 1);
-    link_reporter(&host, replacement).await;
+}
+
+fn crash_before_checkpoint(host: Host, db: &rusqlite::Connection) {
     drop(host.daemon);
     db.execute_batch("DROP TRIGGER unavailable_checkpoint")
         .unwrap();
-    drop(db);
+}
+
+async fn interrupt_reviewed_write(
+    host: Host,
+    profile: &Path,
+    run: &str,
+    save: &str,
+    token: &Value,
+    replacement: &str,
+) -> Host {
+    let db = withhold_checkpoint(profile);
+    let (a, b) = tokio::join!(host.decide(save, token), host.decide(save, token));
+    assert_ne!(a.is_success(), b.is_success());
+    wait_for_committed_write(&host, profile, run).await;
+    link_reporter(&host, replacement).await;
+    crash_before_checkpoint(host, &db);
     Host::start(profile).await
 }
 
@@ -423,6 +435,122 @@ async fn full_history_stops_a_child_before_it_starts() {
         .unwrap();
     assert_eq!(history, 1024 * 1024);
     assert_eq!(runs, 1, "the only run should be the parent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn interrupted_mutation_survives_repeated_receipt_read_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let db = withhold_checkpoint(&profile);
+    let path = start_fixture_workflow(&host, "quick").await;
+    wait_for_committed_write(&host, &profile, &path).await;
+    crash_before_checkpoint(host, &db);
+    let app_db = rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3")).unwrap();
+    app_db
+        .execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN result TO unavailable")
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE reads (at INTEGER);
+         CREATE TRIGGER count_reads AFTER UPDATE OF due_at ON scheduled_jobs
+         WHEN OLD.state='dispatched' AND NEW.state IN ('pending','failed')
+         BEGIN INSERT INTO reads VALUES (NEW.due_at); END;",
+    )
+    .unwrap();
+    let host = Host::start(&profile).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while db
+            .query_row("SELECT count(*) FROM reads", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            < 4
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("four attempts to recover the receipt");
+    drop(host.daemon);
+    assert_eq!(mutation_receipts(&profile), 1);
+    app_db
+        .execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
+        .unwrap();
+    let host = Host::start(&profile).await;
+    let done = wait_workflow(&host, &path, |r| {
+        matches!(r["status"].as_str(), Some("complete" | "errored"))
+    })
+    .await;
+    assert_eq!(done["status"], "complete", "{done}");
+    assert_eq!(done["output"], json!({"text":"A"}));
+    assert_eq!(mutation_receipts(&profile), 0);
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn interrupted_mutation_stopped_before_restart_keeps_only_the_committed_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    link_reporter(&host, &personal_reporter(&host, "Work").await).await;
+    let path = start_fixture_workflow(&host, "followup").await;
+    let waiting = wait_workflow(&host, &path, |r| r["review"].is_object()).await;
+    let decision = format!("{app}/jobs/{}", waiting["review"]["id"].as_str().unwrap());
+    let db = withhold_checkpoint(&profile);
+    assert_eq!(
+        host.approve(&decision).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    wait_for_committed_write(&host, &profile, &path).await;
+    let stopped = value(
+        host.admin(Method::DELETE, &path, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(stopped["status"], "terminated");
+    crash_before_checkpoint(host, &db);
+    let host = Host::start(&profile).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let view = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
+            assert_eq!(view, stopped);
+            if db
+                .query_row("SELECT state FROM scheduled_jobs", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+                == "cancelled"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("cancellation finalized after recovery");
+    let history: String = db
+        .query_row(
+            "SELECT json_group_array(json(receipt)) FROM authored_workflow_checkpoints",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&history).unwrap(),
+        json!([{"step":{"name":"save","kind":"mutation"},"output":{"text":"A"}}])
+    );
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 1);
+    assert_eq!(mutation_receipts(&profile), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
