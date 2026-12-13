@@ -26,6 +26,7 @@ const SCHEMA: &str = "
             ELSE 0
         END),
         subject TEXT CHECK(subject<>''),
+        name TEXT CHECK(name IS NULL OR (length(name) BETWEEN 1 AND 96 AND declaration IS NULL)),
         declaration TEXT,
         automatic INTEGER NOT NULL CHECK(automatic=0 OR (automatic=1 AND subject IS NOT NULL AND declaration IS NOT NULL)),
         manually_paused INTEGER NOT NULL DEFAULT 0 CHECK(manually_paused IN (0,1)),
@@ -69,7 +70,7 @@ const READY: &str = "(last.id IS NULL OR last.state IN ('completed','cancelled',
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
-    coalesce(plan.steps,'[]'),anchor.workflow,series.declaration";
+    coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration)";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -86,6 +87,8 @@ pub struct ScheduledStep {
 #[derive(Debug, Serialize)]
 pub struct RecurringSchedule {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub app_id: String,
     pub version: String,
     pub tool: String,
@@ -143,6 +146,7 @@ impl RecurringSchedule {
             steps: crate::sqlite::json(row, 14)?,
             last_workflow: row.get(15)?,
             declaration: row.get(16)?,
+            name: row.get(17)?,
             last_state,
             last_failure,
             run_as: if row.get(12)? {
@@ -157,12 +161,18 @@ impl RecurringSchedule {
     }
 }
 
+pub(super) enum ScheduleName<'a> {
+    Label(&'a str),
+    Declared { name: &'a str, automatic: bool },
+}
+
 impl JobStore {
     pub(super) fn schedule_workflow(
         &self,
         request: WorkflowRequest,
         version: &str,
         mut cadence: Cadence,
+        name: Option<&str>,
         now: i64,
     ) -> Result<RecurringSchedule> {
         validate_plan(&request, version, now)?;
@@ -182,11 +192,11 @@ impl JobStore {
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO recurring_schedules
-                (id,app_id,version,tool,effect,input,cadence,approval_required,next_due,created_at,subject,automatic)
-                VALUES (?1,?2,?3,'workflow',?4,'{}',?5,?6,?7,?8,?9,0)",
+                (id,app_id,version,tool,effect,input,cadence,approval_required,next_due,created_at,subject,automatic,name)
+                VALUES (?1,?2,?3,'workflow',?4,'{}',?5,?6,?7,?8,?9,0,?10)",
                 params![
                     id, request.app_id, version, effect.database(), serde_json::to_string(&cadence)?,
-                    approval_required, due, now, owner.map(|o| &o.subject),
+                    approval_required, due, now, owner.map(|o| &o.subject), name,
                 ],
             )?;
             tx.execute(
@@ -211,28 +221,18 @@ impl JobStore {
             approval_required,
             now,
             RunIdentity::App,
+            None,
         )
     }
 
     pub(super) fn create_recurring_as(
-        &self,
-        target: Schedule,
-        cadence: Cadence,
-        approval_required: bool,
-        now: i64,
-        identity: RunIdentity,
-    ) -> Result<RecurringSchedule> {
-        self.add_recurring(target, cadence, approval_required, now, identity, None)
-    }
-
-    pub(super) fn add_recurring(
         &self,
         mut target: Schedule,
         mut cadence: Cadence,
         approval_required: bool,
         now: i64,
         identity: RunIdentity,
-        declaration: Option<super::declared::Registration<'_>>,
+        name: Option<ScheduleName<'_>>,
     ) -> Result<RecurringSchedule> {
         if !matches!(identity, RunIdentity::App | RunIdentity::Personal { .. }) {
             return Err(JobError::Invalid("recurrence identity"));
@@ -241,13 +241,18 @@ impl JobStore {
         let input = schedule_input(&target, now)?;
         let id = random_id::<16>()?;
         self.write(|tx| {
-            if let Some(declaration) = declaration {
-                super::declared::reserve(tx, &target, declaration.name, identity.subject(), now)?;
-            }
+            let (label, declaration, automatic) = match name {
+                Some(ScheduleName::Declared { name, automatic }) => {
+                    super::declared::reserve(tx, &target, name, identity.subject(), now)?;
+                    (None, Some(name), automatic)
+                }
+                Some(ScheduleName::Label(label)) => (Some(label), None, false),
+                None => (None, None, false),
+            };
             tx.execute(
                 "INSERT INTO recurring_schedules
-             (id,app_id,version,tool,effect,input,cadence,approval_required,next_due,created_at,subject,declaration,automatic)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+             (id,app_id,version,tool,effect,input,cadence,approval_required,next_due,created_at,subject,declaration,automatic,name)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                 params![
                     id,
                     target.app_id,
@@ -258,7 +263,7 @@ impl JobStore {
                     serde_json::to_string(&cadence)?,
                     approval_required,
                     target.due_at,
-                    now, identity.subject(), declaration.map(|d| d.name), declaration.is_some_and(|d| d.automatic),
+                    now, identity.subject(), declaration, automatic, label,
                 ],
             )?;
             read_created(tx, &id)

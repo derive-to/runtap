@@ -105,6 +105,7 @@ a Monday check-in and waits for review before copying the saved text to notes.
 
 ```json
 {
+  "name": "Monday check-in for notes",
   "run_as": "personal",
   "cron": { "expression": "0 9 * * MON", "timezone": "UTC" },
   "steps": [
@@ -125,4 +126,6 @@ Use at most 16 steps. Omit app_id for the current app. Keys in from_previous
 are input fields, values are JSON pointers into the immediately preceding
 result. Inspect each tool's schema before composing it. Choose personal for
 your own identity or app for explicitly shared access. Never put credentials
-in a plan. For a single run replace cron with due_at in Unix milliseconds.
+in a plan. Use an optional name of up to 96 characters to identify recurring
+work in **Automations**. For a single run replace name and cron with due_at
+in Unix milliseconds.

@@ -64,6 +64,8 @@ Open **Automations** to check or pause the schedule.
 
 Open **Automations** to see recurring schedules across your apps. Check the
 next run in your local time and the schedule in its configured time zone.
+After downtime, Runtap runs missed work once and keeps the original schedule.
+If you pause an automation, Runtap skips the times you missed.
 Follow an alert to **Runs** to review the inputs or find the failed step.
 If the outcome is uncertain, check the destination before trying again.
 Use **Activity** for individual tool calls, including one-off work.

@@ -97,7 +97,7 @@ impl WorkflowReview {
             .collect::<Vec<_>>();
         Self {
             agent: agent.clone(),
-            plan: json!({"schedule":rule.id,"version":rule.version,"run_as":rule.run_as,
+            plan: json!({"schedule":rule.id,"name":rule.name,"version":rule.version,"run_as":rule.run_as,
                 "cadence":rule.cadence,"steps":steps}),
             expected: None,
         }
@@ -265,7 +265,7 @@ mod tests {
                 .unwrap();
         };
         relink();
-        let plan = json!({"run_as":"personal","cron":{"expression":"0 9 * * MON","timezone":"UTC"},
+        let plan = json!({"name":"Monday digest","run_as":"personal","cron":{"expression":"0 9 * * MON","timezone":"UTC"},
             "steps":[{"tool":"record","input":{"id":9007199254740993_u64}},
                 {"app_id":"outbox","tool":"record","input":{},"from_previous":{"message":"/saved"}}]});
         let audience = "https://runtap.test/mcp";
@@ -317,7 +317,21 @@ mod tests {
             preview(wrong).await,
             Err(ApiError(StatusCode::BAD_REQUEST, _))
         ));
+        for name in ["", "  ", "misleading\nlabel", "A\u{202e}B", &"x".repeat(97)] {
+            let mut invalid = plan.clone();
+            invalid["name"] = json!(name);
+            assert!(matches!(
+                preview(invalid).await,
+                Err(ApiError(StatusCode::BAD_REQUEST, _))
+            ));
+        }
         let review = preview(plan.clone()).await.ok().unwrap();
+        let mut renamed = review.clone();
+        renamed["plan"]["name"] = json!("Another plan");
+        assert!(matches!(
+            activate(renamed).await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
         assert_eq!(review["apps"]["outbox"]["accounts"][0]["label"], "Work");
         assert_eq!(review["steps"][1]["approval_required"], true);
         assert!(
@@ -371,6 +385,7 @@ mod tests {
         let control = |action| workspace_control(&host, &actor, &agent, "tracker", id, action);
         let rows = list().await.ok().unwrap();
         assert_eq!(rows[0]["id"], id);
+        assert_eq!(rows[0]["name"], "Monday digest");
         assert!(!rows.to_string().contains("9007199254740993"));
         assert!(!rows.to_string().contains("fixture value"));
         assert!(
@@ -495,6 +510,7 @@ mod tests {
                 true,
                 1,
                 RunIdentity::personal(&actor),
+                None,
             )
             .unwrap();
         let review = workspace_schedule(&host, &agent, "outbox", &personal.id, "run")

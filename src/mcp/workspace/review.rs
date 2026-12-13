@@ -334,7 +334,7 @@ impl Workspace {
                     crate::jobs::activate_workflow(host, reviewer, actor, app, workflow.clone())
                         .await?;
                 return Ok(
-                    json!({"status":"approved","app":app,"id":run["id"],"next_due":run["next_due"],
+                    json!({"status":"approved","app":app,"id":run["id"],"name":run["name"],"next_due":run["next_due"],
                     "runs_url":format!("{}/apps?app={app}&view=runs",host.origin())}),
                 );
             }

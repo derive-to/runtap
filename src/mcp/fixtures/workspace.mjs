@@ -9,6 +9,9 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
     await page.goto(proposal.approval_url);
     const button = page.getByRole("button", { name: "Approve request" });
     await button.waitFor();
+    if (["workflow", "workflow-only", "pause", "cancel"].includes(name)) {
+      await page.getByRole("heading", { name: /Monday team check-in/ }).waitFor();
+    }
     assert.ok((await page.locator("body").innerText()).includes(app));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (evidence) await page.screenshot({path:join(evidence, name + ".png"), fullPage:true});
@@ -44,17 +47,20 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual(write.granted, [{app, tool:"record"}]);
   await invoke(call, "record", { message: "preserve this" });
   const plan = {
-    run_as:"personal", cron:{expression:"0 9 * * MON", timezone:"UTC"},
+    name:"Monday team check-in", run_as:"personal", cron:{expression:"0 9 * * MON", timezone:"UTC"},
     steps:[{tool:"record",input:{message:"weekly"}}],
   };
   const proposal = await request("workflow", { plan });
   const flow = await approve(call, proposal, "workflow");
   assert.ok(flow.id);
+  assert.equal(flow.name, plan.name);
   const next = await connect();
   const ownSchedules = () => next("runtap_read", { topic:"schedules", app });
-  assert.equal((await ownSchedules()).schedules[0].id, flow.id);
+  const [discovered] = (await ownSchedules()).schedules;
+  assert.equal(discovered.id, flow.id);
+  assert.equal(discovered.name, plan.name);
   await page.getByRole("link", { name: "Automations", exact: true }).click();
-  const pause = page.getByRole("button", { name: /^Pause / });
+  const pause = page.getByRole("button", { name: /^Pause Monday team check-in/ });
   await pause.click();
   const resume = page.getByRole("button", { name: /^Resume / });
   await resume.waitFor();

@@ -200,6 +200,7 @@ mod tests {
                 },
                 &owner_version,
                 Cadence::Interval { every_seconds: 60 },
+                None,
                 0,
             )
             .unwrap()

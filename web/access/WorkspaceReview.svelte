@@ -12,6 +12,7 @@
   import { cadence, type Cadence, type Schedule } from "../runs/cadence";
 
   type Plan = {
+    name?: string;
     run_as: "personal" | "app";
     cron?: Cadence["cron"] | null;
     every_seconds?: number | null;
@@ -167,7 +168,7 @@
     {#if review.control}
       {@const schedule = review.control.schedule}
       <section>
-        <h3>{cadence(schedule)}</h3>
+        <h3>{#if schedule.name}<bdi>{schedule.name}</bdi> · {/if}{cadence(schedule)}</h3>
         <p>Schedule ID <code>{schedule.id}</code></p>
         <p>{schedule.run_as === "personal" ? "Personal account" : "Shared app account"} · {review.control.retired ? "Retired version" : schedule.suspended ? "Suspended" : schedule.paused ? "Paused" : "Active schedule"}</p>
         {#if workflow}
@@ -185,7 +186,7 @@
       </section>
     {:else if workflow && plan}
       <section>
-        <h3>{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
+        <h3>{#if plan.name}<bdi>{plan.name}</bdi> · {/if}{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
         {#if plan.due_at != null}<p>Starts {new Date(plan.due_at).toLocaleString()}</p>{/if}
         <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
         <p>This workflow can run after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>

@@ -777,6 +777,58 @@ fn recurring_jobs_coalesce_missed_intervals_and_keep_cadence_after_reopen() {
 }
 
 #[test]
+fn downtime_runs_once_but_manual_pause_skips_missed_times() {
+    for timing in [
+        Cadence::Interval { every_seconds: 60 },
+        Cadence::Calendar {
+            cron: cadence::CronTiming {
+                expression: "* * * * *".into(),
+                timezone: "UTC".into(),
+            },
+        },
+    ] {
+        let (dir, store) = temp_store();
+        let rule = store
+            .create_recurring_as(
+                schedule(60_000, Effect::Local),
+                timing,
+                false,
+                0,
+                RunIdentity::App,
+                Some(recurring::ScheduleName::Label("Morning digest")),
+            )
+            .unwrap();
+        drop(store);
+        let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+        let claim = store.claim_due(321_000).unwrap().unwrap();
+        store.mark_dispatched(&claim, 321_001).unwrap();
+        store.complete(&claim, &json!({}), 321_002).unwrap();
+        assert_eq!(
+            store.list_recurring("ledger", 1).unwrap()[0]
+                .name
+                .as_deref(),
+            Some("Morning digest")
+        );
+        assert!(store.claim_due(321_003).unwrap().is_none());
+        assert_eq!(store.next_due().unwrap(), Some(360_000));
+        let access = || recurring::ScheduleAccess {
+            app: "ledger",
+            id: &rule.id,
+            active_version: Some(VERSION),
+            subject: "editor",
+            shared: true,
+        };
+        store.set_recurring_paused(access(), true, 330_000).unwrap();
+        store
+            .set_recurring_paused(access(), false, 510_000)
+            .unwrap();
+        assert!(store.claim_due(510_000).unwrap().is_none());
+        assert_eq!(store.next_due().unwrap(), Some(540_000));
+        assert_eq!(store.list(Some("ledger"), 100).unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn recurring_approvals_do_not_accumulate_and_cancellation_fences_dispatch() {
     let (_dir, store) = temp_store();
     let series = store
@@ -1139,6 +1191,7 @@ fn a_private_recurring_rule_preserves_its_subject_and_hides_each_occurrence() {
             false,
             1,
             private.clone(),
+            None,
         )
         .unwrap();
     assert_eq!(rule.run_as, RunMode::Personal);
@@ -1199,6 +1252,7 @@ fn cron_controls_persist_pause_skip_muted_ticks_and_keep_the_original_cadence() 
             true,
             1,
             RunIdentity::App,
+            None,
         )
         .unwrap();
     let access = || ScheduleAccess {
@@ -1269,6 +1323,7 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
             true,
             0,
             identity.clone(),
+            None,
         )
         .unwrap();
     let access = |subject, active_version| ScheduleAccess {
@@ -1335,6 +1390,7 @@ fn opening_existing_interval_rules_keeps_pin_identity_and_approval() {
             true,
             10,
             RunIdentity::personal(&owner),
+            None,
         )
         .unwrap();
     assert!(store.claim_due(1000).unwrap().is_none());
@@ -1383,6 +1439,7 @@ fn an_unusable_stored_cron_rule_cannot_block_unrelated_jobs() {
             false,
             1,
             RunIdentity::App,
+            None,
         )
         .unwrap();
     let db = store.connect(false).unwrap();
@@ -1476,6 +1533,7 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
             Cadence::Interval {
                 every_seconds: 604800,
             },
+            Some("Weekly digest"),
             1,
         )
         .unwrap()
@@ -1678,7 +1736,13 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
         from_previous: Default::default(),
     });
     store
-        .schedule_workflow(request, VERSION, Cadence::Interval { every_seconds: 60 }, 1)
+        .schedule_workflow(
+            request,
+            VERSION,
+            Cadence::Interval { every_seconds: 60 },
+            None,
+            1,
+        )
         .unwrap();
     let first = store.claim_due(20).unwrap().unwrap();
     store.begin_external(&first, 21).unwrap();

@@ -45,12 +45,6 @@ impl DeclaredSchedule {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Registration<'a> {
-    pub name: &'a str,
-    pub automatic: bool,
-}
-
 pub(super) fn automatic(db: &Connection, job: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM recurring_schedules WHERE last_job=?1 AND cancelled_at IS NULL AND automatic=1)",
@@ -163,7 +157,7 @@ async fn enable(
         super::web::check_input_numbers(&declaration.input)?;
         let tool = validate_tool(&manifest, &declaration.tool, Some(&declaration.input))?;
         let effect = effect(&manifest, tool, declaration.run_as != RunMode::App);
-        let registration = Registration {
+        let registration = super::recurring::ScheduleName::Declared {
             name: &request.name,
             automatic: declaration.run_as == RunMode::Personal && !request.browser_approval,
         };
@@ -176,7 +170,7 @@ async fn enable(
             [(app.to_owned(), version.clone())],
             declaration.run_as == RunMode::App,
             || {
-                store.add_recurring(
+                store.create_recurring_as(
                     Schedule {
                         app_id: app.to_owned(),
                         version,

@@ -212,11 +212,12 @@
       {@render readFeedback(recurring, "recurring schedules")}
       <ul id="recurring-schedules" aria-label="Recurring schedules">
         {#each recurringRows as s (s.id)}
+          {@const action = s.steps ? s.steps.length + "-step workflow" : s.tool}
           <li id={"schedule-" + s.id} tabindex="-1">
             <div class="run-row">
               <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
-                <strong>{s.steps ? s.steps.length + "-step workflow" : s.tool}</strong>
-                <span class="muted">{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
+                <strong><bdi>{s.name ?? action}</bdi></strong>
+                <span class="muted">{s.name ? action + " · " : ""}{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
                 {#if cancelling === schedulePath(s)}
                   <span role="status">Cancelling stops pending steps and future runs.</span>
                 {:else if scheduleDetail(s)}

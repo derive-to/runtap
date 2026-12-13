@@ -3,7 +3,7 @@ import type { PlanStep } from "./workflows";
 export type Cadence = { cron: { expression: string; timezone: string } } | { cron?: never; every_seconds: number };
 
 export type Schedule = Cadence & {
-  id: string; tool: string; run_as: string; version: string; next_due: number | null; cancelled_at?: number;
+  id: string; name?: string; tool: string; run_as: string; version: string; next_due: number | null; cancelled_at?: number;
   steps?: PlanStep[]; last_workflow?: string;
   suspended: boolean; manually_paused: boolean; paused: boolean; last_state: string | null; last_failure?: string | null;
 };

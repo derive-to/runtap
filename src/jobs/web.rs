@@ -91,6 +91,7 @@ async fn list(request: JobRequest) -> Reply<Json<Vec<JobSummary>>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleBody {
+    name: Option<String>,
     tool: String,
     input: Value,
     due_at: Option<i64>,
@@ -107,7 +108,7 @@ async fn schedule(
     headers: HeaderMap,
     Json(body): Json<ScheduleBody>,
 ) -> Reply<(StatusCode, Json<JobSummary>)> {
-    if body.every_seconds.is_some() || body.cron.is_some() {
+    if body.every_seconds.is_some() || body.cron.is_some() || body.name.is_some() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Use the schedules endpoint for recurring jobs.",
@@ -483,6 +484,25 @@ pub(crate) async fn workspace_control(
     Ok(receipt)
 }
 
+fn validate_schedule_name(name: Option<&str>) -> Reply<()> {
+    if let Some(name) = name
+        && (name.trim().is_empty()
+            || name.trim() != name
+            || name.chars().count() > 96
+            || name.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            }))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Use a single line of up to 96 characters for the automation name. Remove spaces at either end.",
+        ));
+    }
+    Ok(())
+}
+
 fn recurrence(
     every_seconds: Option<u32>,
     cron: Option<CronTiming>,
@@ -511,10 +531,19 @@ async fn recur(
         let version = crate::service::api::expected_version(&headers)?;
         let mut body = body;
         let (cadence, due_at) = recurrence(body.every_seconds, body.cron.take(), body.due_at)?;
+        let name = body.name.take();
+        validate_schedule_name(name.as_deref())?;
         let (target, approval_required) = schedule_target(state, app, body, due_at, version)?;
         let pins = [(app.to_owned(), target.version.clone())];
         let rule = scope.enqueue(pins, identity.mode() == RunMode::App, || {
-            store.create_recurring_as(target, cadence, approval_required, now_millis(), identity)
+            store.create_recurring_as(
+                target,
+                cadence,
+                approval_required,
+                now_millis(),
+                identity,
+                name.as_deref().map(super::recurring::ScheduleName::Label),
+            )
         })?;
         Ok((StatusCode::CREATED, Json(rule)))
     })
@@ -853,6 +882,7 @@ async fn workflows(request: JobRequest) -> Reply<Json<Vec<Workflow>>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WorkflowBody {
+    name: Option<String>,
     due_at: Option<i64>,
     cron: Option<CronTiming>,
     every_seconds: Option<u32>,
@@ -924,9 +954,16 @@ pub(super) fn submit_workflow(
         ..
     } = scope;
     let (cadence, due_at) = if body.every_seconds.is_some() || body.cron.is_some() {
+        validate_schedule_name(body.name.as_deref())?;
         let (cadence, due) = recurrence(body.every_seconds, body.cron, body.due_at)?;
         (Some(cadence), due)
     } else {
+        if body.name.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Only recurring workflows have a name. Omit name for a single run.",
+            ));
+        }
         (
             None,
             body.due_at
@@ -1030,7 +1067,7 @@ pub(super) fn submit_workflow(
         let saved = if let Some((cadence, version)) = cadence.zip(root) {
             serde_json::to_value(
                 store
-                    .schedule_workflow(request, &version, cadence, now)
+                    .schedule_workflow(request, &version, cadence, body.name.as_deref(), now)
                     .map_err(job_error)?,
             )
         } else {
@@ -1534,6 +1571,7 @@ mod tests {
                     },
                     &version,
                     Cadence::Interval { every_seconds: 60 },
+                    Some("Weekly review"),
                     now,
                 )
                 .unwrap()

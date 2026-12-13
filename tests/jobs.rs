@@ -1029,7 +1029,7 @@ async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
             Method::POST,
             &schedules,
             Some(json!({
-                "tool":"record","input":{"message":"cron run now"},"cron":cron,
+                "name":"Leap day check-in","tool":"record","input":{"message":"cron run now"},"cron":cron,
                 "approval_required":true,"run_as":"personal",
             })),
         )
@@ -1038,6 +1038,7 @@ async fn cron_pause_and_run_now_execute_an_approved_native_job_after_restart() {
     )
     .await;
     assert_eq!(created["cron"], cron);
+    assert_eq!(created["name"], "Leap day check-in");
     assert_eq!(created["version"], installed["version"]["digest"]);
     assert_eq!(created["run_as"], "personal");
     assert!(created["next_due"].as_i64().unwrap() > runtap::jobs::now_millis());
@@ -1303,6 +1304,7 @@ async fn app_declared_schedules_start_paused_and_apply_personal_approval_prefere
     let configured = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
     for declaration in configured.as_array().unwrap() {
         let id = declaration["schedule"]["id"].as_str().unwrap();
+        assert_eq!(declaration["schedule"]["name"], declaration["name"]);
         assert!(recent.as_array().unwrap().iter().all(|row| row["id"] != id));
     }
     let reviewed = configured

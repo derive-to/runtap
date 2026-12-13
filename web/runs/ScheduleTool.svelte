@@ -34,6 +34,7 @@
         ? {cron: {expression: fields.get("expression"), timezone: fields.get("timezone")}}
         : {due_at: Date.parse(String(fields.get("due"))), every_seconds: minutes ? minutes * 60 : undefined};
       const run = await api<{ id: string; state?: string }>(appPath(app.id) + (cadence === "cron" || minutes ? "/schedules" : "/jobs"), "POST", {
+        name: fields.get("name")?.toString().trim() || undefined,
         tool, input: input.value, run_as: fields.get("identity") ?? "personal", ...timing,
       }, signal, { "If-Match": `"${digest}"` });
       if (!signal.aborted && selected === tool) {
@@ -70,6 +71,10 @@
           <Label>Repeat every (minutes)<Input id="repeat-minutes" name="minutes" type="number" min="1" max="525600" step="1" inputmode="numeric" required /></Label>
         {/if}
       </div>
+    {/if}
+    {#if cadence !== "interval"}
+      <Label>Automation name (optional)<Input name="name" maxlength={96} placeholder="Monday project digest" aria-describedby="name-visibility"/></Label>
+      <small id="name-visibility">Agents with schedule access can see this name.</small>
     {/if}
     {#if app.editable}
       <div><Label for="run-identity">Run identity</Label><NativeSelect id="run-identity" name="identity">
