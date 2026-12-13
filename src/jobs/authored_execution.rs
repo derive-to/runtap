@@ -365,13 +365,14 @@ async fn advance(
                 return Progress::Fail("step options");
             }
             let key = key(&name);
-            let output = tokio::time::timeout(
-                options.timeout(),
-                execution.replay(&spec.history, Some((&name, &key, caller))),
-            )
-            .await;
+            let output = execution
+                .replay(
+                    &spec.history,
+                    Some((&name, &key, caller, options.timeout())),
+                )
+                .await;
             return match output {
-                Ok(Ok(reply)) => match serde_json::from_value::<ExternalReply>(reply) {
+                Ok(reply) => match serde_json::from_value::<ExternalReply>(reply) {
                     Ok(ExternalReply::Complete { output }) => {
                         checkpoint(&name, tag, output.into(), now_millis())
                     }
@@ -385,9 +386,7 @@ async fn advance(
                     }) => Progress::Fail("external step"),
                     _ => Progress::Fail("external step response"),
                 },
-                Ok(Err(InvocationError::Runner(RunnerError::Busy))) => {
-                    Progress::Defer(Deferral::Busy)
-                }
+                Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
                 _ => retry(&options, "external step"),
             };
         }

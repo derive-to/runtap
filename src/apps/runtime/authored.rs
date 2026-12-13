@@ -369,12 +369,13 @@ impl AuthoredExecution {
     pub(crate) async fn replay(
         &self,
         history: &[Value],
-        external: Option<(&str, &str, InvokeAs)>,
+        external: Option<(&str, &str, InvokeAs, std::time::Duration)>,
     ) -> Result<Value> {
         let job = self.lease.claim.job();
         let summary = &job.summary;
         let mut attempt = json!({"run":summary.id,"input":job.input,"history":history});
-        let authority = external.map(|(name, key, caller)| {
+        let timeout = external.as_ref().map(|(.., timeout)| *timeout);
+        let authority = external.map(|(name, key, caller, _)| {
             attempt["external"] = json!({"name":name,"key":key});
             let mut workflow = self.lease.clone();
             workflow.external_key = Some(key.into());
@@ -396,18 +397,20 @@ impl AuthoredExecution {
             });
             (caller.runner_caller(&summary.app_id), context)
         });
-        self.runtime
-            .runner
-            .admit()
-            .await?
-            .execute(
-                &self.build,
-                Invocation::Workflow(&summary.tool, attempt),
-                authority,
-                None,
-            )
-            .await
-            .map_err(Into::into)
+        let sandbox = self.runtime.runner.admit().await?;
+        let run = sandbox.execute(
+            &self.build,
+            Invocation::Workflow(&summary.tool, attempt),
+            authority,
+            None,
+        );
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, run)
+                .await
+                .map_err(|_| RunnerError::Deadline)?,
+            None => run.await,
+        }
+        .map_err(Into::into)
     }
 
     pub(crate) fn validate_output(&self, output: &Value) -> Result<()> {
@@ -474,16 +477,11 @@ impl AuthoredExecution {
             workflow: Some(workflow),
             forms: None,
         };
-        let deadline = tokio::time::Instant::now() + timeout;
-        let review = tokio::time::timeout_at(deadline, self.runtime.review_invocation(prepared))
-            .await
-            .map_err(|_| RunnerError::Deadline)??;
-        let mut reviewed = if job.approval_bindings.is_some() {
-            review.approved()
-        } else {
-            review.without_approval()?
-        };
-        reviewed.deadline = Some(deadline);
+        let mut reviewed = self
+            .runtime
+            .admit_job(prepared, job.approval_bindings.is_some())
+            .await?;
+        reviewed.deadline = Some(tokio::time::Instant::now() + timeout);
         self.runtime.invoke_with_sources(reviewed).await
     }
 }
