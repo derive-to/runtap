@@ -1059,7 +1059,20 @@ async fn inactive_workflow_steps_never_offer_new_reviews_or_retry_an_obsolete_de
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn interrupted_mutation_recovers_its_receipt_without_starting_another_child() {
-    for (committed, rotate) in [(false, true), (false, false), (true, true)] {
+    enum Case {
+        LiveFailure,
+        Interrupted,
+        Rotated,
+        Committed,
+    }
+    for case in [
+        Case::LiveFailure,
+        Case::Interrupted,
+        Case::Rotated,
+        Case::Committed,
+    ] {
+        let committed = matches!(case, Case::Committed);
+        let interrupted = !matches!(case, Case::LiveFailure);
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         let host = Host::start(&profile).await;
@@ -1070,12 +1083,14 @@ async fn interrupted_mutation_recovers_its_receipt_without_starting_another_chil
         let run = start_fixture_workflow(&host, "delegate").await;
         let first = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
         let jobs = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
-        jobs.execute_batch(
-            "CREATE TRIGGER withhold_result BEFORE UPDATE OF state ON scheduled_jobs
-             WHEN OLD.tool='delegate' AND OLD.state='dispatched'
-             BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;",
-        )
-        .unwrap();
+        if interrupted {
+            jobs.execute_batch(
+                "CREATE TRIGGER withhold_result BEFORE UPDATE OF state ON scheduled_jobs
+                 WHEN OLD.tool='delegate' AND OLD.state='dispatched'
+                 BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;",
+            )
+            .unwrap();
+        }
         let data =
             rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3")).unwrap();
         if !committed {
@@ -1104,16 +1119,19 @@ async fn interrupted_mutation_recovers_its_receipt_without_starting_another_chil
         .await;
         assert_eq!(child["items"].as_array().unwrap().len(), 1);
         assert_eq!(mutation_receipts(&profile), i64::from(committed));
-        if rotate {
+        if matches!(case, Case::Rotated | Case::Committed) {
             rotate_reporter_token(&host, &work).await;
         }
-        drop(host.daemon);
-        jobs.execute_batch("DROP TRIGGER withhold_result").unwrap();
-        if !committed {
-            data.execute_batch("DROP TRIGGER reject_write").unwrap();
-        }
-
-        let host = Host::start(&profile).await;
+        let host = if interrupted {
+            drop(host.daemon);
+            jobs.execute_batch("DROP TRIGGER withhold_result").unwrap();
+            if !committed {
+                data.execute_batch("DROP TRIGGER reject_write").unwrap();
+            }
+            Host::start(&profile).await
+        } else {
+            host
+        };
         let result = wait_workflow(&host, &run, |r| {
             matches!(
                 r["status"].as_str(),

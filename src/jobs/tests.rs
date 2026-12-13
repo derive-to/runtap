@@ -2150,6 +2150,7 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
     for replace_account in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let (store, runtime, accounts, owner) = authored_fixture(dir.path()).await;
+        let runtime = runtime.with_activity(crate::activity::Activity::open(dir.path()).unwrap());
         accounts
             .unlock(crate::access::VaultKey::new(zeroize::Zeroizing::new(
                 [2; 32],
@@ -2232,6 +2233,15 @@ async fn approval_changes_during_runner_admission_distinguish_tokens_from_accoun
         } else {
             assert!(matches!(result, Err(InvocationError::ApprovalRequired)));
         }
+        let activity = Connection::open(dir.path().join("activity.sqlite")).unwrap();
+        let attempts: i64 = activity
+            .query_row(
+                "SELECT count(*) FROM tool_runs WHERE tool='restricted'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 0);
     }
 }
 
