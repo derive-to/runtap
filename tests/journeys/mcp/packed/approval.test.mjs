@@ -45,6 +45,19 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     await rename.press("Enter");
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await dialog.getByLabel("New account name").fill("Cancelled name");
+    await cancel.evaluate(async button => {
+      const dialog = button.closest("dialog");
+      button.click();
+      if (dialog.open) throw new Error("Cancel left the account editor open");
+      document.activeElement.click();
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Cancel did not close the account editor")), 7500);
+        dialog.addEventListener("close", () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+    });
+    assert.equal(await dialog.getByLabel("New account name").inputValue(), "Personal");
     await dialog.getByLabel("New account name").fill("Uncommitted name");
     await shot("dialog");
     await page.keyboard.press("Escape");
@@ -52,19 +65,8 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert(await rename.evaluate((el) => document.activeElement === el));
     await rename.press("Enter");
     assert.equal(await dialog.getByLabel("New account name").inputValue(), "Personal");
-    const cancel = dialog.getByRole("button", { name: "Cancel" });
-    await cancel.evaluate(async button => {
-      const dialog = button.closest("dialog");
-      const closed = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Cancel did not close the account editor")), 7500);
-        dialog.addEventListener("close", () => { clearTimeout(timer); resolve(); }, { once: true });
-      });
-      button.click();
-      if (!dialog.open) document.activeElement.click();
-      await closed;
-    });
-    assert.equal(await dialog.getByLabel("New account name").inputValue(), "Personal");
     await cancel.click();
+    await dialog.waitFor({ state: "hidden" });
     await page.setViewportSize({ width: 1366, height: 900 });
     console.log("PASS dialog cancel, Escape, return focus and abandon draft");
     const data = {};

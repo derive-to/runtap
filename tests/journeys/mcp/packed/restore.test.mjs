@@ -140,7 +140,13 @@ async function recoverOwner({ cli, page, url, api, browser }, restoredMember) {
   const invalid = await page.request.put(origin + transfer, { headers, data: { owner: invite.id } });
   assert.equal(invalid.status(), 403);
   await page.goto(origin + "/connection?view=members");
+  await page.getByText("runtap resume-restored", { exact: true }).waitFor();
   if (restoredMember) {
+    await post("sign-in", { subject: invite.id, key: account.key });
+    await member.goto(origin + "/automations");
+    await member.getByText("Restored backup.", { exact: true }).waitFor();
+    assert.equal(await member.getByText("runtap resume-restored", { exact: true }).count(), 0);
+    await member.getByText(/Each member must check/).waitFor();
     const revoke = page.getByRole("button", { name: "Revoke Former owner" });
     await revoke.waitFor();
     assert.equal(await page.getByRole("button", { name: /^Assign .* to / }).count(), 0);
