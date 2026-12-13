@@ -238,10 +238,16 @@ try {
   assert.equal(await page.locator('#accounts a[href*="reserved-name"]').count(), 0);
   await page.getByRole("link", { name: /Unlinked HTTP token.*status/ }).click({ timeout: 5000 });
   const reviewGrant = page.locator("#grant-" + grant.id);
-  await reviewGrant.getByRole("button", { name: "Revoke grant" }).waitFor();
+  const revoke = reviewGrant.getByRole("button", { name: "Revoke grant" });
+  await revoke.waitFor();
   assert.equal(await reviewGrant.evaluate(row => document.activeElement === row), true);
   assert.match(await reviewGrant.innerText(), /reserved-name\.status/);
-  console.log("PASS a grant on an unavailable app still opens in Connections without an app link.");
+  const revoked = page.waitForResponse(response => response.url().endsWith("/api/mcp/grants/" + grant.id) && response.request().method() === "DELETE");
+  await revoke.click();
+  assert.equal((await revoked).status(), 204);
+  await reviewGrant.waitFor({ state: "detached" });
+  assert.equal((await json("/api/mcp/grants", "GET", undefined, 200)).some(item => item.id === grant.id), false);
+  console.log("PASS a grant on an unavailable app can be inspected and revoked without an app link.");
   await page.goto(origin + "/accounts");
   await incomplete.waitFor();
   await page.getByRole("link", { name: /^(Add integration|Browse catalog)$/ }).click();
