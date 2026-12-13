@@ -24,6 +24,8 @@ profile into a fresh directory. It checks GitHub and PostHog catalog builds,
 the recovered session, grant, scheduled run and app data. It interrupts an
 upgrade, checks that a mismatched release cannot resume it, retries from the
 installed command and exercises recovery after queue storage becomes unavailable.
+It restores a backup taken before an already completed job, cancels the
+restored run during review, and checks migration from a stopped instance.
 On an AppArmor host, add `RUNTAP_TEST_APPARMOR=1` to the environment.
 
 ```bash

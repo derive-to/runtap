@@ -57,7 +57,8 @@ curl -fsS -o /dev/null -w '%{http_code}\n' --retry 30 --retry-all-errors --retry
 `/health` checks the HTTP process. `/ready` also requires the app runner to
 have started and the scheduler to have read its queue recently. The scheduler
 checks at least every 30 seconds when idle. These checks do not contact providers.
-Test a connected account separately.
+Test a connected account separately. During [restore review](#review-restored-work),
+`/ready` returns 503 and Docker checks `/health`.
 
 On the server, run `sudo /srv/runtap/runtap-host invite`. Open the one-use URL
 privately and save the sign-in key in a password manager.
@@ -107,6 +108,20 @@ backup="/var/backups/runtap/runtap-$(date -u +%Y%m%dT%H%M%SZ).tgz"
 sudo /srv/runtap/runtap-host backup "$backup"
 ```
 
+### Move to another server
+
+For a planned move, stop the source **before** the final backup. Keep it
+stopped. This prevents the source from running any of the work in that backup.
+
+```bash
+sudo /srv/runtap/runtap-host stop
+sudo /srv/runtap/runtap-host backup /var/backups/runtap/migration.tgz
+```
+
+[Restore](#restore-on-a-fresh-server) that archive on the replacement.
+If the source stayed stopped and you have checked for interrupted work, you
+can run `sudo /srv/runtap/runtap-host resume-restored` directly after restore.
+
 ## Upgrade
 
 [Back up](#back-up) the running instance. [Verify and extract](#verify-and-extract-a-release)
@@ -141,11 +156,14 @@ Restore leaves the services stopped.
 sudo ./Runtap/runtap-host restore /var/backups/runtap/backup.tgz
 ```
 
-Stop the old instance with `sudo /srv/runtap/runtap-host stop` before starting
-the replacement so that scheduled work runs on only one server. Point the
-original DNS name at the replacement and run `sudo /srv/runtap/runtap-host start`
-there. Repeat the public health check. Sign in with an existing key, check
-the schedule and run history, and read the Ledger entry from your agent.
+Stop the old instance with `sudo /srv/runtap/runtap-host stop`. Keep access
+to the replacement limited to trusted reviewers. The backup includes the
+sessions, grants, and permissions in effect when you took it. Point the
+original DNS name at the replacement and run `sudo /srv/runtap/runtap-host start`.
+This opens the dashboard for review. Jobs, tool calls, and webhooks stay
+on hold across restarts. You cannot switch releases until you resume.
+If Docker loses the image, run `sudo ./Runtap/runtap-host upgrade` from
+the matching release to reload it. The hold stays in place.
 
 For same-server recovery, choose a new directory. Set `RUNTAP_DATA` when you
 run an extracted archive's installer, restore or upgrade command. The installed
@@ -156,6 +174,33 @@ Keep the original data until recovery is verified.
 sudo env RUNTAP_DATA=/srv/recovered ./Runtap/runtap-host restore /var/backups/runtap/backup.tgz
 sudo /srv/recovered/runtap-host start
 ```
+
+### Review restored work
+
+An action that appears pending in a backup may have finished on the old
+server after the backup. Resuming can repeat that action. The restored
+history alone cannot tell you what happened.
+
+1. Sign in. Ask each owner to compare their work with provider records
+   and any later history from the old server. Normal access rules apply.
+2. In **Automations**, pause recurring schedules that could repeat work.
+   In each app's **Runs**, cancel pending runs or terminate workflows that
+   might already have run. Pausing a schedule leaves existing runs in place.
+3. Check webhook deliveries with the provider and recipients. In
+   **Connections**, revoke grants for subscriptions that should no longer
+   deliver events. Check for access revoked after the backup.
+4. If you cannot account for an action, keep the hold in place. Once it
+   is safe to run all remaining work, use the installed command in the
+   restored directory. Replace `/srv/runtap` below if you chose a different
+   directory. Overdue jobs can run immediately.
+
+```bash
+sudo /srv/runtap/runtap-host resume-restored
+sudo /srv/runtap/runtap-host status
+```
+
+Check that `/ready` returns 204. Refresh the dashboard and check the run
+history. Confirm that your agent can read the original Ledger entry.
 
 ## Remove
 
