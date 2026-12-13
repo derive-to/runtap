@@ -1058,6 +1058,98 @@ async fn inactive_workflow_steps_never_offer_new_reviews_or_retry_an_obsolete_de
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn interrupted_mutation_recovers_its_receipt_without_starting_another_child() {
+    for (committed, rotate) in [(false, true), (false, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let host = Host::start(&profile).await;
+        let app = "/api/apps/workflow-ledger";
+        deploy_authored(&host, app).await;
+        let work = personal_reporter(&host, "Work").await;
+        link_reporter(&host, &work).await;
+        let run = start_fixture_workflow(&host, "delegate").await;
+        let first = wait_workflow(&host, &run, |r| r["review"].is_object()).await;
+        let jobs = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+        jobs.execute_batch(
+            "CREATE TRIGGER withhold_result BEFORE UPDATE OF state ON scheduled_jobs
+             WHEN OLD.tool='delegate' AND OLD.state='dispatched'
+             BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;",
+        )
+        .unwrap();
+        let data =
+            rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3")).unwrap();
+        if !committed {
+            data.execute_batch(
+                "CREATE TRIGGER reject_write BEFORE INSERT ON records
+                 BEGIN SELECT RAISE(ABORT,'write unavailable'); END;",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            host.approve(&step_review(&first)).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        wait_workflow(&host, "/api/activity", |rows| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["tool"] == "startReport")
+        })
+        .await;
+        let children = format!("{app}/workflow-runs?workflow=later");
+        let child = value(
+            host.admin(Method::GET, &children, None).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(child["items"].as_array().unwrap().len(), 1);
+        assert_eq!(mutation_receipts(&profile), i64::from(committed));
+        if rotate {
+            rotate_reporter_token(&host, &work).await;
+        }
+        drop(host.daemon);
+        jobs.execute_batch("DROP TRIGGER withhold_result").unwrap();
+        if !committed {
+            data.execute_batch("DROP TRIGGER reject_write").unwrap();
+        }
+
+        let host = Host::start(&profile).await;
+        let result = wait_workflow(&host, &run, |r| {
+            matches!(
+                r["status"].as_str(),
+                Some("waiting" | "errored" | "complete")
+            )
+        })
+        .await;
+        if committed {
+            assert_eq!(result["output"], json!({"text":"A"}), "{result}");
+        } else {
+            assert_eq!(
+                result["error"],
+                "A child workflow started before this step failed. Check that run before trying again.",
+                "{result}"
+            );
+        }
+        assert!(result.get("review").is_none());
+        let current = wait_workflow(&host, &children, |runs| {
+            runs["items"][0]["status"] == "waiting"
+        })
+        .await;
+        assert_eq!(current["items"].as_array().unwrap().len(), 1);
+        assert_eq!(current["items"][0]["id"], child["items"][0]["id"]);
+        let count = host
+            .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+            .await;
+        assert_eq!(
+            value(count, StatusCode::OK).await["total"],
+            u8::from(committed)
+        );
+        assert_eq!(mutation_receipts(&profile), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
 async fn receipt_recovery_does_not_authorize_another_workflow_step() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");

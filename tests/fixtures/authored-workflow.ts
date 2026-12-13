@@ -55,6 +55,8 @@ export default defineApp({
       step.runMutation("requires approval", "restricted", input)),
     retrySave: workflow({ input: note }, async ({ step }, input) =>
       step.runMutation("save", "restricted", input, { retries: { limit: 2, delay: "1 hour" } })),
+    delegate: workflow({ input: note }, async ({ step }, input) =>
+      step.runMutation("report", "startReport", input, { retries: { limit: 1, delay: "1 hour" } })),
     followup: workflow({ input: note }, async ({ step }, input) => {
       const saved = await step.runMutation("save", "restricted", input);
       return step.runMutation("copy", "record", saved);
@@ -109,6 +111,16 @@ export default defineApp({
       approval: true,
       async run(_, input) {
         return { text: input.text.toUpperCase() };
+      },
+    },
+    startReport: {
+      input: note,
+      approval: true,
+      async run({ workflows, sql }, input) {
+        const { items } = await workflows.list({ workflow: "later" });
+        await workflows.start({ workflow: "later", key: "report-" + items.length, input });
+        await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
+        return input;
       },
     },
     restricted: {
