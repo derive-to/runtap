@@ -924,7 +924,8 @@ fn deployment_requires_the_queue_recovery_schema() {
     successful(cli(&profile, &["start"]));
     successful(cli(&profile, &["stop"]));
     let jobs = profile.join("jobs.sqlite");
-    rusqlite::Connection::open(profile.join("host.sqlite"))
+    let host = profile.join("host.sqlite");
+    rusqlite::Connection::open(&host)
         .unwrap()
         .execute(
             "INSERT INTO hosted_users(id,label,operator,revoked_at) VALUES('departed','Test',0,1)",
@@ -932,26 +933,29 @@ fn deployment_requires_the_queue_recovery_schema() {
         )
         .unwrap();
     successful(deployment_check(&profile));
-    for (table, field) in [
-        ("authored_workflow_runs", "stopped"),
-        ("managed_webhooks", "account"),
-        ("workflows", "subject"),
-        ("recurring_workflows", "personal"),
+    for (db, table, field) in [
+        (&jobs, "authored_workflow_runs", "stopped"),
+        (&jobs, "managed_webhooks", "account"),
+        (&jobs, "workflows", "subject"),
+        (&jobs, "recurring_workflows", "personal"),
+        (&host, "provider_oauth_clients", "auth_method"),
+        (&host, "provider_oauth_clients", "nonce"),
+        (&host, "provider_oauth_clients", "client_id"),
     ] {
-        rusqlite::Connection::open(&jobs)
+        rusqlite::Connection::open(db)
             .unwrap()
             .execute_batch(&format!(
                 "ALTER TABLE {table} RENAME COLUMN {field} TO renamed"
             ))
             .unwrap();
-        let before = std::fs::read(&jobs).unwrap();
+        let before = std::fs::read(db).unwrap();
         let result = deployment_check(&profile);
         assert!(
             !result.status.success(),
-            "accepted a queue without {table}.{field}"
+            "accepted a profile without {table}.{field}"
         );
-        assert!(std::fs::read(&jobs).unwrap() == before);
-        rusqlite::Connection::open(&jobs)
+        assert!(std::fs::read(db).unwrap() == before);
+        rusqlite::Connection::open(db)
             .unwrap()
             .execute_batch(&format!(
                 "ALTER TABLE {table} RENAME COLUMN renamed TO {field}"

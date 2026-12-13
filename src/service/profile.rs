@@ -237,18 +237,10 @@ impl Profile {
                     ("apps", "app,owner"),
                     ("remote_connectors", "app,url"),
                     ("provider_accounts", "id,owner,ciphertext"),
-                    (
-                        "provider_oauth_clients",
-                        "id,owner,ciphertext,revision,automatic",
-                    ),
-                    (
-                        "provider_oauth_client_access",
-                        "id,client,resource,profile_origin,scopes,audience",
-                    ),
-                    ("provider_oauth_client_groups", "access,group_id"),
                     ("agent_grants", "id,subject,expires_at"),
                 ],
             )?;
+            crate::access::Accounts::check_provider_registry(&db)?;
             let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
             crate::jobs::JobStore::check_queue(&jobs)?;
             check_store(

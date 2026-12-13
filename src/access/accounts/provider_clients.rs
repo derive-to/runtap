@@ -160,7 +160,26 @@ pub(in crate::access) struct EditClient {
     revision: i64,
 }
 
+const CLIENTS: &str = "SELECT c.id,c.label,c.issuer,c.authorize,c.token,c.client_id,c.auth_method,c.revision,c.owner,c.automatic,
+                CASE WHEN ?2 IS NOT NULL THEN c.nonce END, CASE WHEN ?2 IS NOT NULL THEN c.ciphertext END,
+                a.resource,a.profile_origin,a.scopes,a.audience,
+                (SELECT json_group_array(group_id ORDER BY group_id) FROM provider_oauth_client_groups
+                 WHERE access=a.id AND c.owner=?1)
+         FROM provider_oauth_clients c JOIN provider_oauth_client_access a ON c.id=a.client
+         WHERE (?2 IS NULL OR c.id=?2)
+           AND (?3 IS NULL OR (c.issuer=?3 AND c.authorize=?4 AND c.token=?5))
+           AND (c.owner=?1 OR a.audience='everyone' OR EXISTS (
+             SELECT 1 FROM provider_oauth_client_groups g JOIN group_members m USING(group_id)
+             WHERE g.access=a.id AND m.subject=?1
+           ))
+         ORDER BY c.label,c.id,a.id";
+
 impl Accounts {
+    pub(crate) fn check_provider_registry(db: &Connection) -> rusqlite::Result<()> {
+        db.prepare(CLIENTS)?;
+        Ok(())
+    }
+
     pub(in crate::access) fn provider_clients(
         &self,
         actor: &Principal,
@@ -392,20 +411,7 @@ fn read_clients(
     id: Option<&str>,
     server: Option<&Server>,
 ) -> Result<Vec<Row>> {
-    let mut statement = db.prepare_cached(
-        "SELECT c.id,c.label,c.issuer,c.authorize,c.token,c.client_id,c.auth_method,c.revision,c.owner,c.automatic,
-                CASE WHEN ?2 IS NOT NULL THEN c.nonce END, CASE WHEN ?2 IS NOT NULL THEN c.ciphertext END,
-                a.resource,a.profile_origin,a.scopes,a.audience,
-                (SELECT json_group_array(group_id ORDER BY group_id) FROM provider_oauth_client_groups
-                 WHERE access=a.id AND c.owner=?1)
-         FROM provider_oauth_clients c JOIN provider_oauth_client_access a ON c.id=a.client
-         WHERE (?2 IS NULL OR c.id=?2)
-           AND (?3 IS NULL OR (c.issuer=?3 AND c.authorize=?4 AND c.token=?5))
-           AND (c.owner=?1 OR a.audience='everyone' OR EXISTS (
-             SELECT 1 FROM provider_oauth_client_groups g JOIN group_members m USING(group_id)
-             WHERE g.access=a.id AND m.subject=?1
-           ))
-         ORDER BY c.label,c.id,a.id")?;
+    let mut statement = db.prepare_cached(CLIENTS)?;
     let subject = actor.subject();
     let admin = admin_role(db, subject)?.is_some();
     let mut rows = statement.query(params![
