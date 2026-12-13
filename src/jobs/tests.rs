@@ -2367,3 +2367,107 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         1
     );
 }
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn token_rotation_while_child_start_waits_for_storage_requires_fresh_review() {
+    use crate::{
+        access::{Accounts, Caller, Slot, SlotScope, VaultKey},
+        apps::{AppStore, runtime::AppRuntime},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (store, runtime, accounts, owner) = authored_fixture(profile).await;
+    let runtime = runtime.with_jobs(Some(store.clone()));
+    let key = || VaultKey::new(zeroize::Zeroizing::new([2; 32]));
+    accounts.unlock(key()).unwrap();
+    let slot = Slot {
+        name: "reporter",
+        provider: "https://reporter.example.test",
+        scope: SlotScope::Personal,
+        many: false,
+    };
+    let work = accounts
+        .create_account(&owner, slot.provider, "Work", b"fixture")
+        .unwrap();
+    accounts
+        .link("ledger", &owner, &slot, Some(&work.id))
+        .unwrap();
+    let input = json!({"text":"once"});
+    let request = AuthoredStartInput {
+        workflow: "delegate".into(),
+        input: input.clone(),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, request)
+        .unwrap();
+    let read = |store: &JobStore| store.authored_run("ledger", &run.id, |_| true).unwrap();
+    let approve = |store: &JobStore, accounts: &Accounts, id: &str| {
+        let credential = accounts
+            .workflow_approval_key("ledger", Caller::User(&owner), &slot, &work.id)
+            .unwrap();
+        let bindings = ApprovalBindings::from([("reporter".into(), credential)]);
+        store.approve_reviewed("ledger", id, &input, &bindings)
+    };
+    let effects = |store: &JobStore| {
+        let db = Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM records", [], |row| row.get(0))
+            .unwrap();
+        let jobs = store.list(Some("ledger"), 10).unwrap();
+        let children = jobs.iter().filter(|job| job.tool == "later").count();
+        (rows, children)
+    };
+    execute_authored(&store, &runtime).await;
+    let first = read(&store).review.unwrap();
+    approve(&store, &accounts, &first.id).unwrap();
+    {
+        let writer = Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let attempt = execute_authored(&store, &runtime);
+        tokio::pin!(attempt);
+        tokio::select! {
+            _ = runtime.child_start_requested.notified() => {}
+            _ = &mut attempt => panic!("the child must wait for the app transaction"),
+        }
+        accounts
+            .reconnect(&owner, &work.id, b"replacement")
+            .unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+        attempt.await;
+    }
+    assert_eq!(effects(&store), (0, 0));
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    drop((runtime, store, accounts));
+
+    let store = JobStore::open(profile.join("jobs.sqlite")).unwrap();
+    store.recover(now_millis()).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    accounts.unlock(key()).unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let runtime = AppRuntime::open(
+        Path::new(&assets),
+        AppStore::open(profile).unwrap(),
+        accounts.clone(),
+    )
+    .unwrap()
+    .with_jobs(Some(store.clone()));
+    execute_authored(&store, &runtime).await;
+    let renewed = read(&store).review.unwrap();
+    assert_ne!(renewed.id, first.id);
+    assert_eq!(effects(&store), (0, 0));
+    assert!(matches!(
+        approve(&store, &accounts, &first.id),
+        Err(JobError::Conflict)
+    ));
+    approve(&store, &accounts, &renewed.id).unwrap();
+    for _ in 0..3 {
+        if read(&store).status == "complete" {
+            break;
+        }
+        execute_authored(&store, &runtime).await;
+    }
+    assert_eq!(read(&store).output, Some(input));
+    assert_eq!(effects(&store), (1, 1));
+}

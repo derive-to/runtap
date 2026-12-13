@@ -646,7 +646,11 @@ impl ApplicationContext {
                 .map(WorkflowApproval::Identities),
         };
         let transaction = match action {
-            WorkflowAction::Start { .. } => self.data_transaction().await?,
+            WorkflowAction::Start { .. } => {
+                #[cfg(test)]
+                runtime.child_start_requested.notify_one();
+                self.data_transaction().await?
+            }
             _ => None,
         };
         let caller = self.caller.clone();

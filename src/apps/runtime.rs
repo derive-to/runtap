@@ -212,6 +212,8 @@ pub struct AppRuntime {
     http: PublicHttp,
     activity: Option<Activity>,
     jobs: Option<crate::jobs::JobStore>,
+    #[cfg(test)]
+    pub(crate) child_start_requested: Arc<tokio::sync::Notify>,
     pub(crate) stopping: tokio::sync::watch::Sender<bool>,
 }
 
@@ -363,6 +365,8 @@ impl AppRuntime {
             http,
             activity: None,
             jobs: None,
+            #[cfg(test)]
+            child_start_requested: Arc::default(),
             stopping: tokio::sync::watch::channel(false).0,
         })
     }
