@@ -965,6 +965,8 @@ fn app_checks_require_a_recoverable_deployment() {
     for change in [
         "DROP TABLE __runtap_app; CREATE TABLE __runtap_app(id); INSERT INTO __runtap_app VALUES(1)",
         "ALTER TABLE __runtap_app RENAME TO original; CREATE VIEW __runtap_app AS SELECT * FROM original",
+        "DROP TABLE __runtap_files",
+        "DROP TABLE __runtap_copy_origin",
         "UPDATE __runtap_app SET schedule_predecessor='prior',active_digest='missing'",
     ] {
         rusqlite::Connection::open(&path)
