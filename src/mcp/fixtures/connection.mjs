@@ -76,7 +76,7 @@ try {
   assert.ok(!names.includes("__runtap.schedule"));
   const catalog = async query => (await workspace.callTool({ name: "runtap_search", arguments: { query } })).structuredContent.integrations;
   const overview = await catalog();
-  assert.ok(overview.length && overview.every(entry => entry.description && !entry.tools));
+  assert.ok(overview.length && overview.every(entry => entry.description && !entry.tools && !entry.configuration));
   assert.ok((await catalog("ledger")).some(entry => entry.id === "ledger"));
   if (process.env.RUNTAP_CATALOG_DIR) {
     assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));

@@ -259,8 +259,8 @@
                   {#each matches as app (app.id)}
                     {@const connection = app.connection}
                     {@const needsAccount = connection && (connection.linked < connection.total || connection.reconnect > 0)}
-                    <div class="installation flex flex-wrap items-center justify-between gap-1 pt-2">
-                      <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)}>Open {app.id} <ArrowUpRight/></Button>
+                    <div class="installation flex flex-wrap items-center justify-between gap-1 py-2">
+                      <Button variant={needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
                       {#if connection?.total}
                         <Button size="sm" variant={needsAccount ? "outline" : "ghost"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
                       {/if}
@@ -269,7 +269,7 @@
                       {/if}
                     </div>
                   {/each}
-                  <details class="mt-2">
+                  <details>
                     <summary class="text-sm text-muted-foreground">Install options</summary>
                     {#each matches as app (app.id)}<small class="block">{app.id} · v{app.catalog?.release}</small>{/each}
                     <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry)} aria-label={"Install another " + entry.title}>Install another</Button>

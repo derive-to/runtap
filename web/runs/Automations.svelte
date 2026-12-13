@@ -108,28 +108,23 @@
   {/if}
 {:else}
   <section class="grid gap-3" aria-label="Recurring schedules">
-    {#if items.length || schedules.loadError || filter || statusFilter}
-      <ListToolbar bind:this={toolbar} bind:value={filter} label="Find a schedule" placeholder="Search by app, tool or day"
-        refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
-        <NativeSelect aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
-          <option value="">All automations{items.length ? " (" + items.length + ")" : ""}</option>
-          <option value="attention">Needs attention ({attention})</option>
-          <option value="paused">Paused ({paused})</option>
-        </NativeSelect>
-      </ListToolbar>
-    {/if}
+    <ListToolbar bind:this={toolbar} bind:value={filter} label="Find a schedule" placeholder="Search by app, tool or day"
+      emptyTitle={!items.length && !schedules.loadError && !filter && !statusFilter ? (schedules.data ? "No recurring work yet" : "Recurring work") : undefined}
+      refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
+      <NativeSelect aria-label="Automation status" bind:value={statusFilter} onchange={() => limit = 40}>
+        <option value="">All automations{items.length ? " (" + items.length + ")" : ""}</option>
+        <option value="attention">Needs attention ({attention})</option>
+        <option value="paused">Paused ({paused})</option>
+      </NativeSelect>
+    </ListToolbar>
     {#if schedules.loadError}
       <p role="alert">Couldn’t load schedules. {schedules.loadError}</p>
     {:else if !schedules.data}
       <LoadingRows label="Loading schedules…"/>
     {:else if !items.length}
-      <Card class="stack mx-auto w-full max-w-lg sm:mt-8 sm:p-6">
-        <h2>No recurring work yet</h2>
+      <Card class="stack max-w-lg">
         <AgentTask title="Plan a weekly digest" task="Help me set up a weekly digest in Runtap. Ask which sources to use, when to run and where to send it. Show me a sample before scheduling."/>
-        <div class="flex items-center justify-between border-t pt-3">
-          <Button variant="ghost" href="/apps">Browse apps</Button>
-          {#if !filter && !statusFilter}<Button variant="outline" onclick={schedules.load} disabled={schedules.loading}>Refresh automations</Button>{/if}
-        </div>
+        <Button variant="outline" href="/apps">Browse apps</Button>
       </Card>
     {:else}
       {#if schedules.status}<p role="alert">{schedules.status}</p>{/if}
