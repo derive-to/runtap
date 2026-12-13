@@ -8,7 +8,7 @@ use std::{
 
 use super::{Connection, Error, Result};
 
-const PROFILE_FORMAT: &str = "runtap/3\n";
+const PROFILE_FORMAT: &str = "runtap/4\n";
 const INITIALIZING: &str = "initializing\n";
 const STORES: [&str; 5] = [
     "host.sqlite",

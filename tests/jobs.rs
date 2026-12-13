@@ -588,7 +588,15 @@ async fn interrupted_mutation_stopped_before_restart_keeps_only_the_committed_st
         StatusCode::OK,
     )
     .await;
-    assert_eq!(stopped["status"], "terminated");
+    assert_eq!(stopped["status"], "terminating");
+    assert_eq!(
+        value(
+            host.admin(Method::DELETE, &path, None).await,
+            StatusCode::OK
+        )
+        .await,
+        stopped
+    );
     crash_before_checkpoint(host, &db);
     let app_db = rusqlite::Connection::open(profile.join("apps/workflow-ledger.sqlite3")).unwrap();
     let result: String = app_db
@@ -627,24 +635,22 @@ async fn interrupted_mutation_stopped_before_restart_keeps_only_the_committed_st
         .execute("UPDATE __runtap_job_receipts SET result=?1", [result])
         .unwrap();
     let host = Host::start(&profile).await;
-    tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let view = value(host.admin(Method::GET, &path, None).await, StatusCode::OK).await;
-            assert_eq!(view, stopped);
-            if db
-                .query_row("SELECT state FROM scheduled_jobs", [], |row| {
-                    row.get::<_, String>(0)
-                })
-                .unwrap()
-                == "cancelled"
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+    let done = wait_workflow(&host, &path, |view| {
+        if view["status"] == "terminated" {
+            return true;
         }
+        assert_eq!(view, &stopped);
+        false
     })
-    .await
-    .expect("cancellation finalized after recovery");
+    .await;
+    assert_eq!(done["step"], "save");
+    assert!(done.get("output").is_none());
+    assert_eq!(
+        db.query_row("SELECT state FROM scheduled_jobs", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "cancelled"
+    );
     let history: String = db
         .query_row(
             "SELECT json_group_array(json(receipt)) FROM authored_workflow_checkpoints",
