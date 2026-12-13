@@ -108,11 +108,11 @@ const MAX_QUERY: usize = 64 + 1 + 128;
 fn search_tool() -> Tool {
     let schema = json!({
         "type":"object", "additionalProperties":false,
-        "properties":{"query":{"type":"string","maxLength":MAX_QUERY,"description":"Service, keywords or app.tool. Omit to browse."},"after":{"type":"string","maxLength":160,"description":"Continue from next_after with the same query."}}
+        "properties":{"query":{"type":"string","maxLength":MAX_QUERY,"description":"Integration, keywords or app.tool. Omit to browse."},"after":{"type":"string","maxLength":160,"description":"Continue from next_after with the same query."}}
     });
     Tool::new(
         SEARCH,
-        "Omit query for a workspace overview with service descriptions, installed apps and granted tools. Search by task or app.tool for matches and small input schemas.",
+        "Omit query for a workspace overview with integration descriptions, installed apps and granted tools. Search by task or app.tool for matches and small input schemas.",
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))

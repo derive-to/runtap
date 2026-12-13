@@ -43,7 +43,7 @@
     }}>;
   };
   const params = new URLSearchParams(location.search);
-  const titleOf = (source?:string) => source === "local" ? "Runtap catalog" : source ? new URL(source).hostname : "Example apps";
+  const titleOf = (source?:string) => source === "local" ? "Runtap catalog" : source ? new URL(source).hostname : "Sample apps";
   const pageSize = 48;
   let visible = $state(pageSize);
   let retrySource = $state<string>();
@@ -212,10 +212,10 @@
       <div class="catalog-search relative flex min-w-0 flex-1 items-center">
         <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
         <Input type="search" class="pl-9 sm:pr-24" aria-label="Search catalog" placeholder="Search catalog" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
-        <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
+        <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + " available"}</small>
       </div>
       {#if feed || sources.includes("local")}
-        {@const alternate = feed ? "Built-in apps" : "Runtap catalog"}
+        {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
         <Button variant="ghost" title={alternate} class="px-2 text-muted-foreground max-sm:text-[13px] max-[380px]:size-11"
           aria-disabled={pending} onclick={() => { if (!pending) void load(feed ? undefined : "local"); }}>
           {#if feed}<PackageOpen class="min-[380px]:hidden"/>{:else}<img src={mark} class="size-4 min-[380px]:hidden" alt=""/>{/if}
@@ -242,12 +242,12 @@
     {#if failure}
       <Card role="alert" class="mb-4"><p>{failure}</p>
         <Button variant="outline" onclick={() => load(retrySource, params.has("review") || params.has("install"))}>Try again</Button>
-        <Button variant="outline" onclick={() => load()}>Show example apps</Button>
+        <Button variant="outline" onclick={() => load()}>Show sample apps</Button>
       </Card>
     {/if}
     {#if !failure || entries.length}
       {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
-      <ul id="catalog-list" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3" aria-label="Catalog apps" aria-busy={pending}>
+      <ul id="catalog-list" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3" aria-label="Catalog entries" aria-busy={pending}>
         {#each filtered.slice(0,visible) as {entry, tool} (entry.id)}
           {@const matches = byEntry.get(entry.id) ?? []}
           <li class="catalog-item min-w-0">
@@ -256,7 +256,9 @@
                 <Mark {entry}/>
                 <div class="min-w-0 flex-1">
                   <h2 class="text-[15px] wrap-anywhere">{entry.title}</h2>
-                  {#if entry.capabilities?.length}
+                  {#if entry.onboarding}
+                    <small>Sample app</small>
+                  {:else if entry.capabilities?.length}
                     <small>{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
                   {/if}
                 </div>
@@ -301,7 +303,7 @@
             {#if pending}Loading catalog…
             {:else if search}
               <h2>No apps found</h2>
-              <p class="my-3 mx-auto text-subtle">Try another service, task or tool name.</p>
+              <p class="my-3 mx-auto text-subtle">Try another integration, task or tool name.</p>
               <Button variant="ghost" onclick={() => {search = ""; finder?.focus();}}>Clear search</Button>
             {:else}This catalog has no apps.{/if}
           </li>
@@ -321,7 +323,7 @@
         <Mark entry={selected}/>{selected.title}
         <Badge variant="secondary">{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</Badge>
       </h2>
-      <p>{selected.description}</p>
+      <p>{selected.onboarding ?? selected.description}</p>
       {#if !current && !review && feed === "local" && /^[a-zA-Z0-9_-]+$/.test(selected.id)}
         <details>
           <summary>Explore with your agent</summary>
@@ -369,7 +371,7 @@
                   <p class="text-sm text-muted-foreground">Sign in through {slot.oauth.authorizationEndpoint ?? slot.oauth.tokenEndpoint}</p>
                   {#if slot.oauth.scopes?.length}<p class="text-sm">Requests {slot.oauth.scopes.join(", ")}</p>{/if}
                   {#if slot.oauth.optionalScopes?.length}<p class="text-sm">Optional access · {slot.oauth.optionalScopes.join(", ")}</p>{/if}
-                  {#if slot.oauth.allowedOrigins?.length}<p class="text-sm">Related services · {slot.oauth.allowedOrigins.join(", ")}</p>{/if}
+                  {#if slot.oauth.allowedOrigins?.length}<p class="text-sm">Related domains · {slot.oauth.allowedOrigins.join(", ")}</p>{/if}
                 {/if}
               </div>
             {/each}
@@ -392,7 +394,7 @@
             </details>
             <details><summary>Full app declaration</summary><pre>{JSON.stringify(preview,null,2)}</pre></details>
           {/if}
-          <Button class="mt-1" type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</Button>
+          <Button class="mt-1" type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update " + selected.title : "Install " + selected.title}</Button>
         </form>
       {/if}
     </Card>

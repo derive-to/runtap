@@ -100,7 +100,7 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual((await next("runtap_search", {query:app, after:app})).installed, []);
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   await page.getByText(/Version changed for teamlog/).waitFor();
-  await page.getByRole("link", { name: "Services", exact: true }).click();
+  await page.getByRole("link", { name: "Integrations", exact: true }).click();
   await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
   await page.close();

@@ -3,9 +3,11 @@
   import { activeGrants, workspaceGrants } from "../access/grants.svelte";
   import type { Grant } from "../access/client-scope";
   import { onMount } from "svelte";
+  import Badge from "../ui/badge.svelte";
+  import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import Button from "../ui/button.svelte";
-  import { ArrowRight, ChevronRight, NotebookPen, Search } from "@lucide/svelte";
+  import { ArrowRight, ChevronRight, Search } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
   import { report, session } from "../session.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
@@ -13,7 +15,7 @@
   import { searchCatalog } from "../catalog/search";
   import Mark from "../catalog/Mark.svelte";
 
-  const services = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
+  const integrations = session.user?.catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined;
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
   let access = $state<Grant[] | "loading" | "unavailable">("loading");
   const active = activeGrants(() => Array.isArray(access) ? access : []);
@@ -61,14 +63,14 @@
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void checkAccess(); }} />
 
 <section class="welcome grid gap-6">
-  <div class="grid items-center gap-5 border-b pb-6 min-[1100px]:grid-cols-2 min-[1100px]:gap-10">
+  <div class="grid items-center gap-5 min-[1100px]:grid-cols-2 min-[1100px]:gap-10">
     <div class="space-y-3">
       <h2 class="text-2xl font-semibold tracking-tight">{authorized === true ? "What’s next?" : "Start with your agent"}</h2>
       <p class="max-w-md leading-relaxed text-muted-foreground">
         {#if authorized === true}
-          Ask your agent to use a service or build an app. Review requests here, then open the finished app from this page.
+          Describe a task to your agent. Review access requests here, then open the app it builds.
         {:else}
-          Describe a task in chat. Your agent can use services, build apps and schedule work. You review access here.
+          Ask your agent to use integrations, build apps and schedule work. You control access.
         {/if}
       </p>
       {#if authorized === "loading"}
@@ -83,58 +85,61 @@
     </div>
     <div class="rounded-xl bg-muted/60 p-4"><AgentTask/></div>
   </div>
-  <div class="grid gap-2">
-    <div class="flex flex-wrap items-center justify-between gap-x-2">
-      <h3 class="text-base font-semibold">Explore services</h3>
-      <Button variant="ghost" size="sm" class="-mr-2" href="/catalog">Browse catalog <ArrowRight/></Button>
-    </div>
-    {#if session.user?.catalog}
+  {#await suggestion}
+    <p class="muted" role="status">Loading sample app…</p>
+  {:then starter}
+    {#if starter}
+      <Card as="section" aria-label="Sample app" class="flex flex-wrap items-center gap-3 shadow-none">
+        <Mark entry={starter}/>
+        <div class="flex-[1_1_12rem] space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-base font-semibold">{starter.title}</h3>
+            <Badge variant="secondary">Sample app</Badge>
+          </div>
+          <p class="text-sm text-muted-foreground">{starter.onboarding}</p>
+        </div>
+        <Button variant="outline" class="max-sm:w-full" id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
+          {installing ? "Installing…" : "Install " + starter.title}
+        </Button>
+      </Card>
+    {/if}
+  {:catch error}
+    <p role="alert">{errorMessage(error)}</p>
+  {/await}
+  {#if session.user?.catalog}
+    <div class="grid gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-x-2">
+        <h3 class="text-base font-semibold">Explore integrations</h3>
+        <Button variant="ghost" size="sm" class="-mr-2" href="/catalog">Browse catalog <ArrowRight/></Button>
+      </div>
       <form action="/catalog" class="relative">
         <Search aria-hidden="true" size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"/>
-        <Input type="search" class="pl-9 pr-12" aria-label="Find a service" name="q" bind:value={query} placeholder="Search services or tasks" maxlength={100} />
+        <Input type="search" class="pl-9 pr-12" aria-label="Find an integration" name="q" bind:value={query} placeholder="Search integrations or tasks" maxlength={100} />
         <Button class="absolute top-1/2 right-px -translate-y-1/2" variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight/></Button>
       </form>
-    {/if}
-    {#await services}
-      <p class="muted" role="status">Loading services…</p>
-    {:then entries}
-      {#if entries?.length}
-        {@const matches = searchCatalog(entries, query)}
-        <div class="services grid gap-x-4 md:grid-cols-2">
-          {#each matches.slice(0,6) as {entry, tool} (entry.id)}
-            <Button variant="ghost" class="h-auto w-full justify-start gap-3 px-2 py-2.5 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
-              <Mark {entry} compact/>
-              <span class="min-w-0 flex-1">
-                <span class="font-medium">{entry.title}</span>
-                <small class="mt-0.5 block font-normal text-muted-foreground">{tool?.replaceAll("_", " ") ?? entry.description}</small>
-              </span>
-              <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
-            </Button>
-          {:else}
-            <p role="status" class="py-4 text-muted-foreground">No services match. Try a different task.</p>
-          {/each}
-        </div>
-      {/if}
-    {:catch}
-      <p role="alert">Services couldn’t load. Open the catalog to try again.</p>
-    {/await}
-  </div>
-</section>
-{#await suggestion}
-  <p class="muted" role="status">Loading the example app…</p>
-{:then starter}
-  {#if starter}
-    <section class="flex flex-wrap items-center gap-3 border-t py-4">
-      <NotebookPen size={20} class="hidden text-muted-foreground sm:block" />
-      <div class="flex-[1_1_16rem] space-y-1">
-        <h3>Try {starter.title} offline</h3>
-        <p class="text-muted-foreground">{starter.onboarding}</p>
-      </div>
-      <Button variant="outline" id="install-{starter.id}" disabled={installing} onclick={() => install(starter)}>
-        {installing ? "Installing…" : "Install " + starter.title}
-      </Button>
-    </section>
+      {#await integrations}
+        <p class="muted" role="status">Loading integrations…</p>
+      {:then entries}
+        {#if entries?.length}
+          {@const matches = searchCatalog(entries, query)}
+          <div class="grid gap-x-4 md:grid-cols-2">
+            {#each matches.slice(0,6) as {entry, tool} (entry.id)}
+              <Button variant="ghost" class="h-auto w-full justify-start gap-3 px-2 py-2.5 text-left" href={"/catalog?" + new URLSearchParams({ review: entry.id })}>
+                <Mark {entry} compact/>
+                <span class="min-w-0 flex-1">
+                  <span class="font-medium">{entry.title}</span>
+                  <small class="mt-0.5 block font-normal text-muted-foreground">{tool?.replaceAll("_", " ") ?? entry.description}</small>
+                </span>
+                <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
+              </Button>
+            {:else}
+              <p role="status" class="py-4 text-muted-foreground">No integrations match. Try a different task.</p>
+            {/each}
+          </div>
+        {/if}
+      {:catch}
+        <p role="alert">Integrations couldn’t load. Open the catalog to try again.</p>
+      {/await}
+    </div>
   {/if}
-{:catch error}
-  <p role="alert">{errorMessage(error)}</p>
-{/await}
+</section>

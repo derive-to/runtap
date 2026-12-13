@@ -58,13 +58,13 @@ export function grantName(grant: Grant) {
   return grant.client || (grant.transport === "stdio" ? "Local stdio" : "Unlinked HTTP token");
 }
 
-export function serviceAccess(grants: Grant[]) {
-  const services = new Map<string, Map<Grant, string[]>>();
+export function accessByApp(grants: Grant[]) {
+  const apps = new Map<string, Map<Grant, string[]>>();
   function add(app: string, grant: Grant, access: string) {
-    const agents = services.get(app) ?? new Map<Grant, string[]>();
+    const agents = apps.get(app) ?? new Map<Grant, string[]>();
     if (!agents.has(grant)) agents.set(grant, []);
     agents.get(grant)!.push(access);
-    services.set(app, agents);
+    apps.set(app, agents);
   }
   for (const grant of grants) {
     for (const app of grant.unverified ?? []) add(app, grant, "Couldn’t verify tools · Retry later");
@@ -73,5 +73,5 @@ export function serviceAccess(grants: Grant[]) {
     for (const {app, mode} of grant.app_tools ?? []) add(app, grant, appToolModes[mode]);
     for (const app of grant.maintenance ?? []) add(app, grant, "Source and schedules");
   }
-  return services;
+  return apps;
 }

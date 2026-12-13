@@ -275,7 +275,7 @@
               {#if account.oauth}
                 {#if account.oauth.scopes?.length}<p>Required access · {account.oauth.scopes.join(", ")}</p>{/if}
                 {#if account.oauth.optionalScopes?.length}<p>Optional access · {account.oauth.optionalScopes.join(", ")}</p>{/if}
-                {#if account.oauth.allowedOrigins?.length}<p>Related services · {account.oauth.allowedOrigins.join(", ")}</p>{/if}
+                {#if account.oauth.allowedOrigins?.length}<p>Related domains · {account.oauth.allowedOrigins.join(", ")}</p>{/if}
                 {#if account.oauth.authorizationEndpoint}<p>Sign-in · <bdi>{account.oauth.authorizationEndpoint}</bdi></p>{/if}
               {/if}
             </div>

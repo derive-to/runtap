@@ -1,6 +1,6 @@
 # Runtap
 
-Connect your AI agent once. Ask it to use your services together, build a
+Connect your AI agent once. Ask it to combine integrations, build a
 dashboard or leave a job running. Review what the agent can use and what
 it wants to change. Credentials stay in Runtap. The Rust daemon serves the
 dashboard, runs isolated TypeScript apps and stores their data in SQLite.
@@ -48,7 +48,7 @@ Open the private **Pair** link printed by the installer. If it expires, run
 3. Review the GitHub installation and allow just `get_public_repository`.
    Public repository counts work without a GitHub login.
 
-For private work, link a service in **Apps → Access**. Connect another agent
+For private work, link an account in **Apps → Access**. Connect another agent
 to the same instance and grant it the tools and personal accounts it needs.
 You can reuse an existing login without giving every agent the same access.
 Use [one hosted instance](SELF-HOST.md) to work across devices.
@@ -58,7 +58,7 @@ stars and open issues separately and show me the history on a dashboard.”
 Review the app code and weekly plan. Close the chat and keep Runtap running.
 Open **Automations** to check or pause the schedule.
 
-[Connect services](docs/integrations.md) · [Configure MCP](docs/mcp-connections.md)
+[Connect integrations](docs/integrations.md) · [Configure MCP](docs/mcp-connections.md)
 
 ### Come back to your work
 
@@ -72,14 +72,14 @@ Open **Approvals** to return to a pending agent request or review an exact
 tool call. **Automations** shows what will run next and what needs attention.
 Use **Activity** to inspect a failure and trace it back to the run.
 
-Open **Connections → Services** to see which agents have grants for a service.
+Open **Connections → Integrations** to see which agents have access to an integration.
 Open **Connections → Agents** to review active grants and revoke an agent. Its scheduled
 work belongs to the person or app shown in **Runs**. Pause it separately.
 For unattended work while your laptop sleeps, [self-host on Linux](SELF-HOST.md).
 
 ### Work offline
 
-Choose **Install Ledger** in an empty workspace, run `record` with a message,
+In an empty workspace, choose **Install Ledger** on the sample app card, run `record` with a message,
 then run `list`. Or create a separate ledger from the terminal.
 
 ```sh

@@ -12,21 +12,21 @@
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
   import AccountEditor from "./AccountEditor.svelte";
-  import { grantName, serviceAccess, type Grant } from "./client-scope";
+  import { grantName, accessByApp, type Grant } from "./client-scope";
 
-  let services = $state<Installation[] | null>();
+  let apps = $state<Installation[] | null>();
   let catalog = $state<CatalogEntry[]>();
   $effect(() => {
-    if (!catalog && services?.some(app => app.catalog?.feed === "local")) {
+    if (!catalog && apps?.some(app => app.catalog?.feed === "local")) {
       catalog = [];
       void api<CatalogEntry[]>("/api/catalog?feed=local").then(entries => catalog = entries).catch(() => {});
     }
   });
   let grants = $state<Grant[] | null>();
-  const access = $derived(serviceAccess(grants ?? []));
-  const installed = $derived(new Map(services?.map(service => [service.id, service])));
+  const access = $derived(accessByApp(grants ?? []));
+  const installed = $derived(new Map(apps?.map(app => [app.id, app])));
   const listed = $derived(new Set([
-    ...(services ?? []).filter(service => service.connection?.total).map(service => service.id),
+    ...(apps ?? []).filter(app => app.connection?.total).map(app => app.id),
     ...access.keys(),
   ]));
 
@@ -73,7 +73,7 @@
       }
     }
     await Promise.all([
-      (!retry || services === null) && read<Installation>("/api/apps?connections=true", data => services = data),
+      (!retry || apps === null) && read<Installation>("/api/apps?connections=true", data => apps = data),
       (!retry || grants === null) && read<Grant>("/api/mcp/grants", data => grants = data),
     ]);
   }
@@ -106,21 +106,21 @@
 
 <AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
 <section id="accounts" class="stack">
-  {#if services === null || grants === null}
+  {#if apps === null || grants === null}
     <div role="alert">
-      {services === null ? "Service details unavailable." : ""}
+      {apps === null ? "Integration details unavailable." : ""}
       {grants === null ? "Agent access unavailable." : ""}
-      <Button variant="outline" onclick={() => loadAccess(true)}>Retry loading service access</Button>
+      <Button variant="outline" onclick={() => loadAccess(true)}>Retry loading access</Button>
     </div>
   {/if}
-  {#if services === undefined || grants === undefined}
-    <p role="status">{services === undefined ? "Loading services…" : "Loading agent access…"}</p>
+  {#if apps === undefined || grants === undefined}
+    <p role="status">{apps === undefined ? "Loading integrations…" : "Loading agent access…"}</p>
   {/if}
   {#if listed.size}
     <Card as="section">
-      <h2>Service access</h2>
+      <h2>App and integration access</h2>
       {#if access.size}<p class="muted">Select an agent to review its permissions. Personal account access is separate.</p>{/if}
-      <ul class="record-list" aria-label="Service access">
+      <ul class="record-list" aria-label="App and integration access">
         {#each listed as id (id)}
           {@const app = installed.get(id)}
           {@const entry = app?.catalog?.feed === "local" ? catalog?.find(item => item.id === app.catalog?.entry) : undefined}
@@ -155,8 +155,10 @@
     {#if unavailable}<Button variant="outline" onclick={() => load().catch(fail)}>Retry account lookup</Button>
     {:else if !ready}<p role="status">Loading accounts…</p>
     {:else if !accounts.length}
-      <p id="empty-accounts" class="muted">No accounts connected yet. Choose a service to sign in.</p>
-      <Button variant="outline" href="/catalog">Browse services</Button>
+      <p id="empty-accounts" class="muted">No accounts connected yet.</p>
+      {#if session.user?.catalog}
+        <Button variant="outline" href="/catalog">Browse integrations</Button>
+      {/if}
     {/if}
     <ul id="account-list" class="record-list" aria-label="Connected accounts">
       {#each accounts as account (account.id)}
@@ -183,7 +185,7 @@
   <details class="border-t pt-2">
     <summary class="w-full justify-start">Connect with an access token</summary>
     <form id="connect-account" method="post" onsubmit={connectToken}>
-      <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>
+      <p class="muted">For an integration without browser sign-in, use its API address and a token limited to the permissions you need.</p>
       <Label for="provider-label">Account name</Label>
       <Input id="provider-label" placeholder="Work or personal" required maxlength={160} bind:value={label} />
       <Label for="provider-origin">Provider HTTPS origin</Label>

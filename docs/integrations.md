@@ -1,6 +1,6 @@
 # Install and manage integrations
 
-The standard distribution includes a snapshot of the independent catalog. Open **Connections → Catalog** to search it. Choose **Built-in apps** for the offline Ledger example. The standalone runtime ships Ledger alone.
+The standard distribution includes a snapshot of the independent catalog. Open **Connections → Catalog** to search it. Choose **Sample apps** to try Ledger offline. In the standalone runtime, the catalog opens directly to Ledger.
 
 Search for a task like **send email** or an exact tool name. If you can edit an
 installed integration, **Connect account** opens Access. For an app someone
@@ -10,7 +10,7 @@ binding. Check its current health in Access when a provider rejects a call.
 
 ## Use personal and work accounts
 
-Give each account a recognizable name in **Connections → Services**. Open the integration’s
+Give each account a recognizable name in **Connections → Integrations**. Open the integration’s
 **Access** tab to link the right identity. For a tool that accepts one account,
 changing the link changes which account other allowed clients can use.
 For an integration that supports several, link the accounts you need and use
@@ -18,7 +18,7 @@ For an integration that supports several, link the accounts you need and use
 Shared app accounts are separate. Ask the app editor to change those links.
 
 If a call fails, check the exact account in **Access**. A dated result describes
-the last check for that app. Replace an expired token in **Connections → Services** only for the
+the last check for that app. Replace an expired token in **Connections → Integrations** only for the
 same identity. For a different identity, connect another account and review the
 link before saving. For OAuth, return to **Access** to authorize the same identity.
 
@@ -29,10 +29,10 @@ If the linked accounts changed, decline the old request and ask for a new one.
 ## Install from a terminal
 
 On the command line, `runtap app catalog` includes the configured catalog and
-built-in apps. Try `runtap app catalog "pull requests"` or
+sample apps. Try `runtap app catalog "pull requests"` or
 `runtap app inspect github`. Inspect returns the install arguments for the
 reviewed build. For the default catalog, inspect and install infer the feed.
-Use `--feed local` to explicitly select the packaged catalog. Built-in apps
+Use `--feed local` to explicitly select the packaged catalog. Sample apps
 have a null feed. Use `runtap app inspect ledger` without a feed for Ledger.
 
 To check one tool before installing, inspect the preview’s `tools` array by
@@ -58,7 +58,7 @@ app's feed from Catalog, inspect a newer version and review its permissions.
 
 Select an integration to see its actual tools, approval rules, destination and
 account requirements. Install it, then use **Access** in the app to connect.
-Open **Connections → Services** to manage saved identities and import remote MCP servers.
+Open **Connections → Integrations** to manage saved identities and import remote MCP servers.
 Remove an app from its settings. Disconnect saved accounts separately.
 
 For the CLI, use the index digest printed by the first command and the reviewed
@@ -94,6 +94,6 @@ returned approval URL. With terminal approvals enabled, use
 `runtap app deny-call ID`.
 
 Use **Connections → Agents** to give agents scoped access over MCP HTTP or Local stdio.
-Use **Connections → Services** to connect provider accounts or import a remote MCP connector.
+Use **Connections → Integrations** to connect provider accounts or import a remote MCP connector.
 See [agent connections](mcp-connections.md) and
 [provider OAuth setup](provider-oauth.md).

@@ -254,7 +254,7 @@
                   <div>
                     <strong>{grantName(grant)}</strong>
                     <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
-                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : grant.workspace ? "Can discover services and request access" : "No tools granted")}</p>
+                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : grant.workspace ? "Can discover integrations and request access" : "No tools granted")}</p>
                     <small>Expires {new Date(grant.expires_at).toLocaleString()}{grant.client_id ? " · " + grant.id.slice(0,12) : ""}</small>
                   </div>
                   <div class="actions">
@@ -299,7 +299,7 @@
         <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" aria-expanded={customOpen} aria-controls="agent-client" onclick={() => customOpen = !customOpen}>Custom OAuth</Button>
       </nav>
       {#if inventoryFailed}
-        <Button variant="outline" type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and services</Button>
+        <Button variant="outline" type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and integrations</Button>
       {/if}
       <form hidden={!tokensOpen || grantResult?.desktop} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
         <h2>Connect with a scoped token</h2>
@@ -339,7 +339,7 @@
             </div>
           </div>
         {:else if tokensOpen && inventoryLoaded && !grantResult}
-          <p>Install an app from the <a href="/catalog">catalog</a> or add a remote connector in <a href="/accounts">Services</a> to give a client access to its tools.</p>
+          <p>Install tools from the <a href="/catalog">catalog</a> or add a remote connector in <a href="/accounts">Integrations</a> to give a client access to its tools.</p>
         {/if}
         {#if grantResult && !grantResult.desktop}{@render credentials(grantResult)}{/if}
       </form>
@@ -418,7 +418,7 @@
         <summary class="w-full justify-start text-muted-foreground hover:text-foreground">Instance details</summary>
         <dl class="grid gap-2 [&>div]:grid [&>div]:grid-cols-[8rem_1fr] [&>div]:gap-3">
           <div><dt>Profile</dt><dd id="profile-name">{user.profile}</dd></div>
-          <div><dt>Service address</dt><dd id="service-address">{user.origin}</dd></div>
+          <div><dt>Runtap address</dt><dd id="service-address">{user.origin}</dd></div>
           <div><dt>User ID</dt><dd id="user-id">{user.subject}</dd></div>
         </dl>
       </details>

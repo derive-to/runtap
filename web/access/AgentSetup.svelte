@@ -55,7 +55,7 @@
 <section class="setup grid gap-3">
   <div class="space-y-1">
     <h2>{authorized ? "Connect another agent" : "Choose your agent"}</h2>
-    <p class="text-muted-foreground">Agents can see apps, services and your personal schedules. You decide which tools they can use.</p>
+    <p class="text-muted-foreground">Agents can see apps, integrations and your personal schedules. You decide which tools they can use.</p>
   </div>
   <div class="choices grid gap-2 min-[840px]:grid-cols-3">
     {#each agents as agent}

@@ -24,7 +24,7 @@
   const approvalsLink = [inbox, "Approvals", ListChecks] as const;
   const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
   const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
-  const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
+  const tabs = [["/connection","Agents"],["/accounts","Integrations"],["/catalog","Catalog"]];
   const nav = $derived([...primary, approvalsLink, ...(session.operator ? [membersLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));

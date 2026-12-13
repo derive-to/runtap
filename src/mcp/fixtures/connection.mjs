@@ -189,8 +189,8 @@ try {
   await maintainApp({ call, connect, context, evidence, workspace });
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   await page.getByRole("link", { name: "Connections", exact: true }).click();
-  await page.getByRole("link", { name: "Services", exact: true }).click();
-  await page.getByRole("list", { name: "Service access" }).getByRole("listitem")
+  await page.getByRole("link", { name: "Integrations", exact: true }).click();
+  await page.getByRole("list", { name: "App and integration access" }).getByRole("listitem")
     .filter({ hasText: "journal" }).getByRole("link", { name: /Unlinked HTTP token/ }).click();
   await page.waitForFunction(id => document.activeElement?.id === "grant-" + id, grantId);
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });
@@ -200,12 +200,12 @@ try {
   console.log("PASS empty workspace discovered the catalog and started with no app access. Revocation ended access.");
   for (const id of ["ledger", "ledger-2"]) {
     await page.goto(origin + "/catalog");
-    const builtIn = page.getByRole("button", { name: "Built-in apps", exact: true });
+    const builtIn = page.getByRole("button", { name: "Sample apps", exact: true });
     const install = page.getByRole("button", { name: "Install Ledger", exact: true });
     await builtIn.or(install).first().waitFor();
     if (await builtIn.isVisible()) await builtIn.click();
     await install.click();
-    await page.getByRole("button", { name: "Install app", exact: true }).click();
+    await page.locator("#install-catalog").getByRole("button", { name: "Install Ledger", exact: true }).click();
     await page.waitForURL(url => url.pathname === "/apps" && url.searchParams.get("app") === id);
   }
   await page.route(origin + "/api/apps/ledger-2/manifest", route => route.fulfill({ status: 503 }), { times: 1 });
