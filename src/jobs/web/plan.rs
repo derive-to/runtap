@@ -58,15 +58,12 @@ impl WorkflowStepBody {
     }
     fn impossible(&self, error: &jsonschema::ValidationError<'_>) -> bool {
         use jsonschema::error::ValidationErrorKind;
-        match error.kind() {
-            ValidationErrorKind::AnyOf { context }
-            | ValidationErrorKind::OneOfNotValid { context } => {
-                return context
-                    .iter()
-                    .all(|errors| errors.iter().any(|e| self.impossible(e)));
-            }
-            ValidationErrorKind::OneOfMultipleValid { .. } => return false,
-            _ => {}
+        if let ValidationErrorKind::AnyOf { context }
+        | ValidationErrorKind::OneOfNotValid { context } = error.kind()
+        {
+            return context
+                .iter()
+                .all(|errors| errors.iter().any(|e| self.impossible(e)));
         }
         let mut path = error.evaluation_path().segments();
         use jsonschema::paths::LocationSegment::Property;
@@ -74,7 +71,9 @@ impl WorkflowStepBody {
             match keyword.as_ref() {
                 "$ref" | "$dynamicRef" => continue,
                 "allOf" | "anyOf" | "oneOf" | "dependentSchemas" => {
-                    path.next();
+                    if path.next().is_none() {
+                        return false;
+                    }
                 }
                 "properties" | "patternProperties" => {
                     path.next();
