@@ -2955,3 +2955,6 @@ async fn authored_final_sql_result_is_independent_of_activity_write_delay() {
     assert_eq!(done["status"], "complete", "{done}");
     assert_eq!(done["output"], input);
 }
+
+#[path = "jobs/admission.rs"]
+mod admission;
