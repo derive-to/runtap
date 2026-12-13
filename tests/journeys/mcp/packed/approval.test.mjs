@@ -55,9 +55,12 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     await cancel.evaluate(async button => {
       const dialog = button.closest("dialog");
-      const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+      const closed = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Cancel did not close the account editor")), 7500);
+        dialog.addEventListener("close", () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
       button.click();
-      document.activeElement.click();
+      if (!dialog.open) document.activeElement.click();
       await closed;
     });
     assert.equal(await dialog.getByLabel("New account name").inputValue(), "Personal");

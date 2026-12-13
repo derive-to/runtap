@@ -79,9 +79,10 @@ the backup in place.
    Revoke any access the backup restored before assigning a new owner.
    Revoking stops personal work and removes account links. Check app-owned
    work separately. Compare **Automations** and each app’s **Runs** with
-   provider records. Cancel pending actions that already happened.
-   For work that needs a removed account, pause schedules and cancel
-   queued runs. Keep work on hold if unsure.
+   provider records. Pause schedules that could repeat work, even if
+   nothing is queued. Cancel pending runs that may already have happened.
+   For a removed account, pause affected schedules and cancel their queued
+   runs. Keep work on hold if unsure.
 4. Run `runtap resume-restored` when you’re ready. Check `runtap status`
    and reconnect clients. Restore missing account links before restarting
    schedules or recreating runs. Use the same profile for every command.
