@@ -164,8 +164,8 @@ async fn enable(
         },
     )
     .await?;
-    let automatic =
-        declaration.run_as == RunMode::Personal && request.browser_approval == Some(false);
+    let personal = declaration.run_as == RunMode::Personal;
+    let automatic = personal && request.browser_approval == Some(false);
     let now = now_millis();
     let due_at = match &declaration.cadence {
         Cadence::Interval { every_seconds } => now + i64::from(*every_seconds) * 1000,
@@ -177,7 +177,7 @@ async fn enable(
         declaration.input,
         declaration.run_as,
         due_at,
-        false,
+        personal && !automatic,
         Some(request.version),
     )
     .await?;

@@ -421,12 +421,16 @@
               <div class="mt-3 grid gap-3">
                 <h4>Proposed input</h4>
                 <ActionPreview input={d.input} exact={JSON.stringify(d.input, null, 2)}/>
-                {#if d.run_as === "personal" && review.mode === "automatic"}
-                  <p class="text-sm">Each run can use your linked accounts without asking you to approve it first.</p>
+                {#if d.run_as === "personal"}
+                  <p id="schedule-approval-mode" class="text-sm" aria-live="polite">
+                    {review.mode === "automatic"
+                      ? "Each run can use your linked accounts without asking you to approve it first."
+                      : "Each run waits for your approval in the browser, even when you choose Run now."}
+                  </p>
                 {/if}
                 <div class="actions schedule-enable">
                   {#if d.run_as === "personal"}
-                    <NativeSelect aria-label={"Approval mode for " + d.name} bind:value={review.mode}>
+                    <NativeSelect aria-label={"Approval mode for " + d.name} aria-describedby="schedule-approval-mode" bind:value={review.mode}>
                       <option value="browser">Browser approvals</option>
                       <option value="automatic">Skip approvals</option>
                     </NativeSelect>
