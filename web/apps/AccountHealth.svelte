@@ -5,8 +5,8 @@
   import type { Failure } from "./model";
   import type { Account } from "./account";
 
-  let { path, account, verify, onError, reconnect }: {
-    path: string; account: Account; verify: boolean; onError: Failure; reconnect?: () => void;
+  let { path, account, verify, onError, onChanged, reconnect }: {
+    path: string; account: Account; verify: boolean; onError: Failure; onChanged: () => void; reconnect?: () => void;
   } = $props();
   const messages: Record<string, string> = {
     rejected: "The provider rejected the credentials.",
@@ -36,6 +36,7 @@
         ? (result.display_name ? `Signed in as ${result.display_name}` : "Connection verified")
         : messages[result?.state ?? ""] ?? "Connection has not been checked.";
       checked = result?.checked_at ? new Date(result.checked_at).toLocaleString() : "";
+      if (method === "POST") onChanged();
     } catch (error) {
       if (!signal.aborted) { status = errorMessage(error); onError(error); }
     } finally { pending = false; }

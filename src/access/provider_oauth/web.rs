@@ -157,7 +157,7 @@ async fn complete_custom(
     Path(authority): Path<String>,
     Json(response): Json<AuthorizationResponse>,
 ) -> Reply<Json<Value>> {
-    let (account, app) = state
+    let (account, app, purpose) = state
         .accounts
         .provider_oauth
         .complete_custom(
@@ -169,7 +169,9 @@ async fn complete_custom(
             response.iss.as_deref(),
         )
         .await?;
-    Ok(Json(json!({ "account": account, "app": app })))
+    Ok(Json(
+        json!({ "account": account, "app": app, "purpose": purpose }),
+    ))
 }
 
 async fn callback() -> Html<&'static str> {

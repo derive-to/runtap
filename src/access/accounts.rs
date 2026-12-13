@@ -782,6 +782,27 @@ impl Accounts {
         self.change_link(app, principal, slot, account, None, None)
     }
 
+    fn occupied(db: &Connection, app: &str, user: &Principal, slot: &Slot<'_>) -> Result<bool> {
+        Ok(db
+            .prepare_cached("SELECT 1 FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3")?
+            .exists(params![
+                app,
+                slot.name,
+                subject_for(slot.scope, user.subject())
+            ])?)
+    }
+
+    pub(super) fn link_occupied(
+        &self,
+        app: &str,
+        user: &Principal,
+        slot: &Slot<'_>,
+    ) -> Result<bool> {
+        let db = self.db()?;
+        require_app_access(&db, app, user, slot.scope == SlotScope::App)?;
+        Self::occupied(&db, app, user, slot)
+    }
+
     pub(super) fn connect_token(
         &self,
         app: &str,
@@ -793,12 +814,7 @@ impl Accounts {
         allowed(slot.scope == SlotScope::Personal && !slot.many)?;
         self.write(|tx| {
             require_app_access(tx, app, user, false)?;
-            let occupied = tx
-                .prepare_cached(
-                    "SELECT 1 FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3",
-                )?
-                .exists(params![app, slot.name, user.subject()])?;
-            if occupied {
+            if Self::occupied(tx, app, user, slot)? {
                 return Err(AccountError::StaleApproval);
             }
             let account = self.insert_account(tx, user, slot.provider, label, token, false)?;

@@ -27,13 +27,14 @@
   let linked = $state<AccountLink[]>([]);
   let oauth = $state<OAuth>();
   let selected = $state("");
+  let replacement = $state(false);
   let verify = $state<string>();
   let healthRevision = $state(0);
   let nameForToken = $state("");
   let token = $state("");
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
   const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
-  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !current && !definition.many && definition.scope === "personal");
+  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !current && !replacement && !definition.many && definition.scope === "personal");
   const expectedLink = $derived(definition.many ? undefined : current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
@@ -52,17 +53,26 @@
     try {
       const [saved, links] = await Promise.all([
         api<Account[]>("/api/accounts", "GET", undefined, signal),
-        api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
+        api<AccountLink | AccountLink[] | {needs_replacement:true} | null>(path, "GET", undefined, signal),
       ]);
       if (signal.aborted) return;
       visible = saved;
-      linked = Array.isArray(links) ? links : links ? [links] : [];
+      linked = Array.isArray(links) ? links : links && "id" in links ? [links] : [];
+      replacement = !!links && "needs_replacement" in links;
       stale = false;
       selected = current;
       verify = check;
       if (check) healthRevision++;
       loading = false;
-      if (definition.oauth) oauth = await api<OAuth>(path + "/authorize", "GET", undefined, signal);
+      if (definition.oauth) {
+        const options = await api<OAuth>(path + "/authorize", "GET", undefined, signal);
+        if (signal.aborted) return;
+        if (options.version !== version) {
+          stale = true;
+          throw new RequestError(409, "This app changed. Review the current account and permissions before connecting.");
+        }
+        oauth = options;
+      }
     } catch (error) {
       if (signal.aborted) return;
       failed = true;
@@ -88,7 +98,7 @@
       oauth = undefined;
     }
     status = errorMessage(error);
-    if (!stale) onError(error);
+    onError(error);
   }
 
   async function update(data: { account: string | null } | { unlink: string }, check?: string) {
@@ -156,7 +166,7 @@
   {@const account = owned.get(link.id)}
   {#if definition.health && account}
     {#key `${account.id}:${healthRevision}`}
-      <AccountHealth {path} {account} verify={account.id === verify} {onError} reconnect={recovery(account)} />
+      <AccountHealth {path} {account} verify={account.id === verify} {onError} {onChanged} reconnect={recovery(account)} />
     {/key}
   {/if}
 {/snippet}
@@ -165,6 +175,9 @@
   <h3>{definition.scope === "app" ? "Shared account" : "Personal account"}</h3>
   <p class="text-sm leading-relaxed text-muted-foreground">{definition.scope === "app" ? "Anyone who can use this app can use this account." : "For you and the agents you allow."} Requests go to <bdi class="text-foreground">{definition.origin}</bdi>.</p>
   {@render children()}
+  {#if replacement}
+    <p role="status">Earlier account links don’t match this version. Choosing an account replaces those links. Your saved accounts stay in Connections.</p>
+  {/if}
   {#if definition.many && linked.length}
     <ul id="linked-accounts" class="record-list" aria-label="Linked accounts">
       {#each linked as account (account.id)}

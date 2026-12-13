@@ -25,6 +25,7 @@
   let requestedCatalog = false;
   let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
+  let purpose = $state(params.get("purpose") ?? "");
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
   let creating = $state(false);
@@ -96,6 +97,7 @@
   function navigate() {
     const params = new URLSearchParams(location.search);
     selected = params.get("app");
+    purpose = params.get("purpose") ?? "";
     pane = params.get("view") ?? (params.has("run") ? "runs" : "");
     expandSchedule = false;
     visible();
@@ -113,6 +115,7 @@
 
   function selectApp(id: string, view = "") {
     selected = id;
+    purpose = "";
     pane = view;
     expandSchedule = false;
     const url = new URL(appUrl(id), location.origin);
@@ -143,15 +146,18 @@
     }
   }
 
-  function changePane(view: string, reviewId?: string) {
+  function changePane(view: string, detail?: { run?: string; purpose?: string }) {
     pane = view;
+    purpose = detail?.purpose ?? purpose;
     const url = new URL(location.href);
     url.searchParams.set("view", view);
-    if (view !== "runs" || reviewId) {
+    if (view === "access" && purpose) url.searchParams.set("purpose", purpose);
+    else url.searchParams.delete("purpose");
+    if (view !== "runs" || detail?.run) {
       url.searchParams.delete("schedule");
       url.searchParams.delete("run");
     }
-    if (reviewId) url.searchParams.set("run", reviewId);
+    if (detail?.run) url.searchParams.set("run", detail.run);
     history.replaceState(null, "", url);
     if (view !== "tools") expandSchedule = false;
   }
@@ -164,7 +170,7 @@
   }
 
   async function scheduled(reviewId?: string) {
-    changePane("runs", reviewId);
+    changePane("runs", {run: reviewId});
     session.message = reviewId ? "Review the input to approve this run." : "Tool scheduled.";
     await tick();
     document.getElementById("scheduled-runs-title")?.focus({ preventScroll: true });
@@ -254,7 +260,7 @@
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

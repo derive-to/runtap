@@ -5,7 +5,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, tick, untrack } from "svelte";
-  import { api, appPath, appUrl, errorMessage, RequestError } from "../api";
+  import { api, appPath, errorMessage, RequestError } from "../api";
   import type { App, Manifest, Tool } from "./model";
   import { approvalPath, followApproval, type Review } from "../approval";
   import { ArrowRight, Play, Copy, Check, CircleCheck, LoaderCircle } from "@lucide/svelte";
@@ -222,7 +222,11 @@
       {#if error}
         <div class="actions text-sm">
           {#if /account|credential|oauth/i.test(error)}
-            <a href={appUrl(app.id) + "&view=access"}>Check account links</a>
+            {#if connection === "shared"}
+              <p>Ask an app editor to check the shared account.</p>
+            {:else if connection !== "connect" && connection !== "reconnect" && connection !== "no_account"}
+              <Button variant="link" onclick={() => onAccess(tool?.network?.accounts[0] ?? "")}>Check account links</Button>
+            {/if}
           {/if}
           <a href="/activity">View activity</a>
         </div>

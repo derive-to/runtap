@@ -133,6 +133,7 @@ try {
     const account = page.getByLabel("Connected account", { exact: true });
     await page.waitForFunction(() => document.getElementById("account-id")?.selectedOptions[0]?.textContent === "Browser fixture account");
     assert.notEqual(await account.inputValue(), "");
+    assert.equal(new URL(page.url()).searchParams.get("purpose"), "work");
     await page.getByRole("button", { name: "Tools", exact: true }).click();
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("first-fixture-user", { exact: true }).waitFor();

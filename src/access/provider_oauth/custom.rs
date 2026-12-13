@@ -528,7 +528,7 @@ impl ProviderOAuth {
         key: &str,
         code: Option<Zeroizing<String>>,
         issuer: Option<&str>,
-    ) -> Result<(Account, String)> {
+    ) -> Result<(Account, String, String)> {
         let flow = self.consume(actor, authority, key)?;
         let pending = flow.provider;
         let code = code
@@ -606,7 +606,7 @@ impl ProviderOAuth {
             .await?;
         let account =
             self.save_custom_account(state, actor, &context, flow.target, bundle, client_revision)?;
-        Ok((account, pending.app))
+        Ok((account, pending.app, pending.slot))
     }
 
     fn save_custom_account(

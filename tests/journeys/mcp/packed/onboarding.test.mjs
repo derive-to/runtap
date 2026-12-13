@@ -189,6 +189,10 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   const purpose = page.getByLabel("Account purpose", {exact:true});
   await purpose.waitFor();
   assert.equal(await purpose.inputValue(), "slack");
+  assert.equal(new URL(page.url()).searchParams.get("purpose"), "slack");
+  await page.reload();
+  await purpose.waitFor();
+  assert.equal(await purpose.inputValue(), "slack");
   await button("Tools").click();
   await tool.selectOption("post_message");
   await button("Connect account").click();

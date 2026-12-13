@@ -1149,6 +1149,31 @@ async fn account_slots_and_health_https_fixture() {
         )
         .await;
     assert_eq!((status, current), (StatusCode::OK, Value::Null));
+    let collapsed = shifted.replace("many:true", "many:false");
+    assert_ne!(collapsed, shifted);
+    replace_source(&host, app, &collapsed).await;
+    let version = host.host.apps.active_digest(app).unwrap().unwrap();
+    let destination = format!("/api/apps/{app}/accounts/shared");
+    let (status, current) = host
+        .request(Method::GET, &destination, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current, json!({"needs_replacement": true}));
+    assert_eq!(
+        link(
+            owner,
+            "shared",
+            json!({"account":ids[1], "expected_link":"", "version":version})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, selected) = host
+        .request(Method::GET, &destination, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected["id"], ids[1]);
     println!(
         "Verified personal and shared multi-account links, agent grant and approval pin enforcement, authenticated health metadata, rejected credentials, and blocked health writes through hosted routes and the isolated worker."
     );

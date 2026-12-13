@@ -12,9 +12,9 @@
   import type { App, Manifest } from "./model";
 
   let {
-    app, entry, apps, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, entry, apps, requestedPane, purpose, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; entry?: CatalogEntry; apps: App[]; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
+    app: App; entry?: CatalogEntry; apps: App[]; requestedPane: string; expandSchedule: boolean; purpose:string; onPane: (pane: string, detail?: {purpose:string}) => void; onRefresh: () => Promise<boolean>;
     onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
@@ -43,11 +43,9 @@
   const preferred = $derived(app.integration && manifest?.tools.find(tool =>
     tool.readOnly && manifest?.connections?.[tool.name] === "no_account"));
   let initialTool = $state("");
-  let accountPurpose = $state("");
 
   function connect(purpose: string) {
-    accountPurpose = purpose;
-    onPane("access");
+    onPane("access", {purpose});
   }
 
   function explore(name:string) {
@@ -86,7 +84,7 @@
   function failure(error: unknown) {
     if (signal.aborted) return;
     report(error);
-    if (error instanceof RequestError && [401, 403, 404].includes(error.status)) refreshPermissions();
+    if (error instanceof RequestError && [401, 403, 404, 409].includes(error.status)) refreshPermissions();
   }
 
   $effect(() => { const digest = version; untrack(() => void loadManifest(digest)); });
@@ -161,7 +159,7 @@
     {/if}
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
-      <Access {app} {manifest} bind:selected={accountPurpose} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
+      <Access {app} {manifest} selected={purpose} onSelect={connect} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}

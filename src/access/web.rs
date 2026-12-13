@@ -283,13 +283,14 @@ async fn linked(
     Path((id, slot)): Path<(String, String)>,
 ) -> Reply<Json<serde_json::Value>> {
     let (_, declaration) = account_slot(&state, &actor, &id, &slot)?;
-    let mut links = state
-        .accounts
-        .linked_accounts(&id, &actor, &slot_for(&slot, &declaration))?;
+    let target = slot_for(&slot, &declaration);
+    let links = state.accounts.linked_accounts(&id, &actor, &target)?;
     Ok(Json(if declaration.many {
         serde_json::json!(links)
+    } else if links.is_empty() && state.accounts.link_occupied(&id, &actor, &target)? {
+        serde_json::json!({"needs_replacement":true})
     } else {
-        serde_json::json!(links.pop())
+        serde_json::json!(links.first())
     }))
 }
 

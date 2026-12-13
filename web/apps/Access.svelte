@@ -9,8 +9,8 @@
   import AccountSlot from "./AccountSlot.svelte";
   import Sharing from "./Sharing.svelte";
 
-  let { app, manifest, setup, selected = $bindable(""), onExplore, onChanged, onError }: {
-    app: App; manifest?: Manifest; setup?: string; selected?: string; onExplore?: (name:string) => void; onChanged: () => void; onError: Failure;
+  let { app, manifest, setup, selected, onSelect, onExplore, onChanged, onError }: {
+    app: App; manifest?: Manifest; setup?: string; selected: string; onSelect: (purpose: string) => void; onExplore?: (name:string) => void; onChanged: () => void; onError: Failure;
   } = $props();
   let locked = $state(false);
   let sharing = $state(false);
@@ -41,7 +41,7 @@
           name={names[slots.indexOf(slot)]} definition={slot[1]} bind:locked {onChanged} {onError}>
           {#if slots.length > 1}
             <Label for="slot-name">Account purpose</Label>
-            <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => selected = event.currentTarget.value}>
+            <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>
               {#each slots as [name, definition], i (name)}<option value={name}>{purposeLabel(names[i], definition.scope)}</option>{/each}
             </NativeSelect>
             {#if purpose.length}
