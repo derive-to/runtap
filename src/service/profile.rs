@@ -224,29 +224,40 @@ impl Profile {
 
     fn check_apps(&self, db: &rusqlite::Connection, require_complete: bool) -> Result<()> {
         let apps = self.dir().join("apps");
-        let mut statement = db
-            .prepare("SELECT app FROM apps WHERE app NOT IN (SELECT app FROM remote_connectors)")?;
-        for id in statement.query_map([], |row| row.get::<_, String>(0))? {
-            let id = id?;
+        let ids = db
+            .prepare("SELECT app FROM apps WHERE app NOT IN (SELECT app FROM remote_connectors)")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
             if !crate::apps::valid_app_id(&id) {
                 return Err(INVALID_PROFILE.into());
             }
             let file = apps.join(format!("{id}.sqlite3"));
-            if !file.symlink_metadata().is_ok_and(|info| info.is_file()) {
-                return Err(
-                    "An installed app database is missing. Restore a complete profile backup."
-                        .into(),
-                );
-            }
-            if require_complete
-                && Self::read_database(&file)?
-                    .query_row("SELECT 1 FROM __runtap_app WHERE id=1", [], |_| Ok(()))
-                    .is_err()
+            let check = || -> Result<()> {
+                if !file.symlink_metadata().is_ok_and(|info| info.is_file()) {
+                    return Err(
+                        "An installed app database is missing. Restore a complete profile backup."
+                            .into(),
+                    );
+                }
+                if require_complete
+                    && Self::read_database(&file)?
+                        .query_row("SELECT 1 FROM __runtap_app WHERE id=1", [], |_| Ok(()))
+                        .is_err()
+                {
+                    return Err(format!(
+                        "The app database for {id} is incomplete. Restore a complete profile backup."
+                    )
+                    .into());
+                }
+                Ok(())
+            };
+            if check().is_err()
+                && db
+                    .prepare("SELECT 1 FROM apps WHERE app=?1")?
+                    .exists([&id])?
             {
-                return Err(format!(
-                    "The app database for {id} is incomplete. Restore a complete profile backup."
-                )
-                .into());
+                check()?;
             }
         }
         Ok(())
