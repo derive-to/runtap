@@ -24,9 +24,15 @@ pub(super) const REQUEST_LIMIT: usize = 256 * 1024;
 const MAX_CALLS: usize = 64;
 const BROKER_URL: &str = "http://broker.runtap.internal/v1";
 
+pub(super) enum Entry {
+    Tool(usize),
+    Webhook,
+    Restricted,
+}
+
 pub(super) struct Authority {
     lease: String,
-    app: Option<(Caller, Arc<Manifest>, Option<usize>)>,
+    app: Option<(Caller, Arc<Manifest>, Entry)>,
     capabilities: Arc<dyn Capabilities>,
     calls: AtomicUsize,
 }
@@ -36,12 +42,12 @@ impl Authority {
         lease: String,
         caller: Caller,
         manifest: Arc<Manifest>,
-        tool_index: Option<usize>,
+        entry: Entry,
         capabilities: Arc<dyn Capabilities>,
     ) -> Self {
         Self {
             lease,
-            app: Some((caller, manifest, tool_index)),
+            app: Some((caller, manifest, entry)),
             capabilities,
             calls: AtomicUsize::new(0),
         }
@@ -57,13 +63,16 @@ impl Authority {
     }
 
     fn allows(&self, request: &CapabilityRequest) -> bool {
-        let Some((caller, manifest, tool_index)) = &self.app else {
+        let Some((caller, manifest, entry)) = &self.app else {
             return matches!(request,
                 CapabilityRequest::ProgramCall { tool, .. } | CapabilityRequest::ProgramDescribe { tool }
                     if !tool.is_empty() && tool.len() <= 256)
                 || matches!(request, CapabilityRequest::ProgramSearch { query } if query.len() <= 256);
         };
-        let tool = tool_index.map(|index| &manifest.tools[index]);
+        let tool = match entry {
+            Entry::Tool(index) => Some(&manifest.tools[*index]),
+            _ => None,
+        };
         if tool.is_some_and(|t| t.read_only)
             && matches!(
                 request,
@@ -90,6 +99,7 @@ impl Authority {
             CapabilityRequest::Workflow { action } => match action {
                 super::WorkflowAction::Start { .. } | super::WorkflowAction::Terminate { .. } => {
                     tool.is_some_and(|tool| tool.can_change_workflows(manifest))
+                        || (matches!(entry, Entry::Webhook) && !manifest.workflows.is_empty())
                 }
                 _ => !manifest.workflows.is_empty(),
             },

@@ -640,14 +640,14 @@ impl Admission {
         prompt: Option<crate::elicitation::FormClock>,
     ) -> Result<Value> {
         let manifest = &build.manifest;
-        let mut tool_index = None;
+        let mut entry = broker::Entry::Restricted;
         let mut command = match invocation {
             Invocation::Tool(index, input) => {
                 let tool = manifest
                     .tools
                     .get(index)
                     .ok_or(RunnerError::Invalid("tool name"))?;
-                tool_index = Some(index);
+                entry = broker::Entry::Tool(index);
                 json!({"operation":"call", "tool":tool.name, "input":input})
             }
             Invocation::AccountHealth(slot, account) => {
@@ -674,6 +674,7 @@ impl Admission {
                 if !manifest.webhooks.contains_key(name) {
                     return Err(RunnerError::Invalid("webhook manifest"));
                 }
+                entry = broker::Entry::Webhook;
                 json!({"operation":"webhook","name":name,"invocation":invocation})
             }
         };
@@ -685,7 +686,7 @@ impl Admission {
                 lease,
                 caller,
                 manifest.clone(),
-                tool_index,
+                entry,
                 capabilities,
             ))
         } else {
