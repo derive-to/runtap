@@ -18,7 +18,7 @@
   } = $props();
 
   let editor: AccountEditor;
-  let authorization = $state<AppOAuth>();
+  let target = $state("");
   let loading = $state(true);
   let adding = $state(false);
   let failed = $state(false);
@@ -69,8 +69,10 @@
       if (signal.aborted) return;
       linksLoaded = true;
       const draft = preserve && selected !== current;
+      const reconnecting = linked.some(link => link.id === target);
       visible = saved;
       linked = Array.isArray(links) ? links : links ? [links] : [];
+      if (reconnecting && !linked.some(link => link.id === target)) target = "";
       stale = false;
       if (!draft || (selected && !choices.some(account => account.id === selected))) selected = current;
       verify = check;
@@ -83,6 +85,7 @@
           stale = true;
           throw new RequestError(409, "This app changed. Review the current account and permissions before connecting.");
         }
+        if (!options.accounts.some(account => account.id === target)) target = "";
         oauth = options;
       }
     } catch (error) {
@@ -102,6 +105,7 @@
   onDestroy(() => { lifecycle.abort(); locked = false; });
 
   async function changed(check?:string) {
+    target = "";
     await load(check);
     adding = false;
     if (!signal.aborted) onChanged();
@@ -171,8 +175,9 @@
     if (!definition.oauth) return () => editor.open(account, display(account), "Replace token");
     if (oauth?.accounts.some(option => option.id === account.id)) return async () => {
       adding = true;
+      target = account.id;
       await tick();
-      authorization?.reconnect(account.id);
+      document.getElementById("custom-oauth-target")?.focus();
     };
   }
 
@@ -188,7 +193,14 @@
   {@const account = owned.get(link.id)}
   {#if definition.health && account}
     {#key `${account.id}:${healthRevision}`}
-      <AccountHealth {path} {account} verify={account.id === verify} {onError} {onChanged} reconnect={recovery(account)} />
+      <AccountHealth {path} {account} verify={account.id === verify} {onError} {onChanged} reconnect={recovery(account)}>
+        {#if !failed && oauth && !oauth.accounts.length}
+          <p class="text-sm">
+            Reconnecting requires a verified identity. To update access here, connect a new account.
+            {#if definition.many}Unlink the old account separately.{/if}
+          </p>
+        {/if}
+      </AccountHealth>
     {/key}
   {/if}
 {/snippet}
@@ -240,7 +252,9 @@
   {#if !loading && (!definition.oauth || oauth)}
     <details hidden={stale || failed} class={collapsible ? "border-t pt-2" : ""} open={!collapsible || adding}
       ontoggle={event => { if (collapsible) adding = event.currentTarget.open; }}>
-      <summary class:hidden={!collapsible}>{oauth ? "Connect or reconnect an account" : "Connect another account"}</summary>
+      <summary class:hidden={!collapsible}>
+        {oauth?.accounts.length ? "Connect or reconnect an account" : oauth ? "Connect a new account" : "Connect another account"}
+      </summary>
       {@render credentials()}
     </details>
   {/if}
@@ -249,7 +263,7 @@
 {#snippet credentials()}
   {#if oauth}
     {#key JSON.stringify([oauth.configuration, oauth.clients, oauth.automatic, oauth.accounts])}
-      <AppOAuth bind:this={authorization} bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {service} {request} {setup} options={oauth} refresh={() => load()}
+      <AppOAuth bind:target bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {service} {request} {setup} options={oauth} refresh={() => load()}
         shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
     {/key}
   {:else}

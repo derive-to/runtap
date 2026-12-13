@@ -224,7 +224,11 @@ impl From<Error> for ApiError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many connections are in progress. Try again in a moment.",
             ),
-            Error::Identity | Error::Account(AccountError::IdentityMismatch) => Self(
+            Error::Identity => Self(
+                StatusCode::CONFLICT,
+                "This app can’t verify that a new sign-in matches this account. Connect a new account.",
+            ),
+            Error::Account(AccountError::IdentityMismatch) => Self(
                 StatusCode::CONFLICT,
                 "Authorize the same provider account or connect a new account.",
             ),

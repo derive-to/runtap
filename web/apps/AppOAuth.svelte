@@ -12,8 +12,8 @@
   import type { Failure } from "./model";
   import type { Account, AccountLink, OAuth } from "./account";
 
-  let { path, name, service, request, refresh, setup, locked = $bindable(false), options, display, linked, many, shared, onConnected, onError }: {
-    path: string; name: string; service: string; request: string; refresh: () => Promise<void>; setup?: string; locked?: boolean; options: OAuth; display: (account: AccountLink) => string;
+  let { path, name, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError }: {
+    path: string; name: string; service: string; request: string; refresh: () => Promise<void>; setup?: string; target: string; locked?: boolean; options: OAuth; display: (account: AccountLink) => string;
     linked: AccountLink[]; many?: boolean; shared: boolean;
     onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
@@ -28,7 +28,6 @@
   let client = $state(untrack(() => choices.length > 1 ? "choose" : choices[0]?.id ?? (options.automatic ? "automatic" : "")));
   const selected = $derived(choices.find(item => item.id === client));
   const missing = $derived(!machine && !available && !manual && !localOwner);
-  let target = $state("");
   const current = $derived(many ? undefined : linked[0]);
   const reviewed = $derived(many ? linked.find(account => account.id === target) : current);
   let label = $state(untrack(() => options.accounts.length ? "" : service.slice(0, 120)));
@@ -41,11 +40,6 @@
   const life = new AbortController();
   const { signal } = life;
   onDestroy(() => life.abort());
-
-  export function reconnect(id: string) {
-    target = id;
-    document.getElementById("custom-oauth-target")?.focus();
-  }
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();

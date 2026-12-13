@@ -401,7 +401,7 @@ pub(super) fn invocation_error(
         ),
         InvocationError::Account(AccountError::Reconnect) => (
             "account_reconnect",
-            "Reconnect the linked provider account in the dashboard.",
+            "The account owner should check the app’s account links. Reconnect if offered or connect a new account.",
             true,
         ),
         InvocationError::Store(StoreError::StaleVersion) => (
@@ -434,7 +434,7 @@ pub(super) fn invocation_error(
             status: 401 | 403, ..
         } => (
             "provider_denied",
-            "The provider denied the request. Reconnect the account or check its provider permissions.",
+            "The provider denied the request. Check the linked account and its provider permissions.",
             false,
         ),
         InvocationError::ProviderStatus { status: 404, .. } => (

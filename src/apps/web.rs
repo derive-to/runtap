@@ -111,7 +111,7 @@ impl From<InvocationError> for ApiError {
             ),
             InvocationError::Account(AccountError::Reconnect) => Self(
                 StatusCode::CONFLICT,
-                "Reconnect the account in Connections, then try again.",
+                "Check this app’s account links. The account owner can reconnect if offered or connect a new account.",
             ),
             InvocationError::Account(AccountError::ProviderUnavailable)
             | InvocationError::Network(_) => Self(

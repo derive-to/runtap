@@ -3,7 +3,7 @@ import type { App } from "./model";
 export type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
 
 export function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
-  if (reconnect) return "Reconnect account";
+  if (reconnect) return "Fix account access";
   if (!linked) return "Connect account";
   if (linked < total) return linked + " of " + total + " linked";
   return "Connected";

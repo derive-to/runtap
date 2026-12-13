@@ -29,7 +29,7 @@
   } = $props();
   const connection = $derived(connections?.[selected]);
   const accountAction = $derived(connection === "connect" ? "Connect account"
-    : connection === "reconnect" ? "Reconnect account"
+    : connection === "reconnect" ? "Fix account access"
     : connection === "may_use" ? "Check account links" : undefined);
   let copied = $state(false);
   let error = $state("");
