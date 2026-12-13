@@ -209,6 +209,9 @@ try {
   await page.goto(origin + "/apps?app=reserved-name");
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.waitFor();
+  const grant = await json("/api/mcp/http-tokens", "POST", {
+    tools: [{ app: "reserved-name", tool: "status" }],
+  }, 201);
   const reserved = new DatabaseSync(join(profile, "apps", "reserved-name.sqlite3"));
   reserved.exec("ALTER TABLE __runtap_app RENAME COLUMN active_digest TO unavailable");
   const directory = await json("/api/apps", "GET", undefined, 200);
@@ -232,6 +235,15 @@ try {
   await incomplete.waitFor();
   assert.equal(await page.getByText("No integrations installed.").count(), 0);
   assert.equal(await page.getByRole("link", { name: "Connect account", exact: true }).getAttribute("href"), "/apps?app=board&view=access");
+  assert.equal(await page.locator('#accounts a[href*="reserved-name"]').count(), 0);
+  await page.getByRole("link", { name: /Unlinked HTTP token.*status/ }).click({ timeout: 5000 });
+  const reviewGrant = page.locator("#grant-" + grant.id);
+  await reviewGrant.getByRole("button", { name: "Revoke grant" }).waitFor();
+  assert.equal(await reviewGrant.evaluate(row => document.activeElement === row), true);
+  assert.match(await reviewGrant.innerText(), /reserved-name\.status/);
+  console.log("PASS a grant on an unavailable app still opens in Connections without an app link.");
+  await page.goto(origin + "/accounts");
+  await incomplete.waitFor();
   await page.getByRole("link", { name: /^(Add integration|Browse catalog)$/ }).click();
   await incomplete.waitFor();
   await page.getByRole("list", { name: "Catalog entries" }).getByRole("heading").first().waitFor();
