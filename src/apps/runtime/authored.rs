@@ -489,16 +489,24 @@ impl ApplicationContext {
         let caller = self.caller.clone();
         let read_only = self.read_only;
         tokio::task::spawn_blocking(move || {
-            if let InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) = &caller
-                && matches!(
-                    action,
-                    WorkflowAction::Get { .. } | WorkflowAction::List { .. }
-                )
-            {
-                runtime
-                    .accounts
-                    .require_agent_permission(agent, AgentPermission::ReadRun)?;
-            }
+            let can_read = match &caller {
+                InvokeAs::Agent(agent) | InvokeAs::ScheduledAgent(agent) => {
+                    let accounts = &runtime.accounts;
+                    if matches!(action, WorkflowAction::Terminate { .. }) {
+                        accounts.require_agent_permission(agent, AgentPermission::Schedule)?;
+                    }
+                    let control = matches!(
+                        action,
+                        WorkflowAction::Start { .. } | WorkflowAction::Terminate { .. }
+                    );
+                    match accounts.require_agent_permission(agent, AgentPermission::ReadRun) {
+                        Ok(_) => true,
+                        Err(AccountError::Forbidden) if control => false,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                _ => true,
+            };
             let scope = caller.authored_identity();
             let visible = |job: &Job| match (&caller, &job.identity) {
                 (InvokeAs::Agent(_) | InvokeAs::ScheduledAgent(_), _)
@@ -520,6 +528,12 @@ impl ApplicationContext {
                 _ => false,
             };
             let encode = |run: AuthoredRun| {
+                if !can_read {
+                    return Ok(json!({
+                        "id": run.id, "app": run.app, "workflow": run.workflow,
+                        "version": run.version, "status": run.status, "created_at": run.created_at
+                    }));
+                }
                 serde_json::to_value(run)
                     .map_err(StoreError::from)
                     .map_err(Into::into)
