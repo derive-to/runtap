@@ -257,15 +257,13 @@ fn visit_automations(
             let Some(declaration) = &rule.declaration else {
                 return Ok(ControlFlow::Continue(()));
             };
-            let active = match declarations.entry(rule.app_id.clone()) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                    state
-                        .apps
-                        .active_manifest::<Manifest>(&rule.app_id)
-                        .map_err(|_| JobError::Rejected(Failure::VersionUnavailable))?,
-                ),
-            };
+            let active = declarations.entry(rule.app_id.clone()).or_insert_with(|| {
+                state
+                    .apps
+                    .active_manifest::<Manifest>(&rule.app_id)
+                    .ok()
+                    .flatten()
+            });
             if !rule.steps.is_empty()
                 || !active.as_ref().is_some_and(|(version, manifest)| {
                     *version == rule.version && manifest.schedules.contains_key(declaration)
@@ -283,10 +281,21 @@ fn visit_automations(
             }
             step.app_name = name.clone();
         }
-        let retired = mark_retired(state, &mut versions, &mut rule)?;
-        rule.show_accounts(&mut selections)?;
+        let version = mark_retired(state, &mut versions, &mut rule).and_then(|retired| {
+            rule.show_accounts(&mut selections)?;
+            Ok(retired)
+        });
+        let (retired, unavailable) = match version {
+            Ok(retired) => (retired, false),
+            Err(JobError::Rejected(Failure::VersionUnavailable)) => {
+                rule.next_due = None;
+                (false, true)
+            }
+            Err(error) => return Err(error),
+        };
         let issue = match rule.last_state {
             Some(Uncertain) => Some("Check the destination before retrying"),
+            _ if unavailable => Some("Version unavailable"),
             _ if retired => Some("Version changed"),
             _ if rule.account_changed => Some("Account changed"),
             Some(AwaitingApproval) => Some("Review required"),
@@ -369,22 +378,19 @@ fn visible_schedule(
 
 fn mark_retired(
     state: &HostState,
-    versions: &mut BTreeMap<String, Option<String>>,
+    versions: &mut BTreeMap<String, Result<Option<String>, super::Failure>>,
     rule: &mut RecurringSchedule,
 ) -> super::Result<bool> {
     let mut changed = |app: &str, version: &str| {
-        let active = match versions.entry(app.to_owned()) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                let current = match state.apps.active_digest(app) {
-                    Ok(current) => current,
-                    Err(crate::apps::StoreError::NotFound(_)) => None,
-                    Err(_) => return Err(JobError::Rejected(super::Failure::VersionUnavailable)),
-                };
-                entry.insert(current)
-            }
-        };
-        Ok(active.as_deref() != Some(version))
+        versions
+            .entry(app.to_owned())
+            .or_insert_with(|| match state.apps.active_digest(app) {
+                Err(crate::apps::StoreError::NotFound(_)) => Ok(None),
+                result => result.map_err(|_| super::Failure::VersionUnavailable),
+            })
+            .as_ref()
+            .map(|active| active.as_deref() != Some(version))
+            .map_err(|&failure| JobError::Rejected(failure))
     };
     let mut retired = changed(&rule.app_id, &rule.version)?;
     for step in &mut rule.steps {
