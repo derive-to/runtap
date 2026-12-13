@@ -1,0 +1,277 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+export async function selectedWorkflows({ page, origin, restart, call }) {
+  const app = "inbox";
+  const service = "https://runtap-account-fixture.invalid";
+  const api = async (path, method = "GET", data, expected) => {
+    const response = await page.request.fetch(origin + "/api/" + path, { method, data, headers: { origin } });
+    const text = await response.text();
+    assert.ok(
+      expected ? response.status() === expected : response.ok(),
+      method + " " + path + " " + response.status() + " " + text.slice(0, 200),
+    );
+    return text ? JSON.parse(text) : null;
+  };
+  const path = "apps/" + app;
+  const code = `import {defineApp,workflow} from "@runtap/sdk";
+    async function readAccounts(ctx) {
+      const ids=async slot=>(await ctx.accounts(slot)).map(x=>x.id).sort();
+      return {personal:await ids('inbox'),shared:await ids('board')};
+    }
+    export default defineApp({
+      accounts:{inbox:{origin:'${service}',scope:'personal',many:true},board:{origin:'${service}',scope:'app',many:true}},
+      migrations:["CREATE TABLE delivered(ids TEXT)"],
+      workflows:{other:workflow({input:{type:"object"}},async()=>({ok:true})),
+        collect:workflow({input:{type:"object"}},async({step})=>step.do("inspect",readAccounts))},
+      tools:{
+        start:{input:{type:"object"},run:({workflows},input)=>workflows.start({workflow:"collect",input,key:"weekly-child"})},
+        children:{readOnly:true,input:{type:"object"},run:async({workflows})=>({ids:(await workflows.list()).items.map(x=>x.id)})},
+        gate:{readOnly:true,network:{},input:{type:"object"},run:()=>({ready:true})},
+        inspect:{readOnly:true,input:{type:"object"},run:readAccounts},
+        report:{input:{type:'object',properties:{}},async run(ctx){
+          const result=await readAccounts(ctx);
+          await ctx.sql.execute("INSERT INTO delivered VALUES (?)",[JSON.stringify(result)]);
+          return result;
+        }},
+        history:{readOnly:true,input:{type:'object',properties:{}},async run(ctx){
+          return {rows:(await ctx.sql.query('SELECT ids FROM delivered ORDER BY rowid')).map(x=>JSON.parse(x.ids))};
+        }}
+      }
+    });`;
+  await api("apps", "POST", { id: app });
+  const source = await api(path + "/source", "PUT", {
+    files: [{ path: "app.ts", base64: Buffer.from(code).toString("base64") }],
+  });
+  await api(path + "/deploy", "POST", source);
+  const connect = async (label, slot) => {
+    const { id } = await api("accounts", "POST", { label, origin: service, token: randomBytes(32).toString("hex") });
+    await api(path + "/accounts/" + slot, "PUT", { account: id });
+    return id;
+  };
+  const work = await connect("Work", "inbox");
+  const home = await connect("Personal", "inbox");
+  const team = await connect("Team", "board");
+  const redirect_uri = "http://127.0.0.1:39147/callback";
+  const resource = origin + "/mcp";
+  const { client_id } = await api("oauth/clients", "POST", {
+    name: "My work agent",
+    workspace: true,
+    tools: [],
+    redirect_uri,
+  });
+  const policyPath = "oauth/clients/" + client_id + "/accounts";
+  const select = async (...accounts) => {
+    const { revision } = await api(policyPath);
+    await api(policyPath, "PUT", {
+      revision,
+      policy: { mode: "selected", accounts: accounts.map((account) => ({ app, account })) },
+    });
+  };
+  await select(work);
+  const verifier = randomBytes(32).toString("base64url");
+  const options = new URLSearchParams({
+    response_type: "code",
+    client_id,
+    redirect_uri,
+    resource,
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  await page.route(redirect_uri + "?*", (route) => route.fulfill({ body: "Callback received" }));
+  await page.goto(origin + "/oauth/authorize?" + options);
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+  await page.waitForURL((url) => url.origin + url.pathname === redirect_uri);
+  await page.unroute(redirect_uri + "?*");
+  const grant = await page.request.post(origin + "/oauth/token", {
+    form: {
+      grant_type: "authorization_code",
+      client_id,
+      resource,
+      redirect_uri,
+      code_verifier: verifier,
+      code: new URL(page.url()).searchParams.get("code"),
+    },
+  });
+  assert.equal(grant.status(), 200);
+  const client = new Client({ name: "My work agent", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(resource), {
+      requestInit: { headers: { authorization: "Bearer " + (await grant.json()).access_token } },
+    }),
+  );
+  const schedule = async (plan) =>
+    (await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } })).structuredContent;
+  const read = (proposal) => api("mcp/requests/" + proposal.request_id);
+  const staleDecision = async (proposal, message) => {
+    const outcome = await api("mcp/requests/" + proposal.request_id, "POST", { approve: true }, 200);
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.error, message);
+    await api("mcp/requests/" + proposal.request_id, "POST", { approve: true }, 409);
+  };
+  const review = async (proposal) => {
+    const { review } = await read(proposal);
+    const workflow = review.workflow ?? review.control.execution;
+    assert.deepEqual(workflow.apps.inbox.accounts.map((account) => account.label).sort(), ["Team", "Work"]);
+    assert.equal(workflow.selected_accounts, true);
+    assert.ok(!JSON.stringify(workflow).includes(home));
+  };
+  const approve = async (proposal, screenshot) => {
+    await review(proposal);
+    await page.goto(proposal.approval_url);
+    await page.getByText(/Only the personal accounts shown/).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
+    if (screenshot) await page.getByRole("heading", { name: "Work report · Hourly", exact: true }).waitFor();
+    if (evidence && screenshot) await page.screenshot({ path: evidence + "/" + screenshot + ".png", fullPage: true });
+    await page.getByRole("button", { name: "Approve request", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+    const receipt = await read(proposal);
+    assert.equal(receipt.status, "approved");
+    return receipt;
+  };
+  const plan = {
+    run_as: "personal",
+    name: "Work report",
+    every_seconds: 3600,
+    due_at: Date.now() + 3_600_000,
+    steps: [{ tool: "report", input: {} }],
+  };
+  const once = (tool, approval_required = false) =>
+    schedule({ run_as: "personal", due_at: Date.now(), steps: [{ tool, input: {}, approval_required }] });
+  const firstJob = async (run) => (await api(path + "/workflows/" + run.id)).steps[0].id;
+  const wait = async (path, done) => {
+    let result;
+    for (let i = 0; i < 100; i++) {
+      result = await api(path);
+      if (done(result)) return result;
+      if (["failed", "uncertain", "cancelled", "errored"].includes(result.job?.state ?? result.status)) break;
+      await delay(100);
+    }
+    assert.fail(JSON.stringify(result));
+  };
+  const jobResult = async (id) => (await wait(path + "/jobs/" + id, (view) => view.job.state === "completed")).result;
+  const accounts = { personal: [work], shared: [team] };
+  const runs = async () => (await api(path + "/tools/history", "POST", {})).rows;
+  let series, pending, delayed, gate;
+  try {
+    await select();
+    await assert.rejects(schedule(plan), /Allow this personal account/);
+    await select(work);
+    const stale = await schedule(plan);
+    await review(stale);
+    await select(work, home);
+    await staleDecision(stale, /Workflow changed/);
+    assert.deepEqual(await api(path + "/schedules"), []);
+    await select(work);
+    const broad = await api(path + "/workflows", "POST", { ...plan, name: "All personal accounts" });
+    assert.equal(broad.selected_accounts, false);
+    await assert.rejects(
+      client.callTool({
+        name: "runtap_request",
+        arguments: {
+          action: "control",
+          app,
+          schedule: broad.id,
+          command: "run",
+        },
+      }),
+      /Allow this personal account/,
+    );
+    await api(path + "/schedules/" + broad.id, "DELETE");
+    series = await approve(await schedule(plan), "selected-accounts");
+    const guarded = await approve(
+      await schedule({
+        run_as: "personal",
+        due_at: Date.now(),
+        steps: [
+          { tool: "gate", input: {}, approval_required: true },
+          { tool: "report", input: {} },
+        ],
+      }),
+    );
+    gate = (await api(path + "/workflows/" + guarded.id)).steps;
+    assert.equal(gate[0].state, "awaiting_approval");
+    assert.ok(!JSON.stringify(gate).includes(work));
+    pending = await firstJob(await approve(await once("report", true)));
+    delayed = await firstJob(await approve(await once("report", true)));
+    const child = await jobResult(await firstJob(await approve(await once("start"))));
+    const complete = await wait(path + "/workflow-runs/" + child.id, (run) => run.status === "complete");
+    assert.deepEqual(complete.output, accounts);
+    const other = await api(path + "/workflow-runs", "POST", { workflow: "other", input: {} });
+    assert.ok(other.id);
+    const children = await jobResult(await firstJob(await approve(await once("children"))));
+    assert.deepEqual(children.ids, [child.id]);
+    assert.deepEqual(await runs(), []);
+    console.log(
+      "PASS restricted workspace proposals, stale policy and selected accounts inherited by a child workflow.",
+    );
+  } finally {
+    await client.close();
+  }
+  await api("oauth/clients/" + client_id, "DELETE");
+  const travel = await connect("Travel", "inbox");
+  await restart();
+  const jobPath = path + "/jobs/" + pending;
+  const step = await api(jobPath + "/approval");
+  assert.deepEqual(step.accounts.map((account) => account.label).sort(), ["Team", "Work"]);
+  await api(jobPath + "/approve", "POST", { token: step.token });
+  assert.deepEqual(await jobResult(pending), accounts);
+  const control = (command) => call("runtap_request", { action: "control", app, schedule: series.id, command });
+  const schedulePath = path + "/schedules/" + series.id;
+  const selected = (await api(path + "/schedules")).find((rule) => rule.id === series.id);
+  assert.equal(selected.selected_accounts, true);
+  assert.ok(!JSON.stringify(selected).includes(work));
+  assert.deepEqual(await api(path + "/tools/inspect", "POST", {}), {
+    personal: [work, home, travel].sort(),
+    shared: [team],
+  });
+  await page.goto(origin + "/automations");
+  await page
+    .getByText(/Selected accounts/)
+    .first()
+    .waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const evidence = process.env.RUNTAP_MCP_BROWSER_EVIDENCE;
+  if (evidence) await page.screenshot({ path: evidence + "/selected-automation.png", fullPage: true });
+  await api(schedulePath, "PATCH", { paused: true });
+  await approve(await control("resume"));
+  const run = await approve(await control("run"));
+  assert.deepEqual(await jobResult(run.job), accounts);
+  const direct = await api(schedulePath + "/run", "POST");
+  assert.deepEqual(await jobResult(direct.id), accounts);
+  assert.deepEqual(await runs(), Array(3).fill(accounts));
+  console.log(
+    "PASS revoked agent, restart, newly linked account, step review, second MCP client and dashboard Run now.",
+  );
+  const stale = await control("run");
+  const delayedPath = path + "/jobs/" + delayed;
+  const before = await api(delayedPath + "/approval");
+  const gateJob = path + "/jobs/" + gate[0].id;
+  const local = await api(gateJob + "/approval");
+  assert.deepEqual(local.accounts, []);
+  await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
+  const blocked = await api(delayedPath + "/approval", "GET", undefined, 409);
+  assert.match(blocked.error, /Restore the original link/);
+  assert.deepEqual(await api(delayedPath + "/approve", "POST", { token: before.token }, 409), blocked);
+  await api(gateJob + "/approve", "POST", { token: local.token });
+  assert.deepEqual(await jobResult(gate[0].id), { ready: true });
+  const stopped = await wait(path + "/jobs/" + gate[1].id, (view) => view.job.state === "failed");
+  assert.equal(stopped.failure, "access_denied");
+  assert.equal(stopped.job.dispatched_at, null);
+  console.log("PASS local gate uses no accounts. Unattended next step stops before dispatch when Work changes.");
+  await staleDecision(stale, /reviewed personal account changed/);
+  await api(schedulePath + "/run", "POST", undefined, 409);
+  await api(schedulePath, "PATCH", { paused: true });
+  await api(schedulePath, "PATCH", { paused: false }, 409);
+  await api(path + "/accounts/inbox", "PUT", { unlink: work });
+  await api(schedulePath, "PATCH", { paused: false }, 409);
+  await api(schedulePath, "DELETE");
+  assert.deepEqual(await runs(), Array(3).fill(accounts));
+  console.log(
+    "PASS token replacement and unlink stop unreviewed account substitution while pause and cancel remain available.",
+  );
+}

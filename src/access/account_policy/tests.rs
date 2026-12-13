@@ -461,3 +461,61 @@ fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
             .is_err()
     );
 }
+
+#[test]
+fn reviewed_personal_selection_limits_direct_broker_calls_and_rechecks_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Accounts::open(dir.path()).unwrap();
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([2; 32])))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    accounts.register_app(APP, &owner).unwrap();
+    let inbox = Slot {
+        many: true,
+        ..PERSONAL
+    };
+    let connect = |label: &str, slot: &Slot<'_>| {
+        let saved = accounts
+            .create_account(&owner, PROVIDER, label, b"fixture")
+            .unwrap();
+        accounts.link(APP, &owner, slot, Some(&saved.id)).unwrap();
+        saved.id
+    };
+    let work = connect("Work", &inbox);
+    let home = connect("Personal", &inbox);
+    let team = connect("Team", &SHARED);
+    let key = accounts
+        .workflow_approval_key(APP, Caller::User(&owner), &inbox, &work)
+        .unwrap();
+    let pins = [(inbox.binding_key(&work), key)].into();
+    let actor = Caller::Selected(&owner, &pins);
+    let fetch =
+        |account: &str| accounts.resolve_credential(APP, actor, &inbox, Some(account), None);
+    assert!(fetch(&work).is_ok());
+    assert!(matches!(fetch(&home), Err(AccountError::MissingLink)));
+    assert_eq!(accounts.resolve(APP, actor, &SHARED).unwrap().id, team);
+    let later = connect("Other", &inbox);
+    assert!(matches!(fetch(&later), Err(AccountError::MissingLink)));
+    assert_eq!(
+        accounts.linked_account_ids(APP, actor, &inbox).unwrap(),
+        std::slice::from_ref(&work)
+    );
+    assert!(
+        accounts
+            .linked_account_ids(APP, Caller::Selected(&owner, &Default::default()), &inbox)
+            .unwrap()
+            .is_empty()
+    );
+    accounts.reconnect(&owner, &work, b"changed").unwrap();
+    assert!(matches!(fetch(&work), Err(AccountError::MissingLink)));
+    assert!(matches!(
+        accounts.linked_account_ids(APP, actor, &inbox),
+        Err(AccountError::StaleApproval)
+    ));
+    assert!(
+        accounts
+            .resolve_credential(APP, Caller::User(&owner), &inbox, Some(&work), None)
+            .is_ok()
+    );
+}

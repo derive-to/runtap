@@ -41,7 +41,8 @@
         (step.app_name || displayName(step.app_id)) + " · " + displayName(step.tool)).join(" → ");
       const schedule = cadence(rule);
       const tools = steps.map(step => step.app_id + "." + step.tool).join(" → ");
-      const owner = rule.run_as === "personal" ? "Personal" : rule.can_control ? "Shared" : "Shared · View only";
+      const owner = rule.selected_accounts ? "Selected accounts"
+        : rule.run_as === "personal" ? "Personal" : rule.can_control ? "Shared" : "Shared · View only";
       const other = identities.get(action);
       identities.set(action, {tools: other && other.tools !== tools ? "" : tools, repeated: !!other});
       const key = [rule.name, tools, schedule, owner].join(" ");

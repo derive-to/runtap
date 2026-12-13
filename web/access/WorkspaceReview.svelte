@@ -22,6 +22,7 @@
   type Workflow = {
     owner: string;
     plan_json: string;
+    selected_accounts: boolean;
     steps: { app_id: string; tool: string; approval_required: boolean; approval_policy?: string }[];
     apps: Record<string, {
       accounts: { slot: string; scope: string; label: string | null; hint?: string; origin: string }[];
@@ -169,7 +170,7 @@
     {#if review.control}
       {@const schedule = review.control.schedule}
       <section>
-        <h3>{#if schedule.name}<bdi>{schedule.name}</bdi> · {/if}{cadence(schedule)}</h3>
+        <h3>{#if schedule.name}<bdi>{schedule.name}</bdi>{" · "}{/if}{cadence(schedule)}</h3>
         <p>Schedule ID <code>{schedule.id}</code></p>
         <p>{schedule.run_as === "personal" ? "Personal account" : "Shared app account"} · {review.control.retired ? "Retired version" : schedule.suspended ? "Suspended" : schedule.paused ? "Paused" : "Active schedule"}</p>
         {#if workflow}
@@ -187,13 +188,14 @@
       </section>
     {:else if workflow && plan}
       <section>
-        <h3>{#if plan.name}<bdi>{plan.name}</bdi> · {/if}{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
+        <h3>{#if plan.name}<bdi>{plan.name}</bdi>{" · "}{/if}{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
         {#if plan.due_at != null}<p>Starts {new Date(plan.due_at).toLocaleString()}</p>{/if}
         <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
         <p>This workflow can run after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>
       </section>
     {/if}
     {#if workflow && plan}
+      {@const accounts = Object.values(workflow.apps).flatMap(target => target.accounts)}
       <section>
         <h3>{workflow.steps.length > 1 ? "Workflow steps" : "Tool"}</h3>
         <ol class="steps grid list-none gap-3 pl-0 [&_bdi]:whitespace-pre-wrap">
@@ -219,13 +221,20 @@
       </section>
       <section>
         <h3>Accounts and destinations</h3>
-        <p>These are the current links. Future runs follow changes to the app’s linked accounts.</p>
+        {#if workflow.selected_accounts && accounts.some(account => account.scope === "personal")}
+          <p>Only the personal accounts shown here can be used. Unlinking one or replacing its token blocks affected steps.{accounts.some(account => account.scope === "app") ? " Shared accounts follow the app’s links." : ""}</p>
+        {:else if accounts.length}
+          <p>These are the current links. Future runs follow changes to the app’s linked accounts.</p>
+        {/if}
         {#each Object.entries(workflow.apps) as [app, target]}
           <div>
             <strong>{app}</strong>
             <small> · Version {target.version.slice(0, 12)}</small>
             {#each target.accounts as account}
-              <p>{account.scope === "app" ? "Shared" : "Personal"} · {account.slot} · <bdi>{account.label ?? "No linked account"}</bdi>{account.hint ? " · " + account.hint : ""} · <bdi>{account.origin}</bdi></p>
+              <div class="mt-2 grid gap-0.5">
+                <p><strong><bdi>{account.label ?? "No linked account"}</bdi></strong> · {account.scope === "app" ? "Shared" : "Personal"}{account.hint ? " · " + account.hint : ""}</p>
+                <small><bdi>{account.slot}</bdi> · <bdi>{account.origin}</bdi></small>
+              </div>
             {/each}
             {#each target.public_origins as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
             {#if !target.accounts.length && !target.public_origins.length}<p>No accounts or public destinations declared.</p>{/if}

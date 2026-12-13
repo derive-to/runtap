@@ -38,7 +38,7 @@ pub enum AccountError {
     StaleApproval,
     #[error("The MCP connection account policy changed")]
     PolicyChanged,
-    #[error("Reconnect this provider account from the app’s Access tab")]
+    #[error("Reconnect this provider account in Connections")]
     Reconnect,
     #[error("Authorize the same provider account or connect a new account")]
     IdentityMismatch,

@@ -110,6 +110,8 @@
 
   function scheduleDetail(s: Schedule) {
     if (s.last_state === "uncertain") return "The last action may have completed. Check the destination before retrying.";
+    if (s.suspended && s.selected_accounts && s.last_failure === "access_denied")
+      return "Check access to the app and selected accounts. Ask your agent to propose a replacement.";
     if (s.suspended) return s.last_failure?.replaceAll("_", " ");
     const blocked = s.steps?.find(step => step.retired);
     if (blocked) return `Restore ${blocked.app_id} to ${blocked.version.slice(0, 8)} or schedule a new workflow.`;
@@ -243,7 +245,7 @@
             <div class="run-row">
               <div class="grid gap-0.5 [&_span]:text-[13px] [&_time]:text-[13px]">
                 <strong><bdi>{s.name ?? action}</bdi></strong>
-                <span class="muted">{s.name ? action + " · " : ""}{cadence(s)} · {s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
+                <span class="muted">{s.name ? action + " · " : ""}{cadence(s)} · {s.selected_accounts ? "Selected personal accounts" : s.run_as === "personal" ? "Personal account" : "Shared app account"}</span>
                 {#if cancelling === schedulePath(s)}
                   <span role="status">Cancelling stops pending steps and future runs.</span>
                 {:else if scheduleDetail(s)}

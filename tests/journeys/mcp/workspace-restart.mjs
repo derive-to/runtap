@@ -1,3 +1,4 @@
+import { selectedWorkflows } from "./selected-workflows.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -94,6 +95,7 @@ try {
   const { notes } = await call("runtap_query", { tool: app + ".list" });
   assert.deepEqual(notes.map(note => note.message), [input.message]);
   console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
+  await selectedWorkflows({page, origin, call, restart:async()=>{await stop(); await start();}});
 } finally {
   await stop();
   await browser.close();

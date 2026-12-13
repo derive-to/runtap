@@ -187,11 +187,11 @@ impl From<Error> for ApiError {
             ),
             Error::ConfigurationChanged => Self(
                 StatusCode::CONFLICT,
-                "The provider configuration or linked account changed. Reopen the app’s Access tab and review the current endpoints and account.",
+                "The provider configuration or linked account changed. Reopen the integration and review the current endpoints and account.",
             ),
             Error::Version => Self(
                 StatusCode::CONFLICT,
-                "The app version changed. Reopen its Access tab and review the current permissions.",
+                "The app version changed. Reopen it and review the current permissions.",
             ),
             Error::State => Self(
                 StatusCode::BAD_REQUEST,

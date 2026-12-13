@@ -74,7 +74,7 @@ impl From<AccountError> for ApiError {
         match error {
             AccountError::OutsideConnection => Self(
                 StatusCode::FORBIDDEN,
-                "Allow this personal account in Connection for the OAuth client, then request review again.",
+                "Allow this personal account for the agent in Connections, then request review again.",
             ),
             AccountError::Forbidden => Self::not_found(),
             AccountError::Invalid => Self(StatusCode::BAD_REQUEST, "Invalid account settings."),
@@ -101,9 +101,13 @@ impl From<InvocationError> for ApiError {
                 StatusCode::CONFLICT,
                 "Link the required provider account before calling this tool.",
             ),
+            InvocationError::Account(AccountError::StaleApproval) => Self(
+                StatusCode::CONFLICT,
+                "A reviewed account changed. Restore the original link or request a new run with the current account.",
+            ),
             InvocationError::Account(AccountError::Reconnect) => Self(
                 StatusCode::CONFLICT,
-                "Open the app’s Access tab and reconnect the linked account.",
+                "Reconnect the account in Connections, then try again.",
             ),
             InvocationError::Account(AccountError::ProviderUnavailable)
             | InvocationError::Network(_) => Self(
