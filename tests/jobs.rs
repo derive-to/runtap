@@ -2907,7 +2907,19 @@ async fn authored_final_checkpoint_survives_an_identity_change_and_a_restart() {
     )
     .await;
     let run = format!("{path}/{}", started["id"].as_str().unwrap());
-    wait_workflow(&host, &run, |r| r["status"] == "waiting").await;
+    wait_workflow(&host, &run, |r| {
+        r["status"] == "queued"
+            && r["step"] == "format"
+            && db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM authored_workflow_checkpoints
+                     WHERE job=?1 AND receipt->>'$.output.text'=?2)",
+                    [started["id"].as_str().unwrap(), "LAST CONFIRMED RESULT"],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+    })
+    .await;
     link_reporter(&host, &personal).await;
     drop(host.daemon);
     db.execute_batch(
