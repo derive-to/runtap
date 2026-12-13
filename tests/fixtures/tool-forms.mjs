@@ -171,6 +171,15 @@ try {
   await raw.fill("{");
   await run.click();
   await page.getByText("Input JSON needs valid JSON with finite numbers.", exact).waitFor();
+  await toolForm.getByLabel("Tool", exact).selectOption("verify_ids");
+  await field("user_id").fill("draft-test");
+  await field("user-id").fill("other");
+  await run.click();
+  await waitResult([{ user_id: "draft-test", "user-id": "other" }]);
+  await toolForm.getByLabel("Tool", exact).selectOption("record");
+  assert.equal(await raw.inputValue(), "{");
+  assert.equal(await reference.inputValue(), "RT-43");
+  assert.equal(await field("Channel").inputValue(), "test");
   await raw.fill(JSON.stringify({ ...typed, metadata: { extra: true } }));
   await run.click();
   await waitResult({ input: { ...typed, metadata: { extra: true } } });
