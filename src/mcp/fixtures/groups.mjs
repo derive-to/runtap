@@ -69,6 +69,63 @@ async function deployMessaging(page, origin, id) {
   await api(page, origin, `/api/apps/${id}/deploy`, "POST", await staged.json());
 }
 
+async function verifyRestoredAccess(operator, member, origin, subject) {
+  const app = "/api/apps/newsroom";
+  const slot = app + "/accounts/inbox";
+  const source = `import {defineApp} from "@runtap/sdk";
+    export default defineApp({
+      accounts:{inbox:{scope:"personal",origin:"https://messages.example.com"}},
+      tools:{draft:{network:{accounts:["inbox"]},input:{type:"object",properties:{message:{type:"string"}}},
+        run(){return {ok:true}}
+      }}
+    });`;
+  await api(operator, origin, "/api/apps", "POST", { id: "newsroom" }, 201);
+  const staged = await api(operator, origin, app + "/source", "PUT",
+    {files:[{path:"app.ts",base64:Buffer.from(source).toString("base64")}]});
+  await api(operator, origin, app + "/deploy", "POST", await staged.json());
+  const group = await (await api(operator, origin, "/api/groups", "POST", {name:"Readers"}, 201)).json();
+  const membership = `/api/groups/${group.id}/members/${subject}`;
+  await api(operator, origin, app + "/groups/" + group.id, "PUT", {role:"user"}, 204);
+  await api(operator, origin, membership, "PUT", undefined, 204);
+  const account = await (await api(member, origin, "/api/accounts", "POST", {
+    origin:"https://messages.example.com",label:"Newsroom reader",token:"fixture-only",
+  }, 201)).json();
+  await api(member, origin, slot, "PUT", {account:account.id}, 204);
+  const page = await member.context().newPage();
+  await page.goto(origin + "/apps?app=newsroom&view=tools&tool=draft");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("Keep the unsent draft");
+  await page.getByRole("button", { name: "Access", exact: true }).press("Enter");
+  const linked = page.getByText("Currently linked · Newsroom reader", { exact: true });
+  await linked.waitFor();
+  await page.getByText("Connect another account").click();
+  const label = page.getByLabel("Account name", { exact: true });
+  await label.fill("Second account");
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+  await api(operator, origin, membership, "DELETE", undefined, 204);
+  await api(member, origin, slot, "GET", undefined, 404);
+  await api(operator, origin, membership, "PUT", undefined, 204);
+  assert.equal(await (await api(member, origin, slot, "GET")).json(), null);
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await linked.waitFor({state:"detached", timeout:8000});
+  assert.equal(await label.inputValue(), "Second account");
+  const picker = page.getByLabel("Connected account", { exact: true });
+  assert.equal(await picker.inputValue(), "");
+  await screenshot(page, "member-rejoined");
+  await page.getByRole("button", { name: "Tools", exact: true }).press("Enter");
+  assert.equal(await message.inputValue(), "Keep the unsent draft");
+  await page.getByRole("button", { name: "Connect account", exact: true }).press("Enter");
+  await picker.selectOption({label:"Newsroom reader"});
+  await page.getByRole("button", { name: "Save account link" }).press("Enter");
+  await linked.waitFor();
+  assert.equal((await (await api(member, origin, slot, "GET")).json()).id, account.id);
+  await page.close();
+  console.log("PASS a rejoined member keeps drafts, sees the removed link and deliberately relinks the saved account");
+}
+
 async function verifyDeparture(operator, member, editor, origin, memberId, editorId, operatorId, sharedJob) {
   const subject = "/api/members/" + memberId;
   const copy = "/api/apps/member-ledger";
@@ -639,6 +696,7 @@ try {
   console.log("PASS an unrelated scheduled run can finish while approval input and keyboard focus stay intact");
   console.log("PASS clean HTTPS Chromium sessions, operator group and member UI, group-only Ledger access and writes by two identities, official HTTP MCP exact-grant revocation after removal and rejoin, and hosted member session revocation.");
   console.log("PASS hosted app copy: private source and run-only members denied, cross-owner destination denied, shared editor owns a private copy with empty data and group grants.");
+  await verifyRestoredAccess(operator, editor, origin, subject);
   await verifyProfileAdministration({ browser, operator, origin, api, signUp, profile });
 } finally {
   await client?.close();
