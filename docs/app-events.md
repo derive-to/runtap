@@ -45,7 +45,7 @@ When a registration loses tool, event, or personal account access, existing subs
 
 ## MCP Events draft
 
-In **Connection**, grant access to app events when you configure the MCP
+In **Connections → Agents**, grant access to app events when you configure the MCP
 connection. MCP `2026-07-28` clients can call `events/list`, `events/subscribe`,
 and `events/unsubscribe` over `/mcp`. Use the connection's bearer token and
 send `MCP-Protocol-Version: 2026-07-28` and `Mcp-Method: <method>`. Include

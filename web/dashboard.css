@@ -2,14 +2,29 @@
 @source "./**/*.svelte";
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --color-ink: oklch(23% .017 266);
-  --color-subtle: oklch(46% .021 260);
-  --color-line: oklch(28% .025 263 / .13);
-  --color-paper: oklch(98.6% .003 270);
-  --color-brand: oklch(49% .18 264);
+  --color-background: white;
+  --color-foreground: var(--color-zinc-950);
+  --color-primary: var(--color-zinc-900);
+  --color-primary-foreground: white;
+  --color-secondary: var(--color-zinc-100);
+  --color-secondary-foreground: var(--color-zinc-900);
+  --color-accent: var(--color-zinc-100);
+  --color-accent-foreground: var(--color-zinc-900);
+  --color-muted-foreground: var(--color-zinc-600);
+  --color-border: var(--color-zinc-200);
+  --color-input: var(--color-zinc-300);
+  --color-ring: var(--color-zinc-500);
+  --color-destructive: var(--color-red-700);
+  --color-ink: var(--color-foreground);
+  --color-subtle: var(--color-muted-foreground);
+  --color-line: var(--color-border);
+  --color-paper: var(--color-zinc-50);
+  --color-brand: oklch(42% .085 185);
 }
 @layer base {
   :root {
+    --control: 34px;
+    --rail: 192px;
     --accent: var(--color-brand);
     --lift: 0 0 0 1px var(--color-line), 0 2px 3px oklch(20% .03 260 / .04);
     font-synthesis: none;
@@ -18,136 +33,138 @@
     color: var(--color-ink);
     background: var(--color-paper);
   }
-  body {font-size:15px; line-height:1.55; overflow-wrap:anywhere}
+  body {font-size:14px; line-height:1.45; overflow-wrap:anywhere}
   :where(div, section, article, form, fieldset, main, li, details) {min-width:0}
   h1,h2,h3,h4,legend {font-weight:620; text-wrap:balance; line-height:1.25; letter-spacing:-.015em}
-  h1 {font-size:30px; letter-spacing:-.033em}
-  h2 {font-size:21px}
-  h3,legend {font-size:17px}
+  h1 {font-size:24px; letter-spacing:-.033em}
+  h2 {font-size:18px}
+  h3,legend {font-size:15px}
   p {text-wrap:pretty; max-width:68ch}
   small,dt {font-size:13px; color:var(--color-subtle)}
   code,pre,textarea {font: .9em/1.6 var(--font-mono)}
   pre {padding:16px; border-radius:9px; background:var(--color-paper); white-space:pre-wrap; overflow:auto; max-height:50vh}
   a {color:var(--accent); font-weight:520; text-underline-offset:3px}
   :is(button,summary,a,select,label:has([type=checkbox])) {cursor:pointer; touch-action:manipulation}
-  button, .button-link, summary {
+  button, summary {
     display:inline-flex; align-items:center; gap:7px; justify-content:center;
-    width:fit-content; max-width:100%; min-height:44px; padding:8px 15px;
+    width:fit-content; max-width:100%; min-height:var(--control); padding:6px 12px;
     color:var(--color-ink); background:white; box-shadow:var(--lift);
-    font-size:14px; font-weight:550; border-radius:9px; line-height:1.4;
+    font-size:14px; font-weight:500; border-radius:6px; line-height:1.4;
     transition:background-color .15s, box-shadow .15s, transform .15s;
   }
+  *,::before,::after {border-color:var(--color-border)}
   svg {flex:none; pointer-events:none}
   summary {display:inline-flex; box-shadow:none; padding:6px 0; background:none}
   summary::before {content:""; width:7px; height:7px; border:solid currentColor; border-width:1.5px 1.5px 0 0; transform:rotate(45deg); margin:0 6px 0 3px}
   details[open] > summary::before {transform:rotate(135deg)}
-  :focus-visible {outline:3px solid var(--accent); outline-offset:3px}
+  :focus-visible {outline:3px solid var(--color-ring); outline-offset:3px}
   :is(button,input,select,textarea):disabled {opacity:.55; cursor:default}
-  :is(button:enabled,.button-link):active {transform:scale(.975)}
-  form {display:grid; gap:14px; align-content:start}
+  :is(button:enabled,a[data-slot="button"]):active {transform:scale(.97)}
+  form {display:grid; gap:10px; align-content:start}
   label {display:block; font-size:14px; font-weight:530}
   :is(input:not([type=checkbox],[type=radio]),select,textarea) {
-    display:block; font-weight:400; width:100%; max-width:100%; min-width:0; min-height:42px;
-    background:white; border:1px solid oklch(35% .025 260 / .23); border-radius:8px; padding:8px 11px;
+    display:block; font-weight:400; width:100%; max-width:100%; min-width:0; min-height:var(--control);
+    background:white; border:1px solid oklch(35% .025 260 / .23); border-radius:6px; padding:6px 10px;
     box-shadow:inset 0 1px 2px oklch(20% .03 260 / .03);
   }
-  label > :is(input:not([type=checkbox],[type=radio]),select,textarea) {margin-top:6px}
-  label + :is(input,textarea,select) {margin-top:-8px}
-  label:has(> input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:38px}
+  label > :is(input:not([type=checkbox],[type=radio]),[data-slot="native-select-wrapper"],textarea) {margin-top:6px}
+  label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:6px}
+  form > label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:-4px}
+  label:has(input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:var(--control)}
   input:is([type=checkbox],[type=radio]) {accent-color:var(--accent); width:17px; height:17px; flex:none}
   textarea {resize:vertical}
   input[readonly] {background:var(--color-paper)}
   input::placeholder, textarea::placeholder {color:var(--color-subtle)}
   [role=status]:empty {display:none}
-  details[open] > * + *, .panel > * + *, body > main > * + * {margin-top:14px}
-  dialog {margin:auto; padding:28px; width:min(92vw,32rem); border-radius:18px; box-shadow:var(--lift)}
+  details[open] > * + *, .panel > * + *, body > main > * + * {margin-top:10px}
+  dialog {margin:auto; padding:28px; width:min(92vw,32rem); border-radius:12px; box-shadow:0 16px 56px #18181b26,var(--lift)}
   dialog::backdrop {background:oklch(20% .025 260 / .36)}
   ol {list-style:decimal; padding-left:1.5em}
   iframe {width:100%; min-height:68vh}
   body > main,body > header {width:min(90%, 52rem); margin:40px auto}
   @media (hover:hover) and (pointer:fine) {
-    button:enabled:hover,.button-link:hover {background:var(--color-paper)}
-    a:not(.button-link,.brand):hover {text-decoration:underline}
+    button:enabled:hover {background:var(--color-paper)}
+    a:not(.brand,[data-slot="button"]):hover {text-decoration:underline}
     summary:hover {color:var(--accent)}
   }
-  @media (pointer:coarse) {
+  @media (pointer:coarse), (max-width:760px) {
+    :root {--control:44px}
     input,textarea,select {font-size:16px!important}
-    :is(button,summary,.button-link,select,label:has(input[type=checkbox]),input:not([type=checkbox],[type=radio])) {min-height:44px}
+    :is(button,summary,select,label:has(input[type=checkbox]),input:not([type=checkbox],[type=radio])) {min-height:var(--control)}
   }
   @media (prefers-reduced-motion:reduce) {
     *,*::before,*::after {transition:none!important; animation:none!important}
-    :is(button:enabled,.button-link):active {transform:none}
+    :is(button:enabled,a[data-slot="button"]):active {transform:none}
   }
 }
 @layer components {
-  .primary {background:var(--accent); color:white; box-shadow:0 1px 2px #17204325,inset 0 1px 0 #ffffff30,inset 0 0 0 1px #0001}
   .muted, .quiet {color:var(--color-subtle)}
-  .panel {background:white; border-radius:15px; box-shadow:var(--lift); padding:clamp(18px,3vw,28px)}
+  .panel {background:white; border:1px solid var(--color-border); border-radius:10px; box-shadow:var(--shadow-xs); padding:16px}
   .panel:where(form,.stack,.flex) > * {margin-top:0}
-  .stack,.card-stack,.app-workspace,.connection-layout {display:grid; gap:20px; align-content:start}
+  .stack,.card-stack,.app-workspace,.connection-layout {display:grid; gap:14px; align-content:start}
   .row,.actions,.section-heading,.app-heading,.brand,.rail,#navigation,#navigation a,.view-picker {
     display:flex; flex-wrap:wrap; gap:10px; align-items:center;
   }
   .section-heading,.app-heading {justify-content:space-between}
-  .skip-link {position:fixed; top:8px; left:8px; transform:translateY(-150%); padding:10px; background:white}
-  .skip-link:focus {transform:none}
-  .bar {background:white; border-bottom:1px solid var(--color-line)}
-  .rail,#workspace {width:min(1360px,94%); margin:auto}
-  .rail {min-height:64px; gap:30px}
-  .brand {color:var(--color-ink); font-size:19px; font-weight:670; letter-spacing:-.035em; min-height:44px; gap:8px}
-  #instance-name {max-width:16ch; white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+  .skip-link {position:fixed;z-index:5; top:8px; left:8px; padding:10px; background:white}
+  .skip-link:not(:focus) {clip-path:inset(50%);pointer-events:none}
+  .bar {background:var(--color-paper);border-bottom:1px solid var(--color-line)}
+  .rail,#workspace {width:min(1080px,93%);margin:auto}
+  .rail {min-height:64px;justify-content:space-between}
+  .brand {color:var(--color-ink);font-size:18px;font-weight:700;letter-spacing:-.045em;min-height:var(--control);gap:8px}
+  #instance-name {max-width:15ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #instance-icon {border-radius:7px}
-  #navigation {flex:1; gap:5px}
-  #navigation a,.view-picker button,#app-list button {color:var(--color-subtle); padding:0 12px; min-height:44px; box-shadow:none; background:none; font-size:14px; border-radius:9px; gap:8px; font-weight:520}
-  #navigation a[href="/accounts"] {margin-left:auto}
-  #navigation a[aria-current] {color:var(--accent); background:#edf3ff}
-  #navigation a {transition:background-color 120ms,color 120ms}
-  #navigation a[href$="profile"] {border-radius:50%;background:var(--color-paper)}
-  #navigation a[href$="profile"][aria-current] {box-shadow:inset 0 0 0 1px var(--accent)}
-  #instance-name {max-width:16ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #navigation a[aria-current] svg {color:var(--accent)}
-  #navigation a[href*="?view="] {justify-content:center; width:44px}
-  #navigation a[href*="?view="] svg {width:20px; height:20px}
-  #navigation a[href*="?view="] span,#menu {display:none}
-  #workspace {padding:40px 0 100px; max-width:980px; outline:none}
-  #workspace:has(.apps-layout) {max-width:1360px; padding-top:24px}
-  #workspace:has(.apps-layout) #heading {position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden}
-  #message {margin:10px 0 24px; font-size:14px}
-  #message.quiet {margin:0; color:var(--color-subtle); font-size:12px; position:absolute; top:70px; right:max(3%,calc(50% - 680px)); max-width:32%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  .page-title:has(h1) {margin-bottom:20px}
-  .intro {color:var(--color-subtle); margin:-10px 0 28px}
-  .guest #workspace {max-width:420px; padding-top:10vh}
+  #navigation {gap:3px}
+  #navigation a,.view-picker button,#app-list button {color:var(--color-subtle);padding:0 9px;min-height:var(--control);box-shadow:none;background:none;font-size:14px;border-radius:6px;gap:8px;font-weight:520}
+  #navigation a[aria-current] {color:var(--color-ink);background:var(--color-zinc-200)}
+  #navigation a[aria-current] svg {color:var(--color-brand)}
+  #navigation a {flex-wrap:nowrap;transition:background-color 120ms,color 120ms}
+  #workspace {padding:clamp(20px,2.6vw,36px) 0 64px;outline:none}
+  #workspace:has(.apps-layout) #heading {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+  #message {margin:10px 0 24px;font-size:14px}
+  #message.quiet {margin:0;color:var(--color-subtle);font-size:12px;position:absolute;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .page-title {margin-bottom:14px}
+  #workspace:has(.apps-layout) .page-title {margin:0}
+  .tabs {display:flex;gap:24px;border-bottom:1px solid var(--color-line);margin:-4px 0 16px}
+  .tabs a {color:var(--color-subtle);font-size:14px;font-weight:550;padding:7px 0;min-height:var(--control);border-bottom:2px solid transparent}
+  .tabs a[aria-current] {color:var(--accent);border-color:currentColor}
+  .guest #workspace {max-width:420px;padding-top:10vh}
   .guest .rail {justify-content:center}
-  .apps-layout {display:grid; grid-template-columns:198px minmax(0,1fr); align-items:start; gap:32px}
-  .app-directory {display:grid; gap:10px; align-content:start; border-right:1px solid var(--color-line); padding-right:20px; min-height:calc(100dvh - 160px)}
-  .directory-label {font-size:15px; font-weight:600}
-  .directory-label span {color:var(--color-subtle); font-weight:450; margin-left:3px}
-  .app-directory .section-heading {margin-bottom:4px; min-height:40px}
-  .directory {display:grid; gap:16px}
+  .shell:not(.guest) {background:white;min-height:100dvh}
+  @media(min-width:961px) {
+    .shell:not(.guest) {display:grid;grid-template-columns:var(--rail) minmax(0,1fr);align-items:start}
+    .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;overflow:auto;border:0;border-right:1px solid var(--color-line)}
+    .shell:not(.guest) .rail {display:grid;grid-template-rows:auto 1fr auto;align-items:start;gap:16px;padding:14px 10px 48px;width:auto;min-height:100%}
+    .brand {padding-left:7px}
+    #navigation {display:flex;flex-direction:column;align-items:stretch;align-self:stretch;flex-wrap:nowrap}
+    #navigation a:is(#members-link,[href$="approvals"] + [href$="profile"]) {margin-top:auto}
+    #navigation a[href$="approvals"] {margin-top:6px}
+    #workspace {margin-block:0}
+    #message.quiet {position:fixed;bottom:0;left:0;width:calc(var(--rail) - 1px);background:var(--color-paper);padding:12px 14px}
+  }
+  .apps-layout {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+  .directory #app-list li + li {border-top:1px solid var(--color-line);padding-top:2px}
+  #workspace:has(.welcome) .page-title {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
   .directory aside {display:grid; gap:16px}
   .directory #app-list {display:grid; gap:2px; white-space:normal}
-  .directory #app-list button {min-height:60px; gap:14px; font-size:16px; color:var(--color-ink)}
-  .directory .app-icon {width:34px; height:34px; font-size:15px}
+  .directory .app-icon {width:30px; height:30px; font-size:15px}
   .directory #create-app {max-width:360px}
-  #app-list button {width:100%; justify-content:flex-start; text-align:left; padding-inline:9px}
-  #app-list [aria-pressed=true] {background:oklch(94% .014 265); color:var(--color-ink)}
   .app-icon {display:grid; place-items:center; width:25px; height:25px; background:white; color:var(--accent); border-radius:7px; box-shadow:var(--lift); font-size:12px; flex:none}
   .find-app {position:relative}
-  .find-app svg {position:absolute; top:13px; left:10px; color:var(--color-subtle)}
-  .find-app input {padding-left:32px; margin:0}
+  .find-app svg {position:absolute; top:50%; transform:translateY(-50%); left:10px; color:var(--color-subtle)}
   .app-heading {justify-content:flex-start}
-  #open-app-page {margin-left:auto; background:none; box-shadow:none; color:var(--color-subtle); padding-inline:6px; min-height:44px; font-size:13px}
+  #open-app-page {margin-left:auto; background:none; box-shadow:none; color:var(--color-subtle); padding-inline:6px; min-height:var(--control); font-size:13px}
   .app-state {display:flex; gap:6px; align-items:center; color:var(--color-subtle); font-size:12px}
   .app-state::before {content:""; width:7px; height:7px; border-radius:50%; background:currentColor}
   .app-state.live::before {background:oklch(56% .14 159)}
   #app-workspace:has([hidden] #tool-input-request, [hidden] #tool-approval) [data-app-view="tools"]::after {content:""; width:7px; height:7px; background:var(--accent); border-radius:50%}
   .view-picker {gap:18px; border-bottom:1px solid var(--color-line); margin-top:-12px}
-  .view-picker button {border-radius:0; padding:0 4px; border-bottom:2px solid transparent}
+  .view-picker button {border-color:transparent}
   .view-picker [aria-pressed=true] {color:var(--color-ink); border-color:currentColor}
   #create-app-options summary::before {display:none}
   #create-app-options summary {color:var(--color-subtle); gap:8px; padding-left:10px}
-  .record-list > li, #run-list > li, #jobs > li, #recurring-schedules > li {padding:16px 0; border-top:1px solid var(--color-line)}
-  .tool-field,.tool-fields {display:grid; gap:12px}
+  .record-list > li, #run-list > li, #jobs > li, #recurring-schedules > li {padding:10px 0; border-top:1px solid var(--color-line)}
+  .tool-field,.tool-fields {display:grid; gap:9px}
   .tool-fields > .tool-group > legend {font-size:14px; color:var(--color-subtle); margin-bottom:8px}
   .tool-field-name {text-transform:capitalize}
   .tool-mode,.tool-description {color:var(--color-subtle); font-size:14px}
@@ -165,61 +182,51 @@
   .run-feedback {padding:20px; border-radius:12px; background:var(--color-paper)}
   #tool-feedback h3 {display:flex; align-items:center; gap:9px}
   #tool-feedback .success { display:grid; place-items:center; border-radius:50%; font-size:14px; width:22px; height:22px; color:white; background:oklch(49% .105 163)}
-  #tool-result-summary dl {margin-top:16px}
-  #tool-result-summary dl > div {display:grid; grid-template-columns:minmax(66px,22%) 1fr; gap:12px; padding-block:6px}
-  #tool-result-summary dt {text-transform:capitalize}
   #tool-approval,.approval-proposal {background:oklch(97% .035 83); padding:18px; border-radius:10px}
   .tool-error {color:oklch(45% .18 24)}
-  .app-heading h2 {font-size:25px; letter-spacing:-.03em}
-  #app-list li + li {margin-top:3px}
+  .app-heading h2 {font-size:21px; letter-spacing:-.03em}
   #create-app-options {border-top:1px solid var(--color-line); padding-top:6px}
-  form > div > label + select {margin-top:6px}
   .panel form, .panel fieldset {max-width:680px}
   .panel:has(>h2) > h2 {margin-bottom:8px}
   .panel dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}
-  #approval-list textarea {margin:12px 0}
-  #delete-app,.danger {color:oklch(48% .17 25)}
+
   @media (hover:hover) and (pointer:fine) {
-    #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 264); color:var(--color-ink); text-decoration:none}
-    .primary:enabled:hover,a.primary:hover {background:oklch(43% .17 264)}
-  }
-  @media (min-width:961px) and (max-width:1270px) {
-    #navigation a:not([href*="?view="]) svg {display:none}
-    #navigation a {padding:0 8px}
+    #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 165); color:var(--color-ink); text-decoration:none}
   }
   @media (max-width:960px) {
-    .rail {min-height:64px; justify-content:space-between; gap:0}
+    .rail {gap:0;padding-top:6px}
     #instance-name {max-width:29vw}
-    #navigation a[href$="profile"] {border-radius:9px}
-    #menu {display:flex; box-shadow:none}
-    #navigation {display:flex; flex-basis:100%; gap:0; padding:0 0 8px; justify-content:space-between}
-    #navigation:not(.expanded) a:not([href="/apps"],[href="/catalog"],[href="/automations"],[href="/activity"]) {display:none}
-    #navigation:not(.expanded) a svg {display:none}
-    #navigation:not(.expanded) a {justify-content:center; flex:1 0 auto; padding-inline:4px; white-space:nowrap; font-size:clamp(12px,3.55vw,14px)}
-    #navigation.expanded a[href*="?view="] {width:auto; justify-content:start}
-    #navigation.expanded a span {display:block}
-    #navigation.expanded {display:grid; grid-template-columns:1fr 1fr}
-    #navigation a svg {display:block}
-    #navigation a[href="/accounts"] {margin:0}
-    #workspace {padding-top:20px; width:92%}
-    #message.quiet {top:14px; right:calc(3% + 50px); max-width:42%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
-    #workspace:has(.apps-layout) {padding-top:10px}
-    .apps-layout:has(.app-workspace) .app-directory .section-heading {display:none}
-    #workspace:has(.apps-layout) .page-title {margin:0}
+    #navigation {flex-basis:100%;min-width:0;padding-bottom:6px}
+    #navigation {display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between;gap:0}
+    #navigation a {padding:0 4px;justify-content:center;gap:4px;font-size:clamp(12px,3.55vw,14px)}
+    #navigation a svg {display:none}
+    #navigation a[href$="approvals"] {position:absolute;top:7px;right:calc(4% + 52px);padding-inline:8px;font-size:14px}
+    #navigation a:nth-child(n+6) {grid-column:span 2}
+    #navigation:not(.expanded) a:nth-child(n+6) {display:none}
+    #workspace {padding-top:14px; width:92%}
+    #message.quiet {width:1px;height:1px;clip-path:inset(50%)}
     .app-heading h2 {font-size:22px}
     .app-heading .app-state {font-size:0}
     .view-picker {margin-top:0}
     .find-app {grid-column:1 / -1}
-    .apps-layout {grid-template-columns:minmax(0,1fr); gap:8px}
-    .app-directory {min-height:0; padding-right:0; border-right:none; grid-template-columns:1fr auto; align-items:center; gap:6px}
-    .app-directory .section-heading {grid-column:1 / -1}
     .view-picker {gap:4px 10px}
-    .view-picker button {font-size:13px; padding-inline:0}
-    #create-app-options[open] {grid-column:1 / -1}
-    #create-app-options {border:none; padding:0}
     .app-workspace {gap:12px}
-    #app-list:empty {display:none}
-    #app-list {display:flex; overflow:auto; min-width:0; white-space:nowrap}
-    #app-list li + li {margin:0}
   }
+}
+
+@layer utilities {
+  #app-list button {
+    width:100%; min-height:52px; flex-shrink:1; justify-content:flex-start; text-align:left;
+    padding:7px 9px; gap:10px; color:var(--color-ink)
+  }
+  .view-picker button {border-radius:0; padding:0 4px; border-bottom-width:2px}
+  @media (min-width:961px) { #menu {display:none} }
+  @media (max-width:760px) { .view-picker button {font-size:13px; padding-inline:0} }
+}
+@layer components {
+  .consent > header, .consent > main {width:min(92%,38rem); margin:28px auto}
+  .consent > main {background:white; border:1px solid var(--color-border); border-radius:10px; padding:clamp(16px,4vw,28px)}
+  .consent h2 {margin-block:20px 8px; font-size:16px}
+  .consent form {display:flex; gap:10px; margin-top:20px}
+  .consent button[value=allow] {background:var(--color-primary); color:var(--color-primary-foreground)}
 }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
   import { tick } from "svelte";
   import { api, errorMessage } from "../api";
   import { session } from "../session.svelte";
@@ -51,19 +53,18 @@
     <form method="post" onsubmit={save}>
       <h2 id="account-edit-title">{edit === "Replace token" ? "Replace token for" : edit} <bdi>{name}</bdi>{edit === "Disconnect" ? "?" : ""}</h2>
       {#if edit === "Rename"}
-        <label>New account name<input required maxlength="160" bind:value /></label>
+        <label>New account name<Input required maxlength={160} bind:value /></label>
       {:else if edit === "Replace token"}
         <p>Use a token for the same identity at <strong>{account.provider.split("#")[0]}</strong>. This changes the token for all linked apps, including shared apps. Scheduled runs may need approval again.</p>
         {#if account.provider.includes("#path:")}<p>The provider may record the token in its URL logs.</p>{/if}
-        <label>New access token<input type="password" required autocomplete="off" bind:value /></label>
+        <label>New access token<Input type="password" required autocomplete="off" bind:value /></label>
       {:else}
         <p>All apps and automations that depend on this account will lose access, including those you share.</p>
       {/if}
       <p class="tool-error" role="status">{error}</p>
       <div class="actions">
-        <button type="button" disabled={busy} onclick={() => dialog.close()}>Cancel</button>
-        <button class:danger={edit === "Disconnect"} class:primary={edit !== "Disconnect"}
-          disabled={busy || (edit === "Rename" && (!value.trim() || value.trim() === account.label))}>{edit}</button>
+        <Button variant="ghost" type="button" disabled={busy} onclick={() => dialog.close()}>Cancel</Button>
+        <Button variant={edit === "Disconnect" ? "destructive" : "default"} type="submit" disabled={busy || (edit === "Rename" && (!value.trim() || value.trim() === account.label))}>{edit}</Button>
       </div>
     </form>
   {/if}

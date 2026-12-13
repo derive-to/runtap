@@ -8,7 +8,7 @@ A registration with the default account setting can use the signed-in member’s
 
 ## Edit account access
 
-1. Open **Connection** and expand **Personal accounts** under a registered HTTP client.
+1. Open **Connections → Agents** and expand **Personal accounts** under a registered HTTP client.
 2. Choose **Choose personal accounts** and check the accounts the client can use. Leave all accounts unchecked to block personal account access.
 3. Use **Use linked personal accounts** to restore the default. Select **Save account access** to apply the change to active grants.
 

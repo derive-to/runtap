@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
   import type { Impact, Review } from "./activation";
   type Controls =
     | { readOnly: true; busy?: never; onApprove?: never; onClose?: never }
@@ -19,7 +21,7 @@
   {/each}
 {/snippet}
 
-<section id="activation-review" class="panel review-panel" aria-labelledby="activation-title">
+<Card as="section" id="activation-review" class="review-panel" aria-labelledby="activation-title">
   <h3 id="activation-title" tabindex="-1" bind:this={heading}>Review activation</h3>
   <p id="candidate-version">Build {review.version.digest}{review.version.git_commit ? `. Git commit ${review.version.git_commit} (reported by the uploader).` : ""}</p>
   {#if review.changes.length}
@@ -59,8 +61,8 @@
   {/if}
   {#if !readOnly}
     <div class="actions">
-      <button type="button" id="approve-activation" disabled={busy} onclick={onApprove}>Confirm activation</button>
-      <button type="button" id="close-activation-review" disabled={busy} onclick={onClose}>Close review</button>
+      <Button variant="outline" type="button" id="approve-activation" disabled={busy} onclick={onApprove}>Confirm activation</Button>
+      <Button variant="outline" type="button" id="close-activation-review" disabled={busy} onclick={onClose}>Close review</Button>
     </div>
   {/if}
-</section>
+</Card>

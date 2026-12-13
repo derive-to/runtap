@@ -100,7 +100,7 @@ try {
   const draft = cli("export", "draft");
   const binaryFile = { path: "data.bin", base64: Buffer.from([0, 255, 13, 10]).toString("base64") };
   const gitCommit = "f".repeat(40);
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(10_000);
   const exact = { exact: true };
@@ -117,11 +117,25 @@ try {
   assert.ok(saved.files.some(file => file.path === binaryFile.path && file.base64 === binaryFile.base64));
   await page.goto(origin + "/apps?app=notes");
   await page.getByRole("heading", { name: "Ledger", ...exact }).waitFor();
+  await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
+  await page.getByLabel("Switch app", exact).selectOption("notes-clone");
+  await page.locator(".switcher small").filter({hasText: /^notes-clone$/}).waitFor();
+  await page.locator("#tool-name").selectOption("list");
+  await page.getByRole("button", { name:"Run tool", ...exact }).click();
+  await page.getByText("Copied app entry", exact).first().waitFor();
+  assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()).notes.map(note => note.message), ["Copied app entry"]);
+  await page.getByLabel("Switch app", exact).selectOption("notes");
+  await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
   await page.getByRole("button", { name: "Deployments", ...exact }).click();
   await page.getByRole("button", { name: "Make a copy", ...exact }).waitFor();
-  await page.getByRole("button", { name: "draft", ...exact }).click();
+  await page.getByLabel("Switch app", exact).selectOption("draft");
   await page.getByRole("heading", { name: "draft", ...exact }).waitFor();
   await writeFile(draftFile, "Unsaved work");
+  await page.route(origin + "/api/apps", async route => {
+    const response = await route.fetch();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await route.fulfill({ response });
+  }, { times: 1 });
   await page.getByLabel("New app ID", exact).fill("draft-clone");
   await page.getByRole("button", { name: "Make a copy", ...exact }).click();
   await page.getByText("App copied.", exact).waitFor();

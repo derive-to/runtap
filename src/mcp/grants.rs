@@ -41,11 +41,25 @@ pub(super) fn error_status(error: AccountError) -> StatusCode {
     }
 }
 
-async fn list(
-    Extension(accounts): Extension<Arc<Accounts>>,
-    caller: Principal,
-) -> Result<Response, StatusCode> {
-    let grants = accounts.active_grants(&caller).map_err(error_status)?;
+async fn list(State(state): State<HostState>, caller: Principal) -> Result<Response, StatusCode> {
+    let grants = tokio::task::spawn_blocking(move || {
+        let mut grants = state
+            .accounts
+            .active_grants(&caller)
+            .map_err(error_status)?;
+        let mut versions = std::collections::BTreeMap::new();
+        for grant in &mut grants {
+            grant.check_versions(|app| {
+                versions
+                    .entry(app.to_owned())
+                    .or_insert_with(|| state.apps.active_digest(app).map_err(|_| ()))
+                    .clone()
+            });
+        }
+        Ok::<_, StatusCode>(grants)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(grants)).into_response())
 }
 

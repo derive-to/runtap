@@ -969,6 +969,10 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
         .from_previous
         .insert("message".into(), "/messages/0/a~1b".into());
     let workflow = store.create_workflow(request, 10).unwrap();
+    let accounts = crate::access::Accounts::open(dir.path()).unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    accounts.register_app("ledger", &owner).unwrap();
+    assert!(store.pending_reviews(&owner, &accounts).unwrap().is_empty());
     let second = &workflow.steps[1].id;
     assert!(matches!(
         store.approve("ledger", second),
@@ -989,6 +993,10 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
     let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
     let resolved = json!({"note":"second", "message":"passed through"});
     assert_eq!(store.approval_input("ledger", second).unwrap(), resolved);
+    assert_eq!(
+        store.pending_reviews(&owner, &accounts).unwrap()[0]["id"],
+        second.as_str()
+    );
     store.approve("ledger", second).unwrap();
     let next = store.claim_due(21).unwrap().unwrap();
     assert_eq!(&next.job().summary.id, second);

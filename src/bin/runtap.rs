@@ -22,7 +22,11 @@ use clap::{Parser, Subcommand};
 use runtap::service::{self, Connection, Profile, Result};
 
 #[derive(Parser)]
-#[command(version, about = "Run apps and connect your tools to AI clients")]
+#[command(
+    version,
+    about = "Run apps and connect your tools to AI clients",
+    after_help = "Start with runtap start. Run runtap pair for a fresh dashboard link or runtap guide connect for agent setup."
+)]
 struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     profile: Option<PathBuf>,
@@ -34,6 +38,7 @@ struct Cli {
 
 #[derive(Clone, clap::ValueEnum)]
 enum Guide {
+    Connect,
     Agent,
     Develop,
     Sdk,
@@ -49,7 +54,7 @@ enum Command {
         #[arg(long)]
         page: bool,
     },
-    /// Read the bundled agent, development, SDK or events guide offline
+    /// Read setup, agent, development, SDK and events guides offline
     Guide {
         #[arg(value_enum, default_value = "agent")]
         topic: Guide,
@@ -156,6 +161,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Init { id, page } => return project::init(id, *page),
         Command::Guide { topic } => {
             let text = match topic {
+                Guide::Connect => include_str!("../../docs/mcp-connections.md"),
                 Guide::Agent => include_str!("../../docs/agent.md"),
                 Guide::Develop => include_str!("../../docs/develop.md"),
                 Guide::Sdk => include_str!("../../sdk/README.md"),

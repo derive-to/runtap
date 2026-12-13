@@ -106,6 +106,9 @@ async function deployFixture() {
   });
   assert.equal(deployed.status, 200);
   assert.equal((await deployed.json()).runtime, "workerd");
+  const tools = (...args) => JSON.parse(execFileSync(binary, ["--profile", profile, "app", "tools", "ledger", ...args], {stdio:"pipe"}));
+  assert.deepEqual(tools("record"), tools().tools.find(tool => tool.name === "record"));
+  assert.throws(() => tools("missing"), /runtap app tools ledger/);
 }
 
 async function listGrants() {

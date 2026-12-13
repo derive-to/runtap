@@ -75,6 +75,19 @@ try {
   await tool.getByRole("heading", { name: "Review tool request" }).waitFor();
   await tool.getByRole("button", { name: "Approve and run" }).click();
   await readyForm();
+  const count = input.getByLabel("count", { exact: true });
+  await count.fill("2");
+  const sessionId = await input.getAttribute("data-form-session");
+  await page.route(origin + "/api/mcp/approvals/" + sessionId, route => route.fulfill({ status: 503 }), { times: 1 });
+  const retry = page.getByRole("button", { name: "Check run status" });
+  await retry.waitFor();
+  assert.equal(await count.inputValue(), "2");
+  assert.ok(await count.evaluate(el => document.activeElement === el));
+  for (const name of ["Continue", "Decline input", "Cancel input"]) {
+    assert.ok(await input.getByRole("button", { name, exact: true }).isDisabled());
+  }
+  await retry.click();
+  assert.equal(await count.inputValue(), "2");
   await input.getByRole("button", { name: "Decline input" }).click();
   await tool.getByRole("heading", { name: "Run completed", exact: true }).waitFor();
   assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { action: "decline" });

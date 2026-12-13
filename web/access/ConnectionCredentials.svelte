@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onMount } from "svelte";
   import { Copy } from "@lucide/svelte";
 
@@ -50,7 +51,7 @@
   {#if config}
     <div role="group" aria-label="Settings format" class="formats">
       {#each ["Codex", "Claude Code", ...(!url ? ["Claude Desktop"] : []), "MCP JSON"] as format}
-        <button type="button" aria-pressed={client === format} onclick={() => { client = format; copied = ""; }}>{format}</button>
+        <Button variant="ghost" type="button" aria-pressed={client === format} onclick={() => { client = format; copied = ""; }}>{format}</Button>
       {/each}
     </div>
     {#if client === "Codex"}
@@ -63,7 +64,7 @@
       <p>Add these settings to your MCP client. The token is copied separately.</p>
     {/if}
     <pre>{config}</pre>
-    <button type="button" onclick={() => copy(config, "Client settings")}><Copy size={15}/>Copy client settings</button>
+    <Button variant="outline" type="button" onclick={() => copy(config, "Client settings")}><Copy size={15}/>Copy client settings</Button>
   {:else}
     <p>Run <code>runtap --profile PATH stdio</code> using this daemon's profile path.</p>
   {/if}
@@ -73,7 +74,7 @@
     <p>Set <code>{variable}</code> to the token in the environment that starts {config ? client : "your client"}. Keep the token out of chat and source control.</p>
   {/if}
   <div class="actions">
-    <button type="button" onclick={() => copy(token, "Token")}><Copy size={15}/>Copy token</button>
+    <Button variant="outline" type="button" onclick={() => copy(token, "Token")}><Copy size={15}/>Copy token</Button>
     <details>
       <summary>Show token</summary>
       <code class="token">{token}</code>
@@ -89,8 +90,8 @@
   .scope { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin-top:-6px }
   .scope p { color:var(--accent); font:14px var(--font-mono) }
   .formats { display:flex; flex-wrap:wrap; width:fit-content; max-width:100%; background:var(--color-paper); padding:3px; border-radius:12px; border:1px solid var(--color-line) }
-  .formats button { padding:8px clamp(8px,2vw,16px); background:none; box-shadow:none; color:var(--color-subtle) }
-  .formats button[aria-pressed=true] { background:white; box-shadow:var(--lift); color:var(--color-ink) }
+  .formats :global(button) { padding:8px clamp(8px,2vw,16px); background:none; box-shadow:none; color:var(--color-subtle) }
+  .formats :global(button[aria-pressed=true]) { background:white; box-shadow:var(--lift); color:var(--color-ink) }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:none; font-size:13px }
   .token { display:block; overflow-wrap:anywhere }
   [role=status] { display:block; min-height:1.55em; color:var(--accent); font-size:14px }

@@ -1,5 +1,9 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
+  import Button from "../ui/button.svelte";
   import { api } from "../api";
+  import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import type { Manifest } from "../apps/model";
   import { panel } from "./panel.svelte";
@@ -33,22 +37,22 @@
   }
 </script>
 
-<section id="authored-workflows" aria-label="App workflows" class="panel stack">
+<Card as="section" id="authored-workflows" aria-label="App workflows" class="stack">
   <h3>App workflows</h3>
-  <div><label for="authored-workflow-filter">Workflow</label><select id="authored-workflow-filter" bind:value={workflow} onchange={() => {cursors=[]; queueMicrotask(runs.load)}}>
+  <div><label for="authored-workflow-filter">Workflow</label><NativeSelect id="authored-workflow-filter" bind:value={workflow} onchange={() => {cursors=[]; queueMicrotask(runs.load)}}>
     <option value="">All runs</option>
     {#each Object.keys(definitions) as name}<option>{name}</option>{/each}
-  </select></div>
+  </NativeSelect></div>
   {#if definition}
     <form onsubmit={start}>
       <p>{definition.description ?? ""}</p>
       {#key workflow}<ToolInput schema={definition.input} bind:this={input}/>{/key}
       <details><summary>Input schema</summary><pre>{JSON.stringify(definition.input,null,2)}</pre></details>
-      <div><label for="filter-run-as">Run as</label><select id="filter-run-as" bind:value={identity}>
+      <div><label for="filter-run-as">Run as</label><NativeSelect id="filter-run-as" bind:value={identity}>
         <option value="personal">Personal accounts</option>
         {#if shared}<option value="app">Shared app accounts</option>{/if}
-      </select></div>
-      <button class="primary" disabled={runs.busy}>Start workflow</button>
+      </NativeSelect></div>
+      <Button type="submit" disabled={runs.busy}>Start workflow</Button>
     </form>
   {/if}
   <p role="status">{runs.status}</p>
@@ -57,18 +61,18 @@
       <summary>{run.workflow} · {labels[run.status] ?? run.status}</summary>
       <p>{new Date(run.created_at).toLocaleString()}</p>
       {#if run.step}<p>Step: {run.step}</p>{/if}
-      {#if "output" in run}<h4>Result</h4><pre>{JSON.stringify(run.output,null,2)}</pre>{/if}
+      {#if "output" in run}<h4>Result</h4><ToolResult result={run.output}/>{/if}
       {#if run.error}<p>Failure reason: {run.error}</p>{/if}
       {#if active(run)}
-        <button disabled={runs.busy} onclick={() => runs.change(() => api(path + "/" + encodeURIComponent(run.id), "DELETE"))}>Terminate run</button>
+        <Button variant="outline" disabled={runs.busy} onclick={() => runs.change(() => api(path + "/" + encodeURIComponent(run.id), "DELETE"))}>Terminate run</Button>
       {/if}
     </details>
   {:else}{#if runs.data}
     <p>No workflow runs yet.</p>{/if}
   {/each}
   <div class="actions">
-    {#if cursors.length}<button onclick={() => {cursors.pop(); void runs.load()}}>Newer runs</button>{/if}
-    {#if runs.data?.next}<button onclick={() => {cursors.push(runs.data!.next!); void runs.load()}}>Older runs</button>{/if}
-    <button onclick={runs.load}>Refresh workflow runs</button>
+    {#if cursors.length}<Button variant="outline" onclick={() => {cursors.pop(); void runs.load()}}>Newer runs</Button>{/if}
+    {#if runs.data?.next}<Button variant="outline" onclick={() => {cursors.push(runs.data!.next!); void runs.load()}}>Older runs</Button>{/if}
+    <Button variant="outline" onclick={runs.load}>Refresh workflow runs</Button>
   </div>
-</section>
+</Card>

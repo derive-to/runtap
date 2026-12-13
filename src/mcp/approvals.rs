@@ -439,6 +439,19 @@ pub(super) fn status_tool() -> Tool {
     .annotate(ToolAnnotations::new().read_only(true))
 }
 
+pub(super) fn waiting(store: &Approvals, owner: &Principal) -> Reply<i64> {
+    store
+        .db
+        .lock()
+        .map_err(internal)?
+        .query_row(
+            "SELECT count(*) FROM mcp_approvals WHERE owner=?1 AND state='waiting'",
+            [owner.subject()],
+            |row| row.get(0),
+        )
+        .map_err(internal)
+}
+
 pub(super) fn routes(approvals: Arc<Approvals>) -> Router<HostState> {
     Router::new()
         .route("/api/mcp/approvals", get(list))
@@ -543,7 +556,22 @@ async fn browser_receipt(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
-async fn list(Extension(store): Extension<Arc<Approvals>>, owner: Principal) -> Reply<Response> {
+#[derive(Deserialize)]
+struct Reviewer {
+    subject: Option<String>,
+}
+
+async fn list(
+    Extension(store): Extension<Arc<Approvals>>,
+    owner: Principal,
+    axum::extract::Query(reviewer): axum::extract::Query<Reviewer>,
+) -> Reply<Response> {
+    if reviewer
+        .subject
+        .is_some_and(|subject| subject != owner.subject())
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let db = store.db.lock().map_err(internal)?;
     let mut statement = db.prepare(
         "SELECT id,app,tool,version,input,state,created_at,result,grant_id,program,snapshot

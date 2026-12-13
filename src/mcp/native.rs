@@ -371,7 +371,7 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
         ),
         InvocationError::Input => (
             "invalid_input",
-            "Input does not match the tool schema or contains an unsafe number. Use strings for large identifiers.",
+            "Input does not match the tool schema or contains an unsafe number. Check runtap_read topic app if listed, otherwise tools/list. Use strings for large identifiers.",
             true,
         ),
         InvocationError::ApprovalDenied => (

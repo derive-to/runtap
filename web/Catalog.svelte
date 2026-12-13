@@ -14,6 +14,10 @@
 </script>
 
 <script lang="ts">
+  import Card from "./ui/card.svelte";
+  import NativeSelect from "./ui/native-select.svelte";
+  import Button from "./ui/button.svelte";
+  import Input from "./ui/input.svelte";
   import { tick } from "svelte";
   import { ArrowLeft, ArrowUpRight, Search, Plus, PackageOpen } from "@lucide/svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "./api";
@@ -24,8 +28,8 @@
 
   import Mark from "./catalog/Mark.svelte";
   import { searchCatalog } from "./catalog/search";
+  import { connectionLabel, type Installation } from "./apps/account";
 
-  type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
   type Preview = Omit<Manifest,"accounts"|"tools"> & {
     reviewed?: string; publicOrigins?: string[];
     events?: Record<string,unknown>; skills?: Record<string,unknown>; migrations: string[];
@@ -58,15 +62,8 @@
   let title = $state<HTMLHeadingElement>();
   let heading = $state<HTMLHeadingElement>();
   let trigger: HTMLElement | undefined;
-  let finder = $state<HTMLInputElement>();
+  let finder = $state<HTMLInputElement | null>(null);
   const filtered = $derived(searchCatalog(entries, search));
-
-  function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
-    if (reconnect) return reconnect === 1 ? "Reconnect account" : "Reconnect " + reconnect + " accounts";
-    if (!linked) return total === 1 ? "Connect account" : "Connect accounts";
-    if (linked < total) return linked + " of " + total + " linked";
-    return linked === 1 ? "Account linked" : linked + " accounts linked";
-  }
 
   const sources = $derived([...new Set([session.user?.catalog, ...installed.map(app => app.catalog?.feed)].filter((value): value is string => !!value))]);
   const byEntry = $derived.by(() => {
@@ -113,9 +110,12 @@
       feed = source;
       url = source === "local" ? "" : source ?? "";
       custom?.removeAttribute("open");
-      const requested = initial && params.get("install");
-      const entry = !source && list.find(e => e.id === requested);
-      if (entry) await choose(entry, undefined, true);
+      if (initial) {
+        const conflict = !source && params.has("install");
+        const requested = conflict ? params.get("install") : source === "local" && params.get("review");
+        const entry = list.find(e => e.id === requested);
+        if (entry) await choose(entry, undefined, conflict);
+      }
     } catch (e) { failure = errorMessage(e); }
     finally { pending = false; }
   }
@@ -180,7 +180,13 @@
   async function back() {
     selected = undefined;
     await tick();
-    trigger?.focus();
+    if (params.has("review") || params.has("install")) {
+      params.delete("review");
+      params.delete("install");
+      history.replaceState(null, "", "/catalog");
+    }
+    if (trigger?.isConnected && trigger !== document.body) trigger.focus();
+    else finder?.focus();
   }
 
   void load(params.has("install") ? undefined : session.user?.catalog, true);
@@ -193,28 +199,28 @@
   <div hidden={!!selected}>
     <div class="catalog-search">
       <Search size={19} class="absolute left-4 text-subtle"/>
-      <input type="search" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:this={finder} bind:value={search} oninput={() => visible=pageSize}/>
+      <Input type="search" aria-label="Search catalog" placeholder="Search services, tasks or tools" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
       <small role="status">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (entries.length === 1 ? " app" : " apps")}</small>
     </div>
     <div class="sources row">
       {#each sources as source}
-        <button aria-pressed={feed===source} disabled={pending || (feed===source && !failure)} onclick={() => load(source)}>{titleOf(source)}</button>
+        <Button variant="ghost" aria-pressed={feed===source} disabled={pending || (feed===source && !failure)} onclick={() => load(source)}>{titleOf(source)}</Button>
       {/each}
-      {#if feed}<button disabled={pending} onclick={() => load()}>Built-in apps</button>{/if}
+      {#if feed}<Button variant="ghost" disabled={pending} onclick={() => load()}>Built-in apps</Button>{/if}
       <details bind:this={custom}>
         <summary>Custom catalog</summary>
         <form class="panel" id="catalog-feed" onsubmit={event => {event.preventDefault(); void load(url.trim());}}>
-          <label>Custom catalog URL<input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json"></label>
-          <div class="row"><button disabled={pending}>Load catalog</button></div>
+          <label>Custom catalog URL<Input id="feed-url" type="url" required bind:value={url} placeholder="https://example.org/index.json" /></label>
+          <div class="row"><Button variant="outline" type="submit" disabled={pending}>Load catalog</Button></div>
         </form>
       </details>
       <a class="ml-auto text-sm" href="/accounts">Accounts and remote MCP <ArrowUpRight size={14}/></a>
     </div>
     {#if failure}
-      <div role="alert" class="panel mb-4"><p>{failure}</p>
-        <button onclick={() => load(retrySource)}>Try again</button>
-        <button onclick={() => load()}>Show example apps</button>
-      </div>
+      <Card role="alert" class="mb-4"><p>{failure}</p>
+        <Button variant="outline" onclick={() => load(retrySource, params.has("review") || params.has("install"))}>Try again</Button>
+        <Button variant="outline" onclick={() => load()}>Show example apps</Button>
+      </Card>
     {/if}
     {#if !failure || entries.length}
       {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
@@ -230,9 +236,9 @@
                   <small>{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
                 {/if}
               </div>
-              <button class="ml-auto" class:another={matches.length > 0} disabled={pending} onclick={() => choose(entry)} aria-label={(matches.length ? "Install another " : "Install ") + entry.title}>
+              <Button variant={matches.length ? "ghost" : "outline"} class="ml-auto" disabled={pending} onclick={() => choose(entry)} aria-label={(matches.length ? "Install another " : "Install ") + entry.title}>
                 {#if !matches.length}<Plus size={15}/>{/if}{matches.length ? "Install another" : "Install"}
-              </button>
+              </Button>
             </div>
             <p class="mt-2 text-sm text-subtle">{entry.description}</p>
             {#if tool}<code class="block text-subtle mt-2">{tool}</code>{/if}
@@ -240,15 +246,15 @@
               {@const connection = app.connection}
               {@const needsAccount = !!connection && (connection.linked < connection.total || connection.reconnect > 0)}
               <div class="installation row">
-                <a class:button-link={!needsAccount} class:primary={!needsAccount} href={appUrl(app.id)}>Open {app.id} <ArrowUpRight size={14}/></a>
+                <Button variant={needsAccount ? "link" : "default"} href={appUrl(app.id)}>Open {app.id} <ArrowUpRight size={14}/></Button>
                 <small>v{app.catalog?.release}</small>
                 {#if connection?.total}
-                  <a class="ml-auto" class:button-link={needsAccount} class:primary={needsAccount} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</a>
+                  <Button class="ml-auto" variant={needsAccount ? "default" : "link"} href={appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
                 {:else}
                   <small class="ml-auto">Installed</small>
                 {/if}
                 {#if app.catalog && newer(entry.release,app.catalog.release)}
-                  <button disabled={pending} onclick={() => choose(entry,app)}>Review update</button>
+                  <Button variant="outline" disabled={pending} onclick={() => choose(entry,app)}>Review update</Button>
                 {/if}
               </div>
             {/each}
@@ -259,17 +265,17 @@
             {:else if search}
               <h2>No apps found</h2>
               <p class="my-3 mx-auto text-subtle">Try another service, task or tool name.</p>
-              <button onclick={() => {search = ""; finder?.focus();}}>Clear search</button>
+              <Button variant="ghost" onclick={() => {search = ""; finder?.focus();}}>Clear search</Button>
             {:else}This catalog has no apps.{/if}
           </li>
         {/each}
       </ul>
-      {#if filtered.length > visible}<button class="mt-4" onclick={() => visible+=pageSize}>Show more apps</button>{/if}
+      {#if filtered.length > visible}<Button variant="outline" class="mt-4" onclick={() => visible+=pageSize}>Show more apps</Button>{/if}
     {/if}
   </div>
   {#if selected}
-    <button disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</button>
-    <section class="panel stack">
+    <Button variant="outline" disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</Button>
+    <Card as="section" class="stack">
       <small class="row"><PackageOpen size={16}/>{feed === "local" || !feed ? titleOf(feed) : feed}</small>
       <h2 class="row" bind:this={title} tabindex="-1"><Mark entry={selected}/>{selected.title} <small>{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</small></h2>
       <p>{selected.description}</p>
@@ -277,7 +283,7 @@
       {#if issue}
         <div role="alert">
           <p>{issue}</p>
-          <button disabled={pending} onclick={() => { selected = undefined; void load(feed); }}>Reload catalog</button>
+          <Button variant="outline" disabled={pending} onclick={() => { selected = undefined; void load(feed); }}>Reload catalog</Button>
         </div>
       {/if}
       {#if review}
@@ -287,18 +293,18 @@
           {#if !current}
             <details bind:open={editId}>
               <summary>App ID · {id}</summary>
-              <label>App ID<input id="install-id" bind:value={id} required maxlength="64" disabled={pending} /></label>
+              <label>App ID<Input id="install-id" bind:value={id} required maxlength={64} disabled={pending} /></label>
             </details>
           {/if}
           {#if selected.configuration}
             {@const config = selected.configuration}
             <label>{config.label}
               {#if config.choices}
-                <select bind:value={origin} disabled={pending || !!current} onchange={() => preview=undefined}>
+                <NativeSelect bind:value={origin} disabled={pending || !!current} onchange={() => preview=undefined}>
                   {#each config.choices as choice}<option>{choice}</option>{/each}
-                </select>
+                </NativeSelect>
               {:else}
-                <input type="url" required disabled={pending || !!current} bind:value={origin} oninput={() => preview=undefined} placeholder={"https://your-team"+(config.suffix ?? ".example.org")}/>
+                <Input type="url" required disabled={pending || !!current} bind:value={origin} oninput={() => preview=undefined} placeholder={"https://your-team"+(config.suffix ?? ".example.org")} />
               {/if}
             </label>
           {/if}
@@ -333,35 +339,32 @@
             </details>
             <details><summary>Full app declaration</summary><pre>{JSON.stringify(preview,null,2)}</pre></details>
           {/if}
-          <button class="primary" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</button>
+          <Button type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update app" : "Install app"}</Button>
         </form>
       {/if}
-    </section>
+    </Card>
   {/if}
 </section>
 
 
 <style>
   .catalog-search {display:flex;position:relative;align-items:center}
-  .catalog-search input {min-height:50px;padding:8px 84px 8px 46px;border-radius:12px;box-shadow:var(--lift);border:none;font-size:16px}
+  .catalog-search :global(input) {padding-inline:40px 84px}
   .catalog-search small {position:absolute;right:16px;pointer-events:none}
-  .sources {gap:0 20px;margin:6px 0 14px}
-  .sources button {box-shadow:none;background:none;padding:0;color:var(--color-subtle)}
-  .sources button[aria-pressed=true] {opacity:1;color:var(--accent)}
+  .sources {gap:4px 10px;margin:8px 0 12px}
+  .sources :global(button) {padding-inline:8px;color:var(--color-subtle)}
+  .sources :global(button[aria-pressed=true]) {opacity:1;color:var(--color-ink);background:var(--color-accent)}
   .sources details[open] {width:100%;margin-bottom:12px}
-  a {display:inline-flex;align-items:center;gap:4px;min-height:44px}
-  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:16px}
-  .catalog-item {border-radius:15px;box-shadow:var(--lift);background:white;padding:20px}
-  .catalog-item button {padding:8px 12px;flex:none;max-width:45%}
-  .catalog-item .another {box-shadow:none;background:none;padding:6px 0;color:var(--color-subtle);font-size:13px}
-  .installation .button-link {padding:8px 12px}
+  a {display:inline-flex;align-items:center;gap:4px;min-height:var(--control)}
+  #catalog-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:0 24px}
+  .catalog-item {border-top:1px solid var(--color-line);padding:12px 0}
+  .catalog-item :global(button) {padding:8px 12px;flex:none;max-width:45%}
   .installation {margin-top:14px;border-top:1px solid var(--color-line);padding-top:6px;font-size:14px;gap:0 8px}
   @media(max-width:580px) {
-    .catalog-search input {font-size:15px;padding-right:10px}
+    .catalog-search :global(input) {font-size:15px;padding-right:10px}
     .catalog-search small {width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-    .sources {gap:0 14px}
+    .sources {gap:2px 6px}
     .sources a {margin-left:0}
-    .catalog-item {padding:16px}
-    #catalog-list {gap:12px}
+    .catalog-item {padding:10px 0}
   }
 </style>

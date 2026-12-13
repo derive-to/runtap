@@ -34,8 +34,8 @@ pub enum AppCommand {
     Activate { id: String, digest: String },
     /// Approve the exact staged build shown by a deployment review
     ApproveDeploy { id: String, token: String },
-    /// Read the published tool definitions
-    Tools { id: String },
+    /// Read one published tool definition, or list the full app manifest
+    Tools { id: String, tool: Option<String> },
     /// Call a native tool as the current identity
     Call {
         id: String,
@@ -229,6 +229,27 @@ impl AppClient {
         )?)
     }
 
+    async fn catalog_body(&mut self, selection: CatalogSelection, inspect: bool) -> Result<Value> {
+        let mut body = selection.body();
+        let pinned = selection.index_digest.is_some();
+        if (pinned && selection.feed.is_some()) || (!pinned && !inspect) {
+            return Ok(body);
+        }
+        let mut entries = self.catalog(selection.feed.as_deref()).await?;
+        if selection.feed.is_none() && !entries.iter().any(|app| app["id"] == selection.entry) {
+            entries = self.suggested().await?;
+        }
+        let entry = entries.iter().find(|app| app["id"] == selection.entry)
+            .ok_or("Integration not found. Run runtap app catalog or specify --feed for a custom catalog.")?;
+        if selection.feed.is_none() {
+            body["feed"] = entry["feed"].clone();
+        }
+        if !pinned {
+            body["index_digest"] = entry["index_digest"].clone();
+        }
+        Ok(body)
+    }
+
     async fn run(&mut self, command: AppCommand) -> Result<Value> {
         match command {
             AppCommand::List => self.send(Method::GET, &["apps"], None).await,
@@ -291,9 +312,21 @@ impl AppClient {
                 )
                 .await
             }
-            AppCommand::Tools { id } => {
-                self.send(Method::GET, &["apps", &id, "manifest"], None)
-                    .await
+            AppCommand::Tools { id, tool } => {
+                let mut manifest = self
+                    .send(Method::GET, &["apps", &id, "manifest"], None)
+                    .await?;
+                let Some(name) = tool else {
+                    return Ok(manifest);
+                };
+                manifest["tools"]
+                    .as_array_mut()
+                    .and_then(|tools| tools.iter_mut().find(|t| t["name"] == name))
+                    .map(Value::take)
+                    .ok_or_else(|| {
+                        format!("Unknown tool. Run runtap app tools {id} to list available names.")
+                            .into()
+                    })
             }
             AppCommand::Call { id, tool, input } => {
                 let mut outcome = self
@@ -408,33 +441,12 @@ impl AppClient {
                 Ok(Value::Array(entries))
             }
             AppCommand::Install(selection) => {
-                self.send(
-                    Method::POST,
-                    &["catalog", "install"],
-                    Some(selection.body()),
-                )
-                .await
+                let body = self.catalog_body(selection, false).await?;
+                self.send(Method::POST, &["catalog", "install"], Some(body))
+                    .await
             }
             AppCommand::Inspect(selection) => {
-                let mut body = selection.body();
-                if selection.index_digest.is_none() {
-                    let mut entries = self.catalog(selection.feed.as_deref()).await?;
-                    if selection.feed.is_none()
-                        && !entries.iter().any(|app| app["id"] == selection.entry)
-                    {
-                        entries = self.suggested().await?;
-                    }
-                    let entry = entries
-                        .iter()
-                        .find(|app| app["id"] == selection.entry)
-                        .ok_or(
-                            "Integration not found. Run runtap app catalog to see available IDs.",
-                        )?;
-                    if selection.feed.is_none() {
-                        body["feed"] = entry["feed"].clone();
-                    }
-                    body["index_digest"] = entry["index_digest"].clone();
-                }
+                let mut body = self.catalog_body(selection, true).await?;
                 let mut manifest = self
                     .send(Method::POST, &["catalog", "inspect"], Some(body.clone()))
                     .await?;
@@ -443,7 +455,7 @@ impl AppClient {
                 Ok(manifest)
             }
             AppCommand::Update { selection, active } => {
-                let mut body = selection.body();
+                let mut body = self.catalog_body(selection, false).await?;
                 body["active"] = json!(active);
                 self.send(Method::POST, &["catalog", "update"], Some(body))
                     .await

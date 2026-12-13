@@ -2,6 +2,7 @@
 """Exercise the production Compose services through a locally trusted HTTPS edge."""
 
 import base64
+import gzip
 import hashlib
 import http.client
 import json
@@ -9,14 +10,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import tempfile
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-HERE = Path(__file__).resolve().parent
-HOST = HERE / "runtap-host"
+RELEASE = os.environ.get("RUNTAP_TEST_RELEASE")
 HTTPS_PORT = int(os.environ.get("RUNTAP_TEST_HTTPS_PORT", "443"))
 HTTP_PORT = int(os.environ.get("RUNTAP_TEST_HTTP_PORT", "80"))
 ORIGIN = "https://localhost" + (f":{HTTPS_PORT}" if HTTPS_PORT != 443 else "")
@@ -101,6 +102,21 @@ class Edge:
             "POST", "/api/catalog/install", 200, headers=self.session,
             data={"entry": "ledger", "id": "ledger"},
         )
+
+    def check_catalog(self):
+        _, catalog = self.request("GET", "/api/catalog?feed=local", 200, headers=self.session)
+        entries = {item["id"]: item for item in catalog}
+        assert "https://eu.posthog.com" in entries["posthog"]["configuration"]["choices"]
+        for entry, tool, origin in [
+            ("github", "get_public_repository", None),
+            ("posthog", "get_feature_flag", "https://eu.posthog.com"),
+        ]:
+            _, app = self.request("POST", "/api/catalog/inspect", 200, headers=self.session, data={
+                "feed": "local", "entry": entry, "id": entry, "origin": origin,
+                "index_digest": entries[entry]["index_digest"],
+            })
+            assert app["reviewed"] and tool in {t["name"] for t in app["tools"]}
+        print("PASS independent GitHub and PostHog catalog entries build from the release image", flush=True)
 
     def sign_in(self):
         headers, _ = self.request(
@@ -187,17 +203,43 @@ class Edge:
         return call
 
 
-def prove(data):
+def release_directory(data):
+    if RELEASE:
+        if "RUNTAP_TEST_SKIP_BUILD" in os.environ or "RUNTAP_TEST_IMAGE" in os.environ:
+            raise ValueError("Use the release alone, without image overrides.")
+        return Path(RELEASE).resolve()
+
+    source = Path(__file__).resolve().parent
     image = os.environ.get("RUNTAP_TEST_IMAGE", "runtap:compose-proof")
+    if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
+        docker("build", "-f", source / "Dockerfile", "-t", image, source.parents[1])
+    release = shutil.copytree(source, data / "release")
+    platform = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image, capture=True)
+    (release / "IMAGE").write_text(image)
+    (release / "PLATFORM").write_text(platform)
+    archive = release / "image.tar.gz"
+    with gzip.open(archive, "wb", compresslevel=1) as output:
+        with subprocess.Popen(["docker", "--context", "default", "save", image], stdout=subprocess.PIPE) as proc:
+            shutil.copyfileobj(proc.stdout, output)
+            if proc.wait():
+                raise RuntimeError("Could not save proof image")
+    with archive.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    (release / "SHA256SUMS").write_text(f"{checksum}  image.tar.gz\n")
+    return release
+
+
+def prove(data):
+    release = release_directory(data)
     deployment = data / "instance"
     recovered = data / "recovered"
     backup = data / "backup.tgz"
     apparmor = os.environ.get("RUNTAP_TEST_APPARMOR") == "1"
 
-    def operator(*args, capture=False, check=True):
+    def operator(*args, capture=False, check=True, **options):
         return subprocess.run(
-            [HOST, *args], check=check, text=True, capture_output=capture,
-            env={**os.environ, "RUNTAP_DATA": str(deployment)},
+            [release / "runtap-host", *args], check=check, text=True, capture_output=capture,
+            env={**os.environ, "RUNTAP_DATA": str(deployment), **options},
         )
 
     def compose(*args, capture=False):
@@ -205,34 +247,27 @@ def prove(data):
         env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "RUNTAP_DATA": str(deployment)}
         return docker(
             "compose", "-p", f"runtap-{digest}",
-            "-f", str(HERE / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
+            "-f", str(release / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
             *args, capture=capture, env=env,
         )
 
     started = time.monotonic()
-    operator("init", ORIGIN, image)
-    with (deployment / "runtap.env").open("a") as settings:
-        settings.write(
-            "RUNTAP_LISTEN_IP=127.0.0.1\n"
-            f"RUNTAP_HTTP_PORT={HTTP_PORT}\n"
-            "RUNTAP_NO_UPDATE_CHECK=1\n"
-        )
-    if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
-        operator("build")
     edge = Edge(compose, operator)
     try:
-        operator("start")
+        operator("install", ORIGIN, RUNTAP_HTTP_PORT=str(HTTP_PORT))
         old_id = compose("ps", "--all", "-q", "runtap", capture=True).strip()
         inspect = json.loads(docker("inspect", old_id, capture=True))[0]
         if apparmor:
-            assert inspect["AppArmorProfile"] == "runtap-container", {
+            policy = hashlib.sha256((release / "runner/apparmor").read_bytes()).hexdigest()
+            profile = "runtap-container-" + policy[:16]
+            assert inspect["AppArmorProfile"] == profile, {
                 "container_profile": inspect["AppArmorProfile"],
                 "engine_security": docker("info", "--format", "{{json .SecurityOptions}}", capture=True).strip(),
             }
         print(f"Trusted HTTPS responded in {edge.ready():.3f}s after Compose start", flush=True)
         if apparmor:
             label = compose("exec", "-T", "runtap", "cat", "/proc/1/attr/current", capture=True).strip()
-            assert label == "runtap-container (enforce)", label
+            assert label == f"{profile} (enforce)", label
         host = inspect["HostConfig"]
         assert host["ReadonlyRootfs"] and not host["Privileged"] and host["CapDrop"] == ["ALL"]
         assert not host["PortBindings"] and host["PidsLimit"] == 128
@@ -243,7 +278,13 @@ def prove(data):
         edge_id = compose("ps", "-q", "edge", capture=True).strip()
         edge_host = json.loads(docker("inspect", edge_id, capture=True))[0]["HostConfig"]
         assert set(edge_host["PortBindings"]) == {"80/tcp", f"{HTTPS_PORT}/tcp"}
+        assert all(
+            binding["HostIp"] == "127.0.0.1"
+            for bindings in edge_host["PortBindings"].values() for binding in bindings
+        )
         edge.sign_in_and_install()
+        if RELEASE:
+            edge.check_catalog()
         print(f"Started, enrolled and installed Ledger in {time.monotonic() - started:.3f}s", flush=True)
         token = edge.authorize()
         tool = edge.tools(token)
@@ -251,12 +292,33 @@ def prove(data):
         assert tool("ledger.record", {"message": message}) == {"saved": message, "id": 1}
         assert tool("ledger.list", {}) == RECORD
         print(f"Completed the first Ledger MCP task in {time.monotonic() - started:.3f}s", flush=True)
+        operator("upgrade")
+        initial_id = old_id
+        old_id = compose("ps", "-q", "runtap", capture=True).strip()
+        assert old_id != initial_id
+        assert edge.tools(token)("ledger.list", {}) == RECORD
+        pending = deployment / "upgrade.env"
+        wrong_image = "RUNTAP_IMAGE=runtap:other\n"
+        pending.touch(mode=0o600)
+        pending.write_text(wrong_image)
+        refusal = operator("upgrade", capture=True, check=False)
+        assert refusal.returncode != 0 and "same release" in refusal.stderr
+        assert pending.read_text() == wrong_image
+        shutil.copyfile(deployment / "runtap.env", pending)
+        refusal = operator("backup", str(backup), capture=True, check=False)
+        assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
+        assert not backup.exists()
+        with (deployment / "runtap.env").open("a") as settings:
+            settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        due = int(time.time() * 1000) + 75000
         _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
             "tool": "record", "input": {"message": "job survived Compose recreation"},
-            "due_at": int(time.time() * 1000) + 6000, "run_as": "app",
+            "due_at": due, "run_as": "app",
         })
         assert scheduled["state"] == "pending"
-        operator("redeploy", image)
+        operator("upgrade")
+        assert not (deployment / "upgrade.env").exists()
+        assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != new_id
@@ -267,7 +329,9 @@ def prove(data):
             {"id": 2, "message": "job survived Compose recreation"},
             *RECORD["notes"],
         ]}
-        expires = time.monotonic() + 16
+        _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
+        assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "pending"
+        expires = time.monotonic() + max(0, due / 1000 - time.time()) + 16
         while time.monotonic() < expires:
             _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
             state = next(job["state"] for job in jobs if job["id"] == scheduled["id"])

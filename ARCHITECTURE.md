@@ -69,22 +69,22 @@ Start with a tool that writes a Ledger record. Follow the same call twice,
 first interactively, then as a scheduled job.
 
 1. Find the tool in the active manifest. For an agent, follow
-   [native MCP](src/mcp/native.rs) and [grants](src/mcp/grants.rs).
+   native MCP (`src/mcp/native.rs`) and grants (`src/mcp/grants.rs`).
    Discovery answers what the client can see. It grants no future right to run.
-2. Follow [AppRuntime](src/apps/runtime.rs) from `PreparedInvocation` to
+2. Follow AppRuntime (`src/apps/runtime.rs`) from `PreparedInvocation` to
    `InvocationReview`. The branch that needs a decision carries a
    `PendingReview`. A `ReviewedInvocation` can proceed. A transport may display
    a proposal, request input, or return a continuation. It must preserve the
    reviewed inputs, actor, destination and account binding.
 3. Follow `ExecutionAuthority` into the broker. Ordinary tools depend on the
    active build. Workflow steps and managed webhook operations have their own
-   validity checks. Check the [transaction boundary](src/apps/transaction.rs)
+   validity checks. Check the transaction boundary (`src/apps/transaction.rs`)
    before adding an effect. App SQL can be rolled back. An external send cannot.
-4. For a scheduled call start at the [scheduler](src/jobs/scheduler.rs).
+4. For a scheduled call start at the scheduler (`src/jobs/scheduler.rs`).
    Read the claim and identity checks, then follow the selected job back to
    invocation. The host tracks progress separately from the app's SQLite
    transaction. A receipt bridges the gap. A claim alone proves no effect.
-   For a workflow also trace [authored execution](src/jobs/authored_execution.rs)
+   For a workflow also trace authored execution (`src/jobs/authored_execution.rs`)
    to see where a resumed step gets its inputs.
 
 ## Where a change belongs
@@ -92,13 +92,13 @@ first interactively, then as a scheduled job.
 - To add a provider tool, start with the app and SDK. The independent catalog
   owns provider behavior. The daemon owns enforcement across all providers.
 - To change who can use an OAuth client, inspect the shared visibility query
-  in [provider clients](src/access/accounts/provider_clients.rs). Check list,
+  in provider clients (`src/access/accounts/provider_clients.rs`). Check list,
   single lookup, group removal and owner demotion together. Visibility,
   management and permission to send a request are separate decisions.
 - To add an entry point, adapt its identity, inputs and results at the edge.
   Exercise the same call with approval, denial and replay through another
   entry point. Check the stored record as well as the response.
-- To change runner limits, start in [process supervision](src/runner/process.rs).
+- To change runner limits, start in process supervision (`src/runner/process.rs`).
   Verify both launchers on their native platforms. A successful tool call
   alone does not demonstrate confinement.
 

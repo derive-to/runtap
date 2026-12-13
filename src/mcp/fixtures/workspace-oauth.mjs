@@ -10,6 +10,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   const button = name => page.getByRole("button", { name, exact: true });
   const register = button("Register HTTP client");
   const path = origin + "/api/oauth/clients";
+  await button("Custom OAuth").click();
   await page.getByLabel("Client name", { exact: true }).fill(name);
   await page.getByLabel("Client callback URL").fill(redirect);
   assert.ok(await register.isDisabled(), "Discovery must be opted into on an empty profile");

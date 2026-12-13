@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { api, appPath, errorMessage } from "../api";
   import Approval from "./Approval.svelte";
   import type { PlanStep, Workflow, workflowRuns } from "./workflows";
@@ -51,7 +52,7 @@
         Loading latest run…
       {:else}
         {error}
-        <button type="button" onclick={loadOlder}>View last run</button>
+        <Button variant="outline" type="button" onclick={loadOlder}>View last run</Button>
       {/if}
     {:else}
       Waiting for the first run
@@ -76,7 +77,7 @@
         {#if run && active && !step.retired && index === current && job?.state === "awaiting_approval"}
           {#key job.id}
             <Approval job path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
-              <button type="button" disabled={runs.pending.has(run.id)} onclick={() => skip(run.id)}>Skip this run</button>
+              <Button variant="outline" type="button" disabled={runs.pending.has(run.id)} onclick={() => skip(run.id)}>Skip this run</Button>
             </Approval>
           {/key}
         {/if}

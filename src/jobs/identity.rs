@@ -146,6 +146,51 @@ impl JobStore {
         }
     }
 
+    pub(crate) fn pending_reviews(
+        &self,
+        actor: &Principal,
+        accounts: &Accounts,
+    ) -> Result<Vec<serde_json::Value>> {
+        let db = self.connect(false)?;
+        let mut query = db.prepare(
+            "SELECT id,app_id,tool,subject,grant_id,workflow FROM scheduled_jobs
+             WHERE state='awaiting_approval' AND pending_inputs IS NULL
+               AND coalesce(subject, (SELECT subject FROM workflows WHERE id=scheduled_jobs.workflow), ?1)=?1
+               AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)
+             ORDER BY created_at,id",
+        )?;
+        let mut rows = query.query([actor.subject()])?;
+        let mut reviews = Vec::new();
+        let mut access = None;
+        while let Some(row) = rows.next()? {
+            let app: String = row.get(1)?;
+            let visible = match &access {
+                Some(visible) => visible,
+                None => access.insert(
+                    accounts
+                        .app_access(actor, None)?
+                        .into_iter()
+                        .map(|item| (item.id, item.editable))
+                        .collect::<std::collections::BTreeMap<_, _>>(),
+                ),
+            };
+            let Some(&edit) = visible.get(&app) else {
+                continue;
+            };
+            let identity = match row.get::<_, Option<String>>(5)? {
+                Some(workflow) => RunIdentity::workflow(&db, &workflow)?,
+                None => RunIdentity::from_row(row)?,
+            };
+            if identity.visible_to(accounts, actor, edit)? {
+                reviews.push(serde_json::json!({"id": row.get::<_,String>(0)?, "app":app, "tool":row.get::<_,String>(2)?}));
+                if reviews.len() == 100 {
+                    break;
+                }
+            }
+        }
+        Ok(reviews)
+    }
+
     pub(super) fn visible_jobs(
         &self,
         app: &str,

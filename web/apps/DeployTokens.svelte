@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { tick } from "svelte";
   import { appChange } from "./change.svelte";
   import { api } from "../api";
@@ -55,23 +58,23 @@
   <summary>App tokens</summary>
   <form id="issue-deploy-token" method="post" onsubmit={create}>
     <label for="deploy-token-scope">Use token for</label>
-    <select id="deploy-token-scope" bind:value={use}><option value="deploy">CI deployment</option><option value="stage">Stage source only</option></select>
+    <NativeSelect id="deploy-token-scope" bind:value={use}><option value="deploy">CI deployment</option><option value="stage">Stage source only</option></NativeSelect>
     <label for="deploy-token-label">Token name</label>
-    <input id="deploy-token-label" required maxlength="80" bind:value={label}>
+    <Input id="deploy-token-label" required maxlength={80} bind:value={label} />
     <label for="deploy-token-days">Expires in days</label>
-    <input id="deploy-token-days" type="number" min="1" max="90" required bind:value={days}>
-    <button disabled={change.busy}>Create token</button>
+    <Input id="deploy-token-days" type="number" min="1" max="90" required bind:value={days} />
+    <Button variant="outline" type="submit" disabled={change.busy}>Create token</Button>
   </form>
   {#if token}
     <div id="issued-deploy-token">
       <label for="deploy-token-value">Copy this token now. It is shown once.</label>
-      <input id="deploy-token-value" readonly autocomplete="off" spellcheck={false} value={token} bind:this={issued}>
+      <Input id="deploy-token-value" readonly autocomplete="off" spellcheck={false} value={token} bind:ref={issued} />
     </div>
   {/if}
   <ul id="deploy-token-list" aria-label="Deploy tokens">
     {#each tokens as item (item.id)}
       <li>{item.label} · {item.scope === "stage" ? "Stage source only" : "CI deployment"} · Expires {new Date(item.expires_at).toLocaleString()}
-        <button type="button" disabled={change.busy} onclick={() => revoke(item.id)}>Revoke token</button></li>
+        <Button variant="outline" type="button" disabled={change.busy} onclick={() => revoke(item.id)}>Revoke token</Button></li>
     {/each}
   </ul>
 </details>

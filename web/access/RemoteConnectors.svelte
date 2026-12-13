@@ -1,9 +1,14 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { onMount } from "svelte";
+  import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import { api, errorMessage } from "../api";
   import { report } from "../session.svelte";
 
+  let { onSaved }: { onSaved: () => Promise<void> } = $props();
   type Tool = { name: string; description?: string; inputSchema: unknown };
   type Connector = { id: string; url: string; oauth?: unknown; tools: Tool[] };
   let connectors = $state<Connector[]>([]);
@@ -16,7 +21,7 @@
   let clientId = $state("");
   let input = $state<ToolInput>();
   let failure = $state("");
-  let result = $state("");
+  let result = $state.raw<unknown>();
   let saving = $state(false);
   let connecting = $state(false);
   let running = $state(false);
@@ -31,7 +36,8 @@
 
   function chooseTool(name: string) {
     toolName = name;
-    failure = result = "";
+    failure = "";
+    result = undefined;
     generation++;
     running = false;
   }
@@ -49,8 +55,8 @@
     saving = true;
     try {
       const updated = await api<Connector>(path, method, data);
-      await load();
       if (current === selection) open(updated);
+      await Promise.all([load(), onSaved()]);
     } catch (error) {
       report(error);
     } finally {
@@ -78,7 +84,8 @@
     if (!input || !remotePath || !tool || running) return;
     const path = remotePath + "/tools/" + encodeURIComponent(tool.name);
     const current = generation;
-    failure = result = "";
+    failure = "";
+    result = undefined;
     try {
       const submitted = input.read();
       if (!submitted) return;
@@ -87,7 +94,7 @@
       }
       running = true;
       const response = await api<unknown>(path, "POST", submitted.value);
-      if (current === generation) result = JSON.stringify(response, null, 2);
+      if (current === generation) result = response;
     } catch (error) {
       if (current === generation) failure = errorMessage(error);
     } finally {
@@ -102,12 +109,12 @@
 }}>
   <h2>Import remote MCP</h2>
   <label for="remote-url">MCP server URL</label>
-  <input id="remote-url" type="url" required bind:value={url} />
-  <button disabled={saving}>Import connector</button>
+  <Input id="remote-url" type="url" required bind:value={url} />
+  <Button variant="outline" type="submit" disabled={saving}>Import connector</Button>
 </form>
 <ul id="remote-list" class="record-list" aria-label="Remote connectors">
   {#each connectors as entry (entry.id)}
-    <li><button type="button" onclick={() => open(entry)}>{entry.url}</button></li>
+    <li><Button variant="outline" type="button" onclick={() => open(entry)}>{entry.url}</Button></li>
   {/each}
 </ul>
 {#if connector && remotePath}
@@ -117,34 +124,39 @@
   }}>
     <h3 id="remote-title">{connector.id}</h3>
     <label for="remote-address">Server URL</label>
-    <input id="remote-address" type="url" required bind:value={address} />
+    <Input id="remote-address" type="url" required bind:value={address} />
     <div class="actions">
-      <button disabled={saving}>Update URL</button>
-      <button type="button" id="remote-refresh" disabled={saving} onclick={() => {
+      <Button variant="outline" type="submit" disabled={saving}>Update URL</Button>
+      <Button variant="outline" type="button" id="remote-refresh" disabled={saving} onclick={() => {
         if (remotePath) void update(remotePath + "/refresh", "POST");
-      }}>Refresh tools</button>
+      }}>Refresh tools</Button>
     </div>
   </form>
   {#if connector.oauth}
     <form id="remote-connect" class="panel" method="post" onsubmit={connect}>
       <label for="remote-client-id">Provider OAuth client ID</label>
-      <input id="remote-client-id" required bind:value={clientId} />
-      <button disabled={connecting}>Authorize personal account</button>
+      <Input id="remote-client-id" required bind:value={clientId} />
+      <Button variant="outline" type="submit" disabled={connecting}>Authorize personal account</Button>
     </form>
   {/if}
   {#if tool}
     <form id="remote-run" class="panel" method="post" onsubmit={run}>
       <label for="remote-tool">Remote tool</label>
-      <select id="remote-tool" value={toolName} onchange={event => chooseTool(event.currentTarget.value)} required>
+      <NativeSelect id="remote-tool" value={toolName} onchange={event => chooseTool(event.currentTarget.value)} required>
         {#each connector.tools as entry (entry.name)}<option value={entry.name}>{entry.name}</option>{/each}
-      </select>
+      </NativeSelect>
       <p class="tool-description">{tool.description ?? ""}</p>
       <div id="remote-fields">
         {#key generation}<ToolInput schema={tool.inputSchema} disabled={running} bind:this={input} />{/key}
       </div>
-      <button id="remote-run-button" disabled={running}>{running ? "Running…" : "Run remote tool"}</button>
+      <Button variant="outline" type="submit" id="remote-run-button" disabled={running}>{running ? "Running…" : "Run remote tool"}</Button>
       <p id="remote-error" class="tool-error" role="status">{failure}</p>
-      <pre id="remote-result" aria-live="polite">{result}</pre>
+      {#if result !== undefined}
+        <section aria-label="Remote tool result">
+          <h3 role="status">Tool response</h3>
+          <ToolResult id="remote-result" {result} />
+        </section>
+      {/if}
     </form>
   {/if}
 {/if}

@@ -1,14 +1,36 @@
+<script module lang="ts">
+  export function displayName(name: string) {
+    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ").trim()
+      .replace(/\b(id|url|api)\b/gi, word => word.toUpperCase())
+      .replace(/^./, c => c.toUpperCase()) || name;
+  }
+
+  export function labelsFor(names: string[], labels = names.map(displayName)) {
+    return new Set(labels).size === names.length ? labels : names;
+  }
+</script>
+
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
+  import Textarea from "../ui/textarea.svelte";
   import { tick, untrack } from "svelte";
   import FieldControl from "./Field.svelte";
   import { isRecord } from "./model";
   import { readJson, type Field } from "./schema";
 
-  let { field, name, required, initial }: { field: Field; name: string; required: boolean; initial?: unknown } = $props();
+  let { field, name, required, initial, label }: { label?: string; field: Field; name: string; required: boolean; initial?: unknown } = $props();
   const id = $props.id();
   const start = untrack(() => initial === undefined ? field.initial : initial);
   let include = $state(start !== undefined);
-  const title = $derived(field.title || name);
+  const title = $derived(label || field.title || name);
+  const labels = $derived(field.kind === "object" ? labelsFor(
+    field.fields.map(child => child.name),
+    field.fields.map(({ name, field }) => field.title || (/[_-]|[a-z][A-Z]/.test(name) ? displayName(name) : name)),
+  ) : []);
   const rows = new Map<number, FieldControl>();
   const children = new Map<string, FieldControl>();
   const choiceIndex = untrack(() => field.kind === "choices"
@@ -66,14 +88,14 @@
 {#if field.kind === "object" || showArray}
   <fieldset class="tool-group" class:tool-optional={!required} disabled={!required && !include}>
     <legend>
-      {#if required}{title}{:else}<label><input type="checkbox" bind:checked={include}> Include {title}</label>{/if}
+      {#if required}{title}{:else}<label><Checkbox bind:checked={include} /> Include {title}</label>{/if}
     </legend>
     <div class="field-stack" hidden={!required && !include}>
     {#if field.description}<p>{field.description}</p>{/if}
     {#if field.kind === "object"}
-      {#each field.fields as child (child.name)}
+      {#each field.fields as child, i (child.name)}
         <FieldControl
-          field={child.field} name={child.name} required={child.required} initial={isRecord(start) ? start[child.name] : undefined}
+          field={child.field} label={labels[i]} name={child.name} required={child.required} initial={isRecord(start) ? start[child.name] : undefined}
           bind:this={() => children.get(child.name), (component) => {
             if (component) children.set(child.name, component);
             else children.delete(child.name);
@@ -91,40 +113,47 @@
                 else rows.delete(entry.key);
               }}
             />
-            <button type="button" aria-label={`Remove item ${index + 1} from ${title}`} onclick={() => remove(entry.key)}>Remove</button>
+            <Button variant="outline" type="button" aria-label={`Remove item ${index + 1} from ${title}`} onclick={() => remove(entry.key)}>Remove</Button>
           </li>
         {/each}
       </ol>
-      <button type="button" bind:this={add} disabled={entries.length >= field.limit} onclick={append}>Add item to {title}</button>
+      <Button variant="outline" type="button" bind:ref={add} disabled={entries.length >= field.limit} onclick={append}>Add item to {title}</Button>
     {/if}
     </div>
   </fieldset>
 {:else}
   {@const hint = field.description ? id + "-hint" : undefined}
   <div class="tool-field">
-    <label class="tool-field-name" for={id}>{title}</label>
+    <div class="field-heading">
+      <label for={id}>{title}</label>
+      {#if !required}<span>Optional</span>{/if}
+    </div>
     {#if field.kind === "choices"}
-      <select {id} {required} bind:value={choice} aria-describedby={hint}>
+      <NativeSelect {id} {required} bind:value={choice} aria-describedby={hint}>
         <option value="">{required ? "Choose a value" : "Omit"}</option>
         {#each field.choices as option, index}
           <option value={String(index)}>{field.choices.every(item => typeof item === "string") && option ? option : JSON.stringify(option)}</option>
         {/each}
-      </select>
+      </NativeSelect>
     {:else if field.kind === "number" || field.kind === "integer"}
-      <input {id} {required} type="number" step="any" value={text} oninput={event => text = event.currentTarget.value} aria-describedby={hint}>
+      <Input {id} {required} type="number" step="any" value={text} oninput={event => text = event.currentTarget.value} aria-describedby={hint} />
     {:else}
-      <textarea {id} rows={field.kind === "string" ? 2 : 4} spellcheck={field.kind === "string"}
-        required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></textarea>
+      <Textarea {id} rows={field.kind === "string" ? 1 : 4} class={field.kind === "string" ? "max-h-48" : "font-mono field-sizing-fixed"} spellcheck={field.kind === "string"}
+        required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></Textarea>
     {/if}
     {#if field.description}<span id={hint} class="tool-field-hint">{field.description}</span>{/if}
   </div>
 {/if}
 
 <style>
+  .field-heading {display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap}
+  .field-heading label::first-letter {text-transform:uppercase}
+  .field-heading span {font-size:12px; font-weight:400; color:var(--color-subtle)}
+  .field-heading span {margin-left:auto}
   .field-stack { display:grid; gap:14px; }
   .field-stack[hidden] { display:none; }
   .tool-field-hint { color:var(--color-subtle); font-size:13px; }
   .tool-group { padding:8px 0; }
   ol { display:grid; gap:14px; }
-  ol li > button { margin-top:8px; }
+  ol li > :global(button) { margin-top:8px; }
 </style>

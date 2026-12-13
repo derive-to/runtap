@@ -214,6 +214,7 @@ fn connections(
     state: &HostState,
     actor: &Principal,
     app: &AppSummary,
+    editable: bool,
 ) -> Reply<Option<ConnectionSummary>> {
     use crate::access::{HealthCheck, HealthState, Slot};
     #[derive(Deserialize)]
@@ -233,6 +234,9 @@ fn connections(
     let mut status = ConnectionSummary::default();
     for (name, declaration) in &slots.accounts {
         let slot = Slot::for_account(name, declaration);
+        if !editable && slot.scope == crate::access::SlotScope::App {
+            continue;
+        }
         let accounts = state.accounts.linked_accounts(&app.id, actor, &slot)?;
         status.total += 1;
         status.linked += usize::from(!accounts.is_empty());
@@ -288,8 +292,8 @@ fn listing(
         summary.copied_from = None;
         summary.catalog = None;
     }
-    let connection = if options.connections && summary.catalog.is_some() {
-        connections(state, actor, &summary)?
+    let connection = if options.connections && summary.active.is_some() {
+        connections(state, actor, &summary, access.editable)?
     } else {
         None
     };
@@ -309,7 +313,7 @@ async fn list(
 ) -> Reply<Json<Vec<Listing>>> {
     blocking(move || {
         let mut apps = Vec::new();
-        for access in state.accounts.app_access(&actor, None)? {
+        for access in state.accounts.native_apps(&actor)? {
             match listing(&state, &actor, &options, access) {
                 Ok(app) => apps.push(app),
                 Err(ApiError(StatusCode::NOT_FOUND, _)) => {}

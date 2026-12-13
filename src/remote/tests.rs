@@ -83,6 +83,11 @@ fn refresh_keeps_unchanged_grants_and_cannot_pregrant_a_future_tool() {
         .insert(&owner, &url, None, vec![a.clone(), b, c])
         .unwrap();
     let app = connector.id;
+    remote.accounts.register_app("journal", &owner).unwrap();
+    let native = remote.accounts.native_apps(&owner).unwrap();
+    assert_eq!(native.len(), 1);
+    assert_eq!(native[0].id, "journal");
+    assert_eq!(remote.list(&owner).unwrap()[0].id, app);
     assert!(remote.list(&member).unwrap().is_empty());
     assert!(
         remote

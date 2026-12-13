@@ -1,20 +1,23 @@
 <script lang="ts">
+  import NativeSelect from "../ui/native-select.svelte";
+  import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
   import { api, appPath, RequestError } from "../api";
-  import { ArrowUpRight, Cable } from "@lucide/svelte";
+  import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
   import { report } from "../session.svelte";
   import type { App, Manifest } from "./model";
 
   let {
-    app, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, apps, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
+    app: App; apps: App[]; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
     onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
 
   let manifest = $state<Manifest>();
   let loadError = $state(false);
+  const title = $derived(app.name ?? manifest?.name ?? app.id);
   const version = $derived(app.active?.digest);
   let toolVersion = $state<{digest:string; tools:Manifest["tools"]}>();
   let touched = $state(false);
@@ -72,26 +75,39 @@
 
 <div id="app-workspace" class="app-workspace">
   <div class="app-heading">
-    <h2 id="app-detail-title" tabindex="-1">{app.name ?? manifest?.name ?? app.id}</h2>
+    <div class="switcher">
+      <h2 id="app-detail-title" tabindex="-1">{title}</h2>
+      {#if title.toLowerCase() !== app.id}<small>{app.id}</small>{/if}
+      {#if apps.length > 1}
+        <ChevronsUpDown size={17}/>
+        <NativeSelect aria-label="Switch app" title="Switch app" value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
+          {#each apps as item (item.id)}
+            <option value={item.id}>{item.name && item.name !== item.id ? item.name + " · " : ""}{item.id}</option>
+          {/each}
+        </NativeSelect>
+      {/if}
+    </div>
     <span class="app-state" class:live={app.active}>{app.active ? "Active" : "Draft"}</span>
     {#if app.active}
-      <a class="agent-link" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</a>
-    {/if}
-    {#if manifest?.page}
-      <a id="open-app-page" class="button-link" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></a>
+      <div class="app-actions">
+        <a class="agent-link" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</a>
+        {#if manifest?.page}
+          <Button id="open-app-page" variant="ghost" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></Button>
+        {/if}
+      </div>
     {/if}
   </div>
   <div id="app-views" class="view-picker" aria-label="App sections" role="group">
     {#each sections as [id, label] (id)}
-      <button type="button" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</button>
+      <Button variant="ghost" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
     {/each}
   </div>
-  {#if loadError}<button type="button" onclick={() => loadManifest()}>Retry app lookup</button>{/if}
+  {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
   {#if toolVersion}
     <div hidden={pane !== "tools"}>
       {#if stale}
         <p role="status">A new version is active. Reload tools to use it. This clears your current input and result.</p>
-        <button disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</button>
+        <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
       {/if}
       {#key toolVersion.digest}
       {#await import("./Tools.svelte") then { default: Tools }}
@@ -120,7 +136,15 @@
 </div>
 
 <style>
-  .agent-link {display:inline-flex;gap:7px;align-items:center;margin-left:auto;min-height:44px;font-size:14px}
-  .agent-link + #open-app-page {margin-left:8px}
-  @media(max-width:600px){.agent-link + #open-app-page {margin:0}}
+  .switcher {display:flex;position:relative;align-items:center;gap:6px;min-height:var(--control)}
+  .switcher :global([data-slot="native-select-wrapper"]) {position:absolute;inset:0;height:100%;opacity:0}
+  .switcher :global(select) {height:100%}
+  .switcher:focus-within {outline:2px solid var(--color-ring);outline-offset:3px;border-radius:4px}
+  .app-actions {display:flex; align-items:center; gap:12px; margin-left:auto}
+  .agent-link {display:inline-flex; gap:7px; align-items:center; min-height:var(--control); font-size:14px}
+  @media(max-width:600px) {
+    .app-heading {row-gap:0}
+    .app-actions:has(:global(#open-app-page)) {width:100%; justify-content:space-between}
+    .app-actions :global(#open-app-page) {padding-inline:0}
+  }
 </style>

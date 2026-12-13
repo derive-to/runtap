@@ -2,7 +2,7 @@
 
 ## Connect your agent
 
-1. Open **Connection** and choose **Connect Codex** or **Connect Claude Code**.
+1. Open **Connections → Agents** and choose **Connect Codex** or **Connect Claude Code**.
 2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
 3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
 
@@ -18,7 +18,7 @@ On a Mac running Runtap locally, choose **Connect agent over stdio** and select 
 
 ### Other clients
 
-Choose **Connect agent over HTTP** for a client with
+Choose **Scoped tokens → Connect agent over HTTP** for a client with
 Streamable HTTP, or **Connect agent over stdio** for a client on this Mac.
 Copy the connection settings and store the token privately in the client.
 Reload it and ask “What could you do with GitHub here?”
@@ -47,7 +47,7 @@ account credential into the conversation.
 ## Grant a fixed list of tools
 
 1. Install a Runtap app or connect a remote MCP server. Link any provider accounts the tools need.
-2. Open **Connection**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
+2. Open **Connections → Agents**. Choose **Scoped tokens**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
 3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
 4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
 
@@ -87,7 +87,7 @@ Open `/mcp` in Codex to check the connection and available tools. [Codex MCP con
 
 ## Register an OAuth client
 
-For renewable access, use **Register an OAuth client** with the callback URL and name supplied by your client. Set the tool scope and complete authorization from the client using the displayed client ID and MCP URL.
+For renewable access, open **Custom OAuth** and use **Register an OAuth client** with the callback URL and name supplied by your client. Set the tool scope and complete authorization from the client using the displayed client ID and MCP URL.
 
 For each app, list **specific tools** or use **App-wide access, including future tools**. **All tools** includes every tool published by the app. **Read-only tools** uses the publisher's declaration. Native tools declare `readOnly: true` in the active app build. For remote tools Runtap verifies the connector descriptor and its `readOnlyHint: true` annotation in the caller's MCP session before dispatch.
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onMount } from "svelte";
   import { api, errorMessage } from "../api";
   import type { Failure } from "./model";
@@ -56,8 +57,8 @@
   </div>
   <div class="actions">
     {#if needsAccess && reconnect}
-      <button type="button" class="primary" onclick={reconnect}>{account.oauth ? "Reconnect" : "Replace token"}</button>
+      <Button type="button" onclick={reconnect}>{account.oauth ? "Reconnect" : "Replace token"}</Button>
     {/if}
-    <button type="button" aria-label={`Check connection for ${account.label}`} disabled={pending} onclick={() => load("POST")}>Check connection</button>
+    <Button variant="outline" type="button" aria-label={`Check connection for ${account.label}`} disabled={pending} onclick={() => load("POST")}>Check connection</Button>
   </div>
 </div>

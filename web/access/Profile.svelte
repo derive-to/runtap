@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { report, session } from "../session.svelte";
@@ -69,11 +72,11 @@
   <form id="personal-name" class="panel" method="post" onsubmit={event => { event.preventDefault(); void save("name", saveName); }}>
     <h2>Personal details</h2>
     <label for="personal-label">Display name</label>
-    <input id="personal-label" required maxlength="96" autocomplete="name" bind:value={label} />
-    <button disabled={!profile || pending.name}>Save name</button>
+    <Input id="personal-label" required maxlength={96} autocomplete="name" bind:value={label} />
+    <Button variant="outline" type="submit" disabled={!profile || pending.name}>Save name</Button>
     <p id="personal-name-status" role="status">{notices.name ?? ""}</p>
   </form>
-  <section class="panel">
+  <Card as="section">
     <h2>Active sessions</h2>
     <ul id="personal-sessions" class="record-list" aria-label="Active sessions">
       {#each profile?.sessions ?? [] as item (item.id)}
@@ -81,29 +84,29 @@
         <li>
           {item.device} · {started}{item.current ? " · This session" : ""}
           {#if !item.current}
-            <button type="button" aria-label={`Sign out ${item.device} session from ${started}`} disabled={pending.sessions} onclick={() => save("sessions", () => signOut(item.id))}>Sign out</button>
+            <Button variant="outline" type="button" aria-label={`Sign out ${item.device} session from ${started}`} disabled={pending.sessions} onclick={() => save("sessions", () => signOut(item.id))}>Sign out</Button>
           {/if}
         </li>
       {/each}
     </ul>
     <div class="actions">
       {#if profile?.sessions.some(item => !item.current)}
-        <button id="sign-out-other-sessions" type="button" disabled={pending.sessions} onclick={() => save("sessions", () => signOut())}>Sign out other sessions</button>
+        <Button variant="outline" id="sign-out-other-sessions" type="button" disabled={pending.sessions} onclick={() => save("sessions", () => signOut())}>Sign out other sessions</Button>
       {/if}
-      <button id="personal-sign-out" type="button" onclick={() => document.getElementById("leave")?.click()}>Sign out here</button>
+      <Button variant="outline" id="personal-sign-out" type="button" onclick={() => document.getElementById("leave")?.click()}>Sign out here</Button>
     </div>
     <p id="personal-session-status" role="status">{notices.sessions ?? ""}</p>
-  </section>
+  </Card>
   {#if profile?.can_rotate_key}
     <form id="rotate-sign-in" class="panel" method="post" onsubmit={event => { event.preventDefault(); void save("key", rotate); }}>
       <h2>Change your sign-in key</h2>
       <label for="current-sign-in-key">Current sign-in key</label>
-      <input id="current-sign-in-key" type="password" autocomplete="current-password" required bind:value={current} />
-      <button disabled={pending.key}>Create new sign-in key</button>
+      <Input id="current-sign-in-key" type="password" autocomplete="current-password" required bind:value={current} />
+      <Button variant="outline" type="submit" disabled={pending.key}>Create new sign-in key</Button>
       {#if key}
         <div id="new-sign-in">
           <label for="new-sign-in-key">New sign-in key. Save it before leaving this page.</label>
-          <input id="new-sign-in-key" readonly autocomplete="off" spellcheck={false} value={key} bind:this={keyInput} />
+          <Input id="new-sign-in-key" readonly autocomplete="off" spellcheck={false} value={key} bind:ref={keyInput} />
         </div>
       {/if}
       <p id="sign-in-key-status" role="status">{notices.key ?? ""}</p>

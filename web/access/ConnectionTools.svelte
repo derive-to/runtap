@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { onDestroy, untrack } from "svelte";
   import { api, appPath, errorMessage } from "../api";
   import type { Inventory } from "./client-scope";
@@ -63,28 +65,28 @@
 {#snippet picker()}
   <label>
     App
-    <select value={app} onchange={event => void pickApp(event.currentTarget.value)}>
+    <NativeSelect value={app} onchange={event => void pickApp(event.currentTarget.value)}>
       {#if !app}<option value="" disabled>Choose an app</option>{/if}
       {#each inventory as [id, label] (id)}<option value={id}>{label}</option>{/each}
-    </select>
+    </NativeSelect>
   </label>
   {#if app}
     <label>
       Add a tool
-      <select value="" disabled={pending || available.length === 0} onchange={add}>
+      <NativeSelect value="" disabled={pending || available.length === 0} onchange={add}>
         <option value="">{pending ? "Loading tools…" : error ? "Could not load tools" : available.length ? "Select a tool" : "No tools to add"}</option>
         {#each available as tool (tool.name)}
           {@const hint = tool.approvalPolicy ? "May need approval" : tool.approval ? "Approval required" : tool.readOnly ? "Read only" : ""}
           <option value={tool.name}>{tool.name}{hint && " · " + hint}</option>
         {/each}
-      </select>
+      </NativeSelect>
     </label>
   {:else if initialApp}
     <p role="status">That app is unavailable. Check your access or choose another app.</p>
   {/if}
   {#if error}
     <p role="status">{error}</p>
-    <button type="button" onclick={() => pickApp(app)}>Retry loading tools</button>
+    <Button variant="outline" type="button" onclick={() => pickApp(app)}>Retry loading tools</Button>
   {/if}
 {/snippet}
 
@@ -104,5 +106,4 @@
 <style>
   .picker { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)) }
   .picker label { min-width:0 }
-  .picker select { min-height:44px }
 </style>

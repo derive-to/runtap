@@ -290,14 +290,17 @@ async fn review(
         return Err(StatusCode::NOT_FOUND);
     }
     drop(flows);
-    let apps: Vec<_> = state
+    Ok(Json(json!({ "apps": cli_apps(&state, &actor)? })))
+}
+
+fn cli_apps(state: &HostState, actor: &Principal) -> Reply<Vec<String>> {
+    Ok(state
         .accounts
-        .visible_apps(&actor)
+        .native_apps(actor)
         .map_err(account_status)?
         .into_iter()
-        .filter(|app| valid_app_id(app))
-        .collect();
-    Ok(Json(json!({ "apps": apps })))
+        .map(|app| app.id)
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -632,7 +635,7 @@ async fn whoami(State(state): State<HostState>, actor: Principal) -> Reply<Json<
     Ok(Json(json!({
         "origin": state.origin(), "profile": state.profile_name(),
         "subject": user.id, "label": user.label, "role": user.role,
-        "apps": state.accounts.visible_apps(&actor).map_err(account_status)?,
+        "apps": cli_apps(&state, &actor)?,
         "scope": cli.scope,
     })))
 }

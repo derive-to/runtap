@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
   import { onDestroy, tick, type Snippet } from "svelte";
   import ActionPreview, { type Destinations } from "../ActionPreview.svelte";
   import { api, errorMessage } from "../api";
@@ -61,12 +62,12 @@
 
   <div class="actions">
     {#if !proposal}
-      <button bind:this={trigger} type="button" disabled={busy} onclick={() => review(false)}>{job ? "Review run input" : "Review input"}</button>
+      <Button variant="outline" bind:ref={trigger} type="button" disabled={busy} onclick={() => review(false)}>{job ? "Review run input" : "Review input"}</Button>
     {/if}
     {#if proposal || !job}
-      <button class="primary" type="button" disabled={!proposal || busy} onclick={() => review(true)}>{job ? "Approve run" : "Approve"}</button>
+      <Button type="button" disabled={!proposal || busy} onclick={() => review(true)}>{job ? "Approve run" : "Approve"}</Button>
     {/if}
-    {#if proposal}<button type="button" disabled={busy} aria-label="Close review" onclick={close}>Close</button>{/if}
+    {#if proposal}<Button variant="outline" type="button" disabled={busy} aria-label="Close review" onclick={close}>Close</Button>{/if}
     {#if children}{@render children()}{/if}
   </div>
   <p role="status">{status}</p>

@@ -103,7 +103,7 @@ fn inspect_tool() -> Tool {
 
 fn outside_grant() -> ErrorData {
     ErrorData::invalid_params(
-        "Tool is outside the agent grant. Use tools/list to see available tools.",
+        "Tool is outside the agent grant. Use runtap_search with app.tool if listed. Otherwise check tools/list.",
         None,
     )
 }
@@ -325,7 +325,7 @@ impl ServerHandler for Mcp {
                 .enable_prompts()
                 .build(),
         )
-        .with_instructions("Call listed tools directly. Use __runtap.execute for multi-tool work only if available. Stay within this connection. For an account error, give the user the action_url and wait for them to connect. Never request credentials in chat. For approval_required, share the approval_url and check the returned status tool instead of repeating the write. A program can pause after earlier calls have committed.")
+        .with_instructions("For saved data or connected services, start with runtap_search if listed. Otherwise call listed tools directly. Stay within this connection. Share action_url for account setup and approval_url for review. Wait for the user. Never ask for credentials. Check the returned status tool instead of retrying a write. If available, __runtap.execute runs multiple calls. Earlier calls can commit before a pause.")
         .with_server_info(
             Implementation::new("runtap", env!("CARGO_PKG_VERSION")).with_title("Runtap"),
         )
@@ -583,7 +583,9 @@ pub fn routes(
 ) -> Router<HostState> {
     let mut approval_routes = approvals::routes(dispatch.approvals().clone());
     if let Some(workspace) = &dispatch.workspace {
-        approval_routes = approval_routes.merge(workspace::routes(workspace.clone()));
+        approval_routes = approval_routes.merge(
+            workspace::routes(workspace.clone()).layer(Extension(dispatch.approvals().clone())),
+        );
     }
     let handler = Mcp {
         accounts: accounts.clone(),

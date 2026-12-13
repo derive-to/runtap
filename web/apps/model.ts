@@ -1,5 +1,6 @@
 export type Version = { digest: string; source_revision: string; created_at?: number; git_commit?: string };
 export type App = {
+  page?: boolean;
   catalog?: { feed: string; entry: string; release: string; origin?: string };
   id: string;
   name?: string;
@@ -9,7 +10,7 @@ export type App = {
   owned: boolean;
   copied_from?: { app: string; git_commit?: string };
 };
-export type Tool = { name: string; description?: string; input: unknown };
+export type Tool = { name: string; description?: string; input: unknown; readOnly?: boolean };
 export type Slot = {
   authorization?: string;
   scope: "app" | "personal";

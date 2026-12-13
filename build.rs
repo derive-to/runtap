@@ -23,6 +23,7 @@ fn main() {
         let name = path.file_name().unwrap().to_str().unwrap();
         let content_type = match path.extension().and_then(|extension| extension.to_str()) {
             Some("js") => "text/javascript; charset=utf-8",
+            Some("svg") => "image/svg+xml",
             Some("css") => "text/css; charset=utf-8",
             _ => panic!("Unsupported dashboard asset: {}", path.display()),
         };

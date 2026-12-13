@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import { onMount, tick, type Snippet } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
@@ -150,7 +153,7 @@
         <li>
           <div class="section-heading">
             <strong><bdi>{display(account)}</bdi></strong>
-            <button type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</button>
+            <Button variant="outline" type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</Button>
           </div>
           {@render health(account)}
         </li>
@@ -165,19 +168,19 @@
   {#if choices.length || loading || failed || definition.many || linked.length}
   <label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</label>
   {#if loading || (failed && !linked.length && !accounts.length)}
-    <select id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></select>
+    <NativeSelect id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></NativeSelect>
   {:else}
-    <select id="account-id" bind:value={selected} disabled={locked || stale}>
+    <NativeSelect id="account-id" bind:value={selected} disabled={locked || stale}>
       <option value="">{definition.many ? "Choose an account" : "No account"}</option>
       {#each choices as account (account.id)}<option value={account.id}>{display(account)}</option>{/each}
-    </select>
+    </NativeSelect>
   {/if}
   {#if !loading && selected !== current && current}
     <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(linked[0])}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
-  <button type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</button>
+  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</Button>
   {:else}<p class="muted">No account linked yet.</p>{/if}
-  {#if failed}<button type="button" id="retry-account-link" onclick={() => load()}>Retry account lookup</button>{/if}
+  {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load()}>Retry account lookup</Button>{/if}
   <p id="account-link-status" role="status">{status}</p>
 </form>
 {#if !definition.oauth && !loading && !failed}
@@ -190,10 +193,10 @@
         <p class="muted">Save a token for {definition.origin}, then confirm which account to link.</p>
       {/if}
       <label for="app-path-account-name">Account name</label>
-      <input id="app-path-account-name" required maxlength="160" bind:value={nameForToken} />
+      <Input id="app-path-account-name" required maxlength={160} bind:value={nameForToken} />
       <label for="app-path-account-token">Provider access token</label>
-      <input id="app-path-account-token" type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
-      <button type="submit" disabled={locked}>Save token account</button>
+      <Input id="app-path-account-token" type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
+      <Button variant="outline" type="submit" disabled={locked}>Save token account</Button>
     </form>
   </details>
 {/if}

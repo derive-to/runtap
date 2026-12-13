@@ -5,7 +5,11 @@ Use [the SDK](../sdk/README.md) to define tools, accounts and workflows.
 ## Author and deploy from Git
 
 Create a project with an `app.ts` starter and the SDK types. Check the code,
-commit it, and deploy that commit to a running instance.
+commit it, and deploy that commit to a running instance. You need Git.
+
+On a fresh machine, check `git var GIT_AUTHOR_IDENT` before committing.
+If Git needs your name or email, set them for this checkout with
+`git config user.name` and `git config user.email` using your chosen values.
 
 ```sh
 runtap init my-app
@@ -28,10 +32,6 @@ checkout, run `runtap sdk` to install the bundled editor types.
 Use `runtap deploy my-app` to target a different ID. Your checkout can use any
 Git remote or live entirely on your machine. The app's **Deployments** tab shows
 the active build digest and its Git commit.
-
-On a fresh machine, check `git var GIT_AUTHOR_IDENT` before committing.
-If Git needs your name or email, set them for this checkout with
-`git config user.name` and `git config user.email` using your chosen values.
 
 ### Build a dashboard
 

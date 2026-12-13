@@ -38,6 +38,10 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual(await invoke(call, "list"), { notes: [] });
   await assert.rejects(call("runtap_query", {tool:app+".record", input:{message:"must not run"}}), /can write/);
   assert.deepEqual(await call("runtap_query", {tool:app+".list"}), {notes:[]});
+  assert.match((await call("runtap_search", {query:app+"."+app})).next, /No matching tool/);
+  const write = await call("runtap_search", {query:app+".record"});
+  assert.match(write.next, /runtap_call.*teamlog.record/);
+  assert.deepEqual(write.granted, [{app, tool:"record"}]);
   await invoke(call, "record", { message: "preserve this" });
   const plan = {
     run_as:"personal", cron:{expression:"0 9 * * MON", timezone:"UTC"},
@@ -49,8 +53,24 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   const next = await connect();
   const ownSchedules = () => next("runtap_read", { topic:"schedules", app });
   assert.equal((await ownSchedules()).schedules[0].id, flow.id);
+  await page.getByRole("link", { name: "Automations", exact: true }).click();
+  const pause = page.getByRole("button", { name: /^Pause / });
+  await pause.click();
+  const resume = page.getByRole("button", { name: /^Resume / });
+  await resume.waitFor();
+  await page.reload();
+  await resume.click();
+  await pause.waitFor();
+  assert.equal((await ownSchedules()).schedules[0].paused, false);
   const limited = await next("runtap_request", {action:"workflow", app, plan});
   const scheduled = await approve(next, limited, "workflow-only");
+  await page.getByRole("link", { name: "Automations", exact: true }).click();
+  const similar = page.getByRole("button", { name: new RegExp("^Pause .*" + scheduled.id.slice(0,8) + "$") });
+  await similar.click();
+  await page.getByRole("button", { name: /^Resume / }).waitFor();
+  const separate = (await ownSchedules()).schedules;
+  assert.equal(separate.find(rule => rule.id === scheduled.id).paused, true);
+  assert.equal(separate.find(rule => rule.id === flow.id).paused, false);
   await assert.rejects(invoke(next, "record", {message:"no interactive access"}));
   await approve(next, await next("runtap_request", {action:"control",app,schedule:scheduled.id,command:"cancel"}), "cancel");
   const source = () => next("runtap_read", { topic:"source", app });
@@ -74,9 +94,14 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual(stale.installed, [app]);
   assert.deepEqual(stale.granted, []);
   assert.deepEqual(stale.needs_review, [app]);
+  assert.match((await call("runtap_search", {query:app+".list"})).next, /runtap_request.*access/);
   const current = await next("runtap_search", {query:app});
   assert.deepEqual(current.granted, [{app, tool:"list"}]);
   assert.deepEqual((await next("runtap_search", {query:app, after:app})).installed, []);
+  await page.getByRole("link", { name: "Connections", exact: true }).click();
+  await page.getByText(/Version changed for teamlog/).waitFor();
+  await page.getByRole("link", { name: "Services", exact: true }).click();
+  await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");

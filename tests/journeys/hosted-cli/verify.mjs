@@ -315,6 +315,11 @@ try {
   await page.goto(proposal.approval_url);
   const card = page.locator(`#approval-${proposal.approval_id}`);
   assert.equal(JSON.parse(await card.getByLabel("Input for notes.record").inputValue()).message, "Browser reviewed");
+  const message = card.getByLabel("message", {exact:true});
+  await message.fill("Review this line\n".repeat(29) + "And this last line");
+  assert.ok(await message.evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+  await card.getByRole("button", {name:"Restore original input"}).click();
+  assert.equal(await message.inputValue(), "Browser reviewed");
   await card.getByRole("button", {name:"Approve call"}).click();
   await until(async () => JSON.parse((await run(one, ["app", "approval", proposal.approval_id])).out).state === "succeeded");
 

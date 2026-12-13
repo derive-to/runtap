@@ -1,166 +1,134 @@
-# Self-host one Runtap instance
+# Self-host Runtap on Linux
 
-Use a native Linux ARM64 or AMD64 host with Docker Engine, Docker Compose,
-and a local Linux filesystem. The host command needs Bash, GNU coreutils,
-GNU tar, gzip, `flock`, and OpenSSL. Point a DNS record at the host and allow
-TCP ports 80 and 443. Caddy serves the dashboard at `/` and MCP at `/mcp` on
-the same HTTPS origin. Run the commands from the matching Runtap source checkout.
+Run one instance for your devices or team. The dashboard and agent connections
+share an HTTPS address. The Linux archive includes the daemon, dashboard,
+app runner, catalog and deployment tools. On first start Docker pulls the
+pinned Caddy image from Docker Hub and Caddy obtains a certificate.
 
-## Prepare the host
+## Prepare a server
 
-The runner needs unprivileged user namespaces. On an AppArmor host, install
-the Runtap profile before starting the deployment.
+- Use a Linux server matching the release architecture with a local filesystem,
+  [Docker Engine 25+ and Compose 2.20.2+](https://docs.docker.com/engine/install/) in the
+  default rootful context, and unprivileged user namespaces. Enable Docker at boot.
+- The host tools use Bash, GNU coreutils, GNU tar, gzip, sed, grep, flock
+  and OpenSSL. If Docker uses AppArmor, install the `apparmor` package.
+  Runtap loads its profile automatically.
+- Point a DNS A record at the server. Allow inbound TCP ports 80 and 443.
+  Remove any AAAA record unless IPv6 reaches this service too. Allow outbound
+  HTTPS for Docker Hub, certificate issuance and the services you connect.
 
-```bash
-sudo install -m 0644 deploy/self-host/runner/apparmor /etc/apparmor.d/runtap-container
-```
+## Install
 
-For Debian 12 with AppArmor 3, install the profile with `sed`.
-
-```bash
-sed 's/<abi\/4\.0>/<abi\/3.0>/; /^[[:space:]]*userns,$/d' deploy/self-host/runner/apparmor |
-  sudo tee /etc/apparmor.d/runtap-container >/dev/null
-```
-
-Load the installed profile.
-
-```bash
-sudo apparmor_parser -r -T /etc/apparmor.d/runtap-container
-```
-
-## Start the instance
-
-Choose the HTTPS origin and the image tag. Use a lowercase hostname and omit
-`:443` for the default port. The first command creates `/srv/runtap`, including
-the vault key and private settings file.
+Verify the archive against the checksum from your release channel. On the
+server, substitute your archive path and hostname below. Use lowercase,
+without a trailing slash or `:443`. Keep the extracted directory in place.
+Docker mounts the Caddy configuration from it.
 
 ```bash
-sudo deploy/self-host/runtap-host init https://runtap.example.com runtap:0.1.0
+sudo mkdir /opt/runtap-1
+sudo tar -xzf runtap-linux-amd64.tar.gz -C /opt/runtap-1
+cd /opt/runtap-1/Runtap
+sudo ./runtap-host install https://runtap.example.com
+sudo ./runtap-host status
 ```
 
-Use `sudo docker load --input /path/to/verified-image.tar.gz` to load a
-verified release image with the selected tag. To build the image from the
-checkout, run this command.
+Check the public URL from another device. Expect HTTP 204. Certificate
+issuance can take a minute.
 
 ```bash
-sudo deploy/self-host/runtap-host build
+curl -fsS -o /dev/null -w '%{http_code}\n' --retry 30 --retry-all-errors --retry-delay 2 --retry-max-time 120 https://runtap.example.com/health
 ```
 
-To build the same tag with a verified independent catalog archive instead,
-run the following from the source root. The directory must be new. Use the
-tag you chose at initialization. The standalone build needs no catalog files.
+On the server, run `sudo ./runtap-host invite`. Open the one-use URL
+privately and save the sign-in key in a password manager.
 
-```bash
-mkdir catalog-release
-tar -xzf /path/to/verified-catalog.tar.gz -C catalog-release
-chmod -R a+rX catalog-release
-sudo docker build --target with-catalog -f deploy/self-host/Dockerfile -t runtap:0.1.0 .
-```
+Choose **Install Ledger** under **Apps**. Open **Tools**, run `record` with
+a message and check it with `list`. [Connect your agent](docs/mcp-connections.md)
+to `https://runtap.example.com/mcp` and ask it to read the same entry.
+Invite teammates from **Members & groups**. Each member can
+[connect services](docs/integrations.md) for their own use.
 
-Start the instance, wait for the HTTPS health check, and create the invite.
+## Operate
 
-```bash
-sudo deploy/self-host/runtap-host start
-curl --fail --retry 30 --retry-connrefused --retry-max-time 120 https://runtap.example.com/health
-sudo deploy/self-host/runtap-host invite
-```
+Run commands from the installed release directory. The private directory
+`/srv/runtap` contains settings, the vault key, the database and TLS state.
+To change configuration, edit `/srv/runtap/runtap.env` and run
+`sudo ./runtap-host start`. See [company sign-in](docs/company-sso.md),
+[provider OAuth](docs/provider-oauth.md) and [tracing](docs/tracing.md).
 
-Open the one-use enrollment URL and save the sign-in key. Choose **Install
-Ledger** in **Apps** to try a tool without a provider account. Open the app's
-**Tools** and call `record` with a message, then call `list` to read it back.
-To call the app from an MCP client, create an agent connection. [Agent connections](docs/mcp-connections.md)
+- **Unavailable site** — Run `sudo ./runtap-host status`. Use
+  `sudo docker logs --tail 80 CONTAINER` with the displayed name.
+  Check DNS and open ports for edge errors. If installation saved settings
+  before failing to start, fix the problem and run `sudo ./runtap-host start`.
+- **Lost operator key** — Run `sudo ./runtap-host reset`. This revokes
+  the operator's previous access and prints a fresh enrollment URL.
+- **Custom catalog** — Set `RUNTAP_CATALOG_URL` to a trusted public
+  HTTPS index to replace the bundled feed in default discovery. Unset it
+  to return to the official catalog.
+- **Update notices** — Set `RUNTAP_RELEASE_FEED` to a trusted public HTTPS
+  JSON URL serving a document such as
+  `{"latest":{"version":"0.2.0","notes":"/releases/0.2.0"}}`.
+  Release notes are optional and must share the feed's origin.
+  The feed can also include a `beta` entry. Set `RUNTAP_NO_UPDATE_CHECK=1`
+  to disable checks.
 
-Invite members from **Members & groups**. Members connect their provider
-accounts under **Accounts**. [Provider OAuth](docs/provider-oauth.md) · [Company SSO](docs/company-sso.md)
+## Back up
 
-Configure the instance in `/srv/runtap/runtap.env`. Run `runtap-host start`
-again after editing the file. Set `RUNTAP_CATALOG_URL` to the public HTTPS
-index URL of a supplemental catalog. To use a release image packaged with
-a catalog, choose its image tag during `init` or `redeploy`.
-
-## Back up the instance
-
-Save the backup in a private directory outside `/srv/runtap`. The instance
-stays offline while the command copies the profile, vault key, TLS state,
-and `runtap.env`. The command resumes services that were running before the backup.
-Store the archive securely since it contains the key and private state. Keep
-a verified copy of the exact Runtap image and matching checkout with the backup.
+Choose a new file outside the data directory. Runtap stops both services
+during the copy and resumes those that were running. The archive contains
+private data and keys. Store it encrypted off the server together with
+the exact release archive used to run this instance.
 
 ```bash
 sudo install -d -m 0700 /var/backups/runtap
 backup="/var/backups/runtap/runtap-$(date -u +%Y%m%dT%H%M%SZ).tgz"
-sudo deploy/self-host/runtap-host backup "$backup"
+sudo ./runtap-host backup "$backup"
 ```
 
-## Restore and verify a backup
+## Upgrade
 
-Restore a trusted archive into a new directory. The old deployment remains
-available on disk for recovery. Stop it before serving the restored instance
-at the same HTTPS origin. Run the restore using the checkout and image that
-match the backup. When replacing a host, prepare AppArmor on the replacement
-host if needed and run the `stop` command on the old host. Point the original
-DNS name at the replacement host when you are ready to start.
+Back up first. Extract the verified new release into a separate directory.
+Run the upgrade there and use that directory for subsequent commands.
 
 ```bash
-sudo env RUNTAP_DATA=/srv/runtap-restored deploy/self-host/runtap-host restore "$backup"
-sudo deploy/self-host/runtap-host stop
-sudo env RUNTAP_DATA=/srv/runtap-restored deploy/self-host/runtap-host start
-curl --fail --retry 30 --retry-connrefused --retry-max-time 120 https://runtap.example.com/health
+sudo mkdir /opt/runtap-2
+sudo tar -xzf /path/to/new/runtap-linux-amd64.tar.gz -C /opt/runtap-2
+cd /opt/runtap-2/Runtap
+sudo ./runtap-host upgrade
+sudo ./runtap-host status
 ```
 
-Sign in with an existing key and open a previously deployed app. Use an existing
-MCP connection to call a tool and check the restored app data and job history.
-Keep using `RUNTAP_DATA=/srv/runtap-restored` for commands against this instance.
+Repeat the public health check, sign in and read the earlier Ledger entry.
+If the upgrade is interrupted, rerun it from the new directory before
+backing up again. To roll back, restore the pre-upgrade backup with its matching release.
 
-## Redeploy the daemon
+## Restore on a fresh server
 
-Back up the instance before a release change. Check out the matching release,
-verify and load its image, then redeploy. The command records the new tag in
-`runtap.env` and replaces the daemon. If you need to return to the previous
-release after it has started, restore the pre-upgrade backup and use the
-matching image.
+Prepare the server and extract the matching release as above. Skip
+`install`. Copy a trusted backup to a private path on the server.
+Restore leaves the services stopped.
 
 ```bash
-sudo deploy/self-host/runtap-host redeploy runtap:0.2.0
-curl --fail --retry 30 --retry-connrefused --retry-max-time 120 https://runtap.example.com/health
+cd /opt/runtap-1/Runtap
+sudo ./runtap-host restore /var/backups/runtap/backup.tgz
 ```
 
-Use **Your profile** to review browser sessions or replace your sign-in key.
-If you lose the operator key, run `sudo deploy/self-host/runtap-host reset`
-and use the new enrollment URL. The reset revokes the operator's previous
-access.
+Stop the old instance with `sudo ./runtap-host stop` before starting
+the replacement so that scheduled work runs on only one server. Point the
+original DNS name at the replacement and run `sudo ./runtap-host start`
+there. Repeat the public health check. Sign in with an existing key, check
+the schedule and run history, and read the Ledger entry from your agent.
 
-Set `RUNTAP_RELEASE_FEED` in `runtap.env` to a trusted public HTTPS JSON file
-to enable update notices. The file can include `latest` and `beta` entries
-with semantic versions and optional same-origin release notes. The feed
-supplies version information. Set `RUNTAP_NO_UPDATE_CHECK=1` to disable the
-check. Run `runtap-host start` after changing either setting.
+For same-server recovery, use a new data directory. Prefix the restore,
+start and all subsequent commands with `sudo env RUNTAP_DATA=/srv/runtap-restored`
+in place of `sudo`. Keep the original data until recovery is verified.
 
-```json
-{
-  "latest": { "version": "0.2.0", "notes": "/releases/0.2.0" },
-  "beta": { "version": "0.3.0-beta.1" }
-}
-```
+## Remove
 
-## Verify the deployment
-
-Run the proof from the repository root with Python 3 and a native Docker
-Engine. The proof uses a disposable deployment on loopback. It enrolls an
-operator over HTTPS, calls Ledger through scoped MCP OAuth, redeploys the
-image, and restores the profile to a fresh directory. It checks the recovered
-session, grant, scheduled run, and app data. Set `RUNTAP_TEST_APPARMOR=1` on an
-AppArmor host to check the enforced profile.
-
-```bash
-sudo env RUNTAP_TEST_HTTP_PORT=18080 RUNTAP_TEST_HTTPS_PORT=18443 python3 deploy/self-host/prove.py
-```
-
-To use a loaded release image, pass `RUNTAP_TEST_SKIP_BUILD=1` and
-`RUNTAP_TEST_IMAGE=<tag>` to `env`. From a client outside the deployment host,
-verify sign-in, MCP discovery and invocation, account links, permissions, and
-a scheduled run across a restart. Run the isolation proof on the target Docker
-host. [Linux runner proof](deploy/self-host/runner/README.md)
+Back up first. Run `sudo ./runtap-host stop` to remove both containers.
+This leaves the data, release directory and Docker images in place.
+After confirming the backup, remove the release directory and any private
+data you no longer need. Retire the DNS record and close unused ports.
 
 ## Postgres storage
 
@@ -179,8 +147,8 @@ Use one daemon per profile. Keep the profile and vault volumes.
 - For a new profile, start normally. The host initializes Postgres on first use.
 - For an existing SQLite profile, stop the host and back up the profile and vault.
   Set the URL. Run `runtap migrate-postgres` with the same profile, then start the host.
-  With the deployment helper, use `deploy/self-host/runtap-host migrate-postgres`
-  after stopping the old host and building the new image.
+  With the deployment helper, run `sudo ./runtap-host migrate-postgres`
+  after stopping the host and selecting an image with Postgres support.
 - Allow enough local space for a temporary database copy. Migration checks each
   copy and imports the databases in one transaction. Rerunning after success
   verifies the binding. Keep the original SQLite files as a pre-migration backup.

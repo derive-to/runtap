@@ -1,7 +1,9 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope } from "./client-scope";
   import { tick } from "svelte";
-  import { Copy, Check } from "@lucide/svelte";
+  import { Copy, Check, Terminal, Monitor } from "@lucide/svelte";
   import { api } from "../api";
   import { accountActions } from "../session.svelte";
 
@@ -12,7 +14,8 @@
   };
   type Agent = keyof typeof callbacks;
   type Registration = AccessScope & { name: string; id: string; redirect_uri: string; workspace?: boolean };
-  let { clients, hosted, url, added }: {
+  let { clients, hosted, url, added, showTokens }: {
+    showTokens: () => void;
     clients: Registration[]; added: (client: Registration) => void; hosted: boolean; url: string;
   } = $props();
 
@@ -57,26 +60,29 @@
   }
 </script>
 
-<section class="panel setup">
+<Card as="section" class="setup">
   <h2>Connect your agent</h2>
-  <p>Let your agent discover services, installed apps and your personal schedules. You review access to tools and accounts separately.</p>
-  <div class="actions">
+  <p>Agents can see services, installed apps and personal schedules. You decide which tools and accounts they can use.</p>
+  <div class="choices">
     {#each Object.keys(callbacks) as agent}
-      <button type="button" class:primary={selected === agent} aria-pressed={selected === agent}
-        disabled={pending.connect} onclick={() => connect(agent as Agent)}>Connect {agent}</button>
+      <Button class="w-full" variant={selected === agent ? "default" : "outline"} aria-pressed={selected === agent}
+        disabled={pending.connect} onclick={() => connect(agent as Agent)}>
+        {#if agent === "Claude Desktop"}<Monitor size={17} aria-hidden="true"/>{:else}<Terminal size={17} aria-hidden="true"/>{/if}
+        Connect {agent}
+      </Button>
     {/each}
   </div>
   {#if selected}
     <h3 tabindex="-1" bind:this={heading}>{selected} setup</h3>
     {#if selected === "Claude Desktop" && !hosted}
-      <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); document.getElementById("workspace-stdio")?.focus()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
+      <p>On this Mac, choose <a href="#workspace-stdio" onclick={event => {event.preventDefault(); showTokens()}}>Connect agent over stdio</a> below, then select Claude Desktop. Local access lasts 12 hours. For a renewable connection, use a publicly reachable HTTPS instance of Runtap.</p>
     {:else if matches.length && !registration}
       <p>Continue an existing setup to keep its personal account policy. For another device, create a separate connection with personal accounts blocked.</p>
       <div class="actions">
         {#each matches as match}
-          <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue {clientAlias(match.id)}</button>
+          <Button variant="outline" type="button" disabled={pending.connect} onclick={() => selected && connect(selected, match.id)}>Continue {clientAlias(match.id)}</Button>
         {/each}
-        <button type="button" disabled={pending.connect} onclick={() => selected && connect(selected, "")}>New connection</button>
+        <Button variant="outline" type="button" disabled={pending.connect} onclick={() => selected && connect(selected, "")}>New connection</Button>
       </div>
     {:else if registration}
       {#if selected === "Claude Desktop"}
@@ -88,32 +94,31 @@
         {@render snippetValue("command", command)}
         <details><summary>Already added?</summary><p>Sign in again with <code>{selected === "Codex" ? "codex -c mcp_oauth_callback_port=36296" : "claude"} mcp login {alias}</code>. This creates a separate grant. Revoke the previous one if you no longer use it.</p></details>
       {/if}
-      <p>Start a new chat and ask “Which GitHub tools can I use?”</p>
-      {#if selected === "Codex"}
-        <p class="muted">For fewer prompts, allow <code>runtap_request</code> for this session. It only proposes changes. Review each proposal in Runtap.</p>
-      {/if}
-      <small>Access lasts up to 30 days. Revoke it under Registered HTTP clients.</small>
+      <p>Start a new chat and ask “Which services can I use?”</p>
+      <small>Access lasts up to 30 days. Revoke one connection under Active access. Removing a registered client ends all its connections.</small>
       {#if copied === "failed"}<p role="status">Clipboard unavailable. Select the text to copy it.</p>{/if}
     {/if}
   {/if}
-</section>
+</Card>
 
 {#snippet snippetValue(label: string, value: string)}
   <div class="value">
     <code>{value}</code>
-    <button class="primary" type="button" aria-live="polite" onclick={() => copy(value)}>
+    <Button type="button" aria-live="polite" onclick={() => copy(value)}>
       {#if copied === value}<Check size={16}/>Copied{:else}<Copy size={16}/>Copy {label}{/if}
-    </button>
+    </Button>
   </div>
 {/snippet}
 
 <style>
-  .setup h2 { margin:0 }
+  :global(.setup) h2 { margin:0 }
+  :global(.setup) > p { max-width:64ch }
+  .choices {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:10px}
+  .value :global(button) {min-width:154px}
   h3 { border-top:1px solid var(--color-line); padding-top:16px; scroll-margin-block:24px }
   .value { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--color-paper); border:1px solid var(--color-line); padding:12px; border-radius:12px }
   code { overflow-wrap:anywhere; font-size:13px }
   .value code { flex:1 1 270px }
-  button, summary { min-height:44px }
-  summary { line-height:44px }
-  @media(max-width:580px) { button { width:100% } }
+  summary { line-height:var(--control) }
+  @media(max-width:580px) { :global(.setup button) { width:100% } }
 </style>

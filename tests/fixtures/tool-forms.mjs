@@ -51,6 +51,11 @@ export default defineApp({
       },
       run(_ctx, input) { return { input }; },
     },
+    verify_ids: {
+      input: { type: "object", required: ["user_id", "user-id"],
+        properties: { user_id: { type: "string" }, "user-id": { type: "string" } } },
+      run(_ctx, input) { return [input]; },
+    },
     variant: {
       input: { anyOf: [{ const: false }, { type: "object" }] },
       run(_ctx, input) { return { input }; },
@@ -178,6 +183,15 @@ try {
   await run.click();
   await waitResult({ input: false });
 
+  await toolForm.getByLabel("Tool", exact).selectOption("verify_ids");
+  await field("user_id").fill("first");
+  await field("user-id").fill("second");
+  await run.click();
+  await waitResult([{ user_id: "first", "user-id": "second" }]);
+  for (const name of ["user_id", "user-id"]) {
+    await page.getByRole("columnheader", { name, exact: true }).waitFor();
+  }
+
   const plan = join(profile, "weekly.json");
   for (const reference of ["RT-42", "RT-43"]) {
     await writeFile(plan, JSON.stringify({
@@ -210,14 +224,27 @@ try {
     }],
   };
   await page.route("**/api/remote", route => route.fulfill({ json: [remote] }));
+  const remoteResult = { structuredContent: { count: 0 }, total: 42, isError: true, label: "0", enabled: "false", quoted: '"0"' };
   await page.route("**/api/remote/remote_fixture/tools/echo", route =>
-    route.fulfill({ json: { structuredContent: { count: 0 } } }));
-  await page.getByRole("link", { name: "Accounts", ...exact }).click();
+    route.fulfill({ json: remoteResult }));
+  await page.getByRole("link", { name: "Connections", ...exact }).click();
+  await page.getByRole("link", { name: "Services", ...exact }).click();
   await button(remote.url).click();
   assert.equal(await field("Count").inputValue(), "0");
   const remoteCall = page.waitForRequest(request => request.url().endsWith("/remote_fixture/tools/echo"));
   await button("Run remote tool").click();
   assert.deepEqual((await remoteCall).postDataJSON(), { count: 0 });
+  const response = page.getByRole("region", { name: "Remote tool result" });
+  await response.getByText("Tool response", exact).waitFor();
+  await response.getByText("42", exact).waitFor();
+  await response.getByText("View details", exact).click();
+  await response.getByText("count", exact).waitFor();
+  await response.getByText("0", exact).waitFor();
+  await response.getByText('"0"', exact).waitFor();
+  await response.getByText('"false"', exact).waitFor();
+  await response.getByText(JSON.stringify(remoteResult.quoted), exact).waitFor();
+  await response.getByText("JSON response", exact).click();
+  assert.deepEqual(JSON.parse(await page.locator("#remote-result").textContent()), remoteResult);
   await page.locator("#remote-result").getByText(/"count": 0/).waitFor();
   assert.deepEqual(errors, []);
   console.log(`PASS Chromium ${browser.version()} clean profile at 390px. Authored and deployed a native app, ran and scheduled typed inputs, saw server schema rejection, ran raw JSON fallback, and sent typed arguments to a remote MCP connector API fixture.`);

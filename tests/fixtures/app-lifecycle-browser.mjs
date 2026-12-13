@@ -84,6 +84,10 @@ try {
       assetReplies.push([path, response.status()]);
     }
   });
+  await page.goto(origin + "/apps");
+  assert.equal(await page.getByRole("link", { name: "Open board", exact: true }).getAttribute("href"), "/apps/board/page");
+  await page.getByRole("link", { name: "Open board", exact: true }).click();
+  await page.frameLocator("iframe").getByRole("heading", { name: "Board ready" }).waitFor();
   await page.goto(origin + "/apps?app=board");
   await page.getByRole("link", { name: "Open app page" }).click();
   const inside = page.frameLocator("iframe");
@@ -153,12 +157,30 @@ try {
   await page.getByRole("button", { name: "Save name" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor();
   await page.reload();
-  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Switch app", { exact:true }).inputValue(), "board");
   assert.equal((await json("/api/apps/board", "GET", undefined, 200)).name, "Runtime Board");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByText("Delete app", { exact: true }).click();
+  const pending = Promise.withResolvers();
+  const timeout = setTimeout(() => pending.reject(new Error("Missing pre-deletion directory read")), 5000);
+  await page.route(origin + "/api/apps", async route => {
+    const response = await route.fetch().catch(pending.reject);
+    if (!response) return route.abort();
+    pending.resolve({ stale: route.request(), release: () => route.fulfill({ response }) });
+  }, { times: 1 });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const { stale, release } = await pending.promise.finally(() => clearTimeout(timeout));
   await page.getByRole("button", { name: "Confirm delete app" }).click();
-  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
+  const deleted = page.getByRole("button", { name: "Runtime Board", exact: true });
+  assert.equal(await deleted.count(), 0);
+  const delivered = page.waitForResponse(response => response.url() === origin + "/api/apps" && response.request() === stale);
+  await release();
+  await (await delivered).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await deleted.count(), 0);
   await page.getByText("Remove 1 remaining webhook registration in the provider settings.", { exact:false }).waitFor();
   assert.equal((await api("/api/apps/board")).status, 404);
   assert.equal((await api(new URL(hook.callback).pathname, "POST", {}, { Origin:origin })).status, 410);

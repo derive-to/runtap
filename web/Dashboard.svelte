@@ -1,30 +1,49 @@
 <script lang="ts">
+  import mark from "./runtap.svg";
+  import Card from "./ui/card.svelte";
+  import Badge from "./ui/badge.svelte";
+  import Button from "./ui/button.svelte";
+  import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, Blocks, BookOpen, Cable, CircleUserRound, KeyRound, Users, Menu, X } from "@lucide/svelte";
+  import { CalendarClock, Activity, Blocks, Cable, CircleUserRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
   import { api, RequestError } from "./api";
-  import { session, report, type Identity, type Instance } from "./session.svelte";
+  import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
   const path = location.pathname === "/" ? "/apps" : location.pathname;
-  const view = new URLSearchParams(location.search).get("view");
+  const params = new URLSearchParams(location.search);
+  const review = path === "/connection" && !params.has("request") && (params.has("approval") || params.get("view") === "approvals");
+  const view = review ? "approvals" : params.get("view");
+  const inbox = "/connection?view=approvals";
+  const request = path === "/connection" && params.has("request");
   const links = [
-    ["/apps", "Apps", Blocks], ["/catalog", "Catalog", BookOpen],
-    ["/automations", "Automations", CalendarClock], ["/activity", "Activity", Activity], ["/accounts", "Accounts", KeyRound],
-    ["/connection", "Connection", Cable], ["/connection?view=members", "Members & groups", Users],
+    ["/apps", "Apps", Blocks], ["/automations", "Automations", CalendarClock],
+    ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
+    [inbox, "Approvals", ListChecks],
+    ["/connection?view=members", "Members & groups", Users],
     ["/connection?view=profile", "Your profile", CircleUserRound],
   ] as const;
+  const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
   const nav = $derived(links.filter(([url]) => session.operator || !url.endsWith("=members")));
-  const current = $derived(nav.find(([url]) => url === path + "?view=" + view) ?? nav.find(([url]) => url === path));
+  const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
+    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));
   const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
     : path === "/activity" && session.operator && view === "instance" ? "Instance activity"
-    : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
-  const intro:Record<string,string> = {
-    Catalog:"Install a ready-to-run app or bring your own catalog.",
-    Accounts:"Connect the services your apps use. Personal accounts stay with you.",
-    Connection:"Connect an AI client, choose its tools and review approval requests.",
-    "Members & groups":"Manage the people and groups who share this instance.",
-    Activity:"Inspect tool calls, results and timing.",
-  };
+    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
+  const count = $derived(session.inbox ? session.inbox.tools + session.inbox.requests.length + session.inbox.jobs.length : 0);
+
+  $effect(() => {
+    if (!session.user || request || review) return;
+    const update = () => { if (!document.hidden) void refreshInbox(); };
+    update();
+    document.addEventListener("visibilitychange", update);
+    const timer = setInterval(update, 30000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  });
+
   let invitation = $state<{subject: string; key: string}>();
   let subject = $state("");
   let key = $state("");
@@ -41,6 +60,7 @@
     busy = true;
     try {
       session.user = undefined;
+      session.inbox = undefined;
       invitation = undefined;
       const instance = session.instance = await api<Instance>("/api/instance");
       sso = instance.hosted && (await api<{configured: boolean}>("/api/sso")).configured;
@@ -138,23 +158,21 @@
   <header class="bar"><div class="rail">
     <a class="brand" href="/">
       {#if session.instance?.icon_version != null}
-        <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="28" height="28">
+        <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="24" height="24">
       {:else}
-        <span id="brand-mark"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" fill="currentColor">
-          <path d="M3 5a2 2 0 0 1 2-2h10a9 9 0 0 1 3.8 17.15L24 25h-8l-7-8h6a4 4 0 0 0 0-8H3z"/>
-          <path d="M3 12h10l-10 13z" fill="var(--accent)"/>
-        </svg></span>
+        <img id="brand-mark" src={mark} width="26" height="26" alt="">
       {/if}
       <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
     </a>
     {#if session.user}
-      <button id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
+      <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
         {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
-      </button>
-      <nav class:expanded={menu} id="navigation" aria-label="Profile navigation">
+      </Button>
+      <nav class:expanded={menu} id="navigation" aria-label="Workspace">
         {#each nav as [href, label, Icon]}
-          <a {href} title={label} aria-label={label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
-            <Icon size={17} strokeWidth={1.8}/><span>{label}</span>
+          <a {href} title={label} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
+            <Icon size={16} strokeWidth={1.8}/><span>{label}</span>
+            {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
           </a>
         {/each}
       </nav>
@@ -164,12 +182,19 @@
   <main id="workspace" tabindex="-1">
     <div class="page-title row justify-between">
       <h1 id="heading">{title}</h1>
-      {#if session.user && path === "/connection"}<button id="leave" hidden={view === "members" || view === "profile"} disabled={busy} onclick={leave}>Sign out</button>{/if}
+      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="outline" id="leave" disabled={busy} onclick={leave}>Sign out</Button>{/if}
     </div>
-    {#if session.user && intro[title]}<p class="intro">{intro[title]}</p>{/if}
+    {#if session.user && title === "Connections"}
+      <nav class="tabs" aria-label="Connections">
+        {#each tabs as [href, label]}
+          <a {href} aria-current={path === href ? "page" : undefined}>{label}</a>
+        {/each}
+      </nav>
+    {/if}
     <p id="message" role="status" class="muted" class:quiet={session.user && session.message === `Signed in as ${session.user.label}.`}>{session.message}</p>
     {#if session.user}
       {#await (path === "/apps" ? import("./apps/Apps.svelte")
+        : review ? import("./access/Approvals.svelte")
         : path === "/connection" ? import("./access/Connection.svelte")
         : path === "/device" && session.instance?.hosted ? import("./access/Device.svelte")
         : path === "/accounts" ? import("./access/Accounts.svelte")
@@ -183,28 +208,28 @@
         <p>Couldn’t load this page. Refresh to try again.</p>
       {/await}
     {:else if ready}
-      <section id="sign-in-help" class="panel stack">
+      <Card as="section" id="sign-in-help" class="stack">
         {#if issued}
           <div id="enrollment-key" class="stack">
             <p>Save your user ID and key. You’ll need them each time you sign in.</p>
-            <label>New sign-in key<input id="issued-key" value={issued} autocomplete="off" readonly></label>
-            <button id="continue-sign-in" onclick={async () => {key = issued; issued = ""; await tick(); document.getElementById("sign-in-key")?.focus()}}>Continue to sign in</button>
+            <label>New sign-in key<Input id="issued-key" value={issued} autocomplete="off" readonly /></label>
+            <Button variant="outline" id="continue-sign-in" onclick={async () => {key = issued; issued = ""; await tick(); document.getElementById("sign-in-key")?.focus()}}>Continue to sign in</Button>
           </div>
         {:else if invitation}
           <form id="enroll" method="post" onsubmit={authenticate}>
             <p>Accept this invitation to create your sign-in key.</p>
-            <button class="primary" disabled={busy}>Accept invitation</button>
+            <Button type="submit" disabled={busy}>Accept invitation</Button>
           </form>
         {:else}
           {#if !session.instance?.hosted}<p id="pairing-help">Run <code>runtap pair</code> in your terminal, then open the link it prints here.</p>{/if}
-          {#if sso}<button id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</button>{/if}
+          {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
-            <label>User ID<input id="subject" bind:value={subject} autocomplete="username" required></label>
-            <label>Sign-in key<input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required></label>
-            <button class="primary" disabled={busy}>Sign in</button>
+            <label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></label>
+            <label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></label>
+            <Button type="submit" disabled={busy}>Sign in</Button>
           </form>
         {/if}
-      </section>
+      </Card>
     {/if}
   </main>
 </div>

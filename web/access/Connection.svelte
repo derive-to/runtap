@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Checkbox from "../ui/checkbox.svelte";
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
+  import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
@@ -8,15 +12,15 @@
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
   import AgentSetup from "./AgentSetup.svelte";
-  import Approvals from "./Approvals.svelte";
   import ClientScope from "./ClientScope.svelte";
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
-  import { appToolSelection, clientAlias, qualifiedNames, toolScopeLabel, type AccessScope, type AppScope, type Inventory } from "./client-scope";
+  import {
+    appToolSelection, clientAlias, grantName, qualifiedNames, toolScopeLabel,
+    type AccessScope, type AppScope, type Grant, type Inventory, type Permissions,
+  } from "./client-scope";
 
-  type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
   type Client = AccessScope & { id: string; name: string; redirect_uri: string; workspace?: boolean };
-  type Grant = AccessScope & { workspace?: boolean; maintenance?: string[]; id: string; client?: string; client_id?: string; permissions: Permissions; transport: string; audience: string; expires_at: number };
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
@@ -32,10 +36,17 @@
   const members = $derived(view === "members" && session.operator);
   const setup = $derived(request === null && !members && view !== "profile");
   let clients = $state<Client[]>([]);
+  const focusGrant = params.get("grant");
+  let tokensOpen = $state(!!initialApp);
+  let showClients = $state(false);
+  let customOpen = $state(false);
+  let grantsLoaded = $state(false);
   let grants = $state<Grant[]>([]);
+  const clientIds = $derived(new Set(clients.map(client => client.id)));
   let cliSessions = $state<CliSession[]>([]);
   let inventory = $state<Inventory>([]);
   let inventoryLoaded = $state(false);
+  let inventoryFailed = $state(false);
   let remoteTools = $state<Record<string, string[]>>({});
   const mcpUrl = $derived(user.origin + "/mcp");
   let name = $state("");
@@ -72,11 +83,19 @@
     }
   }
 
+  $effect(() => {
+    if (!setup || !(tokensOpen || customOpen || clients.some(client => !client.workspace))) return;
+    if (!inventoryLoaded && !inventoryFailed) void action("inventory", loadInventory);
+  });
+
   async function loadInventory() {
     const [native, remote] = await Promise.all([
       api<{ id: string; name?: string; active: unknown }[]>("/api/apps"),
       api<{ id: string; url: string; tools: { name: string }[] }[]>("/api/remote"),
-    ]);
+    ]).catch(error => {
+      inventoryFailed = true;
+      throw error;
+    });
     inventory = [
       ...native.filter(app => app.active).map((app): [string, string] => [
         app.id, app.name && app.name !== app.id ? `${app.name} (${app.id})` : app.id,
@@ -84,6 +103,7 @@
       ...remote.map((connector): [string, string] => [connector.id, connector.url]),
     ];
     remoteTools = Object.fromEntries(remote.map(connector => [connector.id, connector.tools.map(tool => tool.name)]));
+    inventoryFailed = false;
     inventoryLoaded = true;
   }
 
@@ -91,12 +111,18 @@
   let grantsStale = $state(false);
   async function loadGrants() {
     const current = ++grantsRead;
-    grantsStale = false;
     try {
       const updated = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.timeout(5000));
       if (current !== grantsRead) return;
+      grantsStale = false;
       grants = updated;
+      const firstLoad = !grantsLoaded;
+      grantsLoaded = true;
       if (grantResult && !updated.some(grant => grant.id === grantResult?.id)) grantResult = undefined;
+      if (firstLoad && focusGrant) {
+        await tick();
+        document.getElementById("grant-" + focusGrant)?.focus();
+      }
     } catch (error) {
       if (current !== grantsRead) return;
       grantsStale = true;
@@ -107,9 +133,9 @@
 
   onMount(() => {
     if (!setup) return;
-    void Promise.all([loadClients(), loadInventory(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
+    void Promise.all([loadClients(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
     const refresh = () => {
-      if (!document.hidden) void loadGrants().catch(fail);
+      if (!document.hidden) void Promise.all([loadGrants(), loadClients()]).catch(fail);
     };
     document.addEventListener("visibilitychange", refresh);
     return () => document.removeEventListener("visibilitychange", refresh);
@@ -165,10 +191,16 @@
     ].filter(Boolean);
   }
 
-  function grantLabel(grant: Grant) {
-    const credential = grant.client || (grant.transport === "stdio" ? "Local stdio" : "Unlinked HTTP token");
-    const client = grant.workspace && grant.client_id ? credential + " · " + clientAlias(grant.client_id) : credential;
-    return [grant.workspace ? client + " · " + grant.id.slice(0, 12) : client, ...scopeLabels(grant), `expires ${new Date(grant.expires_at).toLocaleString()}`].join(" · ");
+  async function manageClients() {
+    showClients = true;
+    await tick();
+    document.getElementById("mcp-clients")?.focus();
+  }
+
+  async function showTokens() {
+    tokensOpen = true;
+    await tick();
+    document.getElementById("workspace-stdio")?.focus();
   }
 </script>
 
@@ -176,9 +208,9 @@
   <fieldset>
     <legend>Additional permissions</legend>
     <p class="muted">Scheduling and run results apply only to native Runtap tools.</p>
-    <label><input id={prefix + "-schedule"} type="checkbox" bind:checked={permissions.schedule} /> Schedule allowed tools</label>
-    <label><input id={prefix + "-read-runs"} type="checkbox" bind:checked={permissions.read} /> Read this client's run results</label>
-    <label><input id={prefix + "-subscribe"} type="checkbox" bind:checked={permissions.subscribe} /> Subscribe to app events from allowed tools</label>
+    <label><Checkbox id={prefix + "-schedule"} bind:checked={permissions.schedule} /> Schedule allowed tools</label>
+    <label><Checkbox id={prefix + "-read-runs"} bind:checked={permissions.read} /> Read this client's run results</label>
+    <label><Checkbox id={prefix + "-subscribe"} bind:checked={permissions.subscribe} /> Subscribe to app events from allowed tools</label>
   </fieldset>
 {/snippet}
 
@@ -191,120 +223,151 @@
     <Members />
   {:else}
     <div id="connection-setup" class="stack">
-      <Approvals {grants}>
-        {#if clientsFailed}
-          <button onclick={() => loadClients().catch(fail)}>Retry agent setup</button>
-        {:else if clientsLoaded && !grantResult}
-          <AgentSetup {clients} {added} {hosted} url={mcpUrl} />
-        {/if}
-        <form class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
-          <h2>Connect with a scoped token</h2>
-          {#if !grantResult}
-            <p>For other clients, create a temporary connection with discovery and reviewed access.</p>
-            <div class="transports">
-              {#if !hosted}
-                <div>
-                  <button id="workspace-stdio" type="button" disabled={pending.issue} onclick={() => issue("stdio", true)}>Connect agent over stdio</button>
-                  <small>On this machine · 12 hours</small>
-                </div>
-              {/if}
-              <div>
-                <button id="workspace-http" type="button" disabled={pending.issue} onclick={() => issue("http", true)}>Connect agent over HTTP</button>
-                <small>Streamable HTTP · 7 days</small>
-              </div>
-            </div>
-          {/if}
-          {#if inventory.length && !grantResult?.workspace}
-            <h3>{grantResult ? "Granted tools" : "Or grant specific tools"}</h3>
-            <fieldset class="grant-fields" aria-label="Tool scope" disabled={pending.issue || !!grantResult}>
-              <ConnectionTools {inventory} {remoteTools} {initialApp} inline bind:value={tokenTools} />
-              <label for="client-tools">Allowed tools (app.tool, separated by commas)</label>
-              <input id="client-tools" required bind:value={tokenTools} placeholder="Choose a tool above or type its name" />
-              <div class="extra">{@render permissionFields("client", tokenPermissions)}</div>
-            </fieldset>
-            <div class="transports">
-              {#if !hosted}
-                <div>
-                  <button class="primary" id="stdio-grant" type="button" disabled={pending.issue || !!grantResult || !tokenTools.trim()} onclick={() => issue("stdio")}>Create scoped stdio grant</button>
-                  <small>On this machine · 12 hours</small>
-                </div>
-              {/if}
-              <div>
-                <button class:primary={hosted} id="http-token" type="button" onclick={() => issue("http")} disabled={pending.issue || !!grantResult || !tokenTools.trim()}>Create scoped HTTP token</button>
-                <small>Streamable HTTP · 7 days</small>
-              </div>
-            </div>
-          {:else if inventoryLoaded && !grantResult}
-            <p>Install an app from the <a href="/catalog">Catalog</a> or add a remote connector in <a href="/accounts">Accounts</a> to give a client access to its tools.</p>
-          {/if}
-          {#if grantResult}
-            <ConnectionCredentials token={grantResult.token} expires={grantResult.expires}
-              url={grantResult.url} launch={grantResult.launch} scope={scopeLabels(grantResult).join(" · ")} />
-            <button type="button" onclick={dismiss}>Dismiss credentials</button>
-          {/if}
+      {#if grants.length || grantsStale || (focusGrant && grantsLoaded)}
+        <Card as="section">
+          <h2>Active access</h2>
           {#if grantsStale}
-            <div class="row">
-              <p role="status">The active grants list could not be refreshed.</p>
-              <button type="button" onclick={() => loadGrants().catch(fail)}>Refresh grants</button>
-            </div>
+            <p role="status">Couldn’t refresh access. These permissions may have changed.</p>
+            <Button variant="outline" type="button" onclick={() => loadGrants().catch(fail)}>Refresh grants</Button>
+          {:else if focusGrant && grantsLoaded && !grants.some(grant => grant.id === focusGrant)}
+            <p role="status">This grant is no longer active.</p>
           {/if}
-          {#if grants.length}<h3>Active MCP grants</h3>{/if}
           <ul id="agent-grants" class="record-list" aria-label="Active MCP grants">
             {#each grants as grant (grant.id)}
-              <li>
-                {grantLabel(grant)}
+              <li id={"grant-" + grant.id} tabindex="-1">
+                <div class="section-heading">
+                  <div>
+                    <strong>{grantName(grant)}</strong>
+                    <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
+                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : "No tools granted")}</p>
+                    <small>Expires {new Date(grant.expires_at).toLocaleString()}{grant.client_id ? " · " + grant.id.slice(0,12) : ""}</small>
+                  </div>
+                  <div class="actions">
+                    {#if grant.client_id && clientIds.has(grant.client_id)}
+                      <Button variant="outline" onclick={() => document.getElementById("client-" + grant.client_id)?.focus()}>Manage access</Button>
+                    {/if}
+                    <Button variant="outline" type="button" disabled={pending[grant.id]} onclick={() => action(grant.id, async () => {
+                      await api(`/api/mcp/grants/${encodeURIComponent(grant.id)}`, "DELETE");
+                      if (grantResult?.id === grant.id) grantResult = undefined;
+                      session.message = "Grant revoked.";
+                      await loadGrants();
+                    })}>Revoke grant</Button>
+                  </div>
+                </div>
+                {#if grant.unverified?.length}
+                  <p class="mt-3">Couldn’t verify tools for {grant.unverified.join(", ")}.</p>
+                  <Button variant="outline" onclick={() => loadGrants().catch(fail)}>Retry verification</Button>
+                {/if}
+                {#if grant.needs_review?.length}
+                  <p class="mt-3">Version changed for {grant.needs_review.join(", ")}. Ask the agent to request tool access again.</p>
+                {/if}
                 {#if grant.workspace && grant.tools.length}
-                  <p class="muted text-sm">Tool access applies only while the reviewed app version is active.</p>
+                  <p class="muted text-sm mt-3">Tool access applies only while the reviewed app version is active.</p>
                 {/if}
                 {#if grant.transport === "http" && grant.audience !== mcpUrl}
                   <p>This grant belongs to a different address. Update the client URL to <code>{mcpUrl}</code>,
                     {grant.client ? "authorize the client again" : "create a new HTTP token"} and revoke the old grant.</p>
                 {/if}
-                <button type="button" disabled={pending[grant.id]} onclick={() => action(grant.id, async () => {
-                  await api(`/api/mcp/grants/${encodeURIComponent(grant.id)}`, "DELETE");
-                  if (grantResult?.id === grant.id) grantResult = undefined;
-                  session.message = "Grant revoked.";
-                  await loadGrants();
-                })}>Revoke grant</button>
               </li>
             {/each}
           </ul>
-        </form>
-      </Approvals>
-      <form id="agent-client" class="panel" method="post" onsubmit={register}>
+        </Card>
+      {/if}
+      {#if clientsFailed}
+        <Button variant="outline" onclick={() => loadClients().catch(fail)}>Retry agent setup</Button>
+      {:else if clientsLoaded && !grantResult}
+        <AgentSetup {showTokens} {clients} {added} {hosted} url={mcpUrl} />
+      {/if}
+      <nav class="actions gap-x-4 gap-y-0" aria-label="Connection shortcuts">
+        <Button variant="ghost" onclick={manageClients}>Manage clients</Button>
+        <Button variant="ghost" disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</Button>
+        <Button variant="ghost" aria-expanded={customOpen} aria-controls="agent-client" onclick={() => customOpen = !customOpen}>Custom OAuth</Button>
+      </nav>
+      {#if inventoryFailed}
+        <Button variant="outline" type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and services</Button>
+      {/if}
+      <form hidden={!tokensOpen} id="token-setup" tabindex="-1" class="panel grant-form" method="post" onsubmit={event => event.preventDefault()}>
+        <h2>Connect with a scoped token</h2>
+        {#if !grantResult}
+          <p>For other clients, create a temporary connection with discovery and reviewed access.</p>
+          <div class="transports">
+            {#if !hosted}
+              <div>
+                <Button variant="outline" id="workspace-stdio" type="button" disabled={pending.issue} onclick={() => issue("stdio", true)}>Connect agent over stdio</Button>
+                <small>On this machine · 12 hours</small>
+              </div>
+            {/if}
+            <div>
+              <Button variant="outline" id="workspace-http" type="button" disabled={pending.issue} onclick={() => issue("http", true)}>Connect agent over HTTP</Button>
+              <small>Streamable HTTP · 7 days</small>
+            </div>
+          </div>
+        {/if}
+        {#if tokensOpen && inventory.length && !grantResult?.workspace}
+          <h3>{grantResult ? "Granted tools" : "Or grant specific tools"}</h3>
+          <fieldset class="grant-fields" aria-label="Tool scope" disabled={pending.issue || !!grantResult}>
+            <ConnectionTools {inventory} {remoteTools} {initialApp} inline bind:value={tokenTools} />
+            <label for="client-tools">Allowed tools (app.tool, separated by commas)</label>
+            <Input id="client-tools" required bind:value={tokenTools} placeholder="Choose a tool above or type its name" />
+            <div class="extra">{@render permissionFields("client", tokenPermissions)}</div>
+          </fieldset>
+          <div class="transports">
+            {#if !hosted}
+              <div>
+                <Button id="stdio-grant" type="button" disabled={pending.issue || !!grantResult || !tokenTools.trim()} onclick={() => issue("stdio")}>Create scoped stdio grant</Button>
+                <small>On this machine · 12 hours</small>
+              </div>
+            {/if}
+            <div>
+              <Button variant={hosted ? "default" : "outline"} id="http-token" type="button" onclick={() => issue("http")} disabled={pending.issue || !!grantResult || !tokenTools.trim()}>Create scoped HTTP token</Button>
+              <small>Streamable HTTP · 7 days</small>
+            </div>
+          </div>
+        {:else if tokensOpen && inventoryLoaded && !grantResult}
+          <p>Install an app from the <a href="/catalog">catalog</a> or add a remote connector in <a href="/accounts">Services</a> to give a client access to its tools.</p>
+        {/if}
+        {#if grantResult}
+          <ConnectionCredentials token={grantResult.token} expires={grantResult.expires}
+            url={grantResult.url} launch={grantResult.launch} scope={scopeLabels(grantResult).join(" · ")} />
+          <Button variant="outline" type="button" onclick={dismiss}>Dismiss credentials</Button>
+        {/if}
+      </form>
+      <form hidden={!customOpen} id="agent-client" tabindex="-1" class="panel" method="post" onsubmit={register}>
         <h2>Register an OAuth client</h2>
         <p>Use your client's callback URL to configure browser authorization and renewable access.</p>
         <label for="client-name">Client name</label>
-        <input id="client-name" required maxlength="100" bind:value={name} />
+        <Input id="client-name" required maxlength={100} bind:value={name} />
         <label for="client-callback">Client callback URL</label>
-        <input id="client-callback" type="url" required bind:value={callback} />
+        <Input id="client-callback" type="url" required bind:value={callback} />
         <label class="workspace-choice">
-          <input type="checkbox" bind:checked={workspaceClient} />
+          <Checkbox bind:checked={workspaceClient} />
           Let this agent discover apps and request access
         </label>
         {#if workspaceClient}
           <p>The agent can see installed apps and your personal schedules, including timing, tools and status. Review each request before granting access. Personal accounts stay blocked until you allow them under Registered HTTP clients.</p>
         {:else if inventory.length}
           <label for="oauth-client-tools">Specific tools (app.tool, separated by commas)</label>
-          <input id="oauth-client-tools" bind:value={clientTools} />
+          <Input id="oauth-client-tools" bind:value={clientTools} />
           <ConnectionTools {inventory} {remoteTools} bind:value={clientTools} />
           <div id="client-app-tools"><AppToolAccess {inventory} bind:selected /></div>
           {@render permissionFields("oauth-client", clientPermissions)}
         {:else if inventoryLoaded}
           <p>Enable discovery above to begin without apps, or install an app to grant specific tools.</p>
         {/if}
-        <button disabled={pending.register || (!workspaceClient && !inventory.length)}>Register HTTP client</button>
-        <output id="agent-registration-result">{registrationResult}</output>
+        <Button variant="outline" type="submit" disabled={pending.register || (!workspaceClient && !inventory.length)}>Register HTTP client</Button>
       </form>
-      <section id="mcp-clients" class="panel">
+      {#if registrationResult}<output id="agent-registration-result">{registrationResult}</output>{/if}
+      <Card as="section" hidden={!clients.length && !showClients} id="mcp-clients" tabindex={-1}>
         <h2>Registered HTTP clients</h2>
-        {#if clientsLoaded && !clients.length}<p>No clients registered.</p>{/if}
+        {#if clients.length}<p class="muted">Changes here apply to every sign-in for that client.</p>{/if}
+        {#if clientsLoaded && !clients.length}<p>No clients registered. Connect an agent above to manage its permissions here.</p>{/if}
         <ul id="mcp-client-list" class="record-list" aria-label="Registered HTTP clients">
           {#each clients as client (client.id)}
             {@const path = `/api/oauth/clients/${encodeURIComponent(client.id)}`}
-            <li>
-              <strong>{client.name}{client.workspace ? " · " + clientAlias(client.id) : ""}</strong>
-              <p>{client.id} · {client.workspace ? "Discovery and reviewed requests" : toolScopeLabel(client)}</p>
+            <li id={"client-" + client.id} tabindex="-1">
+              <strong>{client.name} · {clientAlias(client.id)}</strong>
+              <p class="muted">{client.workspace ? "Discovery and reviewed requests" : toolScopeLabel(client)}</p>
+              <details><summary>Client ID</summary><code>{client.id}</code></details>
               {#if !client.workspace}
                 <ClientScope path={path + "/scope"} {inventory} onsave={scope => {
                   client.tools = scope.tools;
@@ -313,60 +376,66 @@
                 }} />
               {/if}
               <AccountPolicy path={path + "/accounts"} name={client.name} />
-              <button type="button" disabled={pending[client.id]} onclick={() => action(client.id, async () => {
+              <Button variant="outline" type="button" disabled={pending[client.id]} onclick={() => action(client.id, async () => {
                 await api(path, "DELETE");
                 clientRevision++;
                 registrationResult = "Client registration and linked grants revoked.";
                 await Promise.all([loadClients(), loadGrants()]);
-              })}>Revoke {client.name}</button>
+              })}>Revoke {client.name}</Button>
             </li>
           {/each}
         </ul>
-      </section>
+      </Card>
       {#if hosted}
-        <section id="cli-sessions" class="panel">
+        <Card as="section" id="cli-sessions">
           <h2>CLI sign-ins</h2>
           {#if !cliSessions.length}<p id="empty-cli-sessions" class="muted">No devices connected.</p>{/if}
           <ul id="cli-session-list" class="record-list" aria-label="CLI sign-ins">
             {#each cliSessions as item (item.id)}
               <li>
                 {item.scope.apps.type === "all" ? "All accessible apps" : item.scope.apps.apps.join(", ")} · {item.scope.approval_mode === "browser" ? "Browser approvals" : "Terminal approvals"}{item.scope.workflows ? " · Workflows" : ""}
-                <button type="button" disabled={pending[item.id]} onclick={() => action(item.id, async () => {
+                <Button variant="outline" type="button" disabled={pending[item.id]} onclick={() => action(item.id, async () => {
                   await api(`/api/cli/sessions/${encodeURIComponent(item.id)}`, "DELETE");
                   await loadCliSessions();
-                })}>Revoke CLI access</button>
+                })}>Revoke CLI access</Button>
               </li>
             {/each}
           </ul>
-        </section>
+        </Card>
       {/if}
-      <section class="panel">
-        <h2>Instance details</h2>
+      <details class="panel">
+        <summary>Instance details</summary>
         <dl>
           <div><dt>Profile</dt><dd id="profile-name">{user.profile}</dd></div>
           <div><dt>Service address</dt><dd id="service-address">{user.origin}</dd></div>
           <div><dt>User ID</dt><dd id="user-id">{user.subject}</dd></div>
         </dl>
-      </section>
+      </details>
     </div>
   {/if}
 </section>
 
 <style>
+  [hidden] { display:none }
+  li:focus { outline:2px solid var(--accent); outline-offset:4px; border-radius:6px }
+  li { scroll-margin-block:96px }
+  nav :global(button) { min-height:var(--control); padding-inline:10px; color:var(--color-subtle) }
+  nav :global(button[aria-expanded=true]) { color:var(--color-ink); background:var(--color-accent) }
   #agent-registration-result { white-space: pre-wrap; overflow-wrap: anywhere; }
   .grant-fields { display:grid; gap:14px; max-width:none }
   .extra { border-top:1px solid var(--color-line); padding-top:16px; margin-top:4px }
   .extra fieldset { display:flex; flex-wrap:wrap; gap:0 20px; max-width:none }
   .extra legend { font-size:15px; margin-bottom:4px }
-  fieldset label:has(input[type=checkbox]) { min-height:44px }
   .transports { display:flex; flex-wrap:wrap; gap:14px }
   .transports div { display:grid; gap:5px }
   #agent-grants:empty { display:none }
-  #client-tools, .workspace-choice { min-height:44px }
+  #client-tools, .workspace-choice { min-height:var(--control) }
   .workspace-choice { display:flex; align-items:center; gap:8px; cursor:pointer }
   .grant-form h2 { margin-bottom:0 }
   @media (max-width:580px) {
-    .transports div, .transports button { width:100% }
+    nav.actions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px }
+    nav :global(button) { width:100%; padding-inline:4px; font-size:13px; text-wrap:balance }
+    .transports div, .transports :global(button) { width:100% }
     .transports small { text-align:center }
   }
 </style>

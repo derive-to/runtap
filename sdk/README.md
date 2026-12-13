@@ -1,7 +1,7 @@
 # Runtap SDK
 
 Default-export a plain app declaration from your TypeScript module. Import
-`defineApp` from `@runtap/sdk`. The [Ledger fixture](fixtures/ledger/app.ts)
+`defineApp` from `@runtap/sdk`. The Ledger fixture (`fixtures/ledger/app.ts`)
 shows migrations, tool schemas, skills, and provider access. In an app
 checkout, run `runtap sdk` to install the bundled editor types and `runtap check`
 to build and validate the app. [Create and deploy an app](../README.md)
@@ -31,7 +31,7 @@ published declaration as `annotations.readOnlyHint`.
 Use `openApiTool(spec, { origin, path, method, account })` to generate a
 tool from a selected OpenAPI 3.1 operation. Omit `account` for a public
 origin or use the name of a declared slot. Publish the result alongside
-custom tools in `defineApp`. The [OpenAPI example](fixtures/openapi/app.ts)
+custom tools in `defineApp`. The OpenAPI example (`fixtures/openapi/app.ts`)
 publishes a GitHub repository lookup and a custom tool.
 
 Generated input has `path`, `query`, and `body` fields as applicable.
@@ -76,7 +76,7 @@ or account requests to the host broker.
 ## Verify the SDK
 
 From `sdk/`, run `npm ci`, `npm run typecheck`, and `npm test` with Node 24.
-[Contract fixtures](fixtures) cover author types. [Runtime tests](tests) cover
+Contract fixtures (`fixtures`) cover author types. Runtime tests (`tests`) cover
 capability dispatch and imported tools.
 
 ## Input-based approvals

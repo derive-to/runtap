@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NativeSelect from "../ui/native-select.svelte";
   import { untrack } from "svelte";
   import { appToolModes, type AppScope, type AppToolMode, type Inventory } from "./client-scope";
 
@@ -22,14 +23,14 @@
     {#each choices as [app, name] (app)}
       <label>
         {name}
-        <select data-app={app} aria-label={name} value={selected.find(scope => scope.app === app)?.mode ?? ""} onchange={event => {
+        <NativeSelect data-app={app} aria-label={name} value={selected.find(scope => scope.app === app)?.mode ?? ""} onchange={event => {
           const value = event.currentTarget.value;
           if (value === "all" || value === "read_only" || value === "") choose(app, value);
         }}>
           {#each Object.entries(appToolModes) as [mode, label] (mode)}
             <option value={mode}>{label}</option>
           {/each}
-        </select>
+        </NativeSelect>
       </label>
     {/each}
   </details>

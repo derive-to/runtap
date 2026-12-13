@@ -1,9 +1,13 @@
 <script lang="ts">
+  import Button from "../ui/button.svelte";
+  import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, RequestError } from "../api";
   import { report, session } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import Automations from "../runs/Automations.svelte";
+  import type { CatalogEntry } from "../Catalog.svelte";
+  import Mark from "../catalog/Mark.svelte";
   import Starter from "./Starter.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App } from "./model";
@@ -12,25 +16,41 @@
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   let apps = $state<App[]>();
+  let requestedCatalog = false;
+  let catalog = $state<CatalogEntry[]>([]);
   let selected = $state(params.get("app"));
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
   let creating = $state(false);
   let filter = $state("");
   let newId = $state("");
-  let refreshInFlight: Promise<boolean> | undefined;
+  let generation = 0;
+  let latest: Promise<boolean>;
   const app = $derived(apps?.find(item => item.id === selected));
 
+  function entryFor(item: App) {
+    return item.catalog?.feed === "local" ? catalog.find(e => e.id === item.catalog?.entry) : undefined;
+  }
+  const visibleApps = $derived((apps ?? []).filter(item =>
+    [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
+  ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
+
   function refresh() {
-    if (signal.aborted) return Promise.resolve(false);
-    refreshInFlight ??= readApps().finally(() => refreshInFlight = undefined);
-    return refreshInFlight;
+    latest = readApps(++generation);
+    return latest;
   }
 
-  async function readApps() {
+  async function readApps(request: number): Promise<boolean> {
+    if (signal.aborted) return false;
     try {
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
       if (signal.aborted) return false;
+      if (request !== generation) return latest;
+      if (!requestedCatalog && current.some(item => item.catalog?.feed === "local")) {
+        requestedCatalog = true;
+        void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
+          .then(entries => catalog = entries).catch(() => {});
+      }
       const previous = app;
       const next = current.find(item => item.id === selected);
       apps = current;
@@ -42,6 +62,7 @@
       return true;
     } catch (error) {
       if (signal.aborted) return false;
+      if (request !== generation) return latest;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Your session ended. Sign in again to continue.";
@@ -49,6 +70,7 @@
         report(error);
       }
       return false;
+
     }
   }
 
@@ -85,7 +107,7 @@
 
   async function open(id: string, view = "") {
     selectApp(id, view);
-    await refresh();
+    if (!app) await refresh();
     await tick();
     if (selected === id && !signal.aborted) document.getElementById("app-detail-title")?.focus({ preventScroll: true });
   }
@@ -131,6 +153,7 @@
   }
 
   async function removed(app: App, providerCleanup: number) {
+    apps = apps?.filter(item => item.id !== app.id);
     selected = null;
     pane = "";
     history.replaceState(null, "", "/apps");
@@ -144,47 +167,56 @@
 <svelte:document onvisibilitychange={visible} />
 <svelte:window onpageshow={restore} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
-  <aside class:app-directory={!!app} aria-label="App directory">
-    {#if app}
-    <div class="section-heading">
-      <span class="directory-label">Apps <span>{apps?.length ?? ""}</span></span>
-    </div>
-    {:else if apps?.length === 0}
+  {#if !app}
+  <aside aria-label="App directory">
+    {#if apps?.length === 0}
       <Starter/>
     {:else if apps}
       <Automations compact {apps}/>
-    {:else if !apps}
+      <div class="row justify-between">
+        <h2>{apps.some(item => item.page) ? "Your workspace" : "Tools & integrations"}</h2>
+        <a class="row min-h-11" href="/catalog"><Plus size={16}/>Add integration</a>
+      </div>
+    {:else}
       <p>Loading apps…</p>
     {/if}
     {#if (apps?.length ?? 0) > 5 || filter}
-      <label class="find-app"><Search size={16}/><input aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter}></label>
+      <label class="find-app"><Search size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></label>
     {/if}
     <ul id="app-list" aria-label="Apps">
-      {#each apps?.filter(item => [item.name,item.id].some(value => value?.toLowerCase().includes(filter.toLowerCase()))) ?? [] as item (item.id)}
-        <li><button type="button" aria-label={item.name ?? item.id} aria-pressed={app ? selected === item.id : undefined} onclick={() => open(item.id)}>
-          <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>
-          <span class="min-w-0 [overflow-wrap:anywhere]">{item.name ?? item.id}
-            {#if !app}<small class="block">{!item.owned ? "Shared with you" : item.catalog ? "Catalog integration" : "Custom app"}{item.name && item.name !== item.id ? " · " + item.id : ""}</small>{/if}
+      {#each visibleApps as item (item.id)}
+        {@const entry = entryFor(item)}
+        {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
+        <li class="flex items-center gap-2"><Button variant="ghost" class="min-w-0" aria-label={name} onclick={() => open(item.id)}>
+          {#if entry}<Mark {entry}/>{:else}
+          <span class="app-icon" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
+          <span class="min-w-0 [overflow-wrap:anywhere]">{name}
+            <small class="block">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "Integration" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
           </span>
-          {#if !app}
+          {#if !item.page}
             <span class="app-state ml-auto shrink-0" class:live={!!item.active}>{item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}</span>
             <ChevronRight size={15}/>
           {/if}
-        </button></li>
+        </Button>
+          {#if item.page}
+            <Button variant="outline" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</Button>
+          {/if}
+        </li>
       {/each}
     </ul>
+    {#if filter && !visibleApps.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options">
       <summary><Plus size={16}/>New app</summary>
       <form id="create-app" method="post" onsubmit={create}>
         <label for="app-id">App ID</label>
-        <input id="app-id" required autocomplete="off" maxlength="64" bind:value={newId}>
-        <button disabled={creating}>Create app</button>
+        <Input id="app-id" required autocomplete="off" maxlength={64} bind:value={newId} />
+        <Button variant="outline" type="submit" disabled={creating}>Create app</Button>
       </form>
     </details>
   </aside>
-  {#if app}
+  {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} apps={apps ?? []} requestedPane={pane} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

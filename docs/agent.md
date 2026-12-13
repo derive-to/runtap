@@ -1,18 +1,26 @@
 # Working with Runtap
 
-Start with the tools your connected agent already lists. Call a single tool
-directly. For several calls, use `__runtap.execute` if granted. Return just
-the fields the user needs. Never ask for a provider credential in chat.
+For setup, run `runtap guide connect` or open **Connections → Agents** in the dashboard.
+For public GitHub repository counts, request only `get_public_repository`.
+No provider login is required.
+
+If your connection lists `runtap_search`, start there. Otherwise call the
+listed tools directly. For several calls, use `__runtap.execute` if granted.
+Return just the fields the user needs. Never ask for a provider credential
+in chat.
 
 ## Work through MCP alone
 
 When `runtap_search` is listed, use it with a short service or task query.
 An exact name like `github.get_public_repository` also works. Omit the query
-to browse. For an installed app consult `matches` on a targeted search and
-inspect the active tool with `runtap_read`. Catalog tools can differ from an
-installed version. Only `granted` lists current interactive access. Continue with `after` if the result
+to browse. If the result includes `tool`, use its input schema and follow
+`next` without a second lookup. When `granted_tools` is present, choose the matching definition there and use its input schema directly. For other matches inspect the installed tool from
+`matches` with `runtap_read`. Catalog tools can differ from the installed
+version. A targeted search lists only matching grants in `granted`. Continue with `after` if the result
 includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
-an optional bare tool name to inspect its schema. If configuration is
+an optional tool name to inspect its schema. For example, use
+`{"topic":"app","app":"ledger","tool":"ledger.record"}`. Omit `tool` to
+list valid names. If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.
 
@@ -41,7 +49,7 @@ With permission to use the CLI, run `runtap whoami` to check the destination.
 The CLI and MCP can have different permissions. Do not use the CLI to get
 around a denied MCP request.
 
-- `runtap app list` shows installed apps. `runtap app tools ID` shows the schema.
+- `runtap app list` shows installed apps. `runtap app tools ID` shows the manifest. Add a tool name to see just its definition.
 - `runtap app catalog github` searches available integrations.
 - `runtap app inspect github` builds a preview. Review the network destinations,
   account slots and tool descriptions with the user. The returned `install`
@@ -59,7 +67,7 @@ send the `approval_url` and check `__runtap.approval` with the same
 `approval_id`. Resume a paused program with `__runtap.resume` and its program
 ID. Never repeat a write to check its outcome. Earlier calls may have committed.
 
-If a sandbox cannot reach Local, ask the user to open Connection in Runtap,
+If a sandbox cannot reach Local, ask the user to open Connections in Runtap,
 select the needed tools and add the settings for their client. Keep the token
 in the client's private environment. A separate local file is not a Runtap app.
 

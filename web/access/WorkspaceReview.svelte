@@ -1,15 +1,24 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
-  import type { Manifest, Slot } from "../apps/model";
+  import { isRecord, type Manifest, type Slot } from "../apps/model";
+  import ActionPreview, { needsExact } from "../ActionPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
   import type { Review as Activation } from "../apps/activation";
   import { cadence, type Cadence, type Schedule } from "../runs/cadence";
 
+  type Plan = {
+    run_as: "personal" | "app";
+    cron?: Cadence["cron"] | null;
+    every_seconds?: number | null;
+    due_at?: number | null;
+    steps: { input: unknown; from_previous?: Record<string, string> }[];
+  };
   type Workflow = {
     owner: string;
-    plan: { run_as: "personal" | "app"; cron?: Cadence["cron"] | null; every_seconds?: number | null; due_at?: number | null };
     plan_json: string;
     steps: { app_id: string; tool: string; approval_required: boolean; approval_policy?: string }[];
     apps: Record<string, {
@@ -45,6 +54,19 @@
     review: Review;
     error?: string;
   };
+
+  function stepInputs({ input, from_previous }: Plan["steps"][number]) {
+    const mappings = Object.entries(from_previous ?? {});
+    if (!isRecord(input)) {
+      const exact = needsExact(input);
+      return { mappings, omitted: exact ? ["Input"] : [], preview: exact ? undefined : input };
+    }
+    const safe = { ...input };
+    const omitted = Object.keys(safe).filter(key => needsExact(safe[key]));
+    for (const key of omitted) delete safe[key];
+    const preview = !Object.keys(safe).length && (mappings.length || omitted.length) ? undefined : safe;
+    return { preview, mappings, omitted };
+  }
 
   let { id }: { id: string } = $props();
   let request = $state.raw<Request>();
@@ -90,12 +112,12 @@
   }
 </script>
 
-<section class="panel stack review" aria-label="Agent request" aria-busy={busy}>
+<Card as="section" class="stack w-full max-w-[46rem]" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
     <p role="alert" tabindex="-1" bind:this={result}>{failure}</p>
     <div class="actions">
-      {#if stale}<button disabled={busy} onclick={() => load(false)}>Deny request</button>{/if}
-      <button disabled={busy} onclick={() => load()}>Refresh status</button>
+      {#if stale}<Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>{/if}
+      <Button variant="outline" disabled={busy} onclick={() => load()}>Refresh status</Button>
     </div>
   {:else if !request}
     <p role="status">Loading request…</p>
@@ -108,22 +130,23 @@
     </h2>
     {#if request.error}<p role="alert">{request.error}</p>{/if}
     {#if request.status === "applying"}
-      <button onclick={() => load()} disabled={busy}>Refresh status</button>
+      <Button variant="outline" onclick={() => load()} disabled={busy}>Refresh status</Button>
     {:else if request.status === "approved"}
       <p>Return to your agent to continue.</p>
       {#if request.review.workflow || request.review.control}
         {#if request.id}<p>Run or schedule ID <code>{request.id}</code></p>{/if}
-        <a class="button-link" href={appUrl(request.review.app) + "&view=runs"}>View runs</a>
+        <Button variant="outline" href={appUrl(request.review.app) + "&view=runs"}>View runs</Button>
       {:else}
-        <a class="button-link" href={appUrl(request.review.app)}>Open {request.review.app}</a>
+        <Button variant="outline" href={appUrl(request.review.app)}>Open {request.review.app}</Button>
       {/if}
     {:else}
-      <a class="button-link" href="/connection">Back to connections</a>
+      <Button variant="outline" href="/connection">Back to connections</Button>
     {/if}
   {:else}
     {@const review = request.review}
     {@const manifest = review.manifest}
     {@const workflow = review.workflow ?? review.control?.execution}
+    {@const plan = workflow && JSON.parse(workflow.plan_json) as Plan}
     <header>
       <small>Agent request · {session.user?.label}</small>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
@@ -144,7 +167,7 @@
         {:else if schedule.steps}
           <ol>
             {#each schedule.steps as step}
-              <li><code>{step.app_id}.{step.tool}</code>{step.approval_required ? " · Approval required" : ""}</li>
+              <li><code>{step.app_id}.{step.tool}</code>{step.retired ? " · Retired version" : ""}{step.approval_required ? " · Approval required" : ""}</li>
             {/each}
           </ol>
         {:else}
@@ -152,22 +175,34 @@
         {/if}
         {#if review.control.action === "cancel"}<p>Cancelling stops pending steps and future runs.</p>{/if}
       </section>
-    {:else if workflow}
+    {:else if workflow && plan}
       <section>
-        <h3>{workflow.plan.cron ? cadence({ cron: workflow.plan.cron }) : workflow.plan.every_seconds ? cadence({ every_seconds: workflow.plan.every_seconds }) : "One run"}</h3>
-        {#if workflow.plan.due_at != null}<p>Starts {new Date(workflow.plan.due_at).toLocaleString()}</p>{/if}
-        <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {workflow.plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
-        <p>This workflow can run after your agent disconnects. Manage it in Runs.</p>
+        <h3>{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
+        {#if plan.due_at != null}<p>Starts {new Date(plan.due_at).toLocaleString()}</p>{/if}
+        <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
+        <p>This workflow can run after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>
       </section>
     {/if}
-    {#if workflow}
+    {#if workflow && plan}
       <section>
         <h3>{workflow.steps.length > 1 ? "Workflow steps" : "Tool"}</h3>
-        <ol>
-          {#each workflow.steps as step}
+        <ol class="steps">
+          {#each workflow.steps as step, i}
+            {@const { preview, mappings, omitted } = stepInputs(plan.steps[i])}
             <li>
-              <code>{step.app_id}.{step.tool}</code>
-              {#if step.approval_required} · Approval required{:else if step.approval_policy} · Approval depends on input{/if}
+              <div class="row">
+                <strong>{i + 1}. <bdi>{step.app_id}.{step.tool}</bdi></strong>
+                {#if step.approval_required}<small>Approval required</small>{:else if step.approval_policy}<small>Approval depends on input</small>{/if}
+              </div>
+              {#if preview !== undefined}
+                <ActionPreview input={preview} exact={JSON.stringify(preview, null, 2)} />
+              {/if}
+              {#if omitted.length}
+                <p>See the exact inputs below for {#each omitted as field, j}{j ? ", " : ""}<bdi>{field}</bdi>{/each}.</p>
+              {/if}
+              {#each mappings as [field, pointer]}
+                <p><strong><bdi>{field}</bdi></strong> uses {#if pointer}the value at <code><bdi>{pointer}</bdi></code> from step {i}{:else}the entire result of step {i}{/if}.</p>
+              {/each}
             </li>
           {/each}
         </ol>
@@ -187,10 +222,10 @@
           </div>
         {/each}
       </section>
-      <section>
-        <h3>Exact inputs and result mappings</h3>
+      <details open={needsExact(plan) || workflow.plan_json !== JSON.stringify(plan, null, 2)}>
+        <summary>Exact inputs and result mappings</summary>
         <pre class="max-h-none">{workflow.plan_json}</pre>
-      </section>
+      </details>
     {:else if !review.control}
       <section>
         <h3>Agent access</h3>
@@ -266,19 +301,22 @@
       {/if}
     {/if}
     <div class="actions">
-      <button disabled={busy} onclick={() => load(false)}>Deny request</button>
-      <button class="primary" disabled={busy} onclick={() => load(true)}>Approve request</button>
+      <Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>
+      <Button type="submit" disabled={busy} onclick={() => load(true)}>Approve request</Button>
     </div>
   {/if}
-</section>
+</Card>
 
 <style>
-  .review { max-width: 46rem; width: 100%; gap: 20px; }
-  header, section > section { display: grid; gap: 7px; }
-  section > section, .actions { border-top: 1px solid var(--color-line); padding-top: 18px; }
+  header, :global([data-slot="card"]) > section { display: grid; gap: 7px; }
+  :global([data-slot="card"]) > section, .actions { border-top: 1px solid var(--color-line); padding-top: 18px; }
+  .steps { display: grid; gap: 12px; list-style: none; padding: 0; }
+  .steps li { display: grid; gap: 8px; padding: 14px; background: var(--color-paper); border-radius: 12px; }
+  .steps p { font-size: 14px; }
+  .steps bdi { white-space: pre-wrap; }
   .actions { justify-content: flex-end; }
   pre { font-size: 13px; overflow-wrap: anywhere; }
   @media (max-width: 420px) {
-    .actions button { width: 100%; }
+    .actions :global(button) { width: 100%; }
   }
 </style>

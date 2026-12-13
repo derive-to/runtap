@@ -1,4 +1,8 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
+  import Input from "../ui/input.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
+  import Button from "../ui/button.svelte";
   import { tick, onMount } from "svelte";
   import { GitCommitHorizontal, Box } from "@lucide/svelte";
   import { appChange } from "./change.svelte";
@@ -98,7 +102,7 @@
       onApprove={() => activation("/activation-review", { token: review?.proposal.token }, "Build activated.", review?.trigger ?? null)}
       onClose={() => closeReview(true)} />
   {/if}
-  <section class="panel stack">
+  <Card as="section" class="stack">
     <h3>{app.active ? "Active deployment" : "Undeployed"}</h3>
     {#if app.active}
       <p class="row"><Box size={17}/><code id="app-version">{app.active.digest}</code></p>
@@ -110,33 +114,33 @@
     {#if staged}
       <div class="row justify-between">
         <p>Staged revision <code>{app.source_revision?.slice(0,12)}</code></p>
-        <button class="primary" disabled={change.busy} onclick={event => activation("/deploy", {revision:app.source_revision}, "App deployed.", event.currentTarget)}>Deploy revision</button>
+        <Button type="submit" disabled={change.busy} onclick={event => activation("/deploy", {revision:app.source_revision}, "App deployed.", event.currentTarget)}>Deploy revision</Button>
       </div>
     {/if}
     {#if versions.length > 1}
       <form method="post" onsubmit={activateRetained}>
         <label for="retained-version">Retained build</label>
-        <select id="retained-version" bind:value={retained}>
+        <NativeSelect id="retained-version" bind:value={retained}>
           {#each versions as version (version.digest)}
             <option value={version.digest}>{version.digest}{version.digest === active ? " (active)" : ""}</option>
           {/each}
-        </select>
-        <button disabled={change.busy || retained === active}>Activate build</button>
+        </NativeSelect>
+        <Button variant="outline" type="submit" disabled={change.busy || retained === active}>Activate build</Button>
       </form>
     {/if}
-  </section>
-  <section class="stack panel">
+  </Card>
+  <Card as="section" class="stack">
     <h3>Deploy from your repository</h3>
     <p class="muted">Run this in a clean Git checkout containing <code>app.ts</code>.</p>
     <pre>runtap deploy {app.id}</pre>
     <DeployTokens {path} {onError}/>
-  </section>
+  </Card>
   <form class="panel" method="post" onsubmit={copy}>
     <h3>Make a private copy</h3>
     <p class="muted">The copy starts with empty tables, no linked accounts and no scheduled runs.</p>
     <label for="copy-app-id">New app ID</label>
-    <input id="copy-app-id" required autocomplete="off" maxlength="64" bind:value={copyId}>
-    <button disabled={change.busy || !app.source_revision}>Make a copy</button>
+    <Input id="copy-app-id" required autocomplete="off" maxlength={64} bind:value={copyId} />
+    <Button variant="outline" type="submit" disabled={change.busy || !app.source_revision}>Make a copy</Button>
   </form>
 </div>
 
