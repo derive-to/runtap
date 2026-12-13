@@ -104,3 +104,57 @@ workspace("Local restore", async ({ home, cli, page, url, api, capture }) => {
   assert.equal(stdio().status, 0);
   console.log("PASS stopped backup stays on hold across restarts. Reviewed cancellation prevents duplicate work. Tools and stdio resume.");
 });
+
+workspace("Recover an app during restore", async ({ cli, page, url, api, browser }) => {
+  const { origin } = url;
+  await page.goto(url.href);
+  await page.locator("#install-ledger").waitFor();
+  const invite = await api("members", { label: "Former owner" });
+  const member = await browser.newPage();
+  const headers = { Origin: origin };
+  const post = async (path, data) => {
+    const reply = await member.request.post(origin + "/api/" + path, { headers, data });
+    assert(reply.ok(), path + " returned " + reply.status());
+    if (reply.status() !== 204) return reply.json();
+  };
+  const key = new URLSearchParams(new URL(invite.link).hash.slice(1)).get("invite");
+  const account = await post("enroll", { subject: invite.id, key });
+  await post("sign-in", { subject: invite.id, key: account.key });
+  await post("catalog/install", { entry: "ledger", id: "handover" });
+  const job = await post("apps/handover/jobs", {
+    tool: "record", run_as: "app", due_at: Date.now() + 7000, input: { message: "Possible duplicate" },
+  });
+  assert.equal(job.state, "pending");
+  await api("members/" + invite.id, undefined, "DELETE");
+  const path = "apps/handover/jobs/" + job.id;
+  const transfer = "/api/members/" + invite.id + "/apps/handover";
+  cli("stop");
+  const boot = cli("start", "--review-restored");
+  await page.context().clearCookies();
+  await page.goto(boot.match(/^Pair (\S+)/m)[1]);
+  await page.getByText("Restored backup.", { exact: true }).waitFor();
+  assert.equal((await page.request.get(origin + "/api/" + path)).status(), 404);
+  const invalid = await page.request.put(origin + transfer, { headers, data: { owner: invite.id } });
+  assert.equal(invalid.status(), 403);
+  await page.goto(origin + "/connection?view=members");
+  const assign = page.getByRole("button", { name: /^Assign .* to / });
+  await assign.waitFor();
+  const response = page.waitForResponse(r => r.url() === origin + transfer && r.request().method() === "PUT");
+  page.once("dialog", dialog => dialog.accept());
+  await assign.click();
+  assert.equal((await response).status(), 204);
+  assert.ok(Number.isSafeInteger(job.due_at));
+  await delay(Math.max(0, job.due_at - Date.now() + 200));
+  assert.equal((await api(path, undefined, "GET")).job.state, "pending");
+  assert.equal((await page.request.post(origin + "/api/apps/handover/tools/record", {
+    headers, data: { message: "Still on hold" },
+  })).status(), 503);
+  await page.goto(origin + "/apps?app=handover&view=runs&run=" + job.id);
+  const row = page.locator("#run-" + job.id);
+  await row.getByText("Possible duplicate", { exact: true }).waitFor();
+  await row.getByRole("button", { name: "Cancel run" }).click();
+  await row.getByText(/^cancelled$/i).waitFor();
+  cli("resume-restored");
+  assert.deepEqual(JSON.parse(cli("app", "call", "handover", "list")), { notes: [] });
+  console.log("PASS operator recovered an app with no editor during restore, reviewed and cancelled overdue work before resuming.");
+});
