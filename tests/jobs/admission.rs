@@ -178,6 +178,14 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
             deliver: {
                 input:{ type:"object", allOf:[{required:["recipient"]}] },
                 run: (_, input) => input,
+            },
+            contact: {
+                input:{ type:"object", anyOf:[{required:["email"]}, {required:["phone"]}] },
+                run: (_, input) => input,
+            },
+            address: {
+                input:{ type:"object", oneOf:[{required:["person"]}, {required:["team"]}] },
+                run: (_, input) => input,
             }
         }});
     "#;
@@ -194,12 +202,14 @@ async fn impossible_destinations_never_start_the_first_ledger_write() {
         let reply = host.admin(Method::POST, path, Some(plan)).await;
         assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     }
-    let incomplete = json!({"due_at":0,"steps":[
-        {"tool":"record","input":{"message":"first"}},
-        {"app_id":"policy","tool":"deliver","input":{},"from_previous":{"message":"/saved"}}
-    ]});
-    let rejected = host.admin(Method::POST, path, Some(incomplete)).await;
-    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    for tool in ["deliver", "contact", "address"] {
+        let incomplete = json!({"due_at":0,"steps":[
+            {"tool":"record","input":{"message":"first"}},
+            {"app_id":"policy","tool":tool,"input":{},"from_previous":{"message":"/saved"}}
+        ]});
+        let rejected = host.admin(Method::POST, path, Some(incomplete)).await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{tool}");
+    }
     let runs = value(host.admin(Method::GET, path, None).await, StatusCode::OK).await;
     assert_eq!(runs, json!([]));
     let list = host
@@ -220,6 +230,8 @@ async fn mapped_inputs_still_check_literals_and_allow_dynamic_fields() {
             nonnull: {
               input: {
                 type: "object",
+                anyOf: [{required:["channel"]}, {properties:{extra:{type:"string"}}}],
+                oneOf: [{properties:{extra:{type:["null","string"]}}}, {properties:{extra:{type:"null"}}}],
                 propertyNames: { pattern: "^extra" },
                 additionalProperties: { if: { type: "null" }, then: false }
               },
