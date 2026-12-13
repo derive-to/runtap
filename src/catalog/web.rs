@@ -26,7 +26,7 @@ struct Feed {
     feed: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub(crate) struct Install {
     pub(crate) feed: Option<String>,
     pub(crate) entry: String,

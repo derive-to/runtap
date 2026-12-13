@@ -51,7 +51,7 @@
   };
   type Request = {
     id?: string;
-    status: "pending" | "approved" | "denied" | "applying" | "failed";
+    status: "pending" | "approved" | "denied" | "applying" | "uncertain" | "failed";
     grant?: { client: string | null; id: string; transport: string; expires_at: number };
     review: Review;
     error?: string;
@@ -128,6 +128,7 @@
       {#if request.status === "approved"}Request approved
       {:else if request.status === "denied"}Request denied
       {:else if request.status === "applying"}Applying request…
+      {:else if request.status === "uncertain"}Check whether this change took effect
       {:else}Request failed{/if}
     </h2>
     {#if request.error}<p role="alert">{request.error}</p>{/if}

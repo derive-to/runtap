@@ -40,7 +40,7 @@ const MAX_PAYLOAD: usize = 64 * 1024;
 type Reply<T> = Result<T, StatusCode>;
 
 pub struct Approvals {
-    db: Mutex<Connection>,
+    pub(super) db: Mutex<Connection>,
     live_programs: Mutex<BTreeSet<String>>,
     accounts: Arc<Accounts>,
     runtime: Option<AppRuntime>,
@@ -144,8 +144,18 @@ impl Approvals {
     ) -> rusqlite::Result<Self> {
         let db = Connection::open(profile.join("host.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
+        db.pragma_update(None, "foreign_keys", true)?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS mcp_approvals (
+            "CREATE TABLE IF NOT EXISTS workspace_requests (
+                id TEXT PRIMARY KEY NOT NULL,
+                grant_id TEXT NOT NULL REFERENCES workspace_grants(grant_id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL, review TEXT NOT NULL,
+                pending TEXT, receipt TEXT NOT NULL
+             ) WITHOUT ROWID;
+             DELETE FROM workspace_requests WHERE expires_at<=unixepoch('subsec')*1000;
+             UPDATE workspace_requests SET receipt=json_object('status','uncertain','error','Runtap stopped during approval. Check the app or automation before requesting this change again.')
+               WHERE receipt->>'status'='applying';
+             CREATE TABLE IF NOT EXISTS mcp_approvals (
                  id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, grant_id TEXT NOT NULL,
                  app TEXT NOT NULL, tool TEXT NOT NULL, version TEXT NOT NULL, input TEXT NOT NULL,
                  state TEXT NOT NULL CHECK(state IN ('waiting','running','succeeded','denied','uncertain')),

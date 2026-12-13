@@ -137,7 +137,10 @@ impl PublishedTools {
             host.apps.clone(),
             host.public_http.clone(),
         )?;
-        tools.workspace = Some(Arc::new(super::workspace::Workspace::new(host.clone())));
+        tools.workspace = Some(Arc::new(super::workspace::Workspace::new(
+            host.clone(),
+            tools.approvals.clone(),
+        )));
         Ok(tools)
     }
 

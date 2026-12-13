@@ -432,6 +432,21 @@ impl Accounts {
         require_permission(&db, agent, access)
     }
 
+    pub(crate) fn resume_workspace(
+        &self,
+        owner: &Principal,
+        grant: String,
+    ) -> Result<AuthorizedAgent> {
+        let actor = AuthorizedAgent {
+            grant,
+            caller: Principal::new(owner.subject().to_owned()),
+        };
+        if !self.workspace_allowed(&actor)? {
+            return Err(AccountError::Forbidden);
+        }
+        Ok(actor)
+    }
+
     pub(crate) fn resume_agent(
         &self,
         owner: &Principal,

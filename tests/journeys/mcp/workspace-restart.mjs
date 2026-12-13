@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
+const binary = resolve(process.argv[2]);
+const home = await mkdtemp(join(tmpdir(), "runtap-resume-"));
+const browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
+const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+page.setDefaultTimeout(15000);
+let server, origin, client, token;
+
+async function start() {
+  const port = origin ? new URL(origin).port : "0";
+  server = spawn(binary, ["--profile", join(home, "profile"), "serve", "--port", port], {
+    env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  const pairing = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("No pairing URL after 20s")), 20000);
+    server.once("error", reject);
+    createInterface({ input: server.stdout }).on("line", line => {
+      if (line.startsWith("Pair ")) {
+        clearTimeout(timeout);
+        resolve(new URL(line.slice(5)));
+      }
+    });
+  });
+  origin = pairing.origin;
+  await page.context().clearCookies();
+  await page.goto(pairing.href);
+  await page.getByRole("link", { name: "Connections", exact: true }).waitFor();
+  if (!token) {
+    const issued = await page.request.post(origin + "/api/mcp/http-tokens", {
+      headers: { origin }, data: { workspace: true, tools: [] },
+    });
+    assert.equal(issued.status(), 201);
+    token = (await issued.json()).token;
+  }
+  client = new Client({ name: "workspace-restart", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+    requestInit: { headers: { authorization: "Bearer " + token } },
+  }));
+}
+
+async function stop() {
+  await client?.close();
+  client = undefined;
+  if (server?.exitCode === null && server.signalCode === null) {
+    const closed = once(server, "close");
+    server.kill("SIGTERM");
+    await closed;
+  }
+}
+
+async function call(name, args) {
+  const reply = await client.callTool({ name, arguments: args });
+  assert.ok(!reply.isError, name);
+  return reply.structuredContent;
+}
+
+try {
+  await start();
+  const app = "weekly";
+  const { files } = await call("runtap_read", { topic: "starter" });
+  const proposal = await call("runtap_request", { action: "deploy", app, files, tools: ["list", "record"] });
+  const status = () => call("runtap_status", { request_id: proposal.request_id });
+  assert.equal(proposal.status, "pending");
+  await stop();
+  await start();
+  assert.deepEqual(await status(), proposal);
+  await page.goto(proposal.approval_url);
+  await page.getByRole("heading", { name: /Deploy weekly/ }).waitFor();
+  await page.getByRole("button", { name: "Approve request", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+  assert.equal((await status()).status, "approved");
+  const input = { message: "Only once" };
+  assert.equal((await call("runtap_call", { tool: app + ".record", input })).saved, input.message);
+  await stop();
+  await start();
+  assert.equal((await status()).status, "approved");
+  const reply = await page.request.post(origin + "/api/mcp/requests/" + proposal.request_id,
+    { headers: { origin }, data: { approve: true } });
+  assert.equal(reply.status(), 409);
+  const { notes } = await call("runtap_query", { tool: app + ".list" });
+  assert.deepEqual(notes.map(note => note.message), [input.message]);
+  console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
+} finally {
+  await stop();
+  await browser.close();
+  await rm(home, { recursive: true, force: true });
+}
