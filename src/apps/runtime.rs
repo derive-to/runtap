@@ -253,6 +253,7 @@ impl PreparedInvocation {
 pub(crate) struct ReviewedInvocation {
     invocation: PreparedInvocation,
     admission: Option<Admission>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 impl ReviewedInvocation {
@@ -260,6 +261,7 @@ impl ReviewedInvocation {
         Self {
             invocation,
             admission: None,
+            deadline: None,
         }
     }
 
@@ -890,13 +892,8 @@ impl AppRuntime {
         })
     }
 
-    pub(crate) async fn invoke_prepared(
-        &self,
-        ReviewedInvocation {
-            invocation,
-            admission,
-        }: ReviewedInvocation,
-    ) -> Result<Value> {
+    pub(crate) async fn invoke_prepared(&self, reviewed: ReviewedInvocation) -> Result<Value> {
+        let invocation = &reviewed.invocation;
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
             InvokeAs::Agent(_) => "mcp",
@@ -916,7 +913,7 @@ impl AppRuntime {
             )
         });
         let recorder = span.as_ref().map(crate::activity::Span::recorder);
-        let result = self.execute(invocation, admission, recorder).await;
+        let result = self.execute(reviewed, recorder).await;
         if let Some(span) = span {
             span.finish(result.is_ok()).await;
         }
@@ -925,8 +922,11 @@ impl AppRuntime {
 
     async fn execute(
         &self,
-        invocation: PreparedInvocation,
-        admission: Option<Admission>,
+        ReviewedInvocation {
+            invocation,
+            admission,
+            deadline,
+        }: ReviewedInvocation,
         trace: Option<TraceRecorder>,
     ) -> Result<Value> {
         let PreparedInvocation {
@@ -977,25 +977,33 @@ impl AppRuntime {
                 caller.clone(),
             )
         });
-        let sandbox = match admission {
-            Some(sandbox) => sandbox,
-            None => self.runner.admit().await?,
-        };
-        context.confirm()?;
-        let result = sandbox
-            .execute(
-                &build,
-                Invocation::Tool(tool_index, input),
-                Some((caller.runner_caller(&app), context.clone())),
-                input_clock,
-            )
-            .await
-            .map_err(|error| {
-                invocation_failure(
-                    error,
-                    context.failure.lock().ok().and_then(|mut slot| slot.take()),
+        let run = async {
+            let sandbox = match admission {
+                Some(sandbox) => sandbox,
+                None => self.runner.admit().await?,
+            };
+            context.confirm()?;
+            sandbox
+                .execute(
+                    &build,
+                    Invocation::Tool(tool_index, input),
+                    Some((caller.runner_caller(&app), context.clone())),
+                    input_clock,
                 )
-            });
+                .await
+                .map_err(|error| {
+                    invocation_failure(
+                        error,
+                        context.failure.lock().ok().and_then(|mut slot| slot.take()),
+                    )
+                })
+        };
+        let result = match deadline {
+            Some(at) => tokio::time::timeout_at(at, run)
+                .await
+                .map_err(|_| RunnerError::Deadline)?,
+            None => run.await,
+        };
         let outcome = match result {
             Ok(value) if context.transaction.is_some() => context.clone().commit(value).await,
             Ok(value) => context.confirm().map(|()| value),

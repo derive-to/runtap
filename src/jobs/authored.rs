@@ -285,9 +285,9 @@ impl JobStore {
     }
 
     fn read_authored(&self, db: &rusqlite::Connection, job: Job) -> Result<AuthoredRun> {
-        let (step, error, stopped, review) = db
+        let (step, error, stopped, review, in_flight) = db
             .query_row(
-                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool'
+                "SELECT current_step,error,stopped,review_id,review->>'$.action.tool',in_flight
                  FROM authored_workflow_runs WHERE job=?1",
                 [&job.summary.id],
                 |row| {
@@ -298,7 +298,13 @@ impl JobStore {
                         }),
                         _ => None,
                     };
-                    Ok((row.get(0)?, row.get(1)?, row.get::<_, bool>(2)?, review))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get::<_, bool>(2)?,
+                        review,
+                        row.get::<_, bool>(5)?,
+                    ))
                 },
             )
             .optional()?
@@ -307,6 +313,7 @@ impl JobStore {
             State::Pending if job.summary.due_at > now_millis() => "waiting",
             State::AwaitingApproval => "waiting",
             State::Pending => "queued",
+            State::Dispatched if stopped && in_flight => "uncertain",
             State::Claimed | State::Dispatched if stopped => "terminated",
             State::Claimed | State::Dispatched => "running",
             State::Completed => "complete",
@@ -422,6 +429,7 @@ impl JobStore {
                 [id],
                 |row| row.get::<_, bool>(0),
             )?;
+            let stopped = stopped && !matches!(progress, Progress::Uncertain);
             let retry = !stopped && matches!(progress, Progress::Retry(_));
             let (review_id, review) = match progress {
                 Progress::Review(action) if !stopped => (Some(super::random_id::<16>()?), Some(payload(action)?)),

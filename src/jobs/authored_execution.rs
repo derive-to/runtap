@@ -224,10 +224,12 @@ async fn advance(
     }
     let authority = execution.authorize(&spec.access);
     let can_finish = spec.review.is_none()
-        && spec
-            .history
-            .last()
-            .is_some_and(|receipt| receipt["step"]["kind"] == "mutation");
+        && spec.history.last().is_some_and(|receipt| {
+            matches!(
+                receipt["step"]["kind"].as_str(),
+                Some("mutation" | "external")
+            )
+        });
     if let Err(error) = &authority
         && !can_finish
     {
@@ -350,14 +352,12 @@ async fn advance(
     if super::scheduled_payload(&input).is_err() {
         return Progress::Fail("step input too large or deeply nested");
     }
-    match tokio::time::timeout(
-        options.timeout(),
-        execution.tool(caller, tool, input, access, key(&name)),
-    )
-    .await
+    match execution
+        .tool(caller, tool, input, access, key(&name), options.timeout())
+        .await
     {
-        Ok(Ok(output)) => checkpoint(&name, tag, output, now_millis()),
-        Ok(Err(InvocationError::ApprovalRequired))
+        Ok(output) => checkpoint(&name, tag, output, now_millis()),
+        Err(InvocationError::ApprovalRequired)
             if spec.review.is_none() && claim.job().identity.subject().is_some() =>
         {
             if payload(&next).is_ok() {
@@ -366,12 +366,12 @@ async fn advance(
                 Progress::Fail("review size")
             }
         }
-        Ok(Err(
+        Err(
             error @ (InvocationError::ApprovalRequired
             | InvocationError::ApprovalDenied
             | InvocationError::Forbidden
             | InvocationError::Input),
-        )) => Progress::Fail(reason(&error)),
+        ) => Progress::Fail(reason(&error)),
         _ => retry(&options, "app operation"),
     }
 }

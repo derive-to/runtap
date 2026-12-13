@@ -1998,3 +1998,77 @@ async fn recurring_workflow_approves_each_handoff_and_stops_pending_work() {
     let stopped = value(host.admin(Method::GET, &second, None).await, StatusCode::OK).await;
     assert_eq!(stopped["job"]["state"], "cancelled");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn authored_final_checkpoint_survives_an_identity_change_and_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let work = personal_reporter(&host, "Work").await;
+    let personal = personal_reporter(&host, "Personal").await;
+    link_reporter(&host, &work).await;
+    let db = rusqlite::Connection::open(profile.join("jobs.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER pause_after_checkpoint AFTER INSERT ON authored_workflow_checkpoints
+        BEGIN UPDATE scheduled_jobs SET due_at=due_at+3600000 WHERE id=NEW.job; END;",
+    )
+    .unwrap();
+    let path = format!("{app}/workflow-runs");
+    let request = json!({"workflow":"summary","input":{"text":"last confirmed result"}});
+    let started = value(
+        host.admin(Method::POST, &path, Some(request)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let run = format!("{path}/{}", started["id"].as_str().unwrap());
+    wait_workflow(&host, &run, |r| r["status"] == "waiting").await;
+    link_reporter(&host, &personal).await;
+    drop(host.daemon);
+    db.execute_batch(
+        "DROP TRIGGER pause_after_checkpoint; UPDATE scheduled_jobs SET due_at=created_at;",
+    )
+    .unwrap();
+    drop(db);
+    let host = Host::start(&profile).await;
+    let done = wait_workflow(&host, &run, |r| {
+        r["status"] == "complete" || r["status"] == "errored"
+    })
+    .await;
+    assert_eq!(done["status"], "complete", "{done}");
+    assert_eq!(done["output"], json!({"text":"LAST CONFIRMED RESULT"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn authored_final_sql_result_is_independent_of_activity_write_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let host = Host::start(&profile).await;
+    let app = "/api/apps/workflow-ledger";
+    deploy_authored(&host, app).await;
+    let db = rusqlite::Connection::open(profile.join("activity.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let path = format!("{app}/workflow-runs");
+    let input = json!({"text":"saved despite delayed trace"});
+    let request = json!({"workflow":"quick","input":input});
+    let started = value(
+        host.admin(Method::POST, &path, Some(request)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let run = format!("{path}/{}", started["id"].as_str().unwrap());
+    let done = wait_workflow(&host, &run, |r| {
+        r["status"] == "complete" || r["status"] == "errored"
+    })
+    .await;
+    db.execute_batch("ROLLBACK").unwrap();
+    let count = host
+        .admin(Method::POST, &format!("{app}/tools/count"), Some(json!({})))
+        .await;
+    assert_eq!(value(count, StatusCode::OK).await["total"], 1);
+    assert_eq!(done["status"], "complete", "{done}");
+    assert_eq!(done["output"], input);
+}

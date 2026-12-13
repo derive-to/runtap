@@ -684,7 +684,7 @@ impl JobStore {
             tx.execute(
                 "UPDATE scheduled_jobs SET state='cancelled', finished_at=?1, generation=generation+1
              WHERE state IN ('claimed','dispatched') AND id IN (
-                 SELECT job FROM authored_workflow_runs WHERE stopped=1)",
+                 SELECT job FROM authored_workflow_runs WHERE stopped=1 AND in_flight=0)",
                 [now],
             )?;
             let uncertain_authored = tx.execute(

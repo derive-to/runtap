@@ -382,6 +382,7 @@ impl AuthoredExecution {
         input: Value,
         access: StepAccess,
         key: String,
+        timeout: std::time::Duration,
     ) -> Result<Value> {
         let job = self.lease.claim.job();
         let summary = &job.summary;
@@ -422,12 +423,16 @@ impl AuthoredExecution {
             workflow: Some(workflow),
             forms: None,
         };
-        let review = self.runtime.review_invocation(prepared).await?;
-        let reviewed = if job.approval_bindings.is_some() {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let review = tokio::time::timeout_at(deadline, self.runtime.review_invocation(prepared))
+            .await
+            .map_err(|_| RunnerError::Deadline)??;
+        let mut reviewed = if job.approval_bindings.is_some() {
             review.approved()
         } else {
             review.without_approval()?
         };
+        reviewed.deadline = Some(deadline);
         self.runtime.invoke_prepared(reviewed).await
     }
 }

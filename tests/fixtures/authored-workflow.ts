@@ -12,6 +12,10 @@ export default defineApp({
   accounts: { reporter: { scope: "personal", origin: "https://reporter.example.test" } },
   migrations: ["CREATE TABLE records (text TEXT NOT NULL)"],
   workflows: {
+    summary: workflow({ input: note, output: note }, async ({ step }, input) =>
+      step.do("format", async () => ({ text: input.text.toUpperCase() }))),
+    quick: workflow({ input: note, output: note }, async ({ step }, input) =>
+      step.runMutation("save", "record", input, { timeout: "1 second" })),
     deliver: workflow({ description: "Save a note after review time", input: note, output: note }, async ({ step }, input) => {
       const prepared = await step.do("prepare", async ({ idempotencyKey }) => {
         if (!idempotencyKey.startsWith("workflow-")) throw new Error("Missing step key");

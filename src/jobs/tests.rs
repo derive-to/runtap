@@ -1772,3 +1772,39 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
         Some(second.job().summary.id.as_str())
     );
 }
+
+#[test]
+fn stopping_an_authored_workflow_cannot_erase_an_unknown_provider_outcome() {
+    for restart in [true, false] {
+        let (_dir, store) = temp_store();
+        let request = authored::AuthoredStart {
+            target: schedule(now_millis(), Effect::Local),
+            identity: RunIdentity::App,
+            origin_tool: None,
+            key: None,
+            bindings: Default::default(),
+            selected_accounts: None,
+        };
+        let run = store.start_authored(request, true).unwrap();
+        let claim = store.claim_due(now_millis()).unwrap().unwrap();
+        store.mark_dispatched(&claim, now_millis()).unwrap();
+        store.begin_authored_step(&claim, "send").unwrap();
+        store.mark_authored_in_flight(&claim).unwrap();
+        let stopped = store
+            .terminate_authored("ledger", &run.id, |_| true)
+            .unwrap();
+        assert_eq!(stopped.status, "uncertain");
+        assert!(!store.authored_live(&claim).unwrap());
+        if restart {
+            assert_eq!(store.recover(now_millis()).unwrap().uncertain, 1);
+        } else {
+            store
+                .record_authored_progress(&claim, 0, &authored::Progress::Uncertain)
+                .unwrap();
+        }
+        let status = store.authored_run("ledger", &run.id, |_| true).unwrap();
+        assert_eq!(status.status, "uncertain");
+        assert_eq!(status.step.as_deref(), Some("send"));
+        assert!(store.claim_due(now_millis()).unwrap().is_none());
+    }
+}
