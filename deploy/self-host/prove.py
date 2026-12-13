@@ -348,18 +348,22 @@ def prove(data):
         finally:
             marker.write_bytes(original)
         print("PASS incompatible upgrade refused before stopping the live instance", flush=True)
-        path = deployment / "profile"
-        original_dir = path.rename(deployment / "saved-profile")
-        try:
-            path.mkdir(mode=0o700)
-            os.chown(path, original_dir.stat().st_uid, original_dir.stat().st_gid)
-            refusal = operator("upgrade", bundle=release, capture=True, check=False)
-            assert refusal.returncode != 0 and "No initialized Runtap profile" in refusal.stderr, refusal
-            assert not (deployment / "upgrade").is_symlink() and not list(path.iterdir())
-            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
-        finally:
-            path.rmdir()
-            original_dir.rename(path)
+
+        def refuse_empty_profile(action, *, bundle=None):
+            path = deployment / "profile"
+            saved = path.rename(deployment / "saved-profile")
+            try:
+                path.mkdir(mode=0o700)
+                os.chown(path, saved.stat().st_uid, saved.stat().st_gid)
+                refusal = operator(action, bundle=bundle, capture=True, check=False)
+                assert refusal.returncode != 0 and "No initialized Runtap profile" in refusal.stderr, refusal
+                assert not (deployment / "upgrade").is_symlink() and not list(path.iterdir())
+            finally:
+                path.rmdir()
+                saved.rename(path)
+
+        refuse_empty_profile("upgrade", bundle=release)
+        assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
         assert tool("ledger.list", {}) == RECORD
         print("PASS empty profile refused without reinitializing or replacing the daemon", flush=True)
         operator("upgrade", bundle=release)
@@ -505,17 +509,8 @@ def prove(data):
         assert f"Run {deployment}/runtap-host start." in status
         refusal = operator("restore", str(backup), bundle=release, capture=True, check=False)
         assert refusal.returncode != 0 and "Data directory already exists" in refusal.stderr
-        path = deployment / "profile"
-        saved = path.rename(deployment / "saved-profile")
-        try:
-            path.mkdir(mode=0o700)
-            os.chown(path, saved.stat().st_uid, saved.stat().st_gid)
-            refusal = operator("start", capture=True, check=False)
-            assert refusal.returncode != 0 and "No initialized Runtap profile" in refusal.stderr, refusal
-            assert not list(path.iterdir()) and not compose("ps", "-aq", "runtap", capture=True).strip()
-        finally:
-            path.rmdir()
-            saved.rename(path)
+        refuse_empty_profile("start")
+        assert not compose("ps", "-aq", "runtap", capture=True).strip()
         print("PASS start refused an empty restored profile before creating a container", flush=True)
         operator("start")
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s on the restored data directory", flush=True)

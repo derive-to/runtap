@@ -66,6 +66,7 @@ compose() {
 cleanup() {
   local status=$?
   trap - EXIT
+  exec 8<&-
   if [[ ${#running[@]} -gt 0 ]] && ! compose start "${running[@]}"; then
     printf 'Could not resume the instance. Check Docker and run runtap-host start.\n' >&2
     status=1
@@ -132,6 +133,22 @@ check_profile() {
     --env RUNTAP_VAULT_KEY_FILE=/vault.key "$image" --profile /profile host --origin "$origin" --check
 }
 
+stop_and_check() {
+  local active lease="$data/profile/service.lock"
+  active=$(compose ps --status running --status restarting --services)
+  if [[ ${1:-} == start && -e $data/installing && $active != *runtap* ]]; then return; fi
+  if [[ -n $active ]]; then
+    check_profile "$data"
+    mapfile -t running <<< "$active"
+  fi
+  compose stop
+  if [[ -f $lease && ! -L $lease ]]; then
+    exec 8<"$lease"
+    flock -sn 8 || fail 'The service is still running. Stop it and try again.'
+  fi
+  check_profile "$data"
+}
+
 require_local_image() {
   if ! engine image inspect "$1" >/dev/null 2>&1; then
     fail "Image $1 is unavailable. Run upgrade from the matching release directory."
@@ -184,9 +201,12 @@ publish_data() {
 }
 
 start() {
+  exec 8<&-
   require_local_image "$image"
   compose up -d --no-build --wait --wait-timeout 60 "$@" ||
     fail "Startup incomplete. Run $current status and check the container logs."
+  running=()
+  rm -f -- "$data/installing"
 }
 
 case "$1" in
@@ -219,6 +239,7 @@ case "$1" in
       printf 'RUNTAP_LISTEN_IP=127.0.0.1\nRUNTAP_HTTP_PORT=%s\n' "$http_port" >> "$staging/runtap.env"
     fi
     load_release
+    : > "$staging/installing"
     publish_data
     printf 'Installed %s in %s. Manage it with %s.\n' "$(<"$control/VERSION")" "$data" "$current"
     start
@@ -260,8 +281,7 @@ case "$1" in
           --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
         ;;
       start)
-        container=$(compose ps --status running -q runtap)
-        if [[ -n $container ]]; then check_profile "$data"; fi
+        stop_and_check start
         start
         ;;
       invite) compose exec -T runtap runtap operator-invite ;;
@@ -278,12 +298,7 @@ case "$1" in
           [[ $(engine inspect --format '{{.Config.Image}}' "$container") == "$(compose config --images runtap)" ]] ||
             fail 'Deployment differs from saved settings. Finish the upgrade before backing up.'
         fi
-        check_profile "$data"
-        active=$(compose ps --status running --status restarting --services)
-        if [[ -n $active ]]; then
-          mapfile -t running <<< "$active"
-        fi
-        compose stop
+        stop_and_check
         tar -czf "$archive_tmp" -C "$data" runtap.env vault.key profile tls -C "$control" SHA256SUMS
         ln -T -- "$archive_tmp" "$destination"
         printf 'Saved backup to %s\n' "$destination"
@@ -302,7 +317,7 @@ case "$1" in
         else
           load_release
         fi
-        check_profile "$data"
+        stop_and_check
         if [[ ! -L $pending ]]; then
           save_release "$data" upgrade
           load_control "$pending"
