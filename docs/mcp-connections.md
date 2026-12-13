@@ -2,11 +2,14 @@
 
 ## Connect your agent
 
-1. Open **Connections → Agents** and choose **Codex** or **Claude Code**.
+1. Use a current version of Codex CLI or Claude Code. Open **Connections → Agents** and choose your agent.
 2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
-3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
+3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. **Active access** shows that Runtap authorized the agent. Check the connection in the agent using the same `runtap-…` name.
+   - In [Codex CLI](https://developers.openai.com/codex/mcp/), start a new chat and open `/mcp`. Check that the server is active.
+   - For [Claude Code](https://code.claude.com/docs/en/mcp#server-status), the command ends with `claude mcp get <name>`. Look for **Connected** in the final status before starting a new chat. If you see **Needs authentication**, open [`/mcp` in Claude Code](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers), select the server and sign in. Check its status again.
+4. Ask “Which GitHub tools can I use?”
 
-Use a current [Codex CLI](https://developers.openai.com/codex/mcp/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
+If the agent is already configured, choose **Continue** for the same server name and expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
 
 In Codex, you can allow just `runtap_request` for the session. It submits proposals for browser review. Keep separate confirmation for tool calls that change data.
 

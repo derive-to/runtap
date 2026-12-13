@@ -137,7 +137,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.getByRole("list", {name:"Active MCP grants"}).getByText("Codex", {exact:true}).waitFor();
   await button("Copy command").waitFor({state:"detached"});
-  const confirmation = page.getByText("Codex authorized. Start a new chat to use Runtap.", {exact:true});
+  const confirmation = page.getByText(`Codex authorized. Start a new chat in Codex. Open /mcp and check that ${alias} is active.`, {exact:true});
   await confirmation.waitFor();
   await button("Connect Codex").click();
   await button("Continue " + alias).click();

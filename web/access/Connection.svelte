@@ -13,6 +13,7 @@
   import Profile from "./Profile.svelte";
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
+  import AgentCheck from "./AgentCheck.svelte";
   import AgentTask from "./AgentTask.svelte";
   import AgentSetup from "./AgentSetup.svelte";
   import { callbacks, clientLogos, type Agent } from "./clientLogos";
@@ -252,7 +253,7 @@
       {#if revoked}
         <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
       {:else if connected}
-        <p role="status">{grantName(connected)} authorized. Start a new chat to use Runtap.</p>
+        <p role="status">{grantName(connected)} authorized. <AgentCheck agent={connected.client} id={connected.client_id}/></p>
       {/if}
       {#if grantResult?.desktop}
         <Card as="section" class="stack">{@render credentials(grantResult)}</Card>

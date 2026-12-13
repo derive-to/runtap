@@ -1,6 +1,7 @@
 <script lang="ts">
   import { callbacks, clientLogos, type Agent } from "./clientLogos";
   import CopyButton from "../ui/copy-button.svelte";
+  import AgentCheck from "./AgentCheck.svelte";
   import AgentTask from "./AgentTask.svelte";
   import Button from "../ui/button.svelte";
   import { clientAlias, type AccessScope, type Grant } from "./client-scope";
@@ -27,9 +28,12 @@
   const registration = $derived(matches.find(client => client.id === selectedId));
   const alias = $derived(registration && clientAlias(registration.id));
   const shellUrl = $derived("'" + url.replaceAll("'", "'\\''") + "'");
+  const login = $derived(selected === "Codex"
+    ? `codex mcp login ${alias}`
+    : `claude mcp login ${alias} && claude mcp get ${alias}`);
   const command = $derived(selected === "Codex"
     ? `codex mcp add ${alias} --url ${shellUrl} --oauth-client-id ${registration?.id}`
-    : `claude mcp add --scope user --transport http --client-id ${registration?.id} --callback-port 36297 ${alias} ${shellUrl} && claude mcp login ${alias}`);
+    : `claude mcp add --scope user --transport http --client-id ${registration?.id} --callback-port 36297 ${alias} ${shellUrl} && ${login}`);
 
   $effect(() => {
     const fresh = selectedId && grants.find(grant => grant.client_id === selectedId && !existing.includes(grant.id));
@@ -96,19 +100,18 @@
         <p>Open Settings → Connectors → Add custom connector. Name it Runtap and choose OAuth → Your own OAuth client. Leave the client secret blank.</p>
         {@render snippetValue("Server URL", url)}
         {@render snippetValue("Client ID", registration.id)}
+        {#if !authorized}<p>After you approve the connection, start a new chat in {selected}.</p>{/if}
       {:else}
         <p>Run this in Terminal on the computer where you use {selected}. Approve the connection in this browser.</p>
         {@render snippetValue("command", command)}
         <details>
           <summary>Already added?</summary>
           <p>Sign in again to start a new grant. Revoke the previous one if you no longer use it.</p>
-          {@render snippetValue("sign-in command", (selected === "Codex" ? "codex" : "claude") + " mcp login " + alias)}
+          {@render snippetValue("sign-in command", login)}
         </details>
+        <p><AgentCheck agent={selected} id={registration.id}/></p>
       {/if}
-      {#if !authorized}
-        <p>After you approve the connection, start a new chat in {selected}.</p>
-        <AgentTask/>
-      {/if}
+      {#if !authorized}<AgentTask/>{/if}
       <small>Access lasts up to 30 days. Revoke one connection under Active access. Removing a registered client ends all its connections.</small>
     {/if}
   {/if}

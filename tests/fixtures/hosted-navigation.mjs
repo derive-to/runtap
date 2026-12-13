@@ -18,7 +18,18 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     assert.equal(await page.getByRole("button", { name: "Create 12-hour connection" }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     await page.getByRole("button", { name: "Connect Claude Code", exact: true }).click();
-    await page.getByText(/claude mcp add --scope user/).waitFor();
+    const command = page.getByText(/claude mcp add --scope user/);
+    await command.waitFor();
+    const id = await page.getByRole("list", { name: "Registered HTTP clients" })
+      .getByRole("listitem").filter({ hasText: "Claude Code" }).locator("code").textContent();
+    const alias = "runtap-" + id.slice(0, 8);
+    const login = `claude mcp login ${alias} && claude mcp get ${alias}`;
+    assert.equal(await command.textContent(),
+      `claude mcp add --scope user --transport http --client-id ${id} --callback-port 36297 ${alias} '${origin}/mcp' && ${login}`);
+    await page.getByText(`Start a new chat when the final status in Terminal is Connected. If you see Needs authentication, open /mcp in Claude Code, select ${alias} and sign in.`, { exact: true }).waitFor();
+    await page.getByText("Already added?", { exact: true }).click();
+    await page.getByText(login, { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     await page.getByRole("button", { name: "Scoped tokens", exact: true }).click();
     await page.getByRole("button", { name: "Connect agent over HTTP", exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Connect agent over stdio" }).count(), 0);
