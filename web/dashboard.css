@@ -68,7 +68,8 @@
     box-shadow:inset 0 1px 2px oklch(20% .03 260 / .03);
   }
   label > :is(input:not([type=checkbox],[type=radio]),[data-slot="native-select-wrapper"],textarea) {margin-top:6px}
-  label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:-8px}
+  label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:6px}
+  form > label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:-4px}
   label:has(input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:var(--control)}
   input:is([type=checkbox],[type=radio]) {accent-color:var(--accent); width:17px; height:17px; flex:none}
   textarea {resize:vertical}
@@ -185,7 +186,6 @@
   .tool-error {color:oklch(45% .18 24)}
   .app-heading h2 {font-size:21px; letter-spacing:-.03em}
   #create-app-options {border-top:1px solid var(--color-line); padding-top:6px}
-  form > div > label + [data-slot="native-select-wrapper"] {margin-top:6px}
   .panel form, .panel fieldset {max-width:680px}
   .panel:has(>h2) > h2 {margin-bottom:8px}
   .panel dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}

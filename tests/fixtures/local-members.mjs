@@ -75,6 +75,10 @@ try {
 
   await link(operator, "Members & groups").click();
   await operator.getByLabel("Name", { exact: true }).fill("Fixture member");
+  const invitationRole = operator.getByLabel("Invitation role", { exact: true });
+  assert.ok(await invitationRole.evaluate(field =>
+    field.getBoundingClientRect().top > field.labels[0].getBoundingClientRect().bottom
+  ), "Invitation role label must be visible above the control");
   await button(operator, "Create invitation").click();
   const invite = operator.locator("#invite-link").filter({ hasText: /^http:\/\/127\.0\.0\.1:/ });
   await invite.waitFor();
