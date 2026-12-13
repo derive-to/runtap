@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -73,9 +74,14 @@ try {
   assert.ok(samples.integrations.some(item => item.id === "ledger" && item.tools.includes("record")), "Notes should find the bundled notebook");
   const app = "weekly";
   const { files } = await call("runtap_read", { topic: "starter" });
+  const submitted = Date.now();
   const proposal = await call("runtap_request", { action: "deploy", app, files, tools: ["list", "record"] });
   const status = () => call("runtap_status", { request_id: proposal.request_id });
   assert.equal(proposal.status, "pending");
+  const read = () => page.request.get(origin + "/api/mcp/requests/" + proposal.request_id).then(r => r.json());
+  const { decision_due_at, grant } = await read();
+  assert.ok(decision_due_at >= submitted + 900_000 && decision_due_at <= Date.now() + 900_000);
+  assert.ok(decision_due_at < grant.expires_at);
   await stop();
   await start();
   assert.deepEqual(await status(), proposal);
@@ -83,10 +89,20 @@ try {
   const inbox = await (await page.request.get(origin + "/api/mcp/pending")).json();
   assert.equal(inbox.requests.length, 1);
   assert.equal(inbox.requests[0].id, proposal.request_id);
-  await page.goto(proposal.approval_url);
+  assert.equal(inbox.requests[0].decision_due_at, decision_due_at);
+  const deadline = new Date(decision_due_at).toISOString();
+  await page.goto(origin + "/connection?view=approvals");
+  const entry = page.getByRole("link", { name: /Deploy weekly.*Decide by/ });
+  assert.equal(await entry.locator("time").getAttribute("datetime"), deadline);
+  await entry.press("Enter");
   await page.getByRole("heading", { name: /Deploy weekly/ }).waitFor();
+  assert.equal(page.url(), proposal.approval_url);
+  assert.equal(await page.getByText(/Decide by/).locator("time").getAttribute("datetime"), deadline);
+  await page.getByText(/Connection expires/).waitFor();
   await page.getByRole("button", { name: "Approve request", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+  assert.equal(await page.getByText(/Decide by/).count(), 0);
+  assert.equal((await read()).decision_due_at, undefined);
   const ready = await status();
   assert.equal(ready.status, "approved");
   assert.deepEqual(ready.granted_tools.map(tool => tool.name).sort(), ["list", "record"]);
@@ -108,8 +124,44 @@ try {
     await start();
   }});
   await authoredChildren({ browser, page, origin });
+  await checkDeadlines(app);
 } finally {
   await stop();
   await browser.close();
   await rm(home, { recursive: true, force: true });
+}
+
+async function checkDeadlines(app) {
+  const request = name => call("runtap_request", { action: "workflow", app, plan: {
+    name, run_as: "personal", due_at: Date.now() + 3_600_000, every_seconds: 3600, steps: [{ tool: "list", input: {} }],
+  } });
+  const first = await request("Monday report");
+  const second = await request("Weekly planning");
+  await page.clock.install();
+  await page.goto(origin + "/connection?view=approvals");
+  const row = name => page.getByRole("link", { name });
+  await row(/Weekly planning/).waitFor();
+  assert.match(await row(/Monday report/).innerText(), new RegExp(first.request_id.slice(0, 8)));
+  await row(/Weekly planning/).click();
+  await page.getByRole("heading", { name: /Weekly planning/ }).waitFor();
+  assert.equal(page.url(), second.approval_url);
+  const db = new DatabaseSync(join(home, "profile", "host.sqlite"));
+  try {
+    assert.equal(db.prepare("UPDATE workspace_requests SET expires_at=0 WHERE id=?").run(second.request_id).changes, 1);
+  } finally {
+    db.close();
+  }
+  await page.clock.fastForward(900_001);
+  const expired = page.getByRole("alert").filter({hasText: /expired/});
+  await expired.waitFor();
+  await page.reload();
+  await expired.waitFor();
+  assert.equal(await page.getByRole("button", { name: /^(Approve|Deny) request$/ }).count(), 0);
+  const refused = await page.request.post(origin + "/api/mcp/requests/" + second.request_id,
+    { headers: { origin }, data: { approve: true } });
+  assert.equal(refused.status(), 404);
+  await page.goto(origin + "/connection?view=approvals");
+  await row(/Monday report/).waitFor();
+  assert.equal(await row(/Weekly planning/).count(), 0);
+  console.log("PASS distinct requests for the same app, decision deadline across restart, expiry in an open review and after reload.");
 }

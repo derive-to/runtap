@@ -10,6 +10,7 @@
   import { approvalPath as path, followApproval } from "../approval";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
+  import DecisionDeadline from "./DecisionDeadline.svelte";
   import ToolPrompt from "../apps/ToolPrompt.svelte";
 
   type Grant = { id: string; client?: string; transport: string };
@@ -21,7 +22,10 @@
   let drafts = $state<Record<string, string>>({});
   let pending = $state<Record<string, boolean>>({});
   let active = $state<string>();
-  const actions: Record<string,string> = { install:"Install", access:"Change access to", deploy:"Deploy", workflow:"Schedule work in", control:"Update automation in" };
+  const actions: Record<string, string> = {
+    install: "Install", access: "Change access to", deploy: "Deploy", workflow: "Schedule work in", control: "Update automation in",
+    pause: "Pause schedule in", resume: "Resume schedule in", cancel: "Cancel schedule in", run: "Run schedule in",
+  };
   const requested = new URLSearchParams(location.search).get("approval");
   let generation = 0;
   let controller: AbortController | undefined;
@@ -123,7 +127,15 @@
       <ul class="divide-y border-t">
         {#each session.inbox.requests as item (item.id)}
           <li><Button variant="ghost" class="min-h-12 w-full justify-between px-1 text-left" href={"/connection?request=" + item.id}>
-            <span>{actions[item.action] ?? item.action} <bdi>{item.app}</bdi></span><span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{item.status === "uncertain" ? "Check outcome" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
+            <span class="grid min-w-0 gap-0.5 wrap-anywhere">
+              <span>{actions[item.command ?? item.action] ?? item.action} <bdi>{item.app}</bdi></span>
+              {#if item.name}<bdi class="font-normal">{item.name}</bdi>{/if}
+              <span class="text-[13px] font-normal text-muted-foreground">
+                {#if item.decision_due_at}<DecisionDeadline at={item.decision_due_at} id={item.id}/>
+                {:else}Request <code>{item.id.slice(0, 8)}</code>{/if}
+              </span>
+            </span>
+            <span class="inline-flex shrink-0 items-center gap-2 font-normal text-muted-foreground">{item.status === "uncertain" ? "Check outcome" : "Review"} <ArrowRight size={15} aria-hidden="true" /></span>
           </Button></li>
         {/each}
       </ul>

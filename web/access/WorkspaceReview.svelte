@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DecisionDeadline from "./DecisionDeadline.svelte";
   import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
@@ -52,11 +53,13 @@
   };
   type Request = {
     id?: string;
-    status: "pending" | "approved" | "denied" | "applying" | "uncertain" | "failed";
     grant?: { client: string | null; id: string; transport: string; expires_at: number };
     review: Review;
     error?: string;
-  };
+  } & (
+    | { status: "pending"; decision_due_at: number; server_time: number }
+    | { status: "approved" | "denied" | "applying" | "uncertain" | "failed" }
+  );
 
   function stepInputs({ input, from_previous }: Plan["steps"][number]) {
     const mappings = Object.entries(from_previous ?? {});
@@ -82,6 +85,12 @@
 
   onMount(() => { void load(); });
 
+  $effect(() => {
+    if (request?.status !== "pending") return;
+    const timer = setTimeout(() => void load(), request.decision_due_at - request.server_time);
+    return () => clearTimeout(timer);
+  });
+
   async function load(approve?: boolean) {
     if (busy) return;
     if (!/^[a-f0-9]{64}$/i.test(id)) {
@@ -101,7 +110,9 @@
         session.user = undefined;
         session.message = "Sign in again to review this request.";
       } else if (error instanceof RequestError && [403, 404, 410].includes(error.status)) {
-        failure = "This request is unavailable. Check your signed-in account or ask your agent for a new link.";
+        failure = "This request expired or is unavailable. Check your signed-in account or ask your agent for a new link.";
+      } else if (stale) {
+        failure = errorMessage(error);
       } else {
         failure = errorMessage(error) + " Refresh the status before trying again.";
       }
@@ -114,6 +125,8 @@
     }
   }
 </script>
+
+<svelte:document onvisibilitychange={() => { if (!document.hidden && request?.status === "pending") void load(); }} />
 
 <Card as="section" class="stack w-full max-w-[46rem] [&>section]:grid [&>section]:gap-2 [&>section]:border-t [&>section]:pt-4" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
@@ -161,6 +174,7 @@
         <span>Reviewing as <bdi>{session.user?.label}</bdi></span>
       </div>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
+      <p class="font-medium"><DecisionDeadline at={request.decision_due_at} {id}/></p>
       {#if request.grant}
         <p class="text-[13px] text-muted-foreground">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
       {/if}

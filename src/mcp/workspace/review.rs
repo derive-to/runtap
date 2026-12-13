@@ -31,6 +31,7 @@ struct Request {
     grant: Value,
     change: Option<Change>,
     receipt: Value,
+    decision_due_at: Option<i64>,
 }
 
 #[derive(serde::Serialize, Deserialize)]
@@ -244,7 +245,7 @@ impl Workspace {
             "status":"pending",
             "request_id":id,
             "approval_url":format!("{}/connection?request={id}",self.host.origin()),
-            "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. Expires in 15 minutes."
+            "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. The link expires 15 minutes after the original request or when the connection ends, whichever comes first."
         });
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
@@ -359,12 +360,18 @@ impl Workspace {
         if user.cli.is_some() {
             return Err(missing());
         }
-        let (grant_id, review, pending, receipt): (String, String, Option<String>, String) = {
+        let (grant_id, review, pending, receipt, decision_due_at) = {
             let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
             db.query_row(
-                "SELECT r.grant_id,r.review,r.pending,r.receipt FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
+                "SELECT r.grant_id,r.review,r.pending,r.receipt,
+                        CASE WHEN r.pending IS NOT NULL THEN min(r.expires_at,g.expires_at) END
+                 FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
                  WHERE r.id=?1 AND g.subject=?2 AND (r.expires_at IS NULL OR r.expires_at>?3) AND g.expires_at>?3",
-                params![id,user.subject(),now_millis()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+                params![id,user.subject(),now_millis()],
+                |r| Ok((
+                    r.get(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?, r.get(4)?,
+                ))
             ).optional().map_err(internal)?.ok_or_else(missing)?
         };
         let actor = self.host.accounts.resume_workspace(user, grant_id)?;
@@ -377,6 +384,7 @@ impl Workspace {
                 .transpose()
                 .map_err(|_| ApiError::internal())?,
             receipt: serde_json::from_str(&receipt).map_err(|_| ApiError::internal())?,
+            decision_due_at,
         })
     }
 
@@ -403,16 +411,33 @@ impl Workspace {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let mut stmt = db
             .prepare(
-                "SELECT r.id,r.review->>'action',r.review->>'app',r.receipt->>'status' FROM workspace_requests r
-             JOIN agent_grants g ON g.id=r.grant_id
-             WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2
-               AND (r.pending IS NOT NULL OR r.receipt->>'status'='uncertain')
-             ORDER BY r.expires_at,r.id",
+                "SELECT r.id,r.review->>'action',r.review->>'app',r.receipt->>'status',
+                        min(r.expires_at,g.expires_at) AS deadline,
+                        coalesce(r.review->>'$.workflow.plan.name',r.review->>'$.control.schedule.name',
+                                 r.review->>'$.workflow.steps[0].tool',r.review->>'$.control.schedule.tool',
+                                 r.review->>'$.tools[0]'),
+                        r.review->>'$.control.action'
+                 FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
+                 WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2
+                   AND (r.pending IS NOT NULL OR r.receipt->>'status'='uncertain')
+                 ORDER BY deadline,r.id",
             )
             .map_err(internal)?;
-        stmt.query_map(params![user.subject(),now_millis()], |row| Ok(json!({
-            "id":row.get::<_, String>(0)?, "action":row.get::<_, String>(1)?, "app":row.get::<_, String>(2)?, "status":row.get::<_, String>(3)?
-        }))).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)
+        stmt.query_map(params![user.subject(), now_millis()], |row| {
+            let mut item = json!({
+                "id":row.get::<_, String>(0)?, "action":row.get::<_, String>(1)?,
+                "app":row.get::<_, String>(2)?, "status":row.get::<_, String>(3)?,
+            });
+            if item["status"] == "pending" {
+                item["decision_due_at"] = json!(row.get::<_, i64>(4)?);
+                item["name"] = json!(row.get::<_, Option<String>>(5)?);
+                item["command"] = json!(row.get::<_, Option<String>>(6)?);
+            }
+            Ok(item)
+        })
+        .map_err(internal)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(internal)
     }
 
     async fn apply(
@@ -534,6 +559,10 @@ fn display(request: &Request) -> Value {
     let mut result = request.receipt.clone();
     result["review"] = request.review.clone();
     result["grant"] = request.grant.clone();
+    if let Some(deadline) = request.decision_due_at {
+        result["decision_due_at"] = json!(deadline);
+        result["server_time"] = json!(now_millis());
+    }
     result
 }
 
@@ -878,10 +907,19 @@ mod tests {
         let workspace = open();
         let inbox = workspace.pending(&owner).ok().unwrap();
         assert_eq!(inbox.len(), 2);
-        for (id, status) in [(&pending, "pending"), (&interrupted, "uncertain")] {
-            assert!(
-                inbox.contains(&json!({"id":id,"app":"summary","action":"access","status":status}))
-            );
+        let request = workspace.request(&pending, &owner).ok().unwrap();
+        let deadline = &request.grant["expires_at"];
+        assert_eq!(display(&request)["decision_due_at"], *deadline);
+        assert!(inbox.contains(
+            &json!({"id":pending,"app":"summary","action":"access","status":"pending",
+            "decision_due_at":deadline,"name":"list","command":null})
+        ));
+        assert!(inbox.contains(
+            &json!({"id":interrupted,"app":"summary","action":"access","status":"uncertain"})
+        ));
+        for id in [&denied, &interrupted] {
+            let receipt = display(&workspace.request(id, &owner).ok().unwrap());
+            assert!(receipt.get("decision_due_at").is_none());
         }
         assert!(workspace.pending(&colleague).ok().unwrap().is_empty());
         assert!(workspace.request(&pending, &colleague).is_err());
@@ -891,7 +929,6 @@ mod tests {
             assert_eq!(workspace.status(&agent, id).ok().unwrap()["status"], status);
             assert!(workspace.claim(id, true).is_err());
         }
-        let request = workspace.request(&pending, &owner).ok().unwrap();
         assert_eq!(request.receipt["status"], "pending");
         assert!(matches!(request.change, Some(Change::Access(version)) if version=="version-a"));
         let claims = std::thread::scope(|s| {
