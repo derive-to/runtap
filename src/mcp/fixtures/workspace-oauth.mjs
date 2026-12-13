@@ -101,4 +101,51 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   await page.goto(origin + "/connection");
   await button("Scoped tokens").waitFor();
   console.log("PASS empty workspace OAuth consent, scope isolation, denied request, rotation and revocation.");
+  const codexRegistration = page.waitForResponse(r => r.url() === path && r.request().method() === "POST");
+  await button("Connect Codex").click();
+  const codex = await codexRegistration;
+  assert.equal(codex.request().postDataJSON().redirect_uri, "http://127.0.0.1/callback");
+  const {client_id: id} = await codex.json();
+  const alias = "runtap-" + id.slice(0,8);
+  await page.getByText(`codex mcp add ${alias} --url '${resource}' --oauth-client-id ${id}`, {exact:true}).waitFor();
+  tokens = undefined;
+  const loopback = new StreamableHTTPClientTransport(new URL(resource), {
+    authProvider: {...authProvider, clientInformation: () => ({client_id:id, issuer:origin})},
+  });
+  const client = new Client({name:"Loopback client",version:"1"});
+  await assert.rejects(client.connect(loopback));
+  const consent = await page.context().newPage();
+  await consent.route(redirect + "?*", route => route.fulfill({body:"Callback received"}));
+  await consent.goto(authorization.href);
+  await consent.getByText(redirect, {exact:false}).waitFor();
+  await consent.getByRole("button", {name:"Allow",exact:true}).click();
+  await consent.waitForURL(url => url.origin + url.pathname === redirect);
+  const code = new URL(consent.url()).searchParams.get("code");
+  const changed = await fetch(origin + "/oauth/token", {
+    method:"POST", body:new URLSearchParams({
+      code, client_id:id, resource, code_verifier:verifier, redirect_uri:"http://127.0.0.1:39125/callback",
+      grant_type:"authorization_code",
+    }),
+  });
+  assert.equal(changed.status,400);
+  await loopback.finishAuth(code);
+  await client.close();
+  const connected = await connect(tokens.access_token);
+  assert.ok((await connected.listTools()).tools.some(tool => tool.name === "runtap_search"));
+  await connected.close();
+  await consent.close();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("list", {name:"Active MCP grants"}).getByText("Codex", {exact:true}).waitFor();
+  await button("Copy command").waitFor({state:"detached"});
+  const confirmation = page.getByText("Codex connected. Start a new chat to use Runtap.", {exact:true});
+  await confirmation.waitFor();
+  await button("Connect Codex").click();
+  await button("Continue " + alias).click();
+  await page.getByText("Already added?", {exact:true}).click();
+  await page.getByText("codex mcp login " + alias, {exact:true}).waitFor();
+  await button("Revoke Codex").click();
+  await confirmation.waitFor({state:"detached"});
+  await page.getByText("Client registration and linked grants revoked.", {exact:true}).waitFor();
+  await assert.rejects(connect(tokens.access_token));
+  console.log("PASS Codex setup uses an ephemeral callback port and binds exchange to the user-approved URL.");
 }

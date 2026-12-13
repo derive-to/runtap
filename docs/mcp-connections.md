@@ -6,7 +6,7 @@
 2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
 3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
 
-Use a current [Codex CLI](https://developers.openai.com/codex/config-reference/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
+Use a current [Codex CLI](https://developers.openai.com/codex/mcp/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
 
 In Codex, you can allow just `runtap_request` for the session. It submits proposals for browser review. Keep separate confirmation for tool calls that change data.
 
@@ -39,8 +39,11 @@ Tool access applies to the reviewed version. Maintenance access lets the
 agent read source and propose updates. Each update needs another decision.
 A workflow has its own approval and can run without interactive tool grants.
 It runs under the displayed identity and follows that app’s account links.
-Revoking the agent stops its access. To stop the automation too, open
-**Runs** and pause or cancel it.
+Revoking a grant stops new calls and pending one-off runs that rely on it.
+Apps and approved workflows keep their own permissions. In **Connections →
+Agents**, choose **View automations** for a grant to find and pause its
+recurring work. You can also follow this link immediately after revoking
+the grant. For runs already in progress, check **Activity**.
 
 For another renewable client, register an OAuth client below and check
 **Let this agent discover apps and request access**. Allow specific personal

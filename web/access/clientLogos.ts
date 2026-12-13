@@ -9,3 +9,10 @@ export const clientLogos = {
   "Claude Desktop": claude,
   "MCP JSON": mcp,
 };
+
+export const callbacks = {
+  Codex: "http://127.0.0.1/callback",
+  "Claude Code": "http://localhost:36297/callback",
+  "Claude Desktop": "https://claude.ai/api/mcp/auth_callback",
+};
+export type Agent = keyof typeof callbacks;

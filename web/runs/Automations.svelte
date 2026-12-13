@@ -66,6 +66,7 @@
   const filters = listFilters();
   let limit = $state(40);
   const items = $derived(schedules.loadError ? [] : schedules.data ?? []);
+  const emptyTitle = $derived(schedules.data ? (connection ? "No automations from this connection" : "No recurring work yet") : "Recurring work");
   const attention = $derived(items.filter(item => item.issue).length);
   const paused = $derived(items.filter(item => item.rule.manually_paused).length);
   const terms = $derived(filters.text.trim().toLowerCase().split(/\s+/));
@@ -88,7 +89,7 @@
     </div>
   {/if}
   <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Find a schedule" placeholder="Search by name, app, tool or day"
-    emptyTitle={!items.length && !schedules.loadError && !filters.text && !filters.status ? (schedules.data ? "No recurring work yet" : "Recurring work") : undefined}
+    emptyTitle={!items.length && !schedules.loadError && !filters.text && !filters.status ? emptyTitle : undefined}
     refreshLabel="Refresh automations" refresh={schedules.load} busy={schedules.loading} oninput={() => limit = 40}>
     <NativeSelect aria-label="Automation status" bind:value={filters.status} onchange={() => limit = 40}>
       <option value="">All automations{items.length ? " (" + items.length + ")" : ""}</option>

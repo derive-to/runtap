@@ -15,6 +15,7 @@
   import AppToolAccess from "./AppToolAccess.svelte";
   import AgentTask from "./AgentTask.svelte";
   import AgentSetup from "./AgentSetup.svelte";
+  import { callbacks, clientLogos, type Agent } from "./clientLogos";
   import ClientScope from "./ClientScope.svelte";
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
@@ -48,7 +49,12 @@
   let records = $state<Grant[]>([]);
   const active = activeGrants(() => records);
   const grants = $derived(active());
-  const clientIds = $derived(new Set(clients.map(client => client.id)));
+  const registrations = $derived(new Map(clients.map(client => [client.id, client])));
+  function agentLogo(client: Client | undefined) {
+    if (client?.workspace && callbacks[client.name as Agent] === client.redirect_uri) {
+      return clientLogos[client.name as Agent];
+    }
+  }
   let cliSessions = $state<CliSession[]>([]);
   let inventory = $state<Inventory>([]);
   let inventoryLoaded = $state(false);
@@ -65,6 +71,7 @@
   let tokenPermissions = $state<Permissions>({ schedule: false, read: false, subscribe: false });
   let registrationResult = $state("");
   let revoked = $state<string>();
+  let confirmed = $state<string>();
   let grantResult = $state<GrantResult>();
   const { action, fail, pending } = accountActions();
 
@@ -77,14 +84,15 @@
   }
 
   async function loadClients(): Promise<void> {
-    const revision = clientRevision;
+    const revision = ++clientRevision;
     clientsFailed = false;
     try {
       const list = await api<Client[]>("/api/oauth/clients");
-      if (revision !== clientRevision) return loadClients();
+      if (revision !== clientRevision) return;
       clients = list;
       clientsLoaded = true;
     } catch (error) {
+      if (revision !== clientRevision) return;
       clientsFailed = true;
       throw error;
     }
@@ -118,6 +126,7 @@
   let grantsStale = $state(false);
   const workspace = $derived(workspaceGrants(grants, mcpUrl));
   const authorized = $derived(!grantsStale && workspace.length > 0);
+  const connected = $derived(!grantsStale && workspace.find(grant => grant.id === confirmed));
   async function loadGrants() {
     const current = ++grantsRead;
     try {
@@ -138,16 +147,20 @@
       throw error;
     }
   }
-  async function loadCliSessions() { cliSessions = await api<CliSession[]>("/api/cli/sessions"); }
+  let cliRead = 0;
+  async function loadCliSessions() {
+    const current = ++cliRead;
+    const updated = await api<CliSession[]>("/api/cli/sessions");
+    if (current === cliRead) cliSessions = updated;
+  }
 
   onMount(() => {
     if (!setup) return;
-    void Promise.all([loadClients(), loadGrants(), ...(hosted ? [loadCliSessions()] : [])]).catch(fail);
-    const refresh = () => {
-      if (!document.hidden) void Promise.all([loadGrants(), loadClients()]).catch(fail);
-    };
-    document.addEventListener("visibilitychange", refresh);
-    return () => document.removeEventListener("visibilitychange", refresh);
+    const refresh = () => void Promise.all([loadClients(), loadGrants(), hosted && loadCliSessions()]).catch(fail);
+    const visible = () => { if (!document.hidden) refresh(); };
+    refresh();
+    document.addEventListener("visibilitychange", visible);
+    return () => document.removeEventListener("visibilitychange", visible);
   });
 
   function toolSelection(allowed: string) {
@@ -196,7 +209,7 @@
   function scopeLabels(scope: AccessScope & { workspace?: boolean; maintenance?: string[]; permissions: Permissions }) {
     const { schedule, read, subscribe } = scope.permissions;
     return [
-      scope.workspace && "Workspace discovery", toolScopeLabel(scope),
+      scope.workspace && "Can discover integrations and request access", toolScopeLabel(scope),
       scope.maintenance?.length && "Source and schedule access for " + scope.maintenance.join(", "),
       schedule && "Schedule runs", read && "Read results", subscribe && "Subscribe to events",
     ].filter(Boolean);
@@ -234,13 +247,15 @@
     <Members />
   {:else}
     <div id="connection-setup" class="stack gap-5 pt-1">
+      {#if revoked}
+        <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
+      {:else if connected}
+        <p role="status">{grantName(connected)} connected. Start a new chat to use Runtap.</p>
+      {/if}
       {#if grantResult?.desktop}
         <Card as="section" class="stack">{@render credentials(grantResult)}</Card>
       {:else if !grantResult && authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
         <AgentTask/>
-      {/if}
-      {#if revoked}
-        <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
       {/if}
       {#if grants.length || grantsStale || (focusGrant && grantsLoaded && focusGrant !== revoked)}
         <Card as="section">
@@ -256,17 +271,22 @@
           {/if}
           <ul id="agent-grants" class="record-list empty:hidden" aria-label="Active MCP grants">
             {#each grants as grant (grant.id)}
+              {@const client = grant.client_id ? registrations.get(grant.client_id) : undefined}
+              {@const logo = agentLogo(client)}
               <li class="scroll-my-24 rounded-md focus:outline-2 focus:outline-offset-4 focus:outline-ring" id={"grant-" + grant.id} tabindex="-1">
                 <div class="section-heading">
                   <div>
-                    <strong>{grantName(grant)}</strong>
-                    <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
-                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : grant.workspace ? "Can discover integrations and request access" : "No tools granted")}</p>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      {#if logo}<img src={logo} class="size-5" alt=""/>{/if}
+                      <strong>{grantName(grant)}</strong>
+                      <small>· {grant.client_id ? clientAlias(grant.client_id) : grant.id.slice(0,12)}</small>
+                    </div>
+                    <p>{scopeLabels(grant).join(" · ") || (grant.unverified?.length ? "Tool access unknown" : "No tools granted")}</p>
                     <small>Expires {new Date(grant.expires_at).toLocaleString()}{grant.client_id ? " · " + grant.id.slice(0,12) : ""}</small>
                     {#if grant.workspace}<div class="mt-1 text-[13px]">{@render automations(grant.id)}</div>{/if}
                   </div>
                   <div class="actions">
-                    {#if grant.client_id && clientIds.has(grant.client_id)}
+                    {#if client}
                       <Button variant="outline" onclick={() => document.getElementById("client-" + grant.client_id)?.focus()}>Manage access</Button>
                     {/if}
                     <Button variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" type="button" disabled={pending[grant.id]} onclick={() => action(grant.id, async () => {
@@ -300,7 +320,8 @@
       {#if clientsFailed}
         <Button variant="outline" onclick={() => loadClients().catch(fail)}>Retry agent setup</Button>
       {:else if clientsLoaded && !grantResult}
-        <AgentSetup {authorized} connectDesktop={() => issue("stdio", "desktop")} issuing={!!pending.issue} {clients} {added} {hosted} url={mcpUrl} />
+        <AgentSetup grants={authorized ? workspace : []} connected={id => {confirmed = id; revoked = undefined;}}
+          connectDesktop={() => issue("stdio", "desktop")} issuing={!!pending.issue} {clients} {added} {hosted} url={mcpUrl} />
       {/if}
       <nav class="flex flex-wrap gap-1 border-t pt-3 text-muted-foreground max-sm:[&>button]:px-2 max-sm:[&>button]:text-[13px]" aria-label="Connection shortcuts">
         <Button variant="ghost" onclick={manageClients}>Manage clients</Button>
