@@ -41,6 +41,7 @@
   h2 {font-size:18px}
   h3,legend {font-size:15px}
   p {text-wrap:pretty; max-width:68ch}
+  p a:not([data-slot]) {text-decoration:underline}
   small,dt {font-size:13px; color:var(--color-subtle)}
   code,pre,textarea {font: .9em/1.6 var(--font-mono)}
   pre {padding:16px; border-radius:9px; background:var(--color-paper); white-space:pre-wrap; overflow:auto; max-height:50vh}
@@ -144,7 +145,7 @@
   .shell:not(.guest) {background:white;min-height:100dvh}
   @media(min-width:961px) {
     .shell:not(.guest) {display:grid;grid-template-columns:var(--rail) minmax(0,1fr);align-items:start}
-    .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;border:0;border-right:1px solid var(--color-line);z-index:3}
+    .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;overflow-y:auto;scrollbar-width:thin;border:0;border-right:1px solid var(--color-line);z-index:3}
     .shell:not(.guest) .rail {display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;align-items:start;gap:24px;padding:18px 12px 12px;width:auto;min-height:100%}
     .workspace-brand {padding-left:8px}
     .brand-copy {font-size:16px;letter-spacing:-.035em;font-weight:650}
@@ -161,19 +162,19 @@
     .shell.compact {--rail:68px}
     .compact .workspace-brand {padding:0;flex-direction:column;gap:12px}
     .compact .brand-copy,.compact .nav-label,.compact .profile-copy,.compact .profile svg {display:none}
-    .compact #navigation a {position:relative;justify-content:center;padding-inline:0;min-height:44px}
+    .compact #navigation a {anchor-name:--item;anchor-scope:--item;position:relative;justify-content:center;padding-inline:0;min-height:44px}
     .compact #navigation [data-slot=badge] {position:absolute;top:-3px;right:-4px;font-size:11px;line-height:16px;min-width:18px;padding:0 4px}
-    .compact #navigation:not(.dismissed) a:is(:hover,:focus-visible)::after {
-      content:attr(aria-label);position:absolute;left:calc(100% + 10px);white-space:nowrap;
+    .compact #navigation a.hint:is(:hover,:focus-visible)::after {
+      content:attr(aria-label);position:fixed;left:var(--rail);white-space:nowrap;
       padding:5px 9px;border-radius:6px;background:var(--color-primary);
       color:var(--color-primary-foreground);font-size:12px;pointer-events:none
     }
+    @supports (anchor-scope:--item) {
+      .compact #navigation a::after {position-anchor:--item;top:anchor(center);transform:translateY(-50%)}
+    }
     .compact #open-release-notice span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   }
-  @media(min-width:961px) and (max-height:660px) {
-    .shell:not(.guest) .bar {height:auto;min-height:100dvh;position:relative}
-    .shell:not(.guest) .rail {min-height:100dvh}
-  }
+
   .apps-layout {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
   .directory #app-list li + li {border-top:1px solid var(--color-line);padding-top:2px}
   #workspace:has(.welcome) .page-title {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}

@@ -89,7 +89,15 @@ try {
     await run.getByRole("button", { name: "Run tool" }).click();
     await page.waitForFunction(() => document.getElementById("tool-result").textContent);
     assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { notes: [{ id: 1, message }] });
+    const sidebarWidth = () => page.getByRole("banner").evaluate(node => node.offsetWidth);
+    const expanded = await sidebarWidth();
+    await byButton("Collapse sidebar").press("Enter");
+    await byButton("Expand sidebar").waitFor();
+    assert.ok(await sidebarWidth() < expanded);
+    await screenshot(page, "05-compact");
     await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await byButton("Expand sidebar").isHidden());
+    assert.equal(await byLink("Apps").innerText(), "Apps");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await screenshot(page, "06-mobile-tool");
     await byLink("Apps").click();
@@ -133,6 +141,10 @@ try {
     await byLink("Connections").click();
     await byButton("Manage clients").click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await byButton("Expand sidebar").press("Enter");
+    await byButton("Collapse sidebar").waitFor();
+    assert.equal(await sidebarWidth(), expanded);
   }
   assert.deepEqual(errors, []);
   console.log(baseline ? "Captured packaged baseline Ledger flow" : "PASS clean dashboard installed Ledger, ran and read back a note, and separated tools, runs, and deployments on desktop and mobile");

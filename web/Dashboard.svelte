@@ -56,7 +56,7 @@
     catch { return false; }
   }
 
-  let dismissed = $state(false);
+  let hint = $state("");
   let compact = $state(sidebarPreference());
   function toggleSidebar() {
     compact = !compact;
@@ -166,7 +166,7 @@
 <svelte:head><title>{title} · Runtap</title></svelte:head>
 <svelte:window onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
-  dismissed = true;
+  hint = "";
   if (menu) {
     menu = false;
     document.getElementById("menu")?.focus();
@@ -196,9 +196,9 @@
       {/if}
     </div>
     {#if session.user}
-      <nav id="navigation" class:dismissed aria-label="Workspace">
+      <nav id="navigation" aria-label="Workspace">
         {#snippet link([href,label,Icon]: typeof nav[number])}
-          <a {href} onpointerenter={() => dismissed = false} onfocus={() => dismissed = false}
+          <a {href} class:hint={hint === href} onpointerenter={() => hint = href} onfocus={() => hint = href}
             aria-label={href === inbox && count ? label + ", " + count + " pending" : label}
             class:profile={href === profileLink[0]} aria-current={current?.[0] === href ? "page" : undefined}>
             {#if href === profileLink[0] && session.user}
