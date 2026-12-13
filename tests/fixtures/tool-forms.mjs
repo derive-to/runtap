@@ -226,16 +226,30 @@ try {
   }
 
   const plan = join(profile, "weekly.json");
+  const [{digest}] = cli("versions", "form-tools");
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  await writeFile(plan, JSON.stringify({
+    run_as: "personal", every_seconds: 3600,
+    steps: [
+      { tool: "record", input: { ...typed, reference: "RT-42" } },
+      { tool: "record", version: "0".repeat(64), input: { ...typed, reference: "RT-43" } },
+    ],
+  }));
+  assert.throws(() => cli("workflow", "form-tools", "--plan", plan), /A workflow step targets a different build/);
+  assert.deepEqual(cli("schedules", "form-tools"), []);
   for (const reference of ["RT-42", "RT-43"]) {
     await writeFile(plan, JSON.stringify({
       name: "Release check " + reference,
       run_as: "personal",
       cron: { expression: "0 9 * * MON", timezone: "UTC" },
-      steps: [{ tool: "record", input: { ...typed, reference } }],
+      steps: [{ tool: "record", version: reference === "RT-42" ? digest : undefined, input: { ...typed, reference } }],
     }));
     cli("workflow", "form-tools", "--plan", plan);
   }
   const [first, second] = cli("schedules", "form-tools");
+  assert.equal(first.steps[0].version, digest);
+  assert.equal(second.steps[0].version, digest);
+  console.log("PASS a mismatched step version saved no schedule. Pinned and unpinned plans both resolved to the expected build.");
   await button("Runs").click();
   const schedule = id => page.locator("#recurring-schedules > li").filter({ hasText: id });
   await schedule(first.id).waitFor();
