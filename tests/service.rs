@@ -1307,3 +1307,46 @@ fn interrupted_setup_is_retryable_but_an_incomplete_restore_cannot_start() {
     successful(cli(&profile, &["start"]));
     successful(cli(&profile, &["stop"]));
 }
+
+#[test]
+fn restored_profiles_require_an_intact_queue_before_review_and_resume() {
+    use std::fs;
+
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let queue = profile.join("jobs.sqlite");
+    let saved = home.path().join("original");
+    let hold = profile.join("restore-hold");
+    let review = ["start", "--review-restored"];
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+
+    for args in [&review[..], &["start"], &["resume-restored"]] {
+        let held = hold.exists();
+        fs::rename(&queue, &saved).unwrap();
+        rusqlite::Connection::open(&queue)
+            .unwrap()
+            .execute_batch("CREATE TABLE unrelated (id INTEGER)")
+            .unwrap();
+        let before = fs::read(&queue).unwrap();
+        let result = cli(&profile, args);
+        if result.status.success() {
+            successful(cli(&profile, &["stop"]));
+            panic!("{args:?} accepted a database without a queue");
+        }
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("no such table: recurring_schedules")
+        );
+        assert!(fs::read(&queue).unwrap() == before);
+        assert_eq!(hold.exists(), held);
+        fs::rename(&saved, &queue).unwrap();
+        if !held {
+            successful(cli(&profile, &review));
+            successful(cli(&profile, &["stop"]));
+            assert!(hold.exists());
+        }
+    }
+    successful(cli(&profile, &["resume-restored"]));
+    successful(cli(&profile, &["stop"]));
+    assert!(!hold.exists());
+}
