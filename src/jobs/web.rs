@@ -982,6 +982,54 @@ struct WorkflowStepBody {
     from_previous: BTreeMap<String, String>,
 }
 
+impl WorkflowStepBody {
+    fn validate_input(&self, schema: &Value) -> Reply<()> {
+        if self.from_previous.is_empty() {
+            return validate_input(schema, &self.input);
+        }
+        let mut partial = self.input.clone();
+        let fields = partial
+            .as_object_mut()
+            .ok_or_else(|| job_error(JobError::Invalid("workflow input bindings")))?;
+        for name in self.from_previous.keys() {
+            fields.insert(name.clone(), Value::Null);
+        }
+        let validator = jsonschema::options()
+            .offline()
+            .build(schema)
+            .map_err(|_| ApiError::internal())?;
+        let impossible = validator.iter_errors(&partial).any(|error| {
+            let rule = error.evaluation_path().as_str();
+            if error.instance_path().is_empty() {
+                return matches!(
+                    rule,
+                    "" | "/type"
+                        | "/required"
+                        | "/additionalProperties"
+                        | "/propertyNames"
+                        | "/minProperties"
+                        | "/maxProperties"
+                );
+            }
+            let literal = self.input.pointer(error.instance_path().as_str()).is_some();
+            if let Some(field) = rule
+                .strip_prefix("/properties/")
+                .or_else(|| rule.strip_prefix("/patternProperties/"))
+            {
+                return literal || !field.contains('/');
+            }
+            literal && rule.starts_with("/additionalProperties/")
+        });
+        if impossible {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "The input and fields from the previous step do not match the tool schema.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 async fn create_workflow(
     request: JobRequest,
     Json(body): Json<WorkflowBody>,
@@ -1070,9 +1118,9 @@ pub(super) async fn submit_workflow(
                         entry.insert(active_target(state, target)?)
                     }
                 };
-                let input = step.from_previous.is_empty().then_some(&step.input);
-                let tool = validate_tool(manifest, &step.tool, input)?;
-                if input.is_some() && tool.approval_policy.is_some() {
+                let tool = tool_definition(manifest, &step.tool)?;
+                step.validate_input(&tool.input)?;
+                if step.from_previous.is_empty() && tool.approval_policy.is_some() {
                     policies.push(steps.len());
                 }
                 steps.push(WorkflowStep {
@@ -1325,7 +1373,7 @@ async fn create_webhook(
             state, store, app, ..
         } = scope;
         let (version, manifest) = active_target(state, app)?;
-        let tool = validate_tool(&manifest, &body.tool, None)?;
+        let tool = tool_definition(&manifest, &body.tool)?;
         let pins = [(app.to_owned(), version.clone())];
         let issued = scope.enqueue(pins, true, || {
             store.create_webhook(
@@ -1598,23 +1646,15 @@ pub(super) fn active_target(state: &HostState, app: &str) -> Reply<(String, Mani
     ))
 }
 
-pub(super) fn validate_tool<'a>(
-    manifest: &'a Manifest,
-    tool: &str,
-    input: Option<&Value>,
-) -> Reply<&'a ToolDefinition> {
-    let definition = manifest
+fn tool_definition<'a>(manifest: &'a Manifest, tool: &str) -> Reply<&'a ToolDefinition> {
+    manifest
         .tools
         .iter()
         .find(|item| item.name == tool)
-        .ok_or_else(ApiError::not_found)?;
-    if let Some(input) = input {
-        validate_input(&definition.input, input)?;
-    }
-    Ok(definition)
+        .ok_or_else(ApiError::not_found)
 }
 
-pub(super) fn check_input_numbers(input: &Value) -> Reply<()> {
+fn check_input_numbers(input: &Value) -> Reply<()> {
     crate::apps::runtime::check_input_numbers(input)
         .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))
 }
