@@ -92,7 +92,7 @@
           {/if}
         </div>
         {#each step?.accounts ?? [] as account}
-          {@const label = account.label ?? account.previous_label ?? "Account changed"}
+          {@const label = account.label ?? account.current_label ?? "Account changed"}
           <small class="block">
             <bdi>{label}</bdi>{#if label !== account.slot} · <bdi>{account.slot}</bdi>{/if} · {account.hint}
             {#if account.change}<span class="text-destructive"> · {account.change === "relink" ? "Check link" : "Needs new approval"}</span>{/if}

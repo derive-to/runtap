@@ -891,15 +891,14 @@ fn with_job_review<T>(
                 bindings,
             )
         }).map_err(|error| match error {
-            crate::apps::runtime::InvocationError::Account(crate::access::AccountError::StaleApproval) if workflow.is_some() => ApiError(
-                StatusCode::CONFLICT,
-                "The workflow account changed. Restore the original account to review this step, or stop the workflow.",
-            ),
-            crate::apps::runtime::InvocationError::Account(crate::access::AccountError::StaleApproval) if let Some(pins) = &job.selected_accounts => {
-                let message = if matches!(Selections::new(state, actor).change(app, pins), Ok(Some(AccountChange::Relink))) {
-                    "Restore the original link before reviewing, or cancel this run."
-                } else {
-                    "The reviewed account changed. Cancel this run and request a new run with the current account."
+            crate::apps::runtime::InvocationError::Account(crate::access::AccountError::StaleApproval) if workflow.is_some() || job.selected_accounts.is_some() => {
+                let change = job.selected_accounts.as_ref().and_then(|pins|
+                    Selections::new(state, actor).change(app, pins).ok().flatten());
+                let message = match (workflow.is_some(), change) {
+                    (true, Some(AccountChange::Replace)) => "This run can no longer use the reviewed account. Check completed steps before requesting a new run.",
+                    (true, _) => "The workflow account changed. Restore the original account to review this step, or stop the workflow.",
+                    (false, Some(AccountChange::Relink)) => "Restore the original link before reviewing, or cancel this run.",
+                    (false, _) => "The reviewed account changed. Check remaining work before you request a new run with the current account.",
                 };
                 ApiError(StatusCode::CONFLICT, message)
             },
@@ -1217,20 +1216,26 @@ async fn authored_runs(
     Query(input): Query<AuthoredListInput>,
 ) -> Reply<Json<AuthoredPage>> {
     job_scope(request, move |scope| {
-        job_json(scope.store.authored_page(scope.app, input, |job| {
-            scope.can_see_authored(&job.identity)
-        }))
+        let mut page = scope
+            .store
+            .authored_page(scope.app, input, |job| {
+                scope.can_see_authored(&job.identity)
+            })
+            .map_err(job_error)?;
+        scope.check_authored(&mut page.items)?;
+        Ok(Json(page))
     })
     .await
 }
 
 async fn authored_run(request: JobItem) -> Reply<Json<AuthoredRun>> {
     item_scope(request, |scope, id| {
-        job_json(
-            scope
-                .store
-                .authored_run(scope.app, id, |job| scope.can_see_authored(&job.identity)),
-        )
+        let mut run = scope
+            .store
+            .authored_run(scope.app, id, |job| scope.can_see_authored(&job.identity))
+            .map_err(job_error)?;
+        scope.check_authored(std::slice::from_mut(&mut run))?;
+        Ok(Json(run))
     })
     .await
 }
@@ -1479,10 +1484,26 @@ impl JobScope<'_> {
         self.visible(identity).unwrap_or(false)
     }
 
+    fn check_authored(&self, runs: &mut [AuthoredRun]) -> Reply<()> {
+        let ids = runs
+            .iter()
+            .filter_map(|run| run.review.as_ref().map(|review| review.id.as_str()));
+        let mut changes = blocked_reviews(self.state, self.actor, ids).map_err(job_error)?;
+        for review in runs.iter_mut().filter_map(|run| run.review.as_mut()) {
+            review.account_change = changes.remove(&review.id);
+        }
+        Ok(())
+    }
+
     fn check_waiting<'a>(&self, jobs: impl IntoIterator<Item = &'a mut JobSummary>) -> Reply<()> {
         let waiting = jobs
             .into_iter()
-            .filter(|job| job.state == super::State::AwaitingApproval)
+            .filter(|job| {
+                matches!(
+                    job.state,
+                    super::State::AwaitingApproval | super::State::Pending
+                )
+            })
             .collect::<Vec<_>>();
         let mut changes = blocked_reviews(
             self.state,

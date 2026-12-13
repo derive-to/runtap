@@ -84,6 +84,8 @@ pub(crate) struct AuthoredRun {
 pub(crate) struct StepReview {
     pub id: String,
     pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) account_change: Option<super::selections::AccountChange>,
 }
 
 #[derive(Serialize)]
@@ -304,6 +306,7 @@ impl JobStore {
                 |row| {
                     let review = match job.summary.state {
                         State::AwaitingApproval => Some(StepReview {
+                            account_change: None,
                             id: row.get(3)?,
                             tool: row.get(4)?,
                         }),

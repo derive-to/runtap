@@ -6,11 +6,11 @@ export function recovery(change: AccountChange, schedule = false) {
   return schedule ? "Cancel this schedule and request a replacement." : "Cancel this run and request a new one with the current account.";
 }
 
-type Step = { account_change?: AccountChange; id: string; app_id: string; tool: string; state: string };
+type Step = { waiting_for_input?: boolean; account_change?: AccountChange; id: string; app_id: string; tool: string; state: string };
 export type Workflow = { id: string; steps: Step[]; state: string; created_at: number };
 export type PlanStep = {
   app_id: string; app_name?: string; tool: string; version: string; retired: boolean; approval_required: boolean;
-  accounts?: {slot: string; label: string | null; previous_label?: string; change?: AccountChange; hint: string}[];
+  accounts?: {slot: string; label: string | null; current_label?: string; change?: AccountChange; hint: string}[];
 };
 
 export function workflowRuns(base: () => string, denied: () => void) {

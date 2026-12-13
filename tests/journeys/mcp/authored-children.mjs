@@ -208,7 +208,87 @@ export async function authoredChildren({ browser, page, origin }) {
     const session = dashboardSession(member, origin);
     await checkLineage(session, owner, invite.id);
     await checkResultAccess(session);
+    await blockedChild(member, session, origin);
   } finally {
     await member.close();
+  }
+}
+
+async function blockedChild(page, { api, authorize }, origin) {
+  const app = "outgoing";
+  const base = "apps/" + app;
+  const code = `import {defineApp,workflow} from "@runtap/sdk";
+    const input={type:"object"};
+    export default defineApp({
+      accounts:{work:{origin:'${service}',scope:"personal"}},
+      workflows:{send:workflow({input},async({step})=>step.runMutation("save","deliver",{}))},
+      tools:{
+        start:{input,run:({workflows})=>workflows.start({workflow:"send",input:{},key:"mail"})},
+        deliver:{input,approval:true,run:()=>({saved:true})},
+        read:{input,readOnly:true,run:()=>({ok:true})},
+        gate:{input,readOnly:true,network:{},run:()=>({ok:true})}
+      }
+    })`;
+  await api("apps", "POST", { id: app });
+  const revision = await api(base + "/source", "PUT", {
+    files: [{ path: "app.ts", base64: Buffer.from(code).toString("base64") }],
+  });
+  await api(base + "/deploy", "POST", revision);
+  const token = () => randomBytes(32).toString("hex");
+  const { id } = await api("accounts", "POST", { origin: service, label: "Work", token: token() });
+  await api(base + "/accounts/work", "PUT", { account: id });
+  const { client } = await authorize("Draft agent", { workspace: true }, { app, account: id });
+  try {
+    const plan = {
+      run_as: "personal",
+      due_at: Date.now(),
+      steps: [
+        { tool: "start", input: {} },
+        { tool: "gate", input: {}, approval_required: true },
+        { tool: "read", input: {} },
+      ],
+    };
+    const request = await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } });
+    const approved = await api("mcp/requests/" + request.structuredContent.request_id, "POST", { approve: true });
+    const route = base + "/workflows/" + approved.id;
+    const flow = await waitFor(api, route, (row) => row.steps[0].state === "completed");
+    const child = (await api(base + "/jobs/" + flow.steps[0].id)).result;
+    const path = base + "/workflow-runs/" + child.id;
+    const { review } = await waitFor(api, path, (row) => row.review);
+    const action = base + "/jobs/" + review.id;
+    assert.notEqual(review.id, child.id);
+    const decision = await api(action + "/approval");
+    await api("accounts/" + id, "PUT", { token: token() });
+    const inbox = (await api("mcp/pending")).jobs.find((job) => job.id === review.id);
+    assert.equal(inbox.account_change, "replace");
+    const steps = (await api(route)).steps;
+    assert.equal(steps[0].account_change, undefined);
+    assert.equal(steps[1].account_change, undefined);
+    assert.equal(steps[2].state, "pending");
+    assert.equal(steps[2].account_change, "replace");
+    assert.equal((await api(path)).review.account_change, "replace");
+    assert.equal((await api(base + "/workflow-runs")).items[0].review.account_change, "replace");
+    const rejected = await api(action + "/approval", "GET", undefined, 409);
+    assert.match(rejected.error, /Check completed steps/);
+    assert.doesNotMatch(rejected.error, /Restore/);
+    assert.deepEqual(await api(action + "/approve", "POST", { token: decision.token }, 409), rejected);
+    await page.goto(origin + "/connection?view=approvals");
+    await page
+      .locator('a[href$="run=workflow-' + child.id + '"]')
+      .getByText("Blocked", { exact: true })
+      .click();
+    const card = page.locator("#authored-workflows");
+    await card.getByRole("button", { name: "Terminate run" }).waitFor();
+    assert.equal(await card.getByRole("button", { name: "Approve step" }).count(), 0);
+    if (process.env.RUNTAP_MCP_BROWSER_EVIDENCE) {
+      await card.screenshot({ path: process.env.RUNTAP_MCP_BROWSER_EVIDENCE + "/blocked-child.png" });
+    }
+    await card.getByRole("button", { name: "Terminate run" }).click();
+    await waitFor(api, path, (row) => row.status === "terminated");
+    assert.equal((await api("mcp/pending")).jobs.some((job) => job.id === review.id), false);
+    await api(route, "DELETE");
+    console.log("PASS Replaced credentials flag only future affected steps and the authored child review.");
+  } finally {
+    await client.close();
   }
 }

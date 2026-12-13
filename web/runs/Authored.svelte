@@ -9,13 +9,14 @@
   import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import type { App, Manifest } from "../apps/model";
+  import type { AccountChange } from "./workflows";
   import { panel } from "./panel.svelte";
   let { app, target, definitions = {}, onPermissionError }: {
     app: App; target?: string; definitions?: NonNullable<Manifest["workflows"]>; onPermissionError: () => void;
   } = $props();
   type Run = {
     id: string; workflow: string; version: string; status: string; created_at: number;
-    output?: unknown; error?: string; step?: string; review?: {id: string; tool: string};
+    output?: unknown; error?: string; step?: string; review?: {id: string; tool: string; account_change?: AccountChange};
   };
   const path = $derived(appPath(app.id) + "/workflow-runs");
   type Page = {items:Run[]; next?:string};
@@ -76,7 +77,7 @@
   {/if}
   {#if runs.status}<p role="alert">{runs.status}</p>{:else if !runs.data}<p role="status">Loading workflow…</p>{/if}
   {#each runs.data?.items ?? [] as run (run.id)}
-    {@const state = run.review ? "Review required" : labels[run.status] ?? run.status}
+    {@const state = run.review?.account_change ? "Blocked" : run.review ? "Review required" : labels[run.status] ?? run.status}
     {@const date = new Date(run.created_at)}
     {#snippet details()}
       <time class="text-[13px] text-muted-foreground" datetime={date.toISOString()}>{date.toLocaleString()}</time>
@@ -88,7 +89,7 @@
       {/if}
       {#if "output" in run}<h4>Result</h4><ToolResult result={run.output}/>{/if}
       {#if run.error}<p>Failure reason: {run.error}</p>{/if}
-      {#if run.review && run.version === app.active?.digest}
+      {#if run.review && !run.review.account_change && run.version === app.active?.digest}
         {#if target}
           {#key run.review.id}
             <Approval kind="step" path={appPath(app.id) + "/jobs/" + run.review.id} reload={refreshDecision}/>
@@ -97,8 +98,15 @@
           <Button href={workflowUrl(app.id, run.id)}>Review step</Button>
         {/if}
       {:else if active(run)}
-        {#if run.review}<p>Restore the earlier app version to review this step, or stop the workflow.</p>{/if}
-        <Button variant="outline" disabled={runs.busy} onclick={() => runs.change(() => api(path + "/" + encodeURIComponent(run.id), "DELETE"))}>Terminate run</Button>
+        {#if run.review?.account_change}
+          <p>{run.review.account_change === "relink" ? "Restore the original account link to review this step." : "This run can no longer use the reviewed account. Check completed steps before requesting a new run."}</p>
+        {:else if run.review}
+          <p>Restore the earlier app version to review this step, or stop the workflow.</p>
+        {/if}
+        <Button variant="outline" disabled={runs.busy} onclick={() => runs.change(async () => {
+          await api(path + "/" + encodeURIComponent(run.id), "DELETE");
+          await refreshInbox();
+        })}>Terminate run</Button>
       {/if}
     {/snippet}
     {#if target}

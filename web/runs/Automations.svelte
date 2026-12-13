@@ -46,7 +46,7 @@
       const other = identities.get(action);
       identities.set(action, {tools: other && other.tools !== tools ? "" : tools, repeated: !!other});
       const key = [rule.name, tools, schedule, owner].join(" ");
-      const accounts = rule.steps?.flatMap(step => step.accounts?.map(account => account.label ?? account.previous_label) ?? []);
+      const accounts = rule.steps?.flatMap(step => step.accounts?.map(account => account.label ?? account.current_label) ?? []);
       const search = [rule.app_name, rule.app_id, key, action, accounts, weekdayTerms(rule), issue, rule.last_state, rule.id,
         rule.manually_paused ? "paused" : ""].join(" ").toLowerCase();
       counts.set(key, (counts.get(key) ?? 0) + 1);

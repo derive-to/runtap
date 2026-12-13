@@ -21,7 +21,7 @@ pub(super) struct StepAccount {
     label: Option<String>,
     hint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    previous_label: Option<String>,
+    current_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) change: Option<AccountChange>,
 }
@@ -68,7 +68,7 @@ impl<'a> Selections<'a> {
         for (key, pin) in pins {
             let slot = key.split('/').next().unwrap_or(key).to_owned();
             let label = current.get(&(slot.clone(), pin.clone())).cloned();
-            let (previous_label, change) = if label.is_some() {
+            let (current_label, change) = if label.is_some() {
                 (None, None)
             } else {
                 let owned = match &self.owned {
@@ -89,7 +89,7 @@ impl<'a> Selections<'a> {
                 slot,
                 label,
                 hint: pin.chars().take(8).collect(),
-                previous_label,
+                current_label,
                 change,
             });
         }
@@ -125,9 +125,11 @@ pub(crate) fn blocked_reviews<'a>(
         .ok_or(JobError::ExecutorStopped)?
         .connect(false)?;
     let mut query = db.prepare(
-        "SELECT id,app_id,selected_accounts FROM scheduled_jobs
-         WHERE id IN (SELECT value FROM json_each(?1)) AND state='awaiting_approval'
-           AND selected_accounts IS NOT NULL",
+        "SELECT target.value, job.app_id, job.selected_accounts
+         FROM json_each(?1) AS target
+         LEFT JOIN authored_workflow_runs AS step ON step.review_id=target.value
+         JOIN scheduled_jobs AS job ON job.id=coalesce(step.job,target.value)
+         WHERE job.state IN ('awaiting_approval','pending') AND job.selected_accounts IS NOT NULL",
     )?;
     let mut rows = query.query([serde_json::to_string(&ids)?])?;
     let mut selections = Selections::new(state, actor);
