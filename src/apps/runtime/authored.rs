@@ -73,38 +73,60 @@ impl WorkflowLease {
         if let Some((manifest, index)) = &self.reviewed {
             let job = self.claim.job();
             runtime.apps.require_active(app, &job.summary.version)?;
-            let tool = &manifest.tools[*index];
-            let approved = job
-                .approval_bindings
-                .as_ref()
-                .ok_or(InvocationError::Forbidden)?;
-            if matches!(phase, InvocationPhase::BeforeDispatch) {
-                let (identities, mut credentials) = runtime.accounts.with_workflow_links(
+            if matches!(phase, InvocationPhase::BeforeDispatch)
+                || !runtime.accounts.approved_links_current(
+                    app,
+                    caller.account_caller(),
+                    &review_slots(manifest, caller, Some(&manifest.tools[*index])),
+                    job.approval_bindings
+                        .as_ref()
+                        .ok_or(InvocationError::Forbidden)?,
+                )?
+            {
+                runtime.accounts.with_workflow_links(
                     app,
                     None,
                     caller.account_caller(),
                     &review_slots(manifest, caller, None),
                     self.scope.origin_tool.as_deref(),
-                    |links, credentials| (links, credentials),
-                )?;
-                if identities != self.scope.bindings {
-                    return Err(AccountError::StaleApproval.into());
-                }
-                credentials.retain(|key, _| tool.permits_account(binding_slot(key)));
-                if &credentials != approved {
-                    return Err(InvocationError::ApprovalRequired);
-                }
-            } else if !runtime.accounts.approved_links_current(
-                app,
-                caller.account_caller(),
-                &review_slots(manifest, caller, Some(tool)),
-                approved,
-            )? {
-                return Err(AccountError::StaleApproval.into());
+                    |links, credentials| self.check_links(&links, &credentials, phase),
+                )??;
             }
         }
         if let Some(tool) = &self.scope.origin_tool {
             caller.confirm(&runtime.accounts, app, tool, Some(false))?;
+        }
+        Ok(())
+    }
+
+    fn check_links(
+        &self,
+        identities: &ApprovalBindings,
+        credentials: &ApprovalBindings,
+        phase: InvocationPhase,
+    ) -> Result<()> {
+        if identities != &self.scope.bindings {
+            return Err(AccountError::StaleApproval.into());
+        }
+        let Some((manifest, index)) = &self.reviewed else {
+            return Ok(());
+        };
+        let approved = self
+            .claim
+            .job()
+            .approval_bindings
+            .as_ref()
+            .ok_or(InvocationError::Forbidden)?;
+        let tool = &manifest.tools[*index];
+        if !credentials
+            .iter()
+            .filter(|(key, _)| tool.permits_account(binding_slot(key)))
+            .eq(approved)
+        {
+            return Err(match phase {
+                InvocationPhase::BeforeDispatch => InvocationError::ApprovalRequired,
+                InvocationPhase::Running => InvocationError::WorkflowCredentialsChanged,
+            });
         }
         Ok(())
     }
@@ -177,18 +199,27 @@ pub(crate) struct AuthoredExecution {
 enum WorkflowApproval {
     Credentials(ApprovalBindings),
     Identities(ApprovalBindings),
+    Parent(WorkflowLease),
 }
 
 impl WorkflowApproval {
-    fn check(&self, identities: &ApprovalBindings, credentials: &ApprovalBindings) -> Result<()> {
+    fn check(
+        &self,
+        identities: &ApprovalBindings,
+        credentials: &ApprovalBindings,
+    ) -> Result<Option<&Claim>> {
         let current = match self {
             Self::Credentials(expected) => expected == credentials,
             Self::Identities(expected) => expected == identities,
+            Self::Parent(lease) => {
+                lease.check_links(identities, credentials, InvocationPhase::Running)?;
+                return Ok(Some(&lease.claim));
+            }
         };
         if !current {
             return Err(AccountError::StaleApproval.into());
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -250,7 +281,6 @@ impl AppRuntime {
             ResultSources::new(),
             None,
             None,
-            None,
         )
     }
 
@@ -268,13 +298,16 @@ impl AppRuntime {
         mut sources: ResultSources,
         approval: Option<&WorkflowApproval>,
         transaction: Option<&InvocationTransaction>,
-        parent: Option<&Claim>,
     ) -> Result<AuthoredRun> {
         let definition = manifest
             .workflows
             .get(&request.workflow)
             .ok_or(InvocationError::Forbidden)?;
         validate_tool_input(&definition.input, &request.input)?;
+        let origin_tool = match approval {
+            Some(WorkflowApproval::Parent(lease)) => lease.scope.origin_tool.as_deref(),
+            _ => origin_tool,
+        };
         let identity = caller.authored_identity();
         let slots = review_slots(manifest, caller, None);
         let enqueue = |active: Option<&str>| {
@@ -285,9 +318,10 @@ impl AppRuntime {
                 &slots,
                 origin_tool,
                 |bindings, credentials| {
-                    if let Some(review) = approval {
-                        review.check(&bindings, &credentials)?;
-                    }
+                    let parent = match approval {
+                        Some(review) => review.check(&bindings, &credentials)?,
+                        None => None,
+                    };
                     bind_sources(&mut sources, app, manifest, &bindings)?;
                     let due_at = now_millis();
                     store
@@ -572,21 +606,18 @@ impl ApplicationContext {
         let version = self.version.clone();
         let manifest = self.manifest.clone();
         let runtime = self.runtime.clone();
-        let (origin, parent) = match &self.authority {
-            ExecutionAuthority::Workflow(lease) => (
-                lease.scope.origin_tool.as_ref(),
-                Some(Arc::clone(&lease.claim)),
-            ),
-            _ => (None, None),
+        let source = self.tool.clone();
+        let approval = match &self.authority {
+            ExecutionAuthority::Workflow(lease) => Some(WorkflowApproval::Parent(lease.clone())),
+            ExecutionAuthority::Active => self
+                .approved_bindings
+                .clone()
+                .map(WorkflowApproval::Credentials),
+            ExecutionAuthority::ManagedWebhook(_) => self
+                .approved_bindings
+                .clone()
+                .map(WorkflowApproval::Identities),
         };
-        let source = origin.unwrap_or(&self.tool).clone();
-        let approval = self
-            .approved_bindings
-            .clone()
-            .map(|pins| match self.authority {
-                ExecutionAuthority::Active => WorkflowApproval::Credentials(pins),
-                _ => WorkflowApproval::Identities(pins),
-            });
         let transaction = match action {
             WorkflowAction::Start { .. } => self.data_transaction().await?,
             _ => None,
@@ -686,7 +717,6 @@ impl ApplicationContext {
                         inherited,
                         approval.as_ref(),
                         transaction.as_deref(),
-                        parent.as_deref(),
                     )?;
                     if !sources_allowed(&run.sources) {
                         return Err(InvocationError::Forbidden);

@@ -74,6 +74,8 @@ pub enum InvocationError {
     ApprovalRequired,
     #[error("The app's approval rule denied this tool call")]
     ApprovalDenied,
+    #[error("Account credentials changed while the workflow step was running")]
+    WorkflowCredentialsChanged,
     #[error("This step exceeds the workflow history limit")]
     CheckpointLimit,
     #[error("App storage is unavailable")]

@@ -418,6 +418,9 @@ async fn advance(
         Ok(output) => checkpoint(&name, tag, output, now_millis()),
         Err(InvocationError::Runner(RunnerError::Busy)) => Progress::Defer(Deferral::Busy),
         Err(InvocationError::CheckpointLimit) => Progress::Fail("checkpoint size"),
+        Err(InvocationError::WorkflowCredentialsChanged) => {
+            retry(&options, "account access changed")
+        }
         Err(InvocationError::Store(StoreError::IncompatibleMigrations)) => {
             Progress::Fail("app schema changed")
         }
