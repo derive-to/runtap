@@ -24,7 +24,7 @@
     | { state: "complete"; result: unknown; approvedInput?: string };
 
   let { app, tools, selected, onSelect, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
-    selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess?: (purpose: string) => void;
+    selected: string; onSelect: (name: string) => void; connections?: Manifest["connections"]; onAccess?: (purpose: string, tool: string) => void;
     app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
   } = $props();
   const connection = $derived(connections?.[selected]);
@@ -59,6 +59,11 @@
       await navigator.clipboard.writeText(JSON.stringify(run.result,null,2));
       copied = true;
     } catch { error = "Could not copy. Open the JSON response to select it."; }
+  }
+
+  function setup() {
+    const accounts = tool?.network?.accounts;
+    onAccess?.(accounts?.length === 1 ? accounts[0] : "", selected);
   }
 
   function readInput() {
@@ -215,7 +220,7 @@
       </NativeSelect>
       <small class="tool-description -mt-1 text-[13px]">{tool.readOnly ? "Read only" : "May write"}{tool.description ? " · " + tool.description : ""}</small>
       {#if accountAction && onAccess}
-        <Button type="button" variant="outline" onclick={() => onAccess?.(tool?.network?.accounts[0] ?? "")}>{accountAction}</Button>
+        <Button type="button" variant="outline" onclick={setup}>{accountAction}</Button>
       {/if}
       <div id="tool-fields">
         {#each tools.filter(item => item.name === selected || drafts.has(item.name)) as item (item.name)}
@@ -239,7 +244,7 @@
             {#if connection === "shared"}
               <p>Ask an app editor to check the shared account.</p>
             {:else if !accountAction && onAccess && connection !== "no_account"}
-              <Button variant="link" onclick={() => onAccess?.(tool?.network?.accounts[0] ?? "")}>Check account links</Button>
+              <Button variant="link" onclick={setup}>Check account links</Button>
             {/if}
           {/if}
           <a href="/activity">View activity</a>

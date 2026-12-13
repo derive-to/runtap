@@ -45,8 +45,13 @@
   const preferred = $derived(app.integration && manifest?.tools.find(tool =>
     tool.readOnly && manifest?.connections?.[tool.name] === "no_account"));
 
-  function connect(purpose: string) {
-    onPane("access", {purpose});
+  function connect(purpose: string, tool?: string) {
+    onPane("access", {purpose, tool});
+  }
+
+  function browseAccounts() {
+    if (touched && toolVersion && requestedTool) toolVersion.initial = requestedTool;
+    onPane("access", {purpose: "", tool: ""});
   }
 
   function explore(tool: string) {
@@ -174,7 +179,7 @@
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
       <Access {app} {manifest} {resumed} {requestedTool} selected={purpose} onSelect={connect}
-        onReset={() => onPane("access", { purpose: "", tool: "" })} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
+        onReset={browseAccounts} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}

@@ -21,14 +21,22 @@
     return name === kind ? kind + " account" : name + " · " + kind;
   }
   const tool = $derived(manifest?.tools.find(item => item.name === requestedTool));
-  const target = $derived(selected || tool?.network?.accounts[0]);
-  const slot = $derived.by(() => {
-    if (target) return slots.find(([name]) => name === target);
-    if (!requestedTool || (tool && !tool.network)) return slots[0];
-  });
+  const purposes = $derived(tool ? tool.network?.accounts ?? Object.keys(manifest?.accounts ?? {}) : []);
+  const target = $derived(selected || (purposes.length === 1 ? purposes[0] : undefined));
+  const slot = $derived(target || requestedTool ? slots.find(([name]) => name === target) : slots[0]);
   const available = $derived(manifest?.tools.filter(tool => tool.readOnly && manifest?.connections?.[tool.name] === "no_account") ?? []);
   const purpose = $derived(manifest?.tools.filter(tool => slot && tool.network?.accounts.includes(slot[0])) ?? []);
 </script>
+
+{#snippet picker(value: string)}
+  <Label for="slot-name">Account purpose</Label>
+  <NativeSelect id="slot-name" required {value} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>
+    {#if !value}<option value="" disabled>Choose an account purpose</option>{/if}
+    {#each slots as [name, definition], i (name)}
+      {#if value || purposes.includes(name)}<option value={name}>{purposeLabel(names[i], definition.scope)}</option>{/if}
+    {/each}
+  </NativeSelect>
+{/snippet}
 
 <div class="card-stack" data-app-pane="access">
   {#if slot && manifest}
@@ -46,20 +54,24 @@
         request={new URL("/apps?" + new URLSearchParams({ app: app.id, view: "access", purpose: slot[0] }), location.origin).href}
         setup={app.integration ? setup : undefined} definition={slot[1]} bind:locked {onChanged} {onError}>
         {#if slots.length > 1}
-          <Label for="slot-name">Account purpose</Label>
-          <NativeSelect id="slot-name" required value={slot[0]} disabled={locked} onchange={event => onSelect(event.currentTarget.value)}>
-            {#each slots as [name, definition], i (name)}<option value={name}>{purposeLabel(names[i], definition.scope)}</option>{/each}
-          </NativeSelect>
+          {@render picker(slot[0])}
           {#if purpose.length}
             <small>{purpose.slice(0,3).map(tool => displayName(tool.name)).join(" · ")}{purpose.length > 3 ? " +" + (purpose.length - 3) : ""}</small>
           {/if}
         {/if}
       </AccountSlot>
     {/key}
+  {:else if !target && purposes.length > 1 && slots.some(([name]) => purposes.includes(name))}
+    <section class="grid max-w-md gap-2">
+      {@render picker("")}
+      {#if !app.editable && purposes.some(name => manifest?.accounts[name]?.scope === "app")}
+        <p>Ask an app editor to check the shared account.</p>
+      {/if}
+    </section>
   {:else if target || requestedTool}
     <section class="grid max-w-md justify-items-start gap-3 py-2">
       <p role="status">
-        {#if target && manifest?.accounts[target]?.scope === "app"}
+        {#if target ? manifest?.accounts[target]?.scope === "app" : purposes.length}
           Ask an app editor to check the shared account.
         {:else if target}
           This account purpose is unavailable in the installed version.
