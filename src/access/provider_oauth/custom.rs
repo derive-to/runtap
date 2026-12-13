@@ -17,7 +17,7 @@ use crate::{
     access::{
         Account, AccountError, Principal,
         accounts::{
-            CustomAccountSave, OAuthSaveTarget,
+            OAuthConsent,
             provider_clients::{
                 Audience, Authentication, ClientAccess, CreateClient, validate_client_id,
             },
@@ -308,30 +308,19 @@ impl ProviderOAuth {
                 if !can_reconnect(declaration) {
                     return Err(Error::Identity);
                 }
-                state.accounts.oauth_target(
-                    actor,
-                    &declaration.family(&account.slot.origin)?,
-                    &id,
-                )?;
                 Target::Existing(id)
             }
             _ => return Err(AccountError::Invalid.into()),
         };
         account.check_expected(&target, input.expected_link.as_deref())?;
-        let require_granted_scope = match &target {
-            Target::New(_) => false,
-            Target::Existing(id) => !state
-                .accounts
-                .list_for_origin(actor, Some(&account.slot.origin))?
-                .into_iter()
-                .any(|candidate| {
-                    candidate.id == *id
-                        && candidate
-                            .grants
-                            .iter()
-                            .any(|grant| grant == account.slot.provider())
-                }),
+        let request = account.requested_access()?;
+        let saved = match &input.client {
+            Choice::Saved(client) => Some((client.id.as_str(), client.revision, &request)),
+            _ => None,
         };
+        let require_granted_scope = state
+            .accounts
+            .needs_explicit_scopes(actor, account.consent(&target, saved)?)?;
         let scopes = &declaration.scopes;
         let discovery = self
             .discover(
@@ -657,46 +646,41 @@ impl ProviderOAuth {
         bundle: TokenBundle,
         client_revision: Option<(&str, i64, &ClientAccess)>,
     ) -> Result<Account> {
-        let accounts = &state.accounts;
-        let slot = slot_for(&context.name, &context.slot);
+        let consent = context.consent(&target, client_revision)?;
         let encoded = bundle.encode()?;
-        let declaration = context.declaration()?;
-        let family = declaration.family(&context.slot.origin)?;
-        let linked = context.reviewed_link(&target);
-        let save = |target, slot| {
-            state
-                .apps
-                .pin_versions([(context.app.clone(), context.version.clone())], || {
-                    accounts.save_custom_oauth(
-                        actor,
-                        CustomAccountSave {
-                            app: &context.app,
-                            linked,
-                            slot,
-                            target,
-                            client_revision,
-                            allowed_origins: &declaration.allowed_origins,
-                            family: &family,
-                            identity: bundle.identity(),
-                        },
-                        &encoded,
-                    )
-                })
-                .map_err(|_| Error::State)?
-                .map_err(|error| match error {
-                    AccountError::StaleApproval => Error::ConfigurationChanged,
-                    other => other.into(),
-                })
-        };
-        let account = match target {
-            Target::New(label) => save(OAuthSaveTarget::New(&label), slot)?,
-            Target::Existing(id) => save(OAuthSaveTarget::Existing(&id), slot)?,
-        };
-        Ok(account)
+        state
+            .apps
+            .pin_versions([(context.app.clone(), context.version.clone())], || {
+                state
+                    .accounts
+                    .save_custom_oauth(actor, consent, bundle.identity(), &encoded)
+            })
+            .map_err(|_| Error::State)?
+            .map_err(|error| match error {
+                AccountError::StaleApproval => Error::ConfigurationChanged,
+                other => other.into(),
+            })
     }
 }
 
 impl AppAccount {
+    fn consent<'a>(
+        &'a self,
+        target: &'a Target,
+        client_revision: Option<(&'a str, i64, &'a ClientAccess)>,
+    ) -> Result<OAuthConsent<'a>> {
+        let declaration = self.declaration()?;
+        Ok(OAuthConsent {
+            app: &self.app,
+            linked: self.reviewed_link(target),
+            slot: slot_for(&self.name, &self.slot),
+            target,
+            client_revision,
+            allowed_origins: &declaration.allowed_origins,
+            family: declaration.family(&self.slot.origin)?,
+        })
+    }
+
     fn requested_access(&self) -> Result<ClientAccess> {
         let declaration = self.declaration()?;
         let resource = &self.slot.origin;

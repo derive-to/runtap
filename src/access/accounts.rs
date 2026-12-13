@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    AuthorizedAgent, Principal, account_policy, provider_oauth::ProviderOAuth, random_secret,
+    AuthorizedAgent, Principal, account_policy,
+    provider_oauth::{ProviderOAuth, Target},
+    random_secret,
     users::user_active,
 };
 
@@ -168,20 +170,14 @@ pub(super) struct OAuthVersion {
     nonce: Vec<u8>,
 }
 
-pub(super) struct CustomAccountSave<'a> {
+pub(super) struct OAuthConsent<'a> {
     pub(super) linked: Option<&'a str>,
     pub(super) app: &'a str,
     pub(super) slot: Slot<'a>,
-    pub(super) target: OAuthSaveTarget<'a>,
+    pub(super) target: &'a Target,
     pub(super) client_revision: Option<(&'a str, i64, &'a provider_clients::ClientAccess)>,
     pub(super) allowed_origins: &'a [String],
-    pub(super) family: &'a str,
-    pub(super) identity: &'a str,
-}
-
-pub(super) enum OAuthSaveTarget<'a> {
-    New(&'a str),
-    Existing(&'a str),
+    pub(super) family: String,
 }
 
 struct Binding {
@@ -1229,76 +1225,56 @@ impl Accounts {
         Ok(result)
     }
 
-    pub(super) fn oauth_target(&self, actor: &Principal, family: &str, id: &str) -> Result<()> {
+    pub(super) fn needs_explicit_scopes(
+        &self,
+        actor: &Principal,
+        consent: OAuthConsent<'_>,
+    ) -> Result<bool> {
+        let Target::Existing(id) = consent.target else {
+            return Ok(false);
+        };
         let db = self.db()?;
-        owned_oauth_identity(&db, actor, family, id).map(drop)
+        let tx = db.unchecked_transaction()?;
+        owned_oauth_identity(&tx, actor, &consent.family, id)?;
+        consent.check(&tx, actor)?;
+        let known = tx
+            .prepare_cached("SELECT 1 FROM provider_oauth_grants WHERE account=?1 AND provider=?2")?
+            .exists(params![id, consent.slot.provider])?;
+        Ok(!known)
     }
 
     pub(super) fn save_custom_oauth(
         &self,
         actor: &Principal,
-        save: CustomAccountSave<'_>,
+        save: OAuthConsent<'_>,
+        identity: &str,
         encoded: &[u8],
     ) -> Result<Account> {
         self.write(|tx| {
-            require_current_browser_session(tx, actor)?;
-            allowed(can_use(
-                tx,
-                save.app,
-                actor.subject(),
-                save.slot.scope == SlotScope::App,
-            )?)?;
-            let selected = match &save.target {
-                OAuthSaveTarget::Existing(id) if save.slot.many => Some(*id),
-                _ => None,
-            };
-            if !save.slot.many || selected.is_some() {
-                Self::check_link(
-                    tx,
-                    save.app,
-                    actor,
-                    &save.slot,
-                    selected,
-                    save.linked.unwrap_or_default(),
-                )?;
-            }
-            let origin = save.slot.oauth_origin.ok_or(AccountError::Invalid)?;
-            let resources = if let Some((id, revision, request)) = save.client_revision {
-                provider_clients::approved_resources(
-                    tx,
-                    actor,
-                    id,
-                    revision,
-                    request,
-                    save.allowed_origins,
-                )?
-            } else {
-                vec![origin]
-            };
-            let resources = serde_json::to_string(&resources).map_err(|_| AccountError::Invalid)?;
+            let resources = save.check(tx, actor)?;
             let mut account = match save.target {
-                OAuthSaveTarget::New(label) => {
+                Target::New(label) => {
                     let identity = Zeroizing::new(
-                        serde_json::to_vec(save.identity).map_err(|_| AccountError::Cipher)?,
+                        serde_json::to_vec(identity).map_err(|_| AccountError::Cipher)?,
                     );
-                    self.insert_account(tx, actor, save.family, label, &identity, true)?
+                    self.insert_account(tx, actor, &save.family, label, &identity, true)?
                 }
-                OAuthSaveTarget::Existing(id) => {
-                    let (label, sealed) = owned_oauth_identity(tx, actor, save.family, id)?;
+                Target::Existing(id) => {
+                    let (label, sealed) = owned_oauth_identity(tx, actor, &save.family, id)?;
                     let stored = self.vault.open(
-                        &associated_data(id, actor.subject(), save.family, true),
+                        &associated_data(id, actor.subject(), &save.family, true),
                         &sealed,
                     )?;
                     let former: String =
                         serde_json::from_slice(&stored).map_err(|_| AccountError::Cipher)?;
-                    if former != save.identity {
+                    if former != identity {
                         return Err(AccountError::IdentityMismatch);
                     }
                     health::revise_consent(tx, id)?;
                     Account {
-                        id: id.into(),
+                        id: id.clone(),
                         label,
-                        provider: save.family.into(),
+                        provider: save.family,
                         oauth: true,
                         grants: Vec::new(),
                     }
@@ -1307,14 +1283,10 @@ impl Accounts {
             let provider = save.slot.provider;
             let aad = associated_data(&account.id, actor.subject(), provider, true);
             let sealed = self.vault.seal(&aad, encoded)?;
-            let saved = tx.execute(
+            tx.execute(
                 "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4,?5)
                  ON CONFLICT(account,provider) DO UPDATE SET resources=excluded.resources,
-                     nonce=excluded.nonce, ciphertext=excluded.ciphertext
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM account_links WHERE account=?1 AND oauth_grant=?2
-                     AND oauth_origin NOT IN (SELECT value FROM json_each(?3))
-                 )",
+                     nonce=excluded.nonce, ciphertext=excluded.ciphertext",
                 params![
                     account.id,
                     provider,
@@ -1323,9 +1295,6 @@ impl Accounts {
                     sealed.ciphertext
                 ],
             )?;
-            if saved == 0 {
-                return Err(AccountError::IncompleteGrant);
-            }
             account.grants = tx
                 .prepare(
                     "SELECT provider FROM provider_oauth_grants WHERE account=?1 ORDER BY provider",
@@ -1369,6 +1338,66 @@ impl Accounts {
     pub(crate) fn open_webhook(&self, id: &str, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         self.vault
             .open_blob(format!("runtap-managed-webhook-v1:{id}").as_bytes(), blob)
+    }
+}
+
+impl OAuthConsent<'_> {
+    fn check(&self, tx: &Connection, actor: &Principal) -> Result<String> {
+        require_current_browser_session(tx, actor)?;
+        allowed(can_use(
+            tx,
+            self.app,
+            actor.subject(),
+            self.slot.scope == SlotScope::App,
+        )?)?;
+        let selected = match self.target {
+            Target::Existing(id) if self.slot.many => Some(id.as_str()),
+            _ => None,
+        };
+        if !self.slot.many || selected.is_some() {
+            Accounts::check_link(
+                tx,
+                self.app,
+                actor,
+                &self.slot,
+                selected,
+                self.linked.unwrap_or_default(),
+            )?;
+        }
+        let origin = self.slot.oauth_origin.ok_or(AccountError::Invalid)?;
+        let resources = if let Some((id, revision, request)) = self.client_revision {
+            provider_clients::approved_resources(
+                tx,
+                actor,
+                id,
+                revision,
+                request,
+                self.allowed_origins,
+            )?
+        } else {
+            vec![origin]
+        };
+        let resources = serde_json::to_string(&resources).map_err(|_| AccountError::Invalid)?;
+        if let Target::Existing(id) = self.target {
+            let other = tx
+                .prepare_cached(
+                    "SELECT 1 FROM account_links WHERE account=?1 AND oauth_grant=?2
+                 AND oauth_origin NOT IN (SELECT value FROM json_each(?3))
+                 AND NOT (app=?4 AND slot=?5 AND subject=?6)",
+                )?
+                .exists(params![
+                    id,
+                    self.slot.provider,
+                    resources,
+                    self.app,
+                    self.slot.name,
+                    subject_for(self.slot.scope, actor.subject()),
+                ])?;
+            if other {
+                return Err(AccountError::IncompleteGrant);
+            }
+        }
+        Ok(resources)
     }
 }
 
@@ -1416,16 +1445,18 @@ fn write_link(
         |row| row.get(0),
     )?)?;
     if slot.many {
-        db.execute(
-            "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
-             AND (oauth_origin IS NOT ?5 OR
-                  COALESCE(oauth_grant,(SELECT provider FROM provider_accounts WHERE id=account))<>?4)",
-            params![app, slot.name, subject, slot.provider, slot.oauth_origin],
-        )?;
-
         let count = db.query_row(
-            "SELECT count(*) FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3 AND account<>?4",
-            params![app, slot.name, subject, account],
+            "SELECT count(*) FROM account_links l JOIN provider_accounts a ON a.id=l.account
+             WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.account<>?4
+               AND l.oauth_origin IS ?5 AND COALESCE(l.oauth_grant,a.provider)=?6",
+            params![
+                app,
+                slot.name,
+                subject,
+                account,
+                slot.oauth_origin,
+                slot.provider
+            ],
             |row| row.get::<_, i64>(0),
         )?;
         if count >= MAX_LINKS {
@@ -1439,7 +1470,8 @@ fn write_link(
     }
     db.execute(
         "INSERT INTO account_links VALUES (?1,?2,?3,?4,?5,?6)
-         ON CONFLICT(app,slot,subject,account) DO NOTHING",
+         ON CONFLICT(app,slot,subject,account) DO UPDATE SET
+            oauth_grant=excluded.oauth_grant,oauth_origin=excluded.oauth_origin",
         params![
             app,
             slot.name,

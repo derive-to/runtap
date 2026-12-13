@@ -70,7 +70,7 @@ struct Pending {
     target: Target,
 }
 
-enum Target {
+pub(super) enum Target {
     New(String),
     Existing(String),
 }
