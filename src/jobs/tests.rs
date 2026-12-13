@@ -2088,24 +2088,27 @@ fn mutation_budget_matches_exact_checkpoint_size_and_depth() {
     assert!(!limit.permits(&output));
 }
 
-#[tokio::test]
-#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
-async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_write() {
+async fn authored_fixture(
+    profile: &Path,
+) -> (
+    JobStore,
+    crate::apps::runtime::AppRuntime,
+    Arc<crate::access::Accounts>,
+    crate::access::Principal,
+) {
     use crate::{
         access::Accounts,
         apps::{AppStore, SourceFile, runtime::AppRuntime},
-        runner::RunnerError,
     };
 
-    let dir = tempfile::tempdir().unwrap();
-    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    let store = JobStore::open(profile.join("jobs.sqlite")).unwrap();
     let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
-    let apps = AppStore::open(dir.path()).unwrap();
-    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
-    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    let apps = AppStore::open(profile).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    let owner = crate::access::users::fixture_principal(profile, "owner");
     apps.create("ledger").unwrap();
     accounts.register_app("ledger", &owner).unwrap();
-    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts).unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone()).unwrap();
     let source = SourceFile {
         path: "app.ts".into(),
         bytes: include_str!("../../tests/fixtures/authored-workflow.ts")
@@ -2120,6 +2123,124 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
         .deploy_new("ledger", &revision, &owner)
         .await
         .unwrap();
+    (store, runtime, accounts, owner)
+}
+
+async fn execute_authored(store: &JobStore, runtime: &crate::apps::runtime::AppRuntime) {
+    let due = store.next_due().unwrap().unwrap();
+    let mut db = store.connect(false).unwrap();
+    let Some(ClaimedJob::Authored(claim, spec)) =
+        JobStore::claim_due_on(&mut db, due, |_| Ok(())).unwrap()
+    else {
+        panic!("expected workflow to be due");
+    };
+    let (_stop, signal) = tokio::sync::watch::channel(false);
+    authored_execution::execute(store.clone(), runtime.clone(), claim, spec, signal)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn approval_changes_during_runner_admission_distinguish_tokens_from_accounts() {
+    use crate::{
+        access::{AccountError, Caller, Slot, SlotScope},
+        apps::runtime::{InvocationError, StepAccess},
+    };
+    for replace_account in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, runtime, accounts, owner) = authored_fixture(dir.path()).await;
+        accounts
+            .unlock(crate::access::VaultKey::new(zeroize::Zeroizing::new(
+                [2; 32],
+            )))
+            .unwrap();
+        let slot = Slot {
+            name: "reporter",
+            provider: "https://reporter.example.test",
+            scope: SlotScope::Personal,
+            many: false,
+        };
+        let link = |secret| {
+            let account = accounts
+                .create_account(&owner, slot.provider, "Work", secret)
+                .unwrap();
+            accounts
+                .link("ledger", &owner, &slot, Some(&account.id))
+                .unwrap();
+            account.id
+        };
+        let id = link(b"fixture");
+        let input = json!({"text":"test"});
+        let request = AuthoredStartInput {
+            workflow: "gated".into(),
+            input: input.clone(),
+            key: None,
+        };
+        let run = runtime
+            .begin_authored_run(&store, &owner, "ledger", false, request)
+            .unwrap();
+        execute_authored(&store, &runtime).await;
+        let review = store
+            .authored_run("ledger", &run.id, |_| true)
+            .unwrap()
+            .review
+            .unwrap();
+        let approval = accounts
+            .workflow_approval_key("ledger", Caller::User(&owner), &slot, &id)
+            .unwrap();
+        let bindings = ApprovalBindings::from([("reporter".into(), approval)]);
+        store
+            .approve_reviewed("ledger", &review.id, &input, &bindings)
+            .unwrap();
+        let claim = store.claim_due(now_millis()).unwrap().unwrap();
+        let spec = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+            .unwrap()
+            .unwrap();
+        store.mark_dispatched(&claim, now_millis()).unwrap();
+        store
+            .begin_authored_step(&claim, "requires approval", true)
+            .unwrap();
+        let execution = runtime.authored_execution(store, claim, &spec).unwrap();
+        let caller = execution.authorize(&spec.access).unwrap();
+        let runner = runtime.isolated_runner();
+        let occupied = [runner.admit().await.unwrap(), runner.admit().await.unwrap()];
+        let mut pending = Box::pin(execution.tool(
+            caller,
+            review.tool,
+            input,
+            StepAccess::Mutation(authored::MutationLimit::new(
+                spec.remaining_bytes,
+                "requires approval",
+            )),
+            "test".into(),
+            Duration::from_secs(1),
+        ));
+        assert!(futures::poll!(&mut pending).is_pending());
+        if replace_account {
+            link(b"other");
+        } else {
+            accounts.reconnect(&owner, &id, b"replacement").unwrap();
+        }
+        drop(occupied);
+        let result = pending.await;
+        if replace_account {
+            assert!(matches!(
+                result,
+                Err(InvocationError::Account(AccountError::StaleApproval))
+            ));
+        } else {
+            assert!(matches!(result, Err(InvocationError::ApprovalRequired)));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_write() {
+    use crate::runner::RunnerError;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
     let input = AuthoredStartInput {
         workflow: "quick".into(),
         input: json!({"text":"once"}),
@@ -2128,19 +2249,7 @@ async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_wri
     let run = runtime
         .begin_authored_run(&store, &owner, "ledger", false, input)
         .unwrap();
-    let execute = async |store: &JobStore| {
-        let due = store.next_due().unwrap().unwrap();
-        let mut db = store.connect(false).unwrap();
-        let Some(ClaimedJob::Authored(claim, spec)) =
-            JobStore::claim_due_on(&mut db, due, |_| Ok(())).unwrap()
-        else {
-            panic!("expected workflow to be due");
-        };
-        let (_stop, signal) = tokio::sync::watch::channel(false);
-        authored_execution::execute(store.clone(), runtime.clone(), claim, spec, signal)
-            .await
-            .unwrap();
-    };
+    let execute = async |store: &JobStore| execute_authored(store, &runtime).await;
     execute(&store).await;
     assert_eq!(
         store
