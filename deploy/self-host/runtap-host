@@ -14,7 +14,8 @@ Usage: runtap-host COMMAND
   install HTTPS_ORIGIN      Install this release and start the instance
   upgrade                   Apply this release or resume an interrupted upgrade
   status                    Show installed and running versions, health and ports
-  start                    Start the configured image and HTTPS edge
+  start                    Start the instance, keeping restored work on hold
+  resume-restored          Resume jobs and webhooks after reviewing a restore
   invite                   Print a one-use operator enrollment URL
   reset                    Revoke the operator's access and print a new enrollment URL
   backup ABSOLUTE_PATH      Save settings, profile, vault key and TLS to a private archive
@@ -28,7 +29,7 @@ HELP
 case "${1:-help}" in
   help|-h|--help) usage; exit ;;
   install|backup|restore) expected=2 ;;
-  upgrade|status|start|invite|reset|stop) expected=1 ;;
+  upgrade|status|start|resume-restored|invite|reset|stop) expected=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [[ $# == "$expected" ]] || { usage >&2; exit 2; }
@@ -49,14 +50,25 @@ flock 9
 
 current=$data/runtap-host
 pending=$data/upgrade
+hold=$data/restore-hold
 settings=$data/runtap.env
 staging=''
 archive_tmp=''
 running=()
 
 engine() {
+  local restoring='' probe=ready
+  if [[ -d $hold ]]; then
+    restoring=1
+    probe=health
+  fi
   env -i PATH="$PATH" HOME="${HOME:-/root}" RUNTAP_DATA="$data" \
+    RUNTAP_RESTORE_HOLD="$restoring" RUNTAP_EDGE_PROBE="$probe" \
     RUNTAP_APPARMOR="${profile:-}" RUNTAP_IMAGE="${image:-}" docker --context default "$@"
+}
+
+restore_notice() {
+  printf 'Restored work is on hold. Stop the old instance. Check Runs and Automations against provider records before running %s resume-restored.\n' "$current"
 }
 
 compose() {
@@ -254,8 +266,10 @@ case "$1" in
     rm -- "$staging/SHA256SUMS"
     load_release
     check_profile "$staging"
+    mkdir -- "$staging/restore-hold"
     publish_data
-    printf 'Restored %s. Run %s start to bring it online.\n' "$data" "$current"
+    printf 'Restored %s. Run %s start for dashboard review.\n' "$data" "$current"
+    restore_notice
     ;;
   *)
     validate_data "$data"
@@ -272,6 +286,7 @@ case "$1" in
         elif [[ ! -L $pending ]]; then
           printf 'Daemon stopped. Run %s start.\n' "$current"
         fi
+        if [[ -d $hold ]]; then restore_notice; fi
         if [[ -L $pending ]]; then
           load_control "$pending"
           printf 'Upgrade interrupted. Run %s upgrade to finish installing %s.\n' "$current" "$(<"$control/VERSION")"
@@ -287,6 +302,15 @@ case "$1" in
           check_profile "$data"
         fi
         start
+        if [[ -d $hold ]]; then restore_notice; fi
+        ;;
+      resume-restored)
+        [[ -d $hold ]] || fail 'No restored work is on hold.'
+        require_local_image "$image"
+        stop_and_check
+        rmdir -- "$hold"
+        running=()
+        start --force-recreate
         ;;
       invite) compose exec -T runtap runtap operator-invite ;;
       reset) compose exec -T runtap runtap operator-reset ;;
@@ -308,6 +332,14 @@ case "$1" in
         printf 'Saved backup to %s\n' "$destination"
         ;;
       upgrade)
+        if [[ -d $hold ]]; then
+          if [[ $(release_image "$here") == "$image" ]] && ! engine image inspect "$image" >/dev/null 2>&1; then
+            load_release
+            restore_notice
+            exit
+          fi
+          fail "Review restored work and run $current resume-restored before upgrading."
+        fi
         previous=$control
         if [[ -L $pending ]]; then
           load_control "$pending"

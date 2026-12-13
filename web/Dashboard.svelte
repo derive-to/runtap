@@ -260,6 +260,12 @@
   </div></header>
   <main id="workspace" tabindex="-1">
     <h1 id="heading" class="page-title w-fit">{title}</h1>
+    {#if session.user?.restoring}
+      <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">
+        <strong>Restored backup.</strong> Jobs, webhooks and tool calls are on hold.
+        Check each app’s Runs and <a class="underline" href="/automations">Automations</a> against provider records before resuming.
+      </p>
+    {/if}
     {#if session.user && session.integrationOpen}
       <a href="/accounts" aria-current="page" class="mb-3 inline-flex min-h-(--control) items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft size={15}/>Integrations</a>
     {:else if session.user && title === "Connections"}

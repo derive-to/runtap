@@ -94,9 +94,15 @@ async fn session(State(state): State<HostState>, actor: Principal) -> Reply<Json
     let user: User = blocking(move || users.active_user(actor.subject()))
         .await?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(Json(
-        json!({"catalog": crate::catalog::suggested(), "subject": user.id, "profile": state.profile_name(), "origin": state.origin(), "label": user.label, "role": user.role}),
-    ))
+    Ok(Json(json!({
+        "catalog": crate::catalog::suggested(),
+        "subject": user.id,
+        "profile": state.profile_name(),
+        "origin": state.origin(),
+        "label": user.label,
+        "role": user.role,
+        "restoring": state.restoring,
+    })))
 }
 
 async fn sign_out(

@@ -19,8 +19,8 @@ use std::{
 
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
+    extract::{DefaultBodyLimit, MatchedPath, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -49,6 +49,7 @@ pub struct Host {
     authority: String,
     origin: String,
     stop: Notify,
+    pub(crate) restoring: bool,
     scheduler: Option<Scheduler>,
     updates: Option<tokio::sync::watch::Receiver<updates::Check>>,
     users: Arc<Users>,
@@ -263,8 +264,14 @@ async fn serve_instance(
     if let Err(error) = apps.clear_interrupted_apps() {
         eprintln!("App publication scratch cleanup failed: {error}");
     }
+    let restoring = public.is_some()
+        && std::env::var_os("RUNTAP_RESTORE_HOLD").is_some_and(|hold| !hold.is_empty());
     let mut activity = Activity::open(profile.dir())?;
-    let trace_export = activity.enable_export();
+    let trace_export = if restoring {
+        None
+    } else {
+        activity.enable_export()
+    };
     let runtime = std::env::var_os("RUNTAP_RUNNER_ASSETS")
         .map(|path| {
             AppRuntime::with_client(
@@ -285,13 +292,16 @@ async fn serve_instance(
         }
     }
     apps.recover_page_updates(&store)?;
-    let jobs = Some(store);
-    let runtime = runtime.map(|runtime| runtime.with_jobs(jobs.clone()));
-    let scheduler = jobs
-        .clone()
-        .zip(runtime.clone())
-        .map(|(jobs, runtime)| Scheduler::spawn(jobs, runtime))
-        .transpose()?;
+    let runtime = runtime.map(|runtime| runtime.with_jobs(Some(store.clone())));
+    let scheduler = if restoring {
+        store.recover(crate::jobs::now_millis())?;
+        None
+    } else {
+        runtime
+            .clone()
+            .map(|runtime| Scheduler::spawn(store.clone(), runtime))
+            .transpose()?
+    };
     let oauth = OAuth::new(accounts.clone());
     let remote = Remote::open(profile.dir(), accounts.clone())?;
     let (origin, authority, pairing, registration) = match public {
@@ -303,7 +313,7 @@ async fn serve_instance(
             Some(connection),
         ),
     };
-    let (updates, update_worker) = if pairing.is_none() {
+    let (updates, update_worker) = if pairing.is_none() && !restoring {
         updates::start(&profile, &public_http).unzip()
     } else {
         (None, None)
@@ -316,7 +326,7 @@ async fn serve_instance(
         accounts,
         apps,
         runtime,
-        jobs,
+        jobs: Some(store),
         remote,
         public_http,
         activity,
@@ -324,6 +334,7 @@ async fn serve_instance(
         authority,
         origin,
         stop: Notify::new(),
+        restoring,
         scheduler,
         updates,
     });
@@ -331,7 +342,7 @@ async fn serve_instance(
     if let Some(binding) = new_profile {
         profile.write_durable("instance-mode", binding.as_bytes())?;
     }
-    let events = dispatch.spawn_event_delivery();
+    let events = (!restoring).then(|| dispatch.spawn_event_delivery());
     let dashboard_origin: Arc<str> = state.origin().into();
     let mut routes = oauth.routes().merge(mcp::routes(
         state.accounts.clone(),
@@ -399,7 +410,9 @@ async fn serve_instance(
         },
     };
     timeout(SHUTDOWN_BUDGET - HTTP_DRAIN, async {
-        events.stop().await;
+        if let Some(events) = events {
+            events.stop().await;
+        }
         if let Some(bridge) = stdio {
             bridge.stop().await;
         }
@@ -472,7 +485,47 @@ async fn host_boundary(State(state): State<HostState>, request: Request, next: N
     if one_header(request.headers(), header::HOST) != Some(state.authority.as_str()) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
+    if state.restoring && !allowed_during_restore(&request) {
+        return api::ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This action is on hold until the operator resumes the restored instance.",
+        )
+        .into_response();
+    }
     state.activity.request(request, next).await
+}
+
+fn allowed_during_restore(request: &Request) -> bool {
+    let Some(route) = request.extensions().get::<MatchedPath>() else {
+        return false;
+    };
+    let path = route.as_str();
+    match *request.method() {
+        Method::GET | Method::HEAD => match path {
+            "/mcp" | "/api/apps/{app}/accounts/{slot}/authorize" => false,
+            "/api/catalog" => request.uri().query() == Some("feed=local"),
+            _ => !path.starts_with("/api/webhooks/"),
+        },
+        Method::POST => matches!(
+            path,
+            "/api/sign-in" | "/api/enroll" | "/api/sso/start" | "/api/sso/callback"
+        ),
+        Method::PATCH => path == "/api/apps/{id}/schedules/{schedule}",
+        Method::DELETE => matches!(
+            path,
+            "/api/session"
+                | "/api/members/{id}"
+                | "/api/cli/sessions/{id}"
+                | "/api/mcp/grants/{id}"
+                | "/api/oauth/clients/{id}"
+                | "/api/apps/{id}/jobs/{job}"
+                | "/api/apps/{id}/schedules/{schedule}"
+                | "/api/apps/{id}/workflows/{workflow}"
+                | "/api/apps/{id}/workflow-runs/{run}"
+                | "/api/apps/{id}/webhooks/{webhook}"
+        ),
+        _ => false,
+    }
 }
 
 async fn dashboard_headers(request: Request, next: Next) -> Response {
@@ -530,6 +583,7 @@ pub(crate) fn hosted_test_state(
             .to_string(),
         origin: origin.into(),
         stop: Notify::new(),
+        restoring: false,
         scheduler: None,
         updates: None,
     })
