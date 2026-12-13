@@ -63,17 +63,27 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   const { member, subject } = await invite(page, browser, origin);
   await api("apps/github-eng/members/" + subject, { role: "user" }, "PUT");
   await member.goto(origin + "/accounts");
-  await member
-    .getByRole("list", { name: "Installed integrations" })
-    .getByRole("link", { name: /github/i })
-    .click();
+  const github = member.getByRole("list", { name: "Installed integrations" }).getByRole("link", { name: /github/i });
+  const symbol = async loc => loc.locator("svg path").evaluateAll(nodes => nodes.map(node => node.getAttribute("d")));
+  await github.waitFor();
+  await member.waitForLoadState("networkidle");
+  await member.screenshot({ path: join(out, "member-integrations.png") });
+  const listedIcon = await symbol(github);
+  await github.click();
   await member.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
   const [item] = await (await member.request.get(origin + "/api/apps")).json();
   assert.equal(item.integration, true);
   assert.equal(item.editable, false);
   assert.equal(item.catalog, undefined);
   assert.equal(await member.getByRole("button", { name: "Deployments" }).count(), 0);
+  await member.waitForLoadState("networkidle");
   await member.screenshot({ path: join(out, "member.png") });
+  const feed = await (await member.request.get(origin + "/api/catalog?feed=local")).json();
+  const actual = feed.find(entry => entry.id === "github").icon.paths.map(path => path.d);
+  assert.ok(actual.length > 0);
+  assert.deepEqual([listedIcon, await symbol(member.locator(".app-heading .switcher"))], [actual, actual]);
+  assert.equal(item.instance_entry, "github");
+  console.log("PASS shared alias displays the installed provider icon in Connections and the integration without exposing release details");
 
   const [shared] = await (await member.request.get(origin + "/api/apps?connections=true")).json();
   assert.equal(shared.catalog, undefined);
