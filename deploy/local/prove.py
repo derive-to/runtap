@@ -14,8 +14,8 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-sys.dont_write_bytecode = True
-from package import ASSETS, sha256
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from release import ROOT, sha256
 
 FILES = {
     "libexec/runtap", "libexec/runner/esbuild", "libexec/runner/workerd",
@@ -49,8 +49,9 @@ def unpack(archive, directory):
         digest, name = line.split("  ", 1)
         checksums[name] = digest
     assert checksums.keys() == FILES
-    for name, (_, _, digest) in ASSETS.items():
-        assert checksums["libexec/runner/" + name] == digest, name
+    pins = json.loads((ROOT / "deploy/runner.json").read_text())["macos-arm64"]
+    for name, pin in pins.items():
+        assert checksums["libexec/runner/" + name] == pin["sha256"], name
     for name, digest in checksums.items():
         with (root / name).open("rb") as stream:
             assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, name

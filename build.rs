@@ -42,8 +42,8 @@ fn main() {
     runner_pins();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-changed=web");
-    let dist = if root.join("web/package.json").is_file() {
+    let dist = if root.join("web").is_dir() {
+        println!("cargo:rerun-if-changed=web");
         let status = Command::new("node")
             .arg("web/build.mjs")
             .status()
@@ -51,8 +51,8 @@ fn main() {
         assert!(status.success(), "Dashboard build failed");
         out.join("dist")
     } else {
-        // Docker builds the dashboard in its own Node stage.
-        root.join("web/dist")
+        println!("cargo:rerun-if-changed=docker-dashboard");
+        root.join("docker-dashboard")
     };
     println!("cargo:rustc-env=RUNTAP_DIST={}", dist.display());
     let mut assets: Vec<_> = fs::read_dir(dist.join("assets"))

@@ -15,7 +15,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release import ROOT, clean_revision, sha256, version
+from release import ROOT, clean_revision, sha256, snapshot, version
 
 
 def write_archive(output, files):
@@ -30,10 +30,10 @@ def write_archive(output, files):
                         archive.addfile(entry, content)
 
 
-def build_binary(environment):
+def build_binary(source, environment):
     command = ["cargo", "build", "--release", "--locked", "--bin", "runtap", "--message-format=json"]
     executable = None
-    with subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE, text=True) as cargo:
+    with subprocess.Popen(command, cwd=source, env=environment, stdout=subprocess.PIPE, text=True) as cargo:
         for line in cargo.stdout:
             record = json.loads(line)
             if record["reason"] == "compiler-message":
@@ -60,11 +60,14 @@ def build(destination):
         raise ValueError("The Local archive build uses Rust 1.96.0")
     revision = clean_revision()
     environment["RUNTAP_REVISION"] = revision
-    target = build_binary(environment)
+    environment.setdefault("CARGO_TARGET_DIR", str(ROOT / "target"))
 
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="runtap-package-", dir=destination) as scratch:
         stage = Path(scratch)
+        source = snapshot(stage, revision)
+        target = build_binary(source, environment)
+        local = source / "deploy/local"
         binary = stage / "runtap"
         shutil.copy2(target, binary)
         subprocess.run(["/usr/bin/lipo", binary, "-verify_arch", "arm64"], check=True)
@@ -72,15 +75,15 @@ def build(destination):
         if identity != f"runtap {version(revision)}":
             raise ValueError("The compiled runtime does not match the release revision")
         launcher = stage / "launcher"
-        shutil.copyfile(HERE / "runtap", launcher)
+        shutil.copyfile(local / "runtap", launcher)
         files = {"runtap": launcher, "libexec/runtap": binary}
         assets = stage / "runner"
-        subprocess.run(["node", ROOT / "deploy/runner.mjs", "macos-arm64", assets], check=True)
+        subprocess.run(["node", source / "deploy/runner.mjs", "macos-arm64", assets], check=True)
         for name in ("esbuild", "workerd"):
             files["libexec/runner/" + name] = assets / name
             license_name = name + ".txt"
             license_file = stage / license_name
-            shutil.copyfile(HERE / "licenses" / license_name, license_file)
+            shutil.copyfile(local / "licenses" / license_name, license_file)
             files["licenses/" + license_name] = license_file
         metadata = stage / "release.json"
         metadata.write_text(json.dumps({

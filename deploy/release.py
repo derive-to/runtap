@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import subprocess
+import tarfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,3 +29,11 @@ def clean_revision():
 def version(revision):
     package = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]
     return f"{package['version']}+{revision[:12]}"
+
+
+def snapshot(stage, revision):
+    root, archive = stage / "source", stage / "source.tar"
+    subprocess.run(["git", "archive", "-o", archive, revision], check=True, cwd=ROOT)
+    with tarfile.open(archive) as files:
+        files.extractall(root, filter="data")
+    return root

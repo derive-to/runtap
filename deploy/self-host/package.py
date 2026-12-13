@@ -13,7 +13,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from release import ROOT, catalog_digest, clean_revision, sha256, version
+from release import catalog_digest, clean_revision, sha256, snapshot, version
 
 HOST_FILES = (
     "runtap-host", "compose.yaml", "Caddyfile", "apparmor.yaml",
@@ -36,7 +36,7 @@ def image_metadata(image, revision):
         return tag, "linux/" + config["architecture"]
 
 
-def assemble(image, output, revision, tag, platform):
+def assemble(root, image, output, revision, tag, platform):
     if image_metadata(image, revision) != (tag, platform):
         raise ValueError("Unexpected image tag or platform")
     metadata = {
@@ -53,10 +53,10 @@ def assemble(image, output, revision, tag, platform):
                 bundle.addfile(member, stream)
 
         for name in HOST_FILES:
-            add(HERE / name, name)
+            add(root / "deploy/self-host" / name, name)
         for name in docs:
-            add(ROOT / name, name)
-        for path in sorted((ROOT / "docs").glob("*.md")):
+            add(root / name, name)
+        for path in sorted((root / "docs").glob("*.md")):
             add(path, f"docs/{path.name}")
         add(image, "image.tar.gz")
         for name, value in metadata.items():
@@ -79,13 +79,12 @@ def build(catalog, output):
     package = output / f"runtap-{platform.replace('/', '-')}-{revision[:12]}.tar.gz"
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         stage = Path(scratch)
-        context = stage / "context"
-        source = stage / "source.tar"
-        subprocess.run(["git", "archive", "-o", source, revision], check=True, cwd=ROOT)
-        with tarfile.open(source) as files:
-            files.extractall(context, filter="data")
+        context = snapshot(stage, revision)
+        feed = context / "catalog-release"
         with tarfile.open(catalog, "r:gz") as files:
-            files.extractall(context / "catalog-release", filter="data")
+            files.extractall(feed, filter="data")
+        for path in (feed, *feed.rglob("*")):
+            path.chmod(0o755 if path.is_dir() else 0o644)
         subprocess.run([
             "docker", "build", "--platform", platform, "--target", "with-catalog",
             "--build-arg", f"RUNTAP_REVISION={revision}", "--tag", tag,
@@ -104,7 +103,7 @@ def build(catalog, output):
                 shutil.copyfileobj(docker.stdout, stream)
             if docker.wait():
                 raise RuntimeError("Could not save the release image")
-        assemble(image, stage / package.name, revision, tag, platform)
+        assemble(context, image, stage / package.name, revision, tag, platform)
         if clean_revision() != revision:
             raise ValueError("The checkout changed during packaging")
         (stage / package.name).replace(package)

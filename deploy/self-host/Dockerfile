@@ -21,7 +21,7 @@ COPY src ./src
 COPY sdk/src ./sdk/src
 COPY sdk/README.md ./sdk/README.md
 COPY docs ./docs
-COPY --from=web-build /work/web/dist ./web/dist
+COPY --from=web-build /work/web/dist ./docker-dashboard
 COPY catalog ./catalog
 
 FROM source AS test-build
@@ -30,7 +30,7 @@ COPY deploy/self-host/runner/witness.c ./
 RUN cc -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -static witness.c -o /witness
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/work/target,sharing=locked \
-    find build.rs deploy src web catalog sdk docs tests -type f -exec touch '{}' + \
+    find build.rs deploy src docker-dashboard catalog sdk docs tests -type f -exec touch '{}' + \
     && (cargo test --release --locked --lib --test runner --no-run > /test-build.log 2>&1 \
     || { cat /test-build.log; exit 1; }) \
     && cat /test-build.log \
@@ -41,7 +41,7 @@ FROM source AS build
 ARG RUNTAP_REVISION
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/work/target,sharing=locked \
-    find build.rs deploy src sdk web catalog docs -type f -exec touch {} + \
+    find build.rs deploy src sdk docker-dashboard catalog docs -type f -exec touch {} + \
     && cargo build --release --locked --bin runtap \
     && cp /work/target/release/runtap /runtap
 
