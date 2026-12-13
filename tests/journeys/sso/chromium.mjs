@@ -73,6 +73,9 @@ try {
   assert.equal(sessionCookie.sameSite, "Strict");
   assert.ok(cookies.every(cookie => cookie.name !== "__Host-runtap-sso"));
   await call("Page.navigate", { url: `${origin}/connection` });
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await until(() => evaluate("document.querySelector('#menu')?.checkVisibility()"), "The account menu was not visible");
+  await evaluate("document.querySelector('#menu').click()");
   await until(() => evaluate("document.querySelector('#leave')?.checkVisibility()"), "The authenticated connection controls were not visible");
   await evaluate("document.querySelector('#leave').click()");
   await until(() => evaluate("fetch('/api/session').then(response => response.status === 401)"), "The Chromium session was not revoked on sign-out");

@@ -6,7 +6,7 @@
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeft, ChevronRight, LogOut } from "@lucide/svelte";
+  import { CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -20,13 +20,12 @@
   const primary = [
     ["/apps", "Apps", LayoutGrid], ["/automations", "Automations", CalendarClock],
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
-    [inbox, "Approvals", ListChecks],
   ] as const;
+  const approvalsLink = [inbox, "Approvals", ListChecks] as const;
   const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
   const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
   const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
-  const accountLinks = $derived(session.operator ? [membersLink, profileLink] : [profileLink]);
-  const nav = $derived([...primary, ...accountLinks]);
+  const nav = $derived([...primary, approvalsLink, ...(session.operator ? [membersLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));
   const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
@@ -45,6 +44,8 @@
       document.removeEventListener("visibilitychange", update);
     };
   });
+
+  const pending = $derived(count ? String(count) + (session.inbox?.jobs.length === 100 ? "+" : "") : "");
 
   let invitation = $state<{subject: string; key: string}>();
   let subject = $state("");
@@ -147,6 +148,8 @@
     } finally {
       busy = false;
     }
+    menu = false;
+    hint = "";
     session.user = undefined;
     session.message = "You’re signed out.";
   }
@@ -161,7 +164,18 @@
     }
   }
 
-  onMount(() => { void connect(); });
+  onMount(() => {
+    void connect();
+    const mobile = matchMedia("(max-width: 960px)");
+    const resize = () => {
+      if (!mobile.matches) menu = false;
+      const active = document.activeElement;
+      if (mobile.matches && !menu && active?.matches("#sidebar-toggle, #account-links *")) document.getElementById("menu")?.focus();
+      if (!mobile.matches && active?.id === "menu") document.getElementById("sidebar-toggle")?.focus();
+    };
+    mobile.addEventListener("change", resize);
+    return () => mobile.removeEventListener("change", resize);
+  });
 </script>
 
 <svelte:head><title>{title} · Runtap</title></svelte:head>
@@ -192,15 +206,16 @@
         {@const action = compact ? "Expand sidebar" : "Collapse sidebar"}
         <Button id="sidebar-toggle" size="icon" variant="ghost" title={action} aria-label={action}
           aria-expanded={!compact} aria-controls="navigation" onclick={toggleSidebar}>
-          <PanelLeft/>
+          {#if compact}<PanelLeftOpen/>{:else}<PanelLeftClose/>{/if}
         </Button>
       {/if}
     </div>
     {#if session.user}
       <nav id="navigation" aria-label="Workspace">
         {#snippet link([href,label,Icon]: typeof nav[number])}
+          {@const badge = href === inbox && pending}
           <a {href} class:hint={hint === href} onpointerenter={() => hint = href} onfocus={() => hint = href}
-            aria-label={href === inbox && count ? label + ", " + count + " pending" : label}
+            aria-label={badge ? label + ", " + badge + " pending" : label}
             class:profile={href === profileLink[0]} aria-current={current?.[0] === href ? "page" : undefined}>
             {#if href === profileLink[0] && session.user}
               <span class="avatar" aria-hidden="true">{Array.from(session.user.label.trim())[0]?.toUpperCase()}</span>
@@ -208,21 +223,30 @@
                 <bdi>{session.user.label}</bdi>
                 <small>{label}</small>
               </span>
-              <ChevronRight size={15}/>
             {:else}
-              <Icon size={17} strokeWidth={1.75}/>
+              <Icon size={17} strokeWidth={1.8} aria-hidden="true"/>
               <span class="nav-label">{label}</span>
-              {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
+              {#if badge}<Badge class="min-w-5 whitespace-nowrap px-1 text-[11px] leading-4 tabular-nums" aria-hidden="true">{badge}</Badge>{/if}
             {/if}
           </a>
         {/snippet}
-        {#each primary as item}{@render link(item)}{/each}
+        <div class="destinations">
+          {#each primary as item}{@render link(item)}{/each}
+        </div>
+        {@render link(approvalsLink)}
         <div id="preferences">
           <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="account-links" onclick={() => menu = !menu}>
             {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
           </Button>
           <div id="account-links">
-            {#each accountLinks as item}{@render link(item)}{/each}
+            {#if session.operator}{@render link(membersLink)}{/if}
+            <div class="identity">
+              {@render link(profileLink)}
+              <Button variant="ghost" id="leave" aria-label="Sign out" title="Sign out"
+                class="text-muted-foreground" disabled={busy} onclick={leave}>
+                <LogOut aria-hidden="true"/><span>Sign out</span>
+              </Button>
+            </div>
           </div>
         </div>
       </nav>
@@ -230,9 +254,8 @@
     {/if}
   </div></header>
   <main id="workspace" tabindex="-1">
-    <div class="page-title row justify-between">
+    <div class="page-title">
       <h1 id="heading">{title}</h1>
-      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="ghost" id="leave" class="text-muted-foreground" disabled={busy} onclick={leave}><LogOut/>Sign out</Button>{/if}
     </div>
     {#if session.user && title === "Connections"}
       <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">

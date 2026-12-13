@@ -141,7 +141,9 @@ try {
     await byLink("Connections").click();
     await byButton("Manage clients").click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
+    await byLink("Apps").press("Shift");
     await page.setViewportSize({ width: 1360, height: 900 });
+    await page.waitForFunction(() => getComputedStyle(document.activeElement, "::after").content === '"Apps"');
     await byButton("Expand sidebar").press("Enter");
     await byButton("Collapse sidebar").waitFor();
     assert.equal(await sidebarWidth(), expanded);
