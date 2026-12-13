@@ -349,6 +349,8 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const healthy = await api("apps/weekly/jobs", "POST", {
     tool: "record", input: {message: "Weekly update"}, due_at: Date.now(), approval_required: true,
   });
+  const directRule = await api(path + "/workflows", "POST", { ...plan, name: "Dashboard handoff" });
+  const directPath = path + "/schedules/" + directRule.id;
   const handoff = await api("apps/weekly/workflows", "POST", {
     ...plan, name: "Weekly handoff", steps: [{ tool: "list", input: {} }, { app_id: app, tool: "report", input: {} }],
   });
@@ -364,8 +366,18 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
       assert.equal(review.control.schedule.version_unavailable, true);
       assert.equal(review.control.execution, undefined);
       assert.ok(review.control.schedule.steps.every(step => !step.accounts));
-      assert.equal((await api("mcp/requests/" + proposal.request_id, "POST", { approve: true })).status, "approved");
+      await page.goto(proposal.approval_url);
+      const panel = page.getByRole("region", { name: "Agent request" });
+      await panel.getByRole("heading", { name: "Weekly handoff · Hourly" }).waitFor();
+      assert.match(await panel.innerText(), /Version unavailable/);
+      assert.doesNotMatch(await panel.innerText(), /Active schedule/);
+      await panel.getByRole("button", { name: "Approve request", exact: true }).click();
+      await panel.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+      assert.equal((await read(proposal)).status, "approved");
     };
+    await api(schedulePath + "/run", "POST", undefined, 409);
+    assert.equal((await api(directPath, "PATCH", { paused: true })).paused, true);
+    await api(directPath, "DELETE", undefined, 204);
     await api("mcp/requests/" + runNow.request_id, "GET", undefined, 409);
     await api("mcp/requests/" + runNow.request_id, "POST", { approve: false });
     await stop(pause);
