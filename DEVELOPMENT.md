@@ -46,7 +46,7 @@ Local copies go through the same archive and executable digest checks.
 
 You can develop Runtap and use Ledger without a separate catalog. Both
 distributions include a snapshot of the independent integrations. Set
-`CATALOG` to the path of the archive named in [deploy/catalog.lock](deploy/catalog.lock).
+`CATALOG` to the path of the archive named in `deploy/catalog.lock`.
 You can also use `Runtap/catalog.tar.gz` from the matching Mac distribution.
 The release checks verify its SHA-256 before use.
 

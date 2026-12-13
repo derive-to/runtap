@@ -15,8 +15,8 @@ Get the archive for your platform and its SHA-256 checksum from the release
 owner. Use a fresh folder for each version. Compare the entire checksum
 before extracting or running anything.
 
-- **Apple silicon** runs locally. The private preview is unsigned. If macOS
-  blocks it, ask the release owner for a signed build.
+- **Mac with Apple silicon and macOS 13.5 or later** runs locally. The private
+  preview is unsigned. If macOS blocks it, ask the release owner for a signed build.
 - **Linux AMD64** serves a team or several devices. Follow the
   [Docker installation guide](SELF-HOST.md) for HTTPS, backups and recovery.
 

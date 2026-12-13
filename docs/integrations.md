@@ -2,29 +2,35 @@
 
 The standard distribution includes a snapshot of the independent catalog. Open **Connections → Integrations → Add integration** to search it. Choose **Sample apps** to try Ledger offline. In the standalone runtime, the catalog opens directly to Ledger.
 
-Search for a task like **send email** or an exact tool name. After installation, select the integration’s name in **Connections → Integrations** to run its tools. Apps with their own interface, like Ledger, appear in **Apps**. If you can edit an
-installed integration, **Connect account** opens Access. For an app someone
-shared with you, open **Apps**, select the shared app and link your own
-account in **Access**. Installing from Catalog creates a separate copy. A linked account is a saved
-binding. Check its current health in Access when a provider rejects a call.
+Search for a task like **send email** or an exact tool name. After installing
+an integration, open it in **Connections → Integrations**.
+
+- In **Overview**, try a public action or choose the account you want to use.
+  If **Account purpose** appears, pick the task first. Reading messages and
+  posting them can require different permissions.
+- In **Tools**, select an action and fill in its inputs.
+- In **Runs**, follow a scheduled task or review its next step.
+
+For an app such as Ledger, open **Apps**. To use an app shared with you,
+open that copy and connect your account in **Access** if needed.
+Installing a separate copy gives you a different set of data.
 
 ## Use personal and work accounts
 
-Give each account a recognizable name in **Connections → Integrations**. Open the integration’s
-**Access** tab to link the right identity. For a tool that accepts one account,
-changing the link changes which account other allowed clients can use.
-For an integration that supports several, link the accounts you need and use
-**Connections → Agents → Personal accounts** on each registered client to limit its selection.
-Shared app accounts are separate. Ask the app editor to change those links.
+Name your accounts so you can tell them apart. In the integration’s
+**Overview**, select a saved account or connect a new one. Changing the
+account changes which identity authorized agents can use for that task.
+If the integration supports several accounts, link those you need. Use
+**Connections → Agents → Personal accounts** to limit each client’s selection.
+Ask an app editor to change a shared account.
 
-If a call fails, check the exact account in **Access**. A dated result describes
-the last check for that app. Replace an expired token in **Connections → Integrations** only for the
-same identity. For a different identity, connect another account and review the
-link before saving. For OAuth, return to **Access** to authorize the same identity.
+If a call fails, open the linked account and choose **Check connection**
+where available. Check the date of the last result. For the same identity,
+use **Replace token** or **Reconnect**. For a different identity, connect
+another account and review which tasks will use it.
 
-Before approving a call, check the requester, available accounts and destinations.
-These are the app’s declared options. Check the recipient and content in the input.
-If the linked accounts changed, decline the old request and ask for a new one.
+Before approving a call, check the requester, accounts, destinations and
+exact input. If the account changed, decline and ask for a new request.
 
 ## Install from a terminal
 
@@ -57,7 +63,7 @@ secret path components or a query string. Editors can return to an installed
 app's feed from Catalog, inspect a newer version and review its permissions.
 
 Select an integration to see its actual tools, approval rules, destination and
-account requirements. Install it, then use **Access** in the app to connect.
+account requirements. Install it, then connect from **Overview**.
 Open **Connections → Integrations** to manage saved identities and import remote MCP servers.
 Remove an app from its settings. Disconnect saved accounts separately.
 

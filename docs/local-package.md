@@ -2,8 +2,8 @@
 
 ## Install and sign in
 
-On a Mac with Apple silicon, open Terminal in the extracted `Runtap` folder
-and run `./install`. Use a trusted download. The installer checks both
+Use a Mac with Apple silicon and macOS 13.5 or later. Open Terminal in the
+extracted `Runtap` folder and run `./install`. The installer checks both
 archives, installs Runtap and a catalog snapshot under `~/.local/share/runtap`,
 and starts the service. No administrator access or Node installation is needed.
 

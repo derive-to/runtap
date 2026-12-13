@@ -13,4 +13,4 @@ Runtap associates each company member with the identity provider’s issuer and 
 
 In **Members & groups**, choose **Revoke** to review the impact. Confirming ends their sessions, agent access and group memberships. It disconnects their shared accounts and stops their schedules and queued work. Check the destination before retrying an in-flight action. Remove affected webhook subscriptions at the provider.
 
-Apps keep their data and sharing settings. Work that runs as an app can continue. The operator can assign each affected app to a remaining editor from the revoked member’s row, or take ownership if no editor remains. Accounts and personal work never transfer. Open **Access** on each affected app to connect replacements.
+Apps keep their data and sharing settings. Work that runs as an app can continue. The operator can assign each affected app to a remaining editor from the revoked member’s row, or take ownership if no editor remains. Accounts and personal work never transfer. Connect replacements in **Overview** for integrations or **Access** for apps.
