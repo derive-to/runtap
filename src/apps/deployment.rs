@@ -870,6 +870,33 @@ mod tests {
     }
 
     #[test]
+    fn preflight_rejects_broken_builds_and_impossible_schedule_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        apps.create("notes").unwrap();
+        let first = stage(&apps, json!({"migrations":[]}));
+        apps.activate_initial("notes", &first.digest).unwrap();
+        let db = apps.app("notes").unwrap();
+        verify_store(&db).unwrap();
+        db.execute(
+            "UPDATE __runtap_app SET schedule_predecessor=active_digest",
+            [],
+        )
+        .unwrap();
+        let invalid_transition = verify_store(&db);
+        db.execute_batch(
+            "UPDATE __runtap_app SET schedule_predecessor=NULL;
+            UPDATE __runtap_builds SET artifact=x'ffff';",
+        )
+        .unwrap();
+        let invalid_artifact = verify_store(&db);
+        assert!(
+            invalid_transition.is_err() && invalid_artifact.is_err(),
+            "self predecessor {invalid_transition:?}, corrupt build {invalid_artifact:?}"
+        );
+    }
+
+    #[test]
     fn reviewed_page_changes_continue_recurring_work_but_not_queued_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let apps = AppStore::open(dir.path()).unwrap();

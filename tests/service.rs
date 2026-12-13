@@ -895,6 +895,7 @@ fn deployment_requires_the_core_tables_in_each_store() {
     for (name, table) in [
         ("host.sqlite", "hosted_users"),
         ("jobs.sqlite", "scheduled_jobs"),
+        ("jobs.sqlite", "recurring_workflows"),
         ("activity.sqlite", "tool_runs"),
         ("events.sqlite", "event_subscriptions"),
     ] {
