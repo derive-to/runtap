@@ -17,10 +17,7 @@ use crate::{
     },
 };
 
-use super::{
-    RecurringSchedule, WorkflowRequest,
-    web::{job_scope, submit_workflow},
-};
+use super::{RecurringSchedule, WorkflowRequest, web::submit_workflow};
 
 impl super::JobStore {
     pub(crate) fn saved_plan(&self, app: &str, id: &str) -> rusqlite::Result<Option<Value>> {
@@ -110,9 +107,10 @@ impl WorkflowReview {
                 "Provide a workflow with a run time and one to sixteen tool steps.",
             )
         })?;
-        job_scope(
+        submit_workflow(
             (State(state.clone()), actor.clone(), Path(app.into())),
-            move |scope| submit_workflow(scope, body, Some(self)),
+            body,
+            Some(self),
         )
         .await
     }
