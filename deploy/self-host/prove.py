@@ -400,6 +400,13 @@ def prove(data):
                 settings.write_text(original_settings)
 
         refuse_wrong_origin("start")
+        installing = deployment / "installing"
+        installing.touch(mode=0o600)
+        refuse_wrong_origin("start")
+        assert installing.exists() and start_time() == started_at
+        operator("start")
+        assert not installing.exists() and start_time() == started_at
+        print("PASS retrying an interrupted install checks the running instance before reconfiguration", flush=True)
         key = deployment / "vault.key"
         original_key = key.read_bytes()
         try:

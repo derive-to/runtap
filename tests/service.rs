@@ -915,6 +915,46 @@ fn deployment_requires_the_core_tables_in_each_store() {
 }
 
 #[test]
+fn deployment_requires_the_queue_recovery_schema() {
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    let jobs = profile.join("jobs.sqlite");
+    rusqlite::Connection::open(&jobs)
+        .unwrap()
+        .execute_batch("ALTER TABLE authored_workflow_runs RENAME COLUMN stopped TO renamed")
+        .unwrap();
+    let before = std::fs::read(&jobs).unwrap();
+    let result = deployment_check(&profile);
+    assert!(
+        !result.status.success(),
+        "accepted a queue without authored_workflow_runs.stopped"
+    );
+    assert!(std::fs::read(&jobs).unwrap() == before);
+}
+
+#[test]
+fn a_dangling_active_build_fails_preflight_without_hiding_healthy_apps() {
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    let (_daemon, _, _) = foreground(&profile);
+    successful(cli(&profile, &["app", "create", "good"]));
+    successful(cli(&profile, &["app", "create", "broken"]));
+    let db = rusqlite::Connection::open(profile.join("apps/broken.sqlite3")).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF; UPDATE __runtap_app SET active_digest='missing'")
+        .unwrap();
+
+    let check = deployment_check(&profile);
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stderr).contains("database for broken"));
+
+    let list = successful(cli(&profile, &["app", "list"]));
+    let apps: Vec<serde_json::Value> = serde_json::from_str(&list).unwrap();
+    assert!(apps.iter().any(|app| app["id"] == "good"));
+}
+
+#[test]
 fn deployment_reads_committed_wal_state_without_rewriting_the_profile() {
     use std::{collections::BTreeMap, fs};
 
