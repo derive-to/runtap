@@ -471,6 +471,104 @@ fn same_origin_uses_one_identity_even_when_the_origin_is_explicit() {
     assert_eq!(default, single);
 }
 
+#[tokio::test]
+async fn administrators_can_share_their_setup_but_only_the_operator_manages_protected_membership() {
+    let host = HostFixture::open(PublicHttp::new().unwrap(), None);
+    let users = Users::open(host.path.path()).unwrap();
+    let operator = &host.owner;
+    let admin = |name| {
+        Login::enroll(
+            &users,
+            users
+                .invite_member_with_role(&operator.principal, name, true, now_secs())
+                .unwrap(),
+        )
+    };
+    let owner = admin("Provider administrator");
+    let other = admin("Second administrator");
+    let (status, group) = host
+        .post("/api/groups", &owner, json!({"name":"Reporting"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let id = group["id"].as_str().unwrap();
+    let membership = format!(
+        "/api/groups/{id}/members/{}",
+        host.member.principal.subject()
+    );
+    let path = "/api/provider-oauth/clients";
+    let setup = json!({
+        "server":{"authorizationEndpoint":"https://accounts.example.com/authorize","tokenEndpoint":"https://accounts.example.com/token"},
+        "client":{"label":"Reports","client_id":"test-admin",
+            "access":[
+                {"resource":"https://reports.example.com","audience":{"type":"groups","groups":[id]}},
+                {"resource":"https://private.example.com"}
+            ]}
+    });
+    let (status, created) = host.post(path, &owner, setup).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let key = created["id"].as_str().unwrap();
+    let endpoint = format!("{path}/{key}");
+    let list = |actor| host.request(Method::GET, path, Some(actor), ORIGIN, Value::Null);
+    let add = |actor| host.request(Method::PUT, &membership, Some(actor), ORIGIN, Value::Null);
+    let patch = |actor| {
+        host.request(
+            Method::PATCH,
+            &endpoint,
+            Some(actor),
+            ORIGIN,
+            json!({"revision":1,"label":"Reports team"}),
+        )
+    };
+    assert_eq!(list(&host.member).await.1["clients"], json!([]));
+    for actor in [&owner, &other] {
+        assert_eq!(add(actor).await.0, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(add(operator).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        list(&host.member).await.1["clients"],
+        json!([{"id":key,"label":"Reports","can_manage":false}])
+    );
+    for actor in [operator, &other, &host.member] {
+        assert_eq!(patch(actor).await.0, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(patch(&owner).await.0, StatusCode::OK);
+    let role = format!("/api/members/{}", owner.principal.subject());
+    assert_eq!(
+        host.request(
+            Method::PATCH,
+            &role,
+            Some(operator),
+            ORIGIN,
+            json!({"role":"member"})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(list(&host.member).await.1["clients"], json!([]));
+    let entry = &list(&owner).await.1["clients"][0];
+    assert_eq!(entry["revision"], 3);
+    let access = entry["access"].as_array().unwrap();
+    assert_eq!(access.len(), 2);
+    assert!(
+        access
+            .iter()
+            .all(|item| item["audience"] == json!({"type":"private"}))
+    );
+    assert_eq!(
+        host.request(
+            Method::DELETE,
+            &membership,
+            Some(&other),
+            ORIGIN,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
 fn provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
