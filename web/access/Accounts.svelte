@@ -16,14 +16,10 @@
   import { grantName, accessByApp, type Grant } from "./client-scope";
 
   let apps = $state<InstallationEntry[] | null>();
-  const { installed: available, unavailable: unreadable, warning } = $derived(installationStatus(apps ?? []));
+  const { installed: available, warning } = $derived(installationStatus(apps ?? []));
   const entryFor = localCatalog(() => available);
   let grants = $state<Grant[] | null>();
-  const access = $derived.by(() => {
-    const byApp = accessByApp(apps === undefined ? [] : grants ?? []);
-    for (const id of unreadable.keys()) byApp.delete(id);
-    return byApp;
-  });
+  const access = $derived(accessByApp(grants ?? []));
   const installed = $derived(new Map(available.map(app => [app.id, app])));
   const listed = $derived(new Set([
     ...available.filter(app => app.integration || app.connection?.total).map(app => app.id),
