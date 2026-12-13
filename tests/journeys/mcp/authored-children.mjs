@@ -11,9 +11,14 @@ const input={type:"object"};
 const read=async({accounts})=>({text:(await accounts("inbox"))[0].id});
 export default defineApp({
   accounts:{inbox:{origin:'${service}',scope:"personal",many:true}},
-  workflows:{report:workflow({input},async({step})=>step.do("read",read))},
+  workflows:{
+    report:workflow({input},async({step})=>step.do("read",read)),
+    daily:workflow({input},async({step})=>step.runMutation("save","publish",{}))
+  },
   tools:{
     read:{readOnly:true,input,run:read},
+    daily:{input,run:({workflows})=>workflows.start({workflow:"daily",input:{},key:"daily"})},
+    publish:{input,approval:true,run:()=>({saved:true})},
     report:{input,run:({workflows})=>workflows.start({workflow:"report",input:{},key:"summary"})},
     lookup:{readOnly:true,input,run:({workflows},args)=>workflows.get(args)},
     children:{readOnly:true,input,run:({workflows})=>workflows.list()},
@@ -121,6 +126,13 @@ async function checkResultPolicy({ api, authorize, owner, page }, work, home) {
     assert.ok(details.includes("Work") && details.includes(service), details);
     await api(job, "DELETE");
     console.log("PASS Only the member sees the requesting agent, grant, account and destination on the scheduled review.");
+    const daily = await call(app + ".daily");
+    const path = "apps/" + app + "/workflow-runs/" + daily.id;
+    const pending = await waitFor(api, path, row => row.review);
+    for (const id of [daily.id, pending.review.id]) {
+      await assert.rejects(call("__runtap.run", { id }), /Run unavailable for this grant/);
+    }
+    await api(path, "DELETE");
     const report = await call(app + ".report");
     const lookup = (tool) => call(app + "." + tool, { run: report.id });
     await waitFor(api, "apps/" + app + "/workflow-runs/" + report.id, (row) => row.status === "complete");
@@ -128,6 +140,8 @@ async function checkResultPolicy({ api, authorize, owner, page }, work, home) {
     const status = () => call("__runtap.run", { id: run.id });
     assert.deepEqual((await status()).result, { text: work });
     assert.deepEqual((await lookup("lookup")).output, { text: work });
+    await assert.rejects(call("__runtap.run", { id: report.id }), /Run unavailable for this grant/);
+    console.log("PASS Scheduled status excludes workflow IDs, step reviews and workflow results even when tool names match.");
     await select(home);
     assert.deepEqual(await call(app + ".read"), { text: home });
     await assert.rejects(status(), /Run unavailable for this grant/);
