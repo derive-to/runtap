@@ -922,12 +922,7 @@ fn deployment_reads_committed_wal_state_without_rewriting_the_profile() {
     let profile = home.path().join("profile");
     successful(cli(&profile, &["start"]));
     successful(cli(&profile, &["app", "create", "notes"]));
-    successful(cli(&profile, &["stop"]));
-    let app = profile.join("apps/notes.sqlite3");
-    let writer = rusqlite::Connection::open(&app).unwrap();
-    writer
-        .execute_batch("PRAGMA wal_autocheckpoint=0; DELETE FROM __runtap_app")
-        .unwrap();
+    successful(cli(&profile, &["app", "copy", "notes", "draft"]));
     let files = || {
         fs::read_dir(profile.join("apps"))
             .unwrap()
@@ -937,6 +932,15 @@ fn deployment_reads_committed_wal_state_without_rewriting_the_profile() {
             })
             .collect::<BTreeMap<_, _>>()
     };
+    let before = files();
+    successful(deployment_check(&profile));
+    assert!(before == files());
+    successful(cli(&profile, &["stop"]));
+    let app = profile.join("apps/notes.sqlite3");
+    let writer = rusqlite::Connection::open(&app).unwrap();
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint=0; DELETE FROM __runtap_app")
+        .unwrap();
     let before = files();
     let check = deployment_check(&profile);
     assert!(!check.status.success());
@@ -965,6 +969,7 @@ fn app_checks_require_a_recoverable_deployment() {
     for change in [
         "DROP TABLE __runtap_app; CREATE TABLE __runtap_app(id); INSERT INTO __runtap_app VALUES(1)",
         "ALTER TABLE __runtap_app RENAME TO original; CREATE VIEW __runtap_app AS SELECT * FROM original",
+        "UPDATE __runtap_app SET active_digest='missing'",
         "DROP TABLE __runtap_files",
         "DROP TABLE __runtap_copy_origin",
         "UPDATE __runtap_app SET schedule_predecessor='prior',active_digest='missing'",

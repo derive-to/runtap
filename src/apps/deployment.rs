@@ -476,23 +476,22 @@ impl AppStore {
     }
 }
 
-pub(crate) fn verify_store(db: &Connection) -> Result<()> {
+pub(crate) fn verify_store(db: &Connection, id: &str) -> Result<Option<String>> {
     let tx = db.unchecked_transaction()?;
-    for table in ["__runtap_app", "__runtap_sources", "__runtap_builds"] {
-        if !tx.table_exists(None, table)? {
-            return Err(StoreError::NotFound("app"));
-        }
+    if !tx.table_exists(None, "__runtap_app")? {
+        return Err(StoreError::NotFound("app"));
     }
-    let base = DeploymentBase::read(&tx)?;
-    if let Some(revision) = base.source {
+    let summary = AppStore::read_summary(&tx, id)?;
+    if let Some(revision) = summary.source_revision {
         super::require_source(&tx, &revision)?;
     }
-    if pending_page_update(&tx)?.is_none()
-        && let Some(active) = base.active
-    {
-        super::read_verified_build(&tx, &active)?;
+    if let Some((old, _)) = pending_page_update(&tx)? {
+        return Ok(Some(old));
     }
-    Ok(())
+    if let Some(active) = summary.active {
+        super::read_verified_build(&tx, &active.digest)?;
+    }
+    Ok(None)
 }
 
 fn pending_page_update(db: &Connection) -> Result<Option<(String, String)>> {
@@ -880,19 +879,19 @@ mod tests {
         let first = stage(&apps, json!({"migrations":[]}));
         apps.activate_initial("notes", &first.digest).unwrap();
         let db = apps.app("notes").unwrap();
-        verify_store(&db).unwrap();
+        verify_store(&db, "notes").unwrap();
         db.execute(
             "UPDATE __runtap_app SET schedule_predecessor=active_digest",
             [],
         )
         .unwrap();
-        let invalid_transition = verify_store(&db);
+        let invalid_transition = verify_store(&db, "notes");
         db.execute_batch(
             "UPDATE __runtap_app SET schedule_predecessor=NULL;
             UPDATE __runtap_builds SET artifact=x'ffff';",
         )
         .unwrap();
-        let invalid_artifact = verify_store(&db);
+        let invalid_artifact = verify_store(&db, "notes");
         assert!(
             invalid_transition.is_err() && invalid_artifact.is_err(),
             "self predecessor {invalid_transition:?}, corrupt build {invalid_artifact:?}"
@@ -1029,7 +1028,10 @@ mod tests {
                 .all(|rule| rule.version == next.digest)
         );
         let db = apps.app("notes").unwrap();
-        verify_store(&db).unwrap();
+        assert_eq!(
+            verify_store(&db, "notes").unwrap(),
+            Some(next.digest.clone())
+        );
         assert_eq!(
             pending_page_update(&db).unwrap(),
             Some((next.digest.clone(), change.digest.clone()))

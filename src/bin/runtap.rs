@@ -293,6 +293,7 @@ async fn dispatch_app(
 
 fn operator_invite(profile: &Profile, label: Option<&str>) -> Result<()> {
     use runtap::access::users::{Users, now_secs};
+    let _guard = profile.lifecycle_lock()?;
     let origin = profile.hosted_origin()?;
     let users = Users::open(profile.dir())?;
     let invite = match label {

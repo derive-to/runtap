@@ -332,9 +332,12 @@ impl AppStore {
     }
 
     pub fn get(&self, id: &str) -> Result<AppSummary> {
-        let db = self.app(id)?;
+        Self::read_summary(&self.app(id)?, id)
+    }
+
+    fn read_summary(db: &Connection, id: &str) -> Result<AppSummary> {
         db.query_row(
-            "SELECT a.source_revision,b.digest,b.revision,b.runtime,g.commit_id,c.app,c.revision,cg.commit_id,b.catalog,
+            "SELECT a.source_revision,a.active_digest,b.revision,b.runtime,g.commit_id,c.app,c.revision,cg.commit_id,b.catalog,
                     EXISTS(SELECT 1 FROM __runtap_files WHERE revision=b.revision AND path=?1)
              FROM __runtap_app a LEFT JOIN __runtap_builds b ON b.digest=a.active_digest
              LEFT JOIN __runtap_sources g ON g.digest=b.revision

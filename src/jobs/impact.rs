@@ -70,6 +70,10 @@ impl JobStore {
         Ok(())
     }
 
+    pub(crate) fn check_page_schedules(db: &Connection, app: &str, old: &str) -> Result<()> {
+        for_each_pin(db, app, old, |_, _| Ok(()))
+    }
+
     pub(crate) fn recover_page_schedules(&self, app: &str, old: &str, next: &str) -> Result<()> {
         self.write(|tx| move_schedule_pins(tx, app, old, next))
     }
@@ -114,29 +118,41 @@ fn schedule_pins(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
     ))
 }
 
-fn move_schedule_pins(db: &Connection, app: &str, old: &str, next: &str) -> Result<()> {
+fn for_each_pin(
+    db: &Connection,
+    app: &str,
+    old: &str,
+    mut visit: impl FnMut(&str, Vec<i64>) -> Result<()>,
+) -> Result<()> {
     let ids = schedule_pins(db)?
         .query_map(params![app, old], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut anchor = db.prepare(
-        "UPDATE recurring_schedules SET version=?4 WHERE id=?1 AND app_id=?2 AND version=?3",
-    )?;
     let mut matches = db.prepare(
         "SELECT step.key FROM recurring_workflows, json_each(steps) AS step
         WHERE recurring_workflows.id=?1 AND step.value->>'app_id'=?2 AND step.value->>'version'=?3",
     )?;
-    let mut step =
-        db.prepare("UPDATE recurring_workflows SET steps=json_replace(steps,?2,?3) WHERE id=?1")?;
     for id in ids {
-        anchor.execute(params![id, app, old, next])?;
         let indexes = matches
             .query_map(params![id, app, old], |row| row.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        visit(&id, indexes)?;
+    }
+    Ok(())
+}
+
+fn move_schedule_pins(db: &Connection, app: &str, old: &str, next: &str) -> Result<()> {
+    let mut anchor = db.prepare(
+        "UPDATE recurring_schedules SET version=?4 WHERE id=?1 AND app_id=?2 AND version=?3",
+    )?;
+    let mut step =
+        db.prepare("UPDATE recurring_workflows SET steps=json_replace(steps,?2,?3) WHERE id=?1")?;
+    for_each_pin(db, app, old, |id, indexes| {
+        anchor.execute(params![id, app, old, next])?;
         for index in indexes {
             step.execute(params![id, format!("$[{index}].version"), next])?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn read_impact(
@@ -299,7 +315,7 @@ mod tests {
         )
         .unwrap();
         assert!(jobs.recover_page_schedules("notes", &next, &old).is_err());
-        assert!(JobStore::check_queue(&db).is_err());
+        assert!(JobStore::check_page_schedules(&db, "notes", &next).is_err());
     }
 
     #[test]

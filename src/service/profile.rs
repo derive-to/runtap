@@ -67,7 +67,7 @@ impl Profile {
     }
 
     pub fn lifecycle_lock(&self) -> io::Result<File> {
-        let file = self.lock_file("lifecycle.lock")?;
+        let file = File::open(self.dir())?;
         file.lock()?;
         Ok(file)
     }
@@ -190,31 +190,45 @@ impl Profile {
         Ok(ready)
     }
 
+    fn inspection(&self) -> Result<Inspection> {
+        let lifecycle = self.lifecycle_lock()?;
+        let lease = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.dir().join("service.lock"))?;
+        let offline = match lease.try_lock_shared() {
+            Ok(()) => Some(lease),
+            Err(TryLockError::WouldBlock) => None,
+            Err(TryLockError::Error(err)) => return Err(err.into()),
+        };
+        Ok(Inspection {
+            _lifecycle: lifecycle,
+            offline,
+        })
+    }
+
     fn read_database(path: &Path) -> Result<rusqlite::Connection> {
         use rusqlite::{Connection, OpenFlags};
-        let mut uri = url::Url::from_file_path(path).map_err(|_| INVALID_PROFILE)?;
-        let mut wal = path.as_os_str().to_os_string();
-        wal.push("-wal");
-        if !Path::new(&wal).try_exists()? {
-            uri.set_query(Some("immutable=1"));
-        }
         Ok(Connection::open_with_flags(
-            uri.as_str(),
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?)
     }
 
     fn check_contents(&self, local: bool, require_complete: bool) -> Result<()> {
-        let db = Self::read_database(&self.dir().join("host.sqlite"))?;
+        let inspection = require_complete.then(|| self.inspection()).transpose()?;
+        let host = self.dir().join("host.sqlite");
+        let db = match &inspection {
+            Some(view) => view.read(&host)?,
+            None => Self::read_database(&host)?,
+        };
         let key = super::configured_key(local.then_some(self), true)?;
         let sealed =
             crate::access::VaultKey::verify(&db, key.as_ref()).map_err(super::vault_error)?;
         if local && !sealed {
             return Err(INVALID_PROFILE.into());
         }
-        if require_complete {
+        if let Some(view) = &inspection {
             check_store(
                 &db,
                 &[
@@ -225,7 +239,7 @@ impl Profile {
                     ("agent_grants", "id,subject,expires_at"),
                 ],
             )?;
-            let jobs = Self::read_database(&self.dir().join("jobs.sqlite"))?;
+            let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
             crate::jobs::JobStore::check_queue(&jobs)?;
             check_store(
                 &jobs,
@@ -237,29 +251,33 @@ impl Profile {
                 ],
             )?;
             check_store(
-                &Self::read_database(&self.dir().join("activity.sqlite"))?,
+                &view.read(&self.dir().join("activity.sqlite"))?,
                 &[
-                    ("tool_runs", "id,app,tool,started_at,outcome"),
-                    ("run_traces", "run,detail"),
+                    (
+                        "tool_runs",
+                        "id,app,tool,source,started_at,duration_ms,outcome",
+                    ),
+                    ("run_traces", "run,caller,detail"),
                 ],
             )?;
             check_store(
-                &Self::read_database(&self.dir().join("events.sqlite"))?,
+                &view.read(&self.dir().join("events.sqlite"))?,
                 &[
                     ("event_subscriptions", "id,grant_id,next_attempt"),
                     ("event_subscription_cursors", "subscription,app,position"),
                 ],
             )?;
         }
-        self.check_apps(&db, require_complete)
+        self.check_apps(&db, inspection.as_ref())
     }
 
     pub fn check_app_stores(&self) -> Result<()> {
-        let db = Self::read_database(&self.dir().join("host.sqlite"))?;
-        self.check_apps(&db, true)
+        let view = self.inspection()?;
+        let db = view.read(&self.dir().join("host.sqlite"))?;
+        self.check_apps(&db, Some(&view))
     }
 
-    fn check_apps(&self, db: &rusqlite::Connection, require_complete: bool) -> Result<()> {
+    fn check_apps(&self, db: &rusqlite::Connection, inspection: Option<&Inspection>) -> Result<()> {
         let apps = self.dir().join("apps");
         let ids = db
             .prepare("SELECT app FROM apps WHERE app NOT IN (SELECT app FROM remote_connectors)")?
@@ -277,22 +295,26 @@ impl Profile {
                             .into(),
                     );
                 }
-                if require_complete
-                    && crate::apps::verify_store(&Self::read_database(&file)?).is_err()
-                {
-                    return Err(format!(
-                        "The app database for {id} is incomplete. Restore a complete profile backup."
-                    )
-                    .into());
+                if let Some(view) = inspection {
+                    let db = view.read(&file).map_err(|error| {
+                        format!("Cannot read the app database for {id}: {error}")
+                    })?;
+                    let pending = crate::apps::verify_store(&db, &id).map_err(|_| {
+                        format!("The app database for {id} is incomplete. Restore a complete profile backup.")
+                    })?;
+                    if let Some(old) = pending {
+                        let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
+                        crate::jobs::JobStore::check_page_schedules(&jobs, &id, &old)?;
+                    }
                 }
                 Ok(())
             };
-            if check().is_err()
+            if let Err(error) = check()
                 && db
                     .prepare("SELECT 1 FROM apps WHERE app=?1")?
                     .exists([&id])?
             {
-                check()?;
+                return Err(error);
             }
         }
         Ok(())
@@ -392,6 +414,59 @@ impl Profile {
         fs::rename(stage, &target)?;
         Ok(Registration(target))
     }
+}
+
+struct Inspection {
+    _lifecycle: File,
+    offline: Option<File>,
+}
+
+impl Inspection {
+    fn read(&self, path: &Path) -> Result<rusqlite::Connection> {
+        use rusqlite::{Connection, ErrorCode, OpenFlags};
+        let mut uri = url::Url::from_file_path(path).map_err(|_| INVALID_PROFILE)?;
+        let wal = sidecar(path, "-wal");
+        let mut delays = [1, 2, 4].into_iter();
+        loop {
+            let cold = !wal.try_exists()?;
+            if cold && (self.offline.is_none() || sidecar(path, "-journal").try_exists()?) {
+                return Err(
+                    "Cannot inspect the SQLite store safely. Stop the service and check again."
+                        .into(),
+                );
+            }
+            uri.set_query(Some(if cold {
+                "immutable=1"
+            } else {
+                "readonly_shm=1"
+            }));
+            let db = Connection::open_with_flags(
+                uri.as_str(),
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            db.pragma_update(None, "trusted_schema", false)?;
+            let Err(error) = db.pragma_query_value(None, "schema_version", |_| Ok(())) else {
+                return Ok(db);
+            };
+            let code = error.sqlite_error_code();
+            if matches!(code, Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly))
+                && let Some(delay) = delays.next()
+            {
+                drop(db);
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            } else {
+                return Err(error.into());
+            }
+        }
+    }
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
 }
 
 fn check_store(db: &rusqlite::Connection, tables: &[(&str, &str)]) -> Result<()> {
