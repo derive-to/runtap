@@ -23,10 +23,11 @@ export type OAuth = {
   scopes: string[];
   accounts: Account[];
   token_endpoint?: string;
-  server?: { authorizationEndpoint: string; tokenEndpoint: string };
+  server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
+  discovered?: boolean;
   redirect_uri?: string;
   automatic?: boolean;
-  clients?: { id: string; label: string }[];
+  clients?: { id: string; label: string; revision: number; personal: boolean }[];
 };
 
 export function accountNames(accounts: AccountLink[]) {

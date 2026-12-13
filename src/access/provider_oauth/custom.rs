@@ -63,6 +63,15 @@ enum Choice {
 #[serde(deny_unknown_fields)]
 struct Saved {
     id: String,
+    revision: i64,
+}
+
+#[derive(Serialize)]
+struct ClientChoice {
+    id: String,
+    label: String,
+    revision: i64,
+    personal: bool,
 }
 
 #[derive(Deserialize)]
@@ -91,8 +100,9 @@ enum GrantOptions {
     AuthorizationCode {
         redirect_uri: String,
         server: Server,
+        discovered: bool,
         scopes: Vec<String>,
-        clients: Vec<ClientSummary>,
+        clients: Vec<ClientChoice>,
         automatic: bool,
         accounts: Vec<Account>,
     },
@@ -151,11 +161,17 @@ pub(super) async fn options(
             if (!client.automatic || declaration.allowed_origins.len() <= 1)
                 && saved_client_profile_is_trusted(&account, &server, Some(&client))?
             {
-                eligible.push(client);
+                eligible.push(ClientChoice {
+                    id: client.id,
+                    label: client.label,
+                    revision: client.revision,
+                    personal: matches!(client.audience, Audience::Private),
+                });
             }
         }
         GrantOptions::AuthorizationCode {
             redirect_uri: server.callback(state.origin()),
+            discovered: declaration.issuer.is_some(),
             clients: eligible,
             accounts: reusable_accounts,
             scopes: declaration.scopes.clone(),
@@ -359,7 +375,14 @@ impl ProviderOAuth {
                 .map(Started::Connected);
         }
         let (client, client_id) = match input.client {
-            Choice::Saved(Saved { id }) => saved_client(state, actor, &account, &server, &id)?,
+            Choice::Saved(Saved { id, revision }) => {
+                let (client, client_id) = saved_client(state, actor, &account, &server, &id)?;
+                if !matches!(client, PendingClient::Saved { revision: current, .. } if current == revision)
+                {
+                    return Err(Error::ConfigurationChanged);
+                }
+                (client, client_id)
+            }
             Choice::Automatic(Automatic { automatic: true }) => {
                 if declaration.allowed_origins.len() > 1
                     || !saved_client_profile_is_trusted(&account, &server, None)?

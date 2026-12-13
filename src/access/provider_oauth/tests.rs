@@ -465,6 +465,101 @@ fn provider_host() -> (HostFixture, Url) {
 }
 
 #[tokio::test]
+#[ignore = "requires the HTTPS provider fixture and runner assets"]
+async fn reviewed_registration_https_fixture() {
+    let (host, base) = provider_host();
+    let origin = base.origin().ascii_serialization();
+    let related = format!("https://related.runtap.test:{}", base.port().unwrap());
+    let issuer = base.join("tenant").unwrap();
+    let owner = &host.owner;
+    let member = &host.member;
+    let path = "/api/provider-oauth/clients";
+    let access = "/api/apps/reports/accounts/work/authorize";
+    let extra = "/api/apps/archive/accounts/work/authorize";
+    for (app, resource, scopes) in [
+        ("reports", &origin, vec!["work:read"]),
+        ("archive", &related, vec!["work:read", "work:write"]),
+    ] {
+        deploy_custom_app(
+            &host,
+            app,
+            json!({
+                "origin": resource, "scope":"personal",
+                "oauth": {
+                    "issuer": issuer.as_str(), "scopes": scopes,
+                    "allowedOrigins":[origin, related],
+                    "profileEndpoint": format!("{origin}/custom/profile"),
+                }
+            }),
+        )
+        .await;
+    }
+    let options = |url| host.request(Method::GET, url, Some(member), ORIGIN, Value::Null);
+    let callback = options(access).await.1["redirect_uri"].clone();
+    let mut registration = json!({
+        "server": {"issuer": issuer.as_str()},
+        "reviewed_callback": "https://runtap.test/wrong",
+        "client": {
+            "label":"Team", "client_id":"custom-client", "client_secret":"custom-fixture-secret",
+            "authentication":"client_secret_basic","resource":origin,
+            "scopes":["work:read"],"audience":{"type":"everyone"}
+        },
+    });
+    assert_eq!(
+        host.post(path, owner, registration.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    registration["reviewed_callback"] = callback;
+    let (status, saved) = host.post(path, owner, registration).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let id = saved["id"].as_str().unwrap();
+    let item = format!("{path}/{id}");
+    let directory = options(access).await.1;
+    let offered = &directory["clients"][0];
+    assert_eq!(offered["label"], "Team");
+    assert_eq!(offered["revision"], 1);
+    for field in [
+        "client_id",
+        "client_secret",
+        "audience",
+        "scopes",
+        "additional_origins",
+    ] {
+        assert!(offered.get(field).is_none());
+    }
+    assert_eq!(options(extra).await.1["clients"], json!([]));
+    let edit = |login, patch| host.request(Method::PATCH, &item, Some(login), ORIGIN, patch);
+    let extend =
+        json!({"revision":1,"additional_origins":[related],"scopes":["work:read","work:write"]});
+    assert_eq!(edit(member, extend.clone()).await.0, StatusCode::NOT_FOUND);
+    for invalid in [
+        json!({"revision":1,"additional_origins":["http://other.test"]}),
+        json!({"revision":1,"scopes":["not a scope"]}),
+        json!({"revision":1,"additional_origins":vec![&related;17]}),
+    ] {
+        assert_eq!(edit(owner, invalid).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(options(extra).await.1["clients"], json!([]));
+    let (status, revised) = edit(owner, extend.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{revised}");
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(edit(owner, extend).await.0, StatusCode::CONFLICT);
+    let stale = json!({"label":"Work","client":{"id":id,"revision":1}});
+    assert_eq!(
+        host.authorize(access, member, stale).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(options(extra).await.1["clients"][0]["id"], id);
+    let fresh = json!({"label":"Work","client":{"id":id,"revision":2}});
+    assert_eq!(host.authorize(extra, member, fresh).await.0, StatusCode::OK);
+    let contract = json!({"revision":2,"additional_origins":[]});
+    assert_eq!(edit(owner, contract).await.0, StatusCode::OK);
+    assert_eq!(options(extra).await.1["clients"], json!([]));
+    assert_eq!(options(access).await.1["clients"][0]["revision"], 3);
+    assert!(host.accounts.list(&member.principal).unwrap().is_empty());
+}
+
+#[tokio::test]
 #[ignore = "requires the HTTPS provider fixture, runner assets and Chromium"]
 async fn team_consent_https_fixture() {
     let node = std::env::var_os("RUNTAP_PROVIDER_BROWSER_NODE").expect("Chromium driver");
@@ -602,14 +697,14 @@ async fn custom_https_fixture() {
             host.authorize(
                 &options(app),
                 owner,
-                json!({"label":"Test","client":{"id":id}})
+                json!({"label":"Test","client":{"id":id,"revision":1}})
             )
             .await
             .0,
             StatusCode::NOT_FOUND,
         );
     }
-    let saved = json!({"label":"Test", "client":{"id":id}});
+    let saved = json!({"label":"Test", "client":{"id":id,"revision":1}});
     let entered = json!({"label":"Member", "client":{"client_id":"public-custom"}});
     let (_, directory) = host
         .request(Method::GET, authorize, Some(member), ORIGIN, Value::Null)
@@ -750,7 +845,7 @@ async fn custom_https_fixture() {
     assert_eq!(verified["state"], "healthy");
     assert_eq!(verified["display_name"], "first-fixture-user");
     assert!(requests().await["refresh_token"].as_u64().unwrap() > refresh_before_health);
-    let reconnect = json!({"account_id":account,"client":{"id":id}});
+    let reconnect = json!({"account_id":account,"client":{"id":id,"revision":1}});
     let (path, response) =
         custom_consent(&host, owner, reconnect.clone(), "different_identity").await;
     assert_eq!(
@@ -1489,9 +1584,13 @@ async fn verify_automatic_and_machine(host: &HostFixture, base: &Url) {
     assert_eq!(options["grant"], "client_credentials");
     assert!(options.get("redirect_uri").is_none());
     assert_eq!(
-        host.authorize(path, member, json!({"label":"Machine","client":{"id":id}}))
-            .await
-            .0,
+        host.authorize(
+            path,
+            member,
+            json!({"label":"Machine","client":{"id":id,"revision":1}})
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
@@ -1799,7 +1898,7 @@ async fn scoped_identity_https_fixture() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{registration}");
-    let client = json!({"id":registration["id"]});
+    let client = json!({"id":registration["id"], "revision":registration["revision"]});
     let new_account = json!({"label": "Reports", "client": client});
     assert_eq!(
         host.request(

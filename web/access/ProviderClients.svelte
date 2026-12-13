@@ -52,7 +52,7 @@
       api<{ clients: ProviderClient[] }>(path),
       session.operator ? api<Group[]>("/api/groups") : [],
     ]);
-    clients = listed.clients;
+    clients = listed.clients.filter(client => client.can_manage);
     groups = available;
   }
 

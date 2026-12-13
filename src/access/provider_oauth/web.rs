@@ -44,6 +44,9 @@ async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json
         .provider_clients(&actor, None)?
         .into_iter()
         .map(|client| {
+            if !client.can_manage {
+                return json!({"id":client.id,"label":client.label,"can_manage":false});
+            }
             let callback = client.server.callback(state.origin());
             let mut client = json!(client);
             client["redirect_uri"] = json!(callback);
@@ -58,6 +61,17 @@ async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json
 struct Registration {
     server: ServerDeclaration,
     client: CreateClient,
+    reviewed_callback: Option<String>,
+}
+
+fn normalize_origins(origins: &mut [String]) -> Reply<()> {
+    if origins.len() > 16 {
+        return Err(AccountError::Invalid.into());
+    }
+    for origin in origins {
+        *origin = resource(origin)?;
+    }
+    Ok(())
 }
 
 async fn register(
@@ -69,12 +83,7 @@ async fn register(
         return Err(AccountError::Forbidden.into());
     }
     input.client.resource = resource(&input.client.resource)?;
-    if input.client.additional_origins.len() > 16 {
-        return Err(AccountError::Invalid.into());
-    }
-    for origin in &mut input.client.additional_origins {
-        *origin = resource(origin)?;
-    }
+    normalize_origins(&mut input.client.additional_origins)?;
     input
         .client
         .additional_origins
@@ -90,6 +99,12 @@ async fn register(
         )
         .await?
         .server;
+    if input
+        .reviewed_callback
+        .is_some_and(|url| url != server.callback(state.origin()))
+    {
+        return Err(Error::ConfigurationChanged.into());
+    }
     let client = state
         .accounts
         .register_provider_client(&actor, server, input.client, false)?;
@@ -100,8 +115,11 @@ async fn edit(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
-    Json(input): Json<EditClient>,
+    Json(mut input): Json<EditClient>,
 ) -> Reply<Json<ClientSummary>> {
+    if let Some(origins) = &mut input.additional_origins {
+        normalize_origins(origins)?;
+    }
     let client = state
         .accounts
         .edit_provider_client(&actor, &id, input)

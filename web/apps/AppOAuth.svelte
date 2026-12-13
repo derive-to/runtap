@@ -50,7 +50,7 @@
         return_tool: new URLSearchParams(location.search).get("tool"),
         expected_link: reviewed?.id ?? "",
         ...(target ? { account_id: target } : { label }),
-        client: client === "automatic" ? { automatic: true } : client ? { id: client } : {
+        client: client === "automatic" ? { automatic: true } : client ? { id: client, revision: options.clients?.find(item => item.id === client)?.revision } : {
           client_id: clientId, client_secret: authentication === "none" ? undefined : secret, authentication,
         },
       }, signal);

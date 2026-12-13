@@ -144,6 +144,8 @@ pub(in crate::access) struct EditClient {
     client_secret: Option<String>,
     authentication: Option<Authentication>,
     audience: Option<Audience>,
+    pub(in crate::access) additional_origins: Option<Vec<String>>,
+    scopes: Option<Vec<String>>,
     revision: i64,
 }
 
@@ -219,12 +221,7 @@ impl Accounts {
             if inserted != 1 {
                 return Err(AccountError::Invalid);
             }
-            for origin in additional_origins {
-                tx.execute(
-                    "INSERT INTO provider_oauth_client_origins VALUES (?1,?2) ON CONFLICT DO NOTHING",
-                    params![id, origin],
-                )?;
-            }
+            write_origins(tx, &id, &additional_origins)?;
             write_groups(tx, &id, &audience)?;
             if automatic {
                 tx.execute(
@@ -254,6 +251,8 @@ impl Accounts {
             if input.revision != current.summary.revision {
                 return Err(AccountError::PolicyChanged);
             }
+            let mut scopes = input.scopes.unwrap_or(current.summary.scopes);
+            normalize_scopes(&mut scopes)?;
             let label = input.label.unwrap_or(current.summary.label);
             let client_id = input.client_id.unwrap_or(current.summary.client_id);
             let authentication = input
@@ -283,17 +282,22 @@ impl Accounts {
             }
             let changed = tx.execute(
                 "UPDATE OR IGNORE provider_oauth_clients
-             SET label=?2,client_id=?3,auth_method=?4,nonce=?5,ciphertext=?6,audience=?7,revision=revision+1
+             SET label=?2,client_id=?3,auth_method=?4,nonce=?5,ciphertext=?6,audience=?7,scopes=?9,revision=revision+1
              WHERE id=?1 AND owner=?8 AND revision < 9223372036854775807",
                 params![
                     id, label, client_id, authentication.name(),
                     sealed.as_ref().map(|value| &value.nonce),
                     sealed.as_ref().map(|value| &value.ciphertext),
                     audience_name(&audience), actor.subject(),
+                    serde_json::to_string(&scopes).map_err(|_| AccountError::Invalid)?,
                 ],
             )?;
             if changed != 1 {
                 return Err(AccountError::Invalid);
+            }
+            if let Some(mut origins) = input.additional_origins {
+                origins.retain(|origin| *origin != current.summary.resource);
+                write_origins(tx, id, &origins)?;
             }
             write_groups(tx, id, &audience)?;
             let summary = read_client(tx, actor, id)?.summary;
@@ -486,6 +490,20 @@ fn validate_audience(db: &Connection, actor: &Principal, audience: &Audience) ->
         && (groups.is_empty() || groups.len() > 32)
     {
         return Err(AccountError::Invalid);
+    }
+    Ok(())
+}
+
+fn write_origins(db: &Connection, id: &str, origins: &[String]) -> Result<()> {
+    db.execute(
+        "DELETE FROM provider_oauth_client_origins WHERE client=?1",
+        [id],
+    )?;
+    for origin in origins {
+        db.execute(
+            "INSERT INTO provider_oauth_client_origins VALUES (?1,?2) ON CONFLICT DO NOTHING",
+            params![id, origin],
+        )?;
     }
     Ok(())
 }
