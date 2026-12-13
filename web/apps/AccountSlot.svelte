@@ -4,7 +4,7 @@
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
-  import { onMount, tick, type Snippet } from "svelte";
+  import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
   import type { Failure, Slot } from "./model";
@@ -13,8 +13,8 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, service, request, definition, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; service: string; request: string; definition: Slot; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
+  let { path, version, name, service, request, definition, resumed, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
+    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
@@ -45,10 +45,18 @@
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
 
-  async function load(check?: string) {
-    loading = true;
+  let lookup: AbortController | undefined;
+  let lastResume = -1;
+
+  async function load(check?: string, preserve = false) {
+    lookup?.abort();
+    lookup = new AbortController();
+    const signal = AbortSignal.any([lifecycle.signal, lookup.signal]);
+    if (!preserve) {
+      loading = true;
+      oauth = undefined;
+    }
     failed = false;
-    oauth = undefined;
     status = "";
     try {
       const [saved, links] = await Promise.all([
@@ -56,10 +64,11 @@
         api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
       ]);
       if (signal.aborted) return;
+      const draft = preserve && selected !== current;
       visible = saved;
       linked = Array.isArray(links) ? links : links ? [links] : [];
       stale = false;
-      selected = current;
+      if (!draft || (selected && !choices.some(account => account.id === selected))) selected = current;
       verify = check;
       if (check) healthRevision++;
       loading = false;
@@ -77,13 +86,15 @@
       failed = true;
       status = loading ? "Could not load the saved account link." : errorMessage(error);
       onError(error);
-    } finally { loading = false; }
+    } finally { if (!signal.aborted) loading = false; }
   }
 
-  onMount(() => {
-    void load();
-    return () => { lifecycle.abort(); locked = false; };
+  $effect(() => {
+    if (locked || lastResume === resumed) return;
+    lastResume = resumed;
+    untrack(() => void load(undefined, !loading && !failed));
   });
+  onDestroy(() => { lifecycle.abort(); locked = false; });
 
   async function changed(check?:string) {
     await load(check);

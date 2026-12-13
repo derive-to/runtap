@@ -8,8 +8,8 @@
   import AccountSlot from "./AccountSlot.svelte";
   import Sharing from "./Sharing.svelte";
 
-  let { app, manifest, setup, selected, requestedTool, onSelect, onReset, onExplore, onChanged, onError }: {
-    app: App; manifest?: Manifest; setup?: string; selected: string; requestedTool: string;
+  let { app, manifest, resumed, setup, selected, requestedTool, onSelect, onReset, onExplore, onChanged, onError }: {
+    app: App; manifest?: Manifest; resumed: number; setup?: string; selected: string; requestedTool: string;
     onSelect: (purpose: string) => void; onReset: () => void; onExplore?: (name:string) => void; onChanged: () => void; onError: Failure;
   } = $props();
   let locked = $state(false);
@@ -41,7 +41,7 @@
       </section>
     {/if}
     {#key JSON.stringify([slot[0], manifest.digest])}
-      <AccountSlot replacement={manifest.replacements?.includes(slot[0])} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
+      <AccountSlot {resumed} replacement={manifest.replacements?.includes(slot[0])} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(slot[0])}
         name={names[slots.indexOf(slot)]} service={app.name ?? manifest.name ?? app.id}
         request={new URL("/apps?" + new URLSearchParams({ app: app.id, view: "access", purpose: slot[0] }), location.origin).href}
         setup={app.integration ? setup : undefined} definition={slot[1]} bind:locked {onChanged} {onError}>

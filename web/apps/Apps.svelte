@@ -33,6 +33,7 @@
   let creating = $state(false);
   let filter = $state("");
   let newId = $state("");
+  let resumed = $state(0);
   let generation = 0;
   let latest: Promise<boolean>;
   const app = $derived(apps?.find(item => item.id === selected));
@@ -107,8 +108,8 @@
     visible();
   }
 
-  function restore(event: PageTransitionEvent) {
-    if (event.persisted) visible();
+  async function resume() {
+    if (!document.hidden && await refresh()) resumed++;
   }
 
   onMount(() => {
@@ -200,8 +201,8 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={visible} />
-<svelte:window onpageshow={restore} onpopstate={navigate} />
+<svelte:document onvisibilitychange={resume} />
+<svelte:window onpageshow={event => { if (event.persisted) void resume(); }} onpopstate={navigate} />
 <section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
   {#if selected && apps && !app}
     <section class="grid max-w-md justify-items-start gap-2 py-4" role="status">
@@ -290,7 +291,7 @@
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}
-      <Workspace {app} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} requestedTool={tool} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
+      <Workspace {app} {resumed} entry={entryFor(app)} apps={app.integration ? apps?.filter(item => item.integration) ?? [] : directory} requestedPane={pane} requestedTool={tool} {purpose} {expandSchedule} onPane={changePane} onRefresh={refresh}
         onSchedule={schedule} onScheduled={scheduled} onOpen={open} onRemove={removed} />
     {/key}
   {/if}

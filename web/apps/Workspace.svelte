@@ -12,9 +12,9 @@
   import type { App, Manifest } from "./model";
 
   let {
-    app, entry, apps, requestedPane, requestedTool, purpose, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, entry, apps, resumed, requestedPane, requestedTool, purpose, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; entry?: CatalogEntry; apps: App[]; requestedPane: string; requestedTool: string; expandSchedule: boolean;
+    app: App; entry?: CatalogEntry; apps: App[]; resumed: number; requestedPane: string; requestedTool: string; expandSchedule: boolean;
     purpose: string; onPane: (pane: string, detail?: {purpose?: string; tool?: string}) => void; onRefresh: () => Promise<boolean>;
     onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
@@ -84,7 +84,13 @@
     if (error instanceof RequestError && [401, 403, 404, 409].includes(error.status)) refreshPermissions();
   }
 
-  $effect(() => { const digest = version; untrack(() => void loadManifest(digest)); });
+  $effect(() => {
+    const digest = version;
+    const wake = resumed;
+    untrack(() => {
+      if (manifest?.digest !== digest || (wake && manifest && Object.keys(manifest.accounts).length)) void loadManifest(digest);
+    });
+  });
   $effect(() => {
     if (pane === "tools" && version && manifest && !touched) {
       const initial = (preferred && preferred.name) || manifest.tools[0]?.name || "";
@@ -167,7 +173,7 @@
     {/if}
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
-      <Access {app} {manifest} {requestedTool} selected={purpose} onSelect={connect}
+      <Access {app} {manifest} {resumed} {requestedTool} selected={purpose} onSelect={connect}
         onReset={() => onPane("access", { purpose: "", tool: "" })} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
