@@ -45,37 +45,51 @@ impl WorkflowStepBody {
             .offline()
             .build(schema)
             .map_err(|_| ApiError::internal())?;
-        let impossible = validator.iter_errors(&partial).any(|error| {
-            let mut path = error.evaluation_path().segments();
-            use jsonschema::paths::LocationSegment::Property;
-            while let Some(Property(keyword)) = path.next() {
-                match keyword.as_ref() {
-                    "$ref" | "$dynamicRef" => continue,
-                    "allOf" | "dependentSchemas" => {
-                        path.next();
-                    }
-                    "properties" | "patternProperties" => {
-                        path.next();
-                        return path.next().is_none()
-                            || self.input.pointer(error.instance_path().as_str()).is_some();
-                    }
-                    "additionalProperties" => {
-                        return self.input.pointer(error.instance_path().as_str()).is_some();
-                    }
-                    "type" | "required" | "dependentRequired" | "propertyNames"
-                    | "minProperties" | "maxProperties" => return true,
-                    _ => return false,
-                }
-            }
-            true
-        });
-        if impossible {
+        if validator
+            .iter_errors(&partial)
+            .any(|error| self.impossible(&error))
+        {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "The input and fields from the previous step do not match the tool schema.",
             ));
         }
         Ok(())
+    }
+    fn impossible(&self, error: &jsonschema::ValidationError<'_>) -> bool {
+        use jsonschema::error::ValidationErrorKind;
+        match error.kind() {
+            ValidationErrorKind::AnyOf { context }
+            | ValidationErrorKind::OneOfNotValid { context } => {
+                return context
+                    .iter()
+                    .all(|errors| errors.iter().any(|e| self.impossible(e)));
+            }
+            ValidationErrorKind::OneOfMultipleValid { .. } => return false,
+            _ => {}
+        }
+        let mut path = error.evaluation_path().segments();
+        use jsonschema::paths::LocationSegment::Property;
+        while let Some(Property(keyword)) = path.next() {
+            match keyword.as_ref() {
+                "$ref" | "$dynamicRef" => continue,
+                "allOf" | "anyOf" | "oneOf" | "dependentSchemas" => {
+                    path.next();
+                }
+                "properties" | "patternProperties" => {
+                    path.next();
+                    return path.next().is_none()
+                        || self.input.pointer(error.instance_path().as_str()).is_some();
+                }
+                "additionalProperties" => {
+                    return self.input.pointer(error.instance_path().as_str()).is_some();
+                }
+                "type" | "required" | "dependentRequired" | "propertyNames" | "minProperties"
+                | "maxProperties" => return true,
+                _ => return false,
+            }
+        }
+        true
     }
 }
 
