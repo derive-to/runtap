@@ -1,6 +1,7 @@
 <script lang="ts">
   import Label from "../ui/label.svelte";
   import Input from "../ui/input.svelte";
+  import CopyButton from "../ui/copy-button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
@@ -55,7 +56,7 @@
   }
 </script>
 
-<form id="connect-custom-provider" data-slot="card" method="post" onsubmit={connect}>
+<form id="connect-custom-provider" class="border-t pt-3" method="post" onsubmit={connect}>
   <h3>Connect with OAuth</h3>
   <p id="custom-oauth-details">
     {#if machine}{name} requests {scope} at {options.token_endpoint ?? ""} for {options.origin}.
@@ -63,6 +64,7 @@
     {#if client === "automatic" && options.registration_endpoint} Client registration uses {options.registration_endpoint}.{/if}
     {#if options.profile_endpoint} Identity is checked at {options.profile_endpoint}.{/if}
   </p>
+  {#if options.accounts.length}
   <Label for="custom-oauth-target">Account</Label>
   <NativeSelect id="custom-oauth-target" bind:value={target}>
     <option value="">Connect a new account</option>
@@ -70,11 +72,12 @@
       <option value={account.id}>{account.grants?.includes(options.provider) ? "Reconnect" : "Authorize access for"} {display(account)}</option>
     {/each}
   </NativeSelect>
+  {/if}
   {#if !target}
     <Label for="custom-oauth-label">New account name</Label>
     <Input id="custom-oauth-label" maxlength={160} required bind:value={label} />
   {/if}
-  {#if !machine}
+  {#if !machine && (options.clients?.length || options.automatic)}
     <Label for="custom-oauth-client">OAuth client</Label>
     <NativeSelect id="custom-oauth-client" bind:value={client}>
       {#each options.clients ?? [] as entry (entry.id)}<option value={entry.id}>{entry.label}</option>{/each}
@@ -83,6 +86,13 @@
     </NativeSelect>
   {/if}
   {#if !client}
+    {#if !machine}
+      <Label for="custom-oauth-redirect">Provider callback URL</Label>
+      <div class="flex items-center gap-1">
+        <Input id="custom-oauth-redirect" readonly value={options.redirect_uri ?? ""} />
+        <CopyButton variant="icon" label="Copy callback URL" value={options.redirect_uri ?? ""}/>
+      </div>
+    {/if}
     <fieldset id="custom-oauth-credentials">
       <Label for="custom-oauth-id">Client ID</Label>
       <Input id="custom-oauth-id" autocomplete="off" required bind:value={clientId} />
@@ -92,13 +102,11 @@
         <option value="client_secret_basic">Client secret (Basic)</option>
         <option value="client_secret_post">Client secret (request body)</option>
       </NativeSelect>
-      <Label for="custom-oauth-secret">Client secret</Label>
-      <Input id="custom-oauth-secret" type="password" autocomplete="off" bind:value={secret} disabled={authentication === "none"} required={authentication !== "none"} />
+      {#if authentication !== "none"}
+        <Label for="custom-oauth-secret">Client secret</Label>
+        <Input id="custom-oauth-secret" type="password" autocomplete="off" bind:value={secret} required />
+      {/if}
     </fieldset>
-  {/if}
-  {#if !machine}
-    <Label for="custom-oauth-redirect">Provider callback URL</Label>
-    <Input id="custom-oauth-redirect" readonly value={options.redirect_uri ?? ""} />
   {/if}
   {#if many && target && !reviewed}
     <p role="status">Connecting adds this account {shared ? "for everyone using this app" : "for your calls in this app"}.</p>

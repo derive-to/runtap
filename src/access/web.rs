@@ -152,7 +152,10 @@ async fn connect(
     if version != input.version {
         return Err(crate::apps::StoreError::StaleVersion.into());
     }
-    if declaration.oauth.is_some() || declaration.provider() != declaration.origin {
+    if declaration.oauth.is_some()
+        || declaration.provider() != declaration.origin
+        || !matches!(declaration.authorization.as_deref(), None | Some("Bearer"))
+    {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Open account setup to choose a sign-in method.",
@@ -184,6 +187,7 @@ fn link_error(error: super::AccountError) -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Link {
+    version: Option<String>,
     account: Option<String>,
     unlink: Option<String>,
     expected_link: Option<String>,
@@ -197,6 +201,13 @@ async fn link(
 ) -> Reply<StatusCode> {
     let _change = state.lock_app_lifecycle(&id).await;
     let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
+    if input
+        .version
+        .as_deref()
+        .is_some_and(|expected| version != expected)
+    {
+        return Err(crate::apps::StoreError::StaleVersion.into());
+    }
     let target = slot_for(&slot, &declaration);
     if target.many {
         state.apps.pin_versions([(id.clone(), version)], || {

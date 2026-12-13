@@ -6,7 +6,7 @@
   import Button from "../ui/button.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "../api";
-  import type { App, Tool } from "./model";
+  import type { App, Manifest, Tool } from "./model";
   import { approvalPath, followApproval, type Review } from "../approval";
   import { ArrowRight, Play, Copy, Check, CircleCheck, LoaderCircle } from "@lucide/svelte";
   import ActionPreview from "../ActionPreview.svelte";
@@ -23,10 +23,12 @@
     | { state: "review"; proposal: Review; deciding: boolean; blocked?: boolean }
     | { state: "complete"; result: unknown; approvedInput?: string };
 
-  let { app, tools, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
+  let { app, tools, initial, connections, onAccess, digest, stale, onTouch, expandSchedule, onScheduled, onPermissionError }: {
+    initial?: string; connections?: Manifest["connections"]; onAccess: (purpose: string) => void;
     app: App; tools: Tool[]; digest:string; stale:boolean; onTouch:()=>void; expandSchedule: boolean; onScheduled: (reviewId?: string) => void; onPermissionError: () => void;
   } = $props();
-  let selected = $state(untrack(() => tools[0]?.name ?? ""));
+  let selected = $state(untrack(() => tools.find(tool => tool.name === initial)?.name ?? tools[0]?.name ?? ""));
+  const connection = $derived(connections?.[selected]);
   let copied = $state(false);
   let error = $state("");
   let announcement = $state("");
@@ -73,6 +75,7 @@
     filter = "";
     selector?.focus();
     if (name === selected) return;
+    onTouch();
     cancel();
     selected = name;
     run = { state: "idle" };
@@ -207,6 +210,9 @@
         {#each choices as choice (choice.name)}<option value={choice.name}>{choice.label}</option>{/each}
       </NativeSelect>
       <small class="tool-description -mt-1 text-[13px]">{tool.readOnly ? "Read only" : "May write"}{tool.description ? " · " + tool.description : ""}</small>
+      {#if connection === "connect" || connection === "reconnect"}
+        <Button type="button" variant="outline" onclick={() => onAccess(tool?.network?.accounts[0] ?? "")}>{connection === "reconnect" ? "Reconnect account" : "Connect account"}</Button>
+      {/if}
       <div id="tool-fields">{#key tool.name}<ToolInput schema={tool.input} disabled={locked} bind:this={input} />{/key}</div>
       <Button type="submit" id="run-tool-button" class="mt-1 max-sm:w-full" disabled={locked || stale}>{#if pending}<LoaderCircle class="motion-safe:animate-spin"/>{:else}<Play fill="currentColor"/>{/if}{pending ? "Running…" : run.state === "unknown" ? "Status unknown" : locked ? "Awaiting review" : "Run tool"}</Button>
       {#if run.state === "unknown"}

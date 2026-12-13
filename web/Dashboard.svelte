@@ -6,7 +6,7 @@
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
+  import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -256,7 +256,9 @@
   </div></header>
   <main id="workspace" tabindex="-1">
     <h1 id="heading" class="page-title w-fit">{title}</h1>
-    {#if session.user && title === "Connections"}
+    {#if session.user && session.integrationOpen}
+      <a href="/accounts" aria-current="page" class="mb-3 inline-flex min-h-(--control) items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft size={15}/>Integrations</a>
+    {:else if session.user && title === "Connections"}
       <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
         {#each tabs as [href, label]}
           <Button variant="tab" size="compact" {href} aria-current={section === href ? "page" : undefined}>{label}</Button>

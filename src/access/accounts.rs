@@ -793,7 +793,14 @@ impl Accounts {
         allowed(slot.scope == SlotScope::Personal && !slot.many)?;
         self.write(|tx| {
             require_app_access(tx, app, user, false)?;
-            Self::check_link(tx, app, user, slot, None, "")?;
+            let occupied = tx
+                .prepare_cached(
+                    "SELECT 1 FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3",
+                )?
+                .exists(params![app, slot.name, user.subject()])?;
+            if occupied {
+                return Err(AccountError::StaleApproval);
+            }
             let account = self.insert_account(tx, user, slot.provider, label, token, false)?;
             write_link(tx, app, user, slot, &account.id)?;
             Ok(account)
@@ -1550,6 +1557,12 @@ mod tests {
             db.resolve(app, caller, &PERSONAL),
             Err(AccountError::MissingLink)
         ));
+        assert!(matches!(
+            db.connect_token(app, &owner, &PERSONAL, "Third", b"third"),
+            Err(AccountError::StaleApproval)
+        ));
+        assert_eq!(db.list(&owner).unwrap().len(), 2);
+        assert_eq!(db.linked_account_ids(app, caller, &many).unwrap().len(), 2);
         db.link(app, &owner, &PERSONAL, Some(&second.id)).unwrap();
         assert_eq!(
             db.resolve(app, caller, &PERSONAL).unwrap().broker_secret(),

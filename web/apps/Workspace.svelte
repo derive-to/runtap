@@ -30,17 +30,37 @@
   let load: AbortController | undefined;
   const scope = new AbortController();
   const { signal } = scope;
+  const access = $derived(app.owned || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
+  const overview = $derived(app.integration && app.active && access);
   const sections = $derived([
+    ...(overview ? [["access", "Overview"]] as const : []),
     ...(app.active ? [["tools", "Tools"], ["runs", "Runs"]] as const : []),
-    ...(app.owned || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable))
-      ? [["access", "Access"]] as const : []),
+    ...(access && !overview ? [["access", "Access"]] as const : []),
     ...(app.editable ? [["deployments", "Deployments"], ["settings", "Settings"]] as const : []),
   ]);
-  const pane = $derived(sections.some(([id]) => id === requestedPane) ? requestedPane : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
+  const pane = $derived(sections.some(([id]) => id === requestedPane) ? requestedPane :
+    overview ? "access" : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
+  const preferred = $derived(app.integration && manifest?.tools.find(tool =>
+    tool.readOnly && manifest?.connections?.[tool.name] === "no_account"));
+  let initialTool = $state("");
+  let accountPurpose = $state("");
+
+  function connect(purpose: string) {
+    accountPurpose = purpose;
+    onPane("access");
+  }
+
+  function explore(name:string) {
+    if (!touched) {
+      initialTool=name;
+      toolVersion=undefined;
+    }
+    onPane("tools");
+  }
 
   async function loadManifest(digest = version) {
     load?.abort();
-    manifest = undefined;
+    if (manifest?.digest !== digest) manifest = undefined;
     if (!digest) return;
     const request = new AbortController();
     load = request;
@@ -93,7 +113,7 @@
         </NativeSelect>
       {/if}
     </div>
-    <Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>
+    {#if !app.integration || !app.active}<Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
     {#if app.active}
       <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
         <Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>
@@ -103,14 +123,17 @@
       </div>
     {/if}
   </div>
+  {#if app.integration && entry?.description && pane === "access"}
+    <p class="max-w-prose text-sm text-muted-foreground">{entry.description}</p>
+  {/if}
   <div id="app-views" class="tabs max-sm:w-full" aria-label="App sections" role="group">
     {#each sections as [id, label] (id)}
       <Button variant="tab" size="compact" class="max-sm:px-1 max-[380px]:px-0.5 max-[380px]:text-xs" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
     {/each}
   </div>
   {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
-  {#if !loadError && app.active && !manifest && (pane === "runs" || (pane === "tools" && !toolVersion))}
-    <LoadingRows label={pane === "runs" ? "Loading runs…" : "Loading tools…"}/>
+  {#if !loadError && app.active && !manifest && (pane === "access" || pane === "runs" || (pane === "tools" && !toolVersion))}
+    <LoadingRows label={pane === "access" ? "Loading accounts…" : pane === "runs" ? "Loading runs…" : "Loading tools…"}/>
   {/if}
   {#if toolVersion}
     <div hidden={pane !== "tools"}>
@@ -120,7 +143,7 @@
       {/if}
       {#key toolVersion.digest}
       {#await import("./Tools.svelte") then { default: Tools }}
-        <Tools {app} digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true} {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
+        <Tools {app} initial={initialTool || (preferred && preferred.name) || undefined} connections={stale ? undefined : manifest?.connections} onAccess={connect} digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true} {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
       {/await}
       {/key}
     </div>
@@ -129,9 +152,9 @@
     {#await import("../runs/Runs.svelte") then { default: Runs }}
       <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
     {/await}
-  {:else if pane === "access"}
+  {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
-      <Access {app} accounts={manifest?.accounts ?? {}} onError={failure} />
+      <Access {app} {manifest} bind:selected={accountPurpose} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Card from "../ui/card.svelte";
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
@@ -12,8 +13,8 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, definition, locked = $bindable(false), onError, children }: {
-    path: string; version:string; name: string; definition: Slot; locked?: boolean; onError: Failure; children: Snippet;
+  let { path, version, name, definition, locked = $bindable(false), onChanged, onError, children }: {
+    path: string; version:string; name: string; definition: Slot; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
@@ -32,7 +33,7 @@
   let token = $state("");
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
   const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
-  const direct = $derived(!pathPrefix && !definition.oauth && !current && !definition.many && definition.scope === "personal");
+  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !current && !definition.many && definition.scope === "personal");
   const expectedLink = $derived(definition.many ? undefined : current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
@@ -75,6 +76,11 @@
     return () => { lifecycle.abort(); locked = false; };
   });
 
+  async function changed(check?:string) {
+    await load(check);
+    if (!signal.aborted) onChanged();
+  }
+
   function linkError(error: unknown) {
     if (signal.aborted) return;
     if (error instanceof RequestError && error.status === 409) {
@@ -89,9 +95,9 @@
     if (locked || loading || stale) return;
     locked = true;
     try {
-      await api(path, "PUT", { ...data, expected_link: expectedLink }, signal);
+      await api(path, "PUT", { ...data, version, expected_link: expectedLink }, signal);
       if (signal.aborted) return;
-      await load(check);
+      await changed(check);
       if (!signal.aborted && !failed) session.message = "Account link updated.";
     } catch (error) {
       linkError(error);
@@ -110,7 +116,7 @@
         const account = await api<Account>(path, "POST", {...data, version}, signal);
         if (!signal.aborted) {
           nameForToken = "";
-          await load(account.id);
+          await changed(account.id);
           if (!signal.aborted && !failed) session.message = "Personal account connected.";
         }
         return;
@@ -144,7 +150,7 @@
   }
 </script>
 
-<AccountEditor bind:this={editor} onSaved={item => load(item.id)} {onError} />
+<AccountEditor bind:this={editor} onSaved={item => changed(item.id)} {onError} />
 
 {#snippet health(link: AccountLink)}
   {@const account = owned.get(link.id)}
@@ -155,9 +161,9 @@
   {/if}
 {/snippet}
 
-<form id="link-account" data-slot="card" method="post" onsubmit={save}>
+<Card as="section" id="link-account" class="min-w-0 sm:p-5">
   <h3>{definition.scope === "app" ? "Shared account" : "Personal account"}</h3>
-  <p class="muted">{definition.scope === "app" ? "People with access to this app can run tools using this account." : "Only your calls use this connection."} Requests go to <strong>{definition.origin}</strong>.</p>
+  <p class="text-sm leading-relaxed text-muted-foreground">{definition.scope === "app" ? "Anyone who can use this app can use this account." : "For you and the agents you allow."} Requests go to <bdi class="text-foreground">{definition.origin}</bdi>.</p>
   {@render children()}
   {#if definition.many && linked.length}
     <ul id="linked-accounts" class="record-list" aria-label="Linked accounts">
@@ -177,7 +183,8 @@
       {@render health(linked[0])}
     </div>
   {/if}
-  {#if choices.length || loading || failed || definition.many || linked.length}
+  {#if choices.length || loading || failed || linked.length}
+  <form method="post" onsubmit={save}>
   <Label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</Label>
   {#if loading || (failed && !linked.length && !accounts.length)}
     <NativeSelect id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></NativeSelect>
@@ -191,32 +198,39 @@
     <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(linked[0])}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
   <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</Button>
-  {:else}<p class="muted">No account linked yet.</p>{/if}
+  </form>
+  {/if}
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load()}>Retry account lookup</Button>{/if}
-  <p id="account-link-status" role="status">{status}</p>
-</form>
-{#if !definition.oauth && !loading && !failed}
-  <details data-slot="card" open={!accounts.length}>
-    <summary>{accounts.length ? "Connect another account" : pathPrefix ? "Connect a URL path token" : "Connect with an access token"}</summary>
-    <form method="post" onsubmit={connectToken}>
+  <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
+  {#if !definition.oauth && !loading && !failed}
+    {#if accounts.length || current}
+      <details class="border-t pt-2">
+        <summary>Connect another account</summary>
+        {@render credentials()}
+      </details>
+    {:else}
+      {@render credentials()}
+    {/if}
+  {/if}
+  {#if oauth}
+    {#key oauth.configuration}
+      <AppOAuth bind:this={authorization} {linked} many={definition.many} {display} path={path + "/authorize"} {name} options={oauth}
+        shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
+    {/key}
+  {/if}
+</Card>
+
+{#snippet credentials()}
+    <form method="post" onsubmit={connectToken} class="gap-2 pt-1.5">
       {#if pathPrefix}
         <p id="app-path-token-risk" class="muted">This integration sends the token in the request URL to {definition.origin}. The provider may record it in URL logs.</p>
-      {:else if direct}
-        <p class="muted">Connect for your own use and for agents you allow.</p>
-      {:else}
+      {:else if !direct}
         <p class="muted">Save a token for {definition.origin}, then confirm which account to link.</p>
       {/if}
       <Label for="app-path-account-name">Account name</Label>
-      <Input id="app-path-account-name" autocomplete="off" disabled={locked} required maxlength={160} bind:value={nameForToken} />
-      <Label for="app-path-account-token">Provider access token</Label>
+      <Input id="app-path-account-name" placeholder="Work" autocomplete="off" disabled={locked} required maxlength={160} bind:value={nameForToken} />
+      <Label for="app-path-account-token" class="mt-1">Provider access token</Label>
       <Input id="app-path-account-token" disabled={locked} type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
-      <Button variant={direct ? "default" : "outline"} type="submit" disabled={locked}>{locked ? "Saving…" : direct ? "Connect account" : "Save token account"}</Button>
+      <Button class="mt-2 max-sm:w-full" variant={direct ? "default" : "outline"} type="submit" disabled={locked}>{locked ? "Saving…" : direct ? "Connect account" : "Save token account"}</Button>
     </form>
-  </details>
-{/if}
-{#if oauth}
-  {#key oauth.configuration}
-    <AppOAuth bind:this={authorization} {linked} many={definition.many} {display} path={path + "/authorize"} {name} options={oauth}
-      shared={definition.scope === "app"} onConnected={load} onError={linkError} />
-  {/key}
-{/if}
+{/snippet}

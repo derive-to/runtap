@@ -11,7 +11,8 @@ export type App = {
   owned: boolean;
   copied_from?: { app: string; git_commit?: string };
 };
-export type Tool = { name: string; description?: string; input: unknown; readOnly?: boolean };
+export type Connection = "no_account" | "may_use" | "shared" | "connected" | "choose" | "connect" | "reconnect";
+export type Tool = { network?: { accounts: string[] }; name: string; description?: string; input: unknown; readOnly?: boolean };
 export type Slot = {
   authorization?: string;
   scope: "app" | "personal";
@@ -26,6 +27,7 @@ export type Manifest = {
   name?: string;
   page?: unknown;
   tools: Tool[];
+  connections?: Record<string, Connection>;
   accounts: Record<string, Slot>;
   webhooks?: Record<string, { account: string; config: unknown }>;
   workflows?: Record<string, { description?: string; input: unknown }>;

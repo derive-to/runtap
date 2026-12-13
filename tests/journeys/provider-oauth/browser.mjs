@@ -94,7 +94,7 @@ try {
   } else if (fixture.slotsApp) {
     const access = `${fixture.origin}/apps?app=${fixture.slotsApp}&view=access`;
     await page.goto(access);
-    await page.getByLabel("Slot", { exact: true }).selectOption({ label: "personal (personal)" });
+    await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     const accounts = page.getByRole("list", { name: "Linked accounts" });
     await accounts.getByText("Signed in as Owner A", { exact: true }).waitFor();
     await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
@@ -102,7 +102,7 @@ try {
     await page.getByRole("button", { name: "Link account", exact: true }).click();
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
     await page.goto(access);
-    await page.getByLabel("Slot", { exact: true }).selectOption({ label: "personal (personal)" });
+    await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
     await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).click();
     await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).waitFor({ state: "detached" });

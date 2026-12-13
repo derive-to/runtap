@@ -94,12 +94,12 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
       await page.getByRole("button", { name: "Unlink " + label, exact: true }).waitFor();
     };
     await page.goto(access);
-    const slot = page.getByLabel("Slot", { exact: true });
-    await slot.selectOption({ label: "inbox (personal)" });
+    const slot = page.getByLabel("Account purpose", { exact: true });
+    await slot.selectOption({ label: "Inbox · Personal" });
     await link("Personal");
     await link("Work");
     await shot("personal");
-    await slot.selectOption({ label: "board (app)" });
+    await slot.selectOption({ label: "Board · Shared" });
     await link("Team");
     await shot("team");
     const authorize = async (name, label) => {
@@ -205,7 +205,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     };
     const other = await page.context().newPage();
     await other.goto(access);
-    await other.getByLabel("Slot", { exact: true }).selectOption({ label: "board (app)" });
+    await other.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Board · Shared" });
     const unlink = other.getByRole("button", { name: "Unlink Team", exact: true });
     await unlink.click();
     await unlink.waitFor({ state: "detached" });

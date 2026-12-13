@@ -1125,6 +1125,30 @@ async fn account_slots_and_health_https_fixture() {
         host.post(&path, owner, json!({})).await.1["shared"],
         json!(["Owner A", "Owner B"])
     );
+    let digest = host.host.apps.active_digest(app).unwrap().unwrap();
+    let shifted = source.replace(r#"unsafe: {scope:"personal""#, r#"unsafe: {scope:"app""#);
+    assert_ne!(shifted, source);
+    replace_source(&host, app, &shifted).await;
+    assert_eq!(
+        link(
+            owner,
+            "unsafe",
+            json!({"account":ids[0], "expected_link":"", "version":digest})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, current) = host
+        .request(
+            Method::GET,
+            &format!("/api/apps/{app}/accounts/unsafe"),
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!((status, current), (StatusCode::OK, Value::Null));
     println!(
         "Verified personal and shared multi-account links, agent grant and approval pin enforcement, authenticated health metadata, rejected credentials, and blocked health writes through hosted routes and the isolated worker."
     );
