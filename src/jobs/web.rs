@@ -1749,6 +1749,7 @@ mod tests {
             .unwrap()
             .0;
             assert_eq!(saved["plan"]["steps"][0]["tool"], "record");
+            assert_eq!(saved["plan"]["due_at"], 3000);
             assert!(saved.get("apps").is_none() && saved.get("token").is_none());
             let counts = summary().await;
             assert_eq!(

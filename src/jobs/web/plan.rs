@@ -919,6 +919,12 @@ mod tests {
                 .await
                 .is_ok()
         );
+        let resume = workspace_schedule(&host, &agent, "outbox", &personal.id, "resume")
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(resume["schedule"]["next_due"], Value::Null);
+        assert_eq!(resume["execution"]["plan"]["due_at"], 60000);
         assert_eq!(
             workspace_schedules(&host, &other, "outbox")
                 .await

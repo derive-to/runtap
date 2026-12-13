@@ -52,6 +52,9 @@ export async function planRecovery({ page, origin, call }) {
   const archived = await api(control);
   assert.deepEqual(archived.plan, spec);
   assert.deepEqual(Object.keys(archived).sort(), ["plan", "plan_json"]);
+  await retired.getByRole("button", { name: "Pause schedule" }).click();
+  await retired.getByText("Paused", { exact: true }).waitFor();
+  assert.equal((await api(path + "/schedules"))[0].next_due, null);
   await retired.getByText("View plan", {exact:true}).click();
   await retired.getByText("Product updates", {exact:true}).waitFor();
   await retired.getByText("/title", {exact:true}).waitFor();
@@ -65,7 +68,13 @@ export async function planRecovery({ page, origin, call }) {
   const request = await call("runtap_request", {action: "workflow", app, plan});
   assert.equal(request.status, "pending");
   assert.deepEqual((await api(path + "/schedules")).map(item => item.id), [old.id]);
-  await page.goto(request.approval_url);
+  const reviewStart = async (proposal, due, screenshot) => {
+    await page.goto(proposal.approval_url);
+    const start = await page.evaluate(time => new Date(time).toLocaleString(), due);
+    await page.getByText("Starts " + start, { exact: true }).waitFor();
+    if (evidence) await page.getByRole("region", { name: "Agent request" }).screenshot({ path: evidence + "/" + screenshot });
+  };
+  await reviewStart(request, plan.due_at, "future-interval.png");
   await page.getByText("Product updates", {exact:true}).waitFor();
   await page.getByText("Finance", { exact:true }).waitFor();
   assert.equal(await page.getByText("Support", {exact:true}).count(), 0);
@@ -80,5 +89,28 @@ export async function planRecovery({ page, origin, call }) {
   assert.equal(active.last_job, null);
   assert.deepEqual((await api(path + "/schedules/" + active.id)).plan, plan);
   await api(path + "/schedules/" + active.id, "DELETE");
-  console.log("PASS failed run identified by its own input. Retired plan recovered into a new MCP proposal, with a corrected recipient, exact inputs and mappings, fresh consent and zero execution.");
+  console.log("PASS Failed run identified by input. A paused, retired plan kept the original start, interval and mappings. The replacement required fresh approval and ran zero times.");
+
+  const hour = 3_600_000;
+  plan.due_at = Date.now() - 3.5 * hour;
+  plan.steps[1].from_previous.message = "/missing";
+  const late = await call("runtap_request", {action: "workflow", app, plan});
+  assert.equal(late.status, "pending");
+  await reviewStart(late, plan.due_at, "overdue-interval.png");
+  assert.equal(await page.getByText("If the start time has passed, one run is due on approval.").count(), 1);
+  await page.getByRole("button", { name: "Approve request", exact:true }).click();
+  await page.getByRole("status").filter({hasText:"Request approved"}).waitFor();
+  const signal = AbortSignal.timeout(10000);
+  let [suspended] = await api(path + "/schedules");
+  while (!suspended.suspended) {
+    await delay(50, undefined, { signal });
+    [suspended] = await api(path + "/schedules");
+  }
+  assert.deepEqual((await api(path + "/workflows")).map(run => run.id), [suspended.last_workflow]);
+  assert.equal(suspended.last_failure, "invalid_input");
+  assert.equal(suspended.next_due, null);
+  const saved = path + "/schedules/" + suspended.id;
+  assert.deepEqual((await api(saved)).plan, { ...plan, due_at: plan.due_at + 4 * hour });
+  await api(saved, "DELETE");
+  console.log("PASS Overdue replacement showed its catch-up before approval. The suspended plan kept its next interval after the missed runs.");
 }
