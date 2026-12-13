@@ -970,9 +970,12 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
         .set_role("inbox", &owner, &editor, Some(AppRole::User))
         .unwrap();
     let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
-    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone())
-        .unwrap()
-        .with_jobs(Some(jobs.clone()));
+    let open = || {
+        AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone())
+            .unwrap()
+            .with_jobs(Some(jobs.clone()))
+    };
+    let runtime = open();
     let source = deploy(
         &runtime,
         &owner,
@@ -981,19 +984,20 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
         import { defineApp } from "@runtap/sdk";
         export default defineApp({
             accounts: { mail: { origin:"https://mail.example.test", scope:"personal", many:true } },
-            tools: { read:{input:{type:"object"},readOnly:true,run:async ctx=>
+            tools: { pass:{input:{type:"object"},readOnly:true,run:(_,input)=>input},read:{input:{type:"object"},readOnly:true,run:async ctx=>
               ({ids:(await ctx.accounts("mail")).map(item=>item.id).sort()})} }
         });
     "#,
     )
     .await;
-    let target = deploy(&runtime,&editor,"reports",r#"
+    let target = deploy(&runtime, &editor, "reports", r#"
         import { defineApp, workflow } from "@runtap/sdk";
         const input = {type:"object"};
         export default defineApp({
             events: {listed:{payload:input,visibility:"app"}},
             workflows: { later:workflow({input},async({step},args)=>step.runMutation("send","publish",args)) },
             tools: {
+              lookup:{input,readOnly:true,run:async({workflows},args)=>(await workflows.get(args)).output},
               later:{input,run:({workflows},args)=>workflows.start({workflow:"later",input:args,key:"send"})},
               publish:{input,network:{},run:async(ctx,data)=>{await ctx.emit("listed",data);return data}},
             }
@@ -1024,10 +1028,14 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
             .workflow_approval_key("inbox", AccountCaller::User(&editor), &mail, &ids[1])
             .unwrap(),
     )]);
-    let scheduler = Scheduler::spawn(jobs.clone(), runtime).unwrap();
+    let mut child_id = Value::Null;
     let mut seq = 0;
     let mut delivery = Vec::new();
-    for (selected, tool) in [(None, "publish"), (Some(selected), "later")] {
+    for (selected, tool) in [
+        (None, "publish"),
+        (Some(selected.clone()), "later"),
+        (Some(selected), "lookup"),
+    ] {
         let now = now_millis();
         let step =
             |app: &str, version: &Version, tool: &str, effect, selected_accounts| WorkflowStep {
@@ -1043,19 +1051,39 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
                 approval_required: false,
                 from_previous: Default::default(),
             };
-        let mut dest = step(
-            "reports",
-            &target,
-            tool,
-            if tool == "later" {
-                Effect::External
-            } else {
-                Effect::Local
-            },
-            selected.as_ref().map(|_| ApprovalBindings::new()),
-        );
-        dest.from_previous.insert("ids".into(), "/ids".into());
-        let upstream = step("inbox", &source, "read", Effect::External, selected);
+        let report = |tool, effect| {
+            step(
+                "reports",
+                &target,
+                tool,
+                effect,
+                selected.as_ref().map(|_| ApprovalBindings::new()),
+            )
+        };
+        let mut publish = report("publish", Effect::Local);
+        publish.from_previous.insert("ids".into(), "/ids".into());
+        let steps = match tool {
+            "lookup" => {
+                let mut pass = step("inbox", &source, "pass", Effect::External, selected.clone());
+                pass.target.input = json!({"run":child_id});
+                let mut lookup = report("lookup", Effect::Local);
+                lookup.from_previous.insert("run".into(), "/run".into());
+                vec![pass, lookup, publish]
+            }
+            _ => {
+                let dest = if tool == "later" {
+                    let mut start = report("later", Effect::External);
+                    start.from_previous = publish.from_previous;
+                    start
+                } else {
+                    publish
+                };
+                vec![
+                    step("inbox", &source, "read", Effect::External, selected),
+                    dest,
+                ]
+            }
+        };
         let plan = jobs
             .create_workflow(
                 WorkflowRequest {
@@ -1064,15 +1092,44 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
                         subject: editor.subject().into(),
                         personal: true,
                     }),
-                    steps: vec![upstream, dest],
+                    steps,
                 },
                 now,
             )
             .unwrap();
-        let last = terminal(&jobs, &plan.steps[1].id).await;
+        if tool == "lookup" {
+            for index in 0..2 {
+                let claim = jobs.claim_due(now_millis()).unwrap().unwrap();
+                assert_eq!(claim.job().summary.id, plan.steps[index].id);
+                jobs.mark_dispatched(&claim, now_millis()).unwrap();
+                let ScheduledInvocation::Ready(prepared) =
+                    runtime.prepare_job(claim.job()).unwrap()
+                else {
+                    panic!("expected first invocation");
+                };
+                let reviewed = runtime
+                    .review_invocation(*prepared)
+                    .await
+                    .unwrap()
+                    .without_approval()
+                    .unwrap();
+                let output = runtime.invoke_with_sources(reviewed).await.unwrap();
+                if index == 0 {
+                    assert!(output.sources.is_empty());
+                    jobs.complete(&claim, &output.value, now_millis()).unwrap();
+                } else {
+                    assert_eq!(output.value, json!({"ids":[ids[1]]}));
+                    assert_eq!(output.sources.len(), 1);
+                }
+            }
+        }
+        let scheduler =
+            Scheduler::spawn(JobStore::open(profile.join("jobs.sqlite")).unwrap(), open()).unwrap();
+        let last = terminal(&jobs, &plan.steps.last().unwrap().id).await;
         assert_eq!(last.summary.state, State::Completed, "{:?}", last.failure);
         if tool == "later" {
             let child = last.result.unwrap();
+            child_id = child["id"].clone();
             assert_eq!(
                 terminal(&jobs, child["id"].as_str().unwrap())
                     .await
@@ -1081,11 +1138,12 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
                 State::Completed
             );
         }
+        scheduler.stop().await;
         let event = apps
             .next_event("reports", None, "editor", seq)
             .unwrap()
             .unwrap();
-        let mut used = if tool == "later" {
+        let mut used = if tool != "publish" {
             ids[1..].to_vec()
         } else {
             ids.to_vec()
@@ -1129,17 +1187,17 @@ async fn event_tools_take_upstream_accounts_through_handoffs_and_children() {
             ]
         };
         delivery.push(observed());
-        if tool == "later" {
+        if tool == "lookup" {
             accounts.set_role("inbox", &owner, &editor, None).unwrap();
             delivery.push(observed());
         }
         seq = event.seq;
     }
-    scheduler.stop().await;
     assert_eq!(
         delivery,
         [
             [true, false, false, false],
+            [true, true, false, false],
             [true, true, false, false],
             [false; 4]
         ]

@@ -32,10 +32,21 @@ export default defineApp({
 });
 ```
 
-Events from a user invocation are visible to that caller by default. An event declaration can use `visibility: "app"` to share an event with other authorized users of the emitting tool. Apps with personal provider slots keep user events private. The receiving connection must still have access to every account used by the
-invocation. Listing accounts with `ctx.accounts` includes all returned identities.
-Events from an authored workflow inherit the run’s account scope because later
-steps can reuse results from earlier ones.
+By default, events from a user’s tool call are visible only to that user.
+Set `visibility: "app"` to share with other users authorized for the emitting
+tool. Events stay private if the app declares personal accounts or if a
+workflow passes in a result from a personal account.
+
+A receiving connection needs current access to every account involved.
+Listing accounts with `ctx.accounts` includes every account returned.
+When a workflow passes results between apps, the connection also needs
+access to a tool in each app that supplied account data. Child workflows
+inherit those requirements and the accounts linked to the child run.
+Reading a workflow result carries its requirements into subsequent events.
+
+For example, a connection limited to Personal can’t receive a report that
+used Work, even if a different app publishes it. Your app still decides
+which shared SQL rows users may read and what it puts in an event.
 
 The app's SQL writes and emitted events commit together when a tool succeeds. A scheduled local invocation commits its replay receipt in the same transaction. An external provider's side effects depend on that provider. Keep a tool's external operations small and support retries where its provider offers an idempotency key.
 
