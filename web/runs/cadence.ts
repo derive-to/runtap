@@ -26,15 +26,15 @@ export function cadence(s: Cadence) {
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 export function weekdayTerms(schedule: Cadence) {
-  const field = schedule.cron?.expression.split(" ")[4];
+  const field = schedule.cron?.expression.trim().split(/\s+/)[4];
   if (!field || field === "*") return "";
-  const day = (part: string) => /^\d$/.test(part) ? Number(part)
+  const day = (part: string) => /^\d+$/.test(part) ? Number(part)
     : weekdays.findIndex(name => name.slice(0, 3).toUpperCase() === part.toUpperCase());
   return field.split(",").flatMap(part => {
     const [range, step = "1"] = part.split("/");
     const [first, last = first] = range === "*" ? ["0", "6"] : range.split("-");
     const start = day(first);
-    const end = last.toUpperCase() === "SUN" && start > 0 ? 7 : day(last);
+    const end = last.toUpperCase() === "SUN" && first.toUpperCase() !== "SUN" ? 7 : day(last);
     return weekdays.slice(start, end + 1).filter((_, offset) => offset % Number(step) === 0);
   }).join(" ");
 }

@@ -120,6 +120,9 @@ try {
   await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
   await page.getByLabel("Switch app", exact).selectOption("notes-clone");
   await page.locator(".switcher small").filter({hasText: /^notes-clone$/}).waitFor();
+  await page.locator("#tool-name").selectOption("list");
+  await page.getByRole("button", { name:"Run tool", ...exact }).click();
+  await page.getByText("Copied app entry", exact).first().waitFor();
   await page.getByLabel("Switch app", exact).selectOption("notes");
   await page.locator(".switcher small").filter({hasText: /^notes$/}).waitFor();
   await page.getByRole("button", { name: "Deployments", ...exact }).click();

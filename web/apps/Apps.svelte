@@ -22,7 +22,7 @@
   let creating = $state(false);
   let filter = $state("");
   let newId = $state("");
-  let refreshInFlight: Promise<boolean> | undefined;
+  let latest = 0;
   const app = $derived(apps?.find(item => item.id === selected));
 
   function entryFor(item: App) {
@@ -32,16 +32,12 @@
     [item.name, item.id, entryFor(item)?.title].some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()))
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
 
-  function refresh() {
-    if (signal.aborted) return Promise.resolve(false);
-    refreshInFlight ??= readApps().finally(() => refreshInFlight = undefined);
-    return refreshInFlight;
-  }
-
-  async function readApps() {
+  async function refresh() {
+    if (signal.aborted) return false;
+    const request = ++latest;
     try {
       const current = await api<App[]>("/api/apps", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(4000)]));
-      if (signal.aborted) return false;
+      if (signal.aborted || request !== latest) return false;
       if (!requestedCatalog && current.some(item => item.catalog?.feed === "local")) {
         requestedCatalog = true;
         void api<CatalogEntry[]>("/api/catalog?feed=local", "GET", undefined, signal)
@@ -57,7 +53,7 @@
       }
       return true;
     } catch (error) {
-      if (signal.aborted) return false;
+      if (signal.aborted || request !== latest) return false;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Your session ended. Sign in again to continue.";

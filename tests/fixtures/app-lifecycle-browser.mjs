@@ -162,10 +162,23 @@ try {
   assert.equal((await json("/api/apps/board", "GET", undefined, 200)).name, "Runtime Board");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByText("Delete app", { exact: true }).click();
+  const pending = Promise.withResolvers();
+  await page.route(origin + "/api/apps", async route => {
+    const response = await route.fetch();
+    pending.resolve({ stale: route.request(), release: () => route.fulfill({ response }) });
+  }, { times: 1 });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const { stale, release } = await pending.promise;
   await page.getByRole("button", { name: "Confirm delete app" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
+  const deleted = page.getByRole("button", { name: "Runtime Board", exact: true });
+  assert.equal(await deleted.count(), 0);
+  const delivered = page.waitForResponse(response => response.url() === origin + "/api/apps" && response.request() === stale);
+  await release();
+  await (await delivered).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await deleted.count(), 0);
   await page.getByText("Remove 1 remaining webhook registration in the provider settings.", { exact:false }).waitFor();
   assert.equal((await api("/api/apps/board")).status, 404);
   assert.equal((await api(new URL(hook.callback).pathname, "POST", {}, { Origin:origin })).status, 410);

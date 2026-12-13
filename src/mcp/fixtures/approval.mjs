@@ -377,6 +377,7 @@ await tools.ledger.record({message:"must not run"});
       await page.getByRole("spinbutton", { name: "amount" }).fill("35");
       await page.getByRole("button", { name: "Run tool", exact: true }).click();
       await page.getByRole("heading", { name: "Review tool request" }).waitFor();
+      await page.locator("#tool-approval").getByText("ledger.conditional", { exact:true }).waitFor();
       let schedules = 0;
       page.on("request", r => { if (r.method() === "POST" && /\/(jobs|schedules)$/.test(r.url())) schedules++; });
       await page.getByText("Schedule this tool", { exact: true }).click();
