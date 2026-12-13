@@ -2,17 +2,25 @@ use std::{
     collections::BTreeSet,
     env, fs,
     path::{Component, Path, PathBuf},
+    process::Command,
 };
 
 fn main() {
-    println!("cargo:rerun-if-changed=web/dist");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let dist = root.join("web/dist");
-    assert!(
-        dist.join("index.html").is_file(),
-        "Build the dashboard first: npm ci --prefix web --include=dev && npm run build --prefix web"
-    );
+    println!("cargo:rerun-if-changed=web");
+    let dist = if root.join("web/package.json").is_file() {
+        let status = Command::new("node")
+            .arg("web/build.mjs")
+            .status()
+            .expect("Install Node.js 24 and npm to build the dashboard");
+        assert!(status.success(), "Dashboard build failed");
+        out.join("dist")
+    } else {
+        // Docker builds the dashboard in its own Node stage.
+        root.join("web/dist")
+    };
+    println!("cargo:rustc-env=RUNTAP_DIST={}", dist.display());
     let mut assets: Vec<_> = fs::read_dir(dist.join("assets"))
         .unwrap()
         .map(|entry| entry.unwrap().path())

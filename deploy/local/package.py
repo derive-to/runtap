@@ -99,11 +99,6 @@ def build(destination):
          "catalog", "sdk/src", "deploy/local"],
         cwd=ROOT, text=True,
     )
-    subprocess.run(
-        ["npm", "ci", "--prefix", "web", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
-        cwd=ROOT, env=environment, check=True,
-    )
-    subprocess.run(["npm", "run", "build", "--prefix", "web"], cwd=ROOT, env=environment, check=True)
     target = build_binary(environment)
 
     destination.mkdir(parents=True, exist_ok=True)

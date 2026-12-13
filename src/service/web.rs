@@ -6,14 +6,18 @@ use axum::{
 
 include!(concat!(env!("OUT_DIR"), "/dashboard_assets.rs"));
 
-pub(crate) const APP_PAGE: &str = include_str!("../../web/dist/app-page.html");
-pub(crate) const PROVIDER_CALLBACK: &str =
-    include_str!("../../web/dist/provider-oauth-callback.html");
-pub(crate) const SSO_CALLBACK: &str = include_str!("../../web/dist/sso-callback.html");
-pub(crate) const OAUTH_CONSENT: &str = include_str!("../../web/dist/oauth-consent.html");
+pub(crate) const APP_PAGE: &str = include_str!(concat!(env!("RUNTAP_DIST"), "/app-page.html"));
+pub(crate) const PROVIDER_CALLBACK: &str = include_str!(concat!(
+    env!("RUNTAP_DIST"),
+    "/provider-oauth-callback.html"
+));
+pub(crate) const SSO_CALLBACK: &str =
+    include_str!(concat!(env!("RUNTAP_DIST"), "/sso-callback.html"));
+pub(crate) const OAUTH_CONSENT: &str =
+    include_str!(concat!(env!("RUNTAP_DIST"), "/oauth-consent.html"));
 
 pub(super) async fn dashboard() -> Html<&'static str> {
-    Html(include_str!("../../web/dist/index.html"))
+    Html(include_str!(concat!(env!("RUNTAP_DIST"), "/index.html")))
 }
 
 pub(super) async fn asset(Path(name): Path<String>) -> Response {
