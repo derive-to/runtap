@@ -179,9 +179,7 @@ impl Profile {
         let _lease = self
             .claim()?
             .ok_or("Stop this profile before reviewing a restore.")?;
-        if !self.check_mode(None)? {
-            return Err("Restore a complete local profile before reviewing its work.".into());
-        }
+        self.check_local_restore()?;
         let held = self.local_restore_hold()?;
         if hold {
             self.write_durable("restore-hold", b"")?;
@@ -191,6 +189,13 @@ impl Profile {
             }
             fs::remove_file(self.dir().join("restore-hold"))?;
             File::open(self.dir())?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    fn check_local_restore(&self) -> Result<()> {
+        if !self.inspect(None, true)? {
+            return Err("Restore a complete local profile before reviewing its work.".into());
         }
         Ok(())
     }
@@ -231,7 +236,7 @@ impl Profile {
             Err(TryLockError::WouldBlock) => None,
             Err(TryLockError::Error(err)) => return Err(err.into()),
         };
-        Ok(Inspection {
+        Ok(Inspection::Probe {
             _lifecycle: lifecycle,
             offline,
         })
@@ -246,7 +251,13 @@ impl Profile {
     }
 
     fn check_contents(&self, local: bool, require_complete: bool) -> Result<()> {
-        let inspection = require_complete.then(|| self.inspection()).transpose()?;
+        let inspection = if !require_complete {
+            None
+        } else if local {
+            Some(Inspection::Exclusive)
+        } else {
+            Some(self.inspection()?)
+        };
         let host = self.dir().join("host.sqlite");
         let db = match &inspection {
             Some(view) => view.read(&host)?,
@@ -364,6 +375,10 @@ impl Profile {
     }
 
     pub(super) fn bind_mode(&self, origin: Option<&str>) -> Result<Option<String>> {
+        if origin.is_none() && self.local_restore_hold()? {
+            self.check_local_restore()?;
+            return Ok(None);
+        }
         if self.check_mode(origin)? {
             return Ok(None);
         }
@@ -459,9 +474,12 @@ impl Profile {
     }
 }
 
-struct Inspection {
-    _lifecycle: File,
-    offline: Option<File>,
+enum Inspection {
+    Exclusive,
+    Probe {
+        _lifecycle: File,
+        offline: Option<File>,
+    },
 }
 
 impl Inspection {
@@ -472,7 +490,10 @@ impl Inspection {
         let mut delays = [1, 2, 4].into_iter();
         loop {
             let cold = !wal.try_exists()?;
-            if cold && (self.offline.is_none() || sidecar(path, "-journal").try_exists()?) {
+            if cold
+                && (matches!(self, Self::Probe { offline: None, .. })
+                    || sidecar(path, "-journal").try_exists()?)
+            {
                 return Err(
                     "Cannot inspect the SQLite store safely. Stop the service and check again."
                         .into(),
