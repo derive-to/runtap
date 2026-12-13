@@ -89,6 +89,14 @@ export default defineApp({
       readOnly: true,
       run: ({ workflows }) => workflows.get({ run: "0".repeat(32) }).catch(refuse),
     },
+    refuseLocalWrite: {
+      input: note,
+      network: {},
+      async run({ sql }, input) {
+        await sql.execute("INSERT INTO records VALUES (?)", [input.text]);
+        return refuse();
+      },
+    },
     refuseWrite: {
       input: note,
       async run({ sql }, input) {

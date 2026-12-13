@@ -36,6 +36,10 @@ operation when possible. A later exception can leave earlier writes in place.
   An app-authored workflow commits each local mutation at its own checkpoint.
   In these cases the host starts a transaction on first use and can roll it
   back if the step fails.
+- Give a SQL-only tool `network: {}` so a scheduled write stays local even
+  if you add workflows or integrations later. Without a per-tool restriction,
+  a writable tool can start or stop workflows declared by the app. Those
+  actions can outlive a failure and SQL operations may already have committed.
 - An external send can succeed even if its response gets lost. Use a provider
   idempotency key when available. Check the destination before retrying an
   uncertain run. A rate limit on a GET can leave the next occurrence active.
