@@ -1232,12 +1232,12 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     accounts.register_app("notes", &owner).unwrap();
     let runtime = AppRuntime::with_client(Path::new(&assets), apps, accounts, http).unwrap();
     let source = r#"
-        import { defineApp, workflow } from "@runtap/sdk";
+        import { defineApp, NonRetryableError, workflow } from "@runtap/sdk";
         export default defineApp({
             publicOrigins: ["PROVIDER"],
             workflows: {
                 publish: workflow({input:{type:"object"}}, async ({step}, {mode}) => {
-                    await step.do("send", { retries: { limit: 2, delay: 1 } }, async ({http}) => {
+                    await step.do("send", { retries: { limit: 2, delay: 1 } }, async ({http, idempotencyKey}) => {
                         const post = path => http.fetch("PROVIDER/workflow-" + path, { method: "POST" });
                         if (mode === "lost") {
                             try {
@@ -1248,8 +1248,19 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
                         } else if (mode === "slow") {
                             void post("slow");
                             await http.fetch("PROVIDER/workflow-received");
-                        } else {
+                        } else if (mode === "ack") {
                             await Promise.all([post("ack"), post("ack")]);
+                        } else {
+                            try {
+                                await http.fetch("PROVIDER/workflow-" + mode, {
+                                    method: "POST",
+                                    headers: { "Idempotency-Key": idempotencyKey },
+                                    body: "payload-" + mode,
+                                });
+                            } catch {
+                                if (mode === "refuse") throw new NonRetryableError("stop");
+                                return "fallback";
+                            }
                         }
                         return mode;
                     });
@@ -1263,7 +1274,7 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
     let scheduler = Scheduler::spawn(store.clone(), runtime.clone()).unwrap();
     let mut outcomes = Vec::new();
-    for mode in ["ack", "lost", "slow"] {
+    for mode in ["ack", "lost", "slow", "retry", "exhaust", "refuse"] {
         let run = runtime
             .begin_authored_run(
                 &store,
@@ -1301,6 +1312,13 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
     assert_eq!(counts["/workflow-ack"], 3);
     assert_eq!(counts["/workflow-lost"], 1);
     assert_eq!(counts["/workflow-slow"], 1);
+    for (mode, expected) in [("retry", 2), ("exhaust", 3), ("refuse", 1)] {
+        let writes = counts[format!("/workflow-{mode}")].as_array().unwrap();
+        assert_eq!(writes.len(), expected, "{mode}");
+        assert!(writes[0][0].as_str().unwrap().starts_with("workflow-"));
+        assert_eq!(writes[0][1], format!("payload-{mode}"));
+        assert!(writes.iter().all(|write| *write == writes[0]));
+    }
     assert_eq!(
         outcomes,
         [
@@ -1308,6 +1326,13 @@ async fn caught_provider_disconnect_does_not_confirm_a_workflow_write() {
                 State::Completed,
                 Some("after".into()),
                 Some(json!({"mode":"ack"}))
+            ),
+            (State::Uncertain, Some("send".into()), None),
+            (State::Uncertain, Some("send".into()), None),
+            (
+                State::Completed,
+                Some("after".into()),
+                Some(json!({"mode":"retry"}))
             ),
             (State::Uncertain, Some("send".into()), None),
             (State::Uncertain, Some("send".into()), None)
