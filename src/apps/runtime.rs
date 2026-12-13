@@ -1025,20 +1025,21 @@ impl AppRuntime {
                 None => self.runner.admit().await?,
             };
             context.confirm()?;
-            sandbox
+            let reply = sandbox
                 .execute(
                     &build,
                     Invocation::Tool(tool_index, input),
                     Some((caller.runner_caller(&app), context.clone())),
                     input_clock,
                 )
-                .await
-                .map_err(|error| {
-                    invocation_failure(
-                        error,
-                        context.failure.lock().ok().and_then(|mut slot| slot.take()),
-                    )
-                })
+                .await;
+            let failure = context.failure.lock().ok().and_then(|mut slot| slot.take());
+            match failure {
+                Some(error @ InvocationError::Store(StoreError::IncompatibleMigrations)) => {
+                    Err(error)
+                }
+                _ => reply.map_err(|error| invocation_failure(error, failure)),
+            }
         };
         let result = match deadline {
             Some(at) => tokio::time::timeout_at(at, run)
@@ -1503,7 +1504,11 @@ impl ApplicationContext {
 
     fn remember_failure(&self, error: InvocationError) {
         if let Ok(mut failure) = self.failure.lock()
-            && failure.is_none()
+            && (failure.is_none()
+                || matches!(
+                    error,
+                    InvocationError::Store(StoreError::IncompatibleMigrations)
+                ))
         {
             *failure = Some(error);
         }

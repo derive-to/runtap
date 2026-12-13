@@ -20,6 +20,11 @@ export default defineApp({
       await step.do("prepare", async () => input.text.repeat(900 * 1024));
       return step.runMutation("save", "largeRecord", input);
     }),
+    delayedRead: workflow({ input: note }, async ({ step }) => {
+      await step.sleep("wait", "1 hour");
+      const rows = await step.runQuery("read", "tolerant", {});
+      return step.do("report", async () => ({ rows }));
+    }),
     delayed: workflow({ input: note }, async ({ step }, input) => {
       await step.sleep("wait", "1 hour");
       return step.runMutation("save", "record", input);
@@ -63,6 +68,11 @@ export default defineApp({
     stop: {
       input: { type: "object", properties: { run: { type: "string" } }, required: ["run"] },
       run: ({ workflows }, input) => workflows.terminate({ run: input.run }),
+    },
+    tolerant: {
+      readOnly: true,
+      input: { type: "object" },
+      run: ({ sql }) => sql.query("SELECT text FROM records").catch(() => []),
     },
     latest: {
       readOnly: true,
