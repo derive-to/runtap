@@ -1,6 +1,5 @@
 use axum::{
     Json, Router,
-    extract::Path,
     http::StatusCode,
     routing::{get, post},
 };
@@ -145,24 +144,20 @@ async fn enable(
     scope: JobRequest,
     Json(request): Json<Enable>,
 ) -> std::result::Result<(StatusCode, Json<RecurringSchedule>), ApiError> {
-    let (state, actor, Path(app)) = &scope;
-    let (declaration, request) = job_scope(
-        (state.clone(), actor.clone(), Path(app.clone())),
-        move |scope| {
-            let (version, mut manifest) = active_target(scope.state, scope.app)?;
-            if version != request.version {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "The app changed. Review the current schedule and inputs before enabling it.",
-                ));
-            }
-            let declaration = manifest
-                .schedules
-                .remove(&request.name)
-                .ok_or_else(ApiError::not_found)?;
-            Ok((declaration, request))
-        },
-    )
+    let (declaration, request) = job_scope(scope.clone(), move |scope| {
+        let (version, mut manifest) = active_target(scope.state, scope.app)?;
+        if version != request.version {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The app changed. Review the current schedule and inputs before enabling it.",
+            ));
+        }
+        let declaration = manifest
+            .schedules
+            .remove(&request.name)
+            .ok_or_else(ApiError::not_found)?;
+        Ok((declaration, request))
+    })
     .await?;
     let personal = declaration.run_as == RunMode::Personal;
     let automatic = personal && request.browser_approval == Some(false);

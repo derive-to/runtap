@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     access::{Accounts, Principal},
@@ -147,6 +147,38 @@ impl WorkflowRequest {
 }
 
 impl JobStore {
+    pub(crate) fn saved_plan(&self, app: &str, id: &str) -> rusqlite::Result<Option<Value>> {
+        let db = crate::sqlite::connect(&self.database, false)?;
+        if let Some(schedule) = db
+            .query_row(
+                "SELECT name,next_due FROM recurring_schedules WHERE id=?1 AND app_id=?2",
+                [id, app],
+                |row| {
+                    Ok(json!({
+                        "id": id, "name": row.get::<_, Option<String>>(0)?,
+                        "next_due": row.get::<_, Option<i64>>(1)?
+                    }))
+                },
+            )
+            .optional()?
+        {
+            return Ok(Some(schedule));
+        }
+        let mut jobs = db.prepare(
+            "SELECT j.id,j.app_id,j.ordinal FROM workflows AS w JOIN scheduled_jobs AS j ON j.workflow=w.id
+             WHERE w.id=?1 AND w.app_id=?2
+             UNION ALL
+             SELECT id,app_id,0 FROM scheduled_jobs WHERE id=?1 AND app_id=?2 AND workflow IS NULL
+             ORDER BY ordinal",
+        )?;
+        let steps = jobs
+            .query_map([id, app], |row| {
+                Ok(json!({ "id":row.get::<_, String>(0)?, "app_id":row.get::<_, String>(1)? }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((!steps.is_empty()).then(|| json!({"id":id,"steps":steps})))
+    }
+
     pub fn create_workflow(&self, request: WorkflowRequest, now: i64) -> Result<Workflow> {
         self.write(|tx| request.insert(tx, now))
             .inspect(|_| self.notify())

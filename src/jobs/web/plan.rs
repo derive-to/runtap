@@ -1,60 +1,93 @@
-use std::collections::BTreeMap;
-
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
+use super::*;
 use crate::{
-    access::{AuthorizedAgent, JobLinks, Principal, ReviewLink, Slot, SlotScope},
-    apps::runtime::review_accounts,
-    runner::Manifest,
-    service::{
-        HostState,
-        api::{ApiError, Reply},
-    },
+    access::ReviewLink,
+    jobs::{WorkflowOwner, WorkflowRequest, WorkflowStep, workflows::MAX_STEPS},
 };
 
-use super::{
-    RecurringSchedule, WorkflowRequest,
-    web::{submit_workflow, tool_definition},
-};
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkflowBody {
+    name: Option<String>,
+    due_at: Option<i64>,
+    cron: Option<CronTiming>,
+    every_seconds: Option<u32>,
+    steps: Vec<WorkflowStepBody>,
+    #[serde(default)]
+    run_as: RunMode,
+}
 
-impl super::JobStore {
-    pub(crate) fn saved_plan(&self, app: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-        use rusqlite::OptionalExtension;
-        let db = crate::sqlite::connect(&self.database, false)?;
-        if let Some(schedule) = db
-            .query_row(
-                "SELECT name,next_due FROM recurring_schedules WHERE id=?1 AND app_id=?2",
-                [id, app],
-                |row| {
-                    Ok(json!({
-                        "id": id, "name": row.get::<_, Option<String>>(0)?,
-                        "next_due": row.get::<_, Option<i64>>(1)?
-                    }))
-                },
-            )
-            .optional()?
-        {
-            return Ok(Some(schedule));
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowStepBody {
+    app_id: Option<String>,
+    version: Option<String>,
+    tool: String,
+    input: Value,
+    #[serde(default)]
+    approval_required: bool,
+    #[serde(default)]
+    from_previous: BTreeMap<String, String>,
+}
+
+impl WorkflowStepBody {
+    fn validate_input(&self, schema: &Value) -> Reply<()> {
+        if self.from_previous.is_empty() {
+            return validate_input(schema, &self.input);
         }
-        let mut jobs = db.prepare(
-            "SELECT j.id,j.app_id,j.ordinal FROM workflows AS w JOIN scheduled_jobs AS j ON j.workflow=w.id
-             WHERE w.id=?1 AND w.app_id=?2
-             UNION ALL
-             SELECT id,app_id,0 FROM scheduled_jobs WHERE id=?1 AND app_id=?2 AND workflow IS NULL
-             ORDER BY ordinal",
-        )?;
-        let steps = jobs
-            .query_map([id, app], |row| {
-                Ok(json!({ "id":row.get::<_, String>(0)?, "app_id":row.get::<_, String>(1)? }))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok((!steps.is_empty()).then(|| json!({"id":id,"steps":steps})))
+        let mut partial = self.input.clone();
+        let fields = partial
+            .as_object_mut()
+            .ok_or_else(|| job_error(JobError::Invalid("workflow input bindings")))?;
+        for name in self.from_previous.keys() {
+            fields.insert(name.clone(), Value::Null);
+        }
+        let validator = jsonschema::options()
+            .offline()
+            .build(schema)
+            .map_err(|_| ApiError::internal())?;
+        let impossible = validator.iter_errors(&partial).any(|error| {
+            let mut path = error.evaluation_path().segments();
+            use jsonschema::paths::LocationSegment::Property;
+            while let Some(Property(keyword)) = path.next() {
+                match keyword.as_ref() {
+                    "$ref" | "$dynamicRef" => continue,
+                    "allOf" | "dependentSchemas" => {
+                        path.next();
+                    }
+                    "properties" | "patternProperties" => {
+                        path.next();
+                        return path.next().is_none()
+                            || self.input.pointer(error.instance_path().as_str()).is_some();
+                    }
+                    "additionalProperties" => {
+                        return self.input.pointer(error.instance_path().as_str()).is_some();
+                    }
+                    "type" | "required" | "dependentRequired" | "propertyNames"
+                    | "minProperties" | "maxProperties" => return true,
+                    _ => return false,
+                }
+            }
+            true
+        });
+        if impossible {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "The input and fields from the previous step do not match the tool schema.",
+            ));
+        }
+        Ok(())
     }
+}
+
+pub(super) async fn create_workflow(
+    request: JobRequest,
+    Json(body): Json<WorkflowBody>,
+) -> Reply<(StatusCode, Json<Value>)> {
+    for step in &body.steps {
+        check_input_numbers(&step.input)?;
+    }
+    let workflow = submit_workflow(request, body, None).await?;
+    Ok((StatusCode::CREATED, Json(workflow)))
 }
 
 pub(crate) async fn review_workflow(
@@ -89,8 +122,8 @@ pub(crate) async fn activate_workflow(
     .await
 }
 
-pub(super) struct WorkflowReview {
-    pub(super) agent: AuthorizedAgent,
+struct WorkflowReview {
+    agent: AuthorizedAgent,
     plan: Value,
     expected: Option<(String, Value)>,
 }
@@ -103,42 +136,246 @@ impl WorkflowReview {
                 "Set run_as to personal or app.",
             ));
         }
-        let body = serde_json::from_value(self.plan.clone()).map_err(|_| {
+        let body = WorkflowBody::deserialize(&self.plan).map_err(|_| {
             ApiError(
                 StatusCode::BAD_REQUEST,
                 "Provide a workflow with a run time and one to sixteen tool steps.",
             )
         })?;
-        submit_workflow(
-            (State(state.clone()), actor.clone(), Path(app.into())),
-            body,
-            Some(self),
-        )
-        .await
+        submit_workflow(JobRequest::new(state, actor, app.into()), body, Some(self)).await
     }
+}
 
-    pub(super) fn check(
-        self,
-        actor: &Principal,
-        request: &mut WorkflowRequest,
-        targets: &BTreeMap<String, (String, Manifest)>,
-        slots: &BTreeMap<&str, Vec<Slot<'_>>>,
-        links: JobLinks<'_>,
-    ) -> Reply<Option<Value>> {
-        request.select_accounts(targets, slots, &links)?;
-        let review = request.review(&self.plan, Some(actor), targets, slots, links.accounts)?;
-        match self.expected {
-            None => Ok(Some(review)),
-            Some((id, expected)) if expected == review => {
-                request.approved_id = Some(id);
-                Ok(None)
-            }
-            Some(_) => Err(ApiError(
-                StatusCode::CONFLICT,
-                "Workflow changed. Review the current apps and accounts again.",
-            )),
-        }
+pub(super) fn workflow_slots<'a>(
+    targets: &'a BTreeMap<String, (String, Manifest)>,
+    steps: &[(&str, &str)],
+    personal: bool,
+) -> BTreeMap<&'a str, Vec<Slot<'a>>> {
+    let mut slots = BTreeMap::new();
+    for (id, (_, manifest)) in targets {
+        let tools: Vec<_> = manifest
+            .tools
+            .iter()
+            .filter(|tool| steps.contains(&(id.as_str(), tool.name.as_str())))
+            .collect();
+        let allowed = manifest
+            .accounts
+            .iter()
+            .filter(|(name, _)| tools.iter().any(|tool| tool.permits_account(name)))
+            .map(|(name, declaration)| Slot::for_account(name, declaration))
+            .filter(|slot| personal || slot.scope == SlotScope::App)
+            .collect();
+        slots.insert(id.as_str(), allowed);
     }
+    slots
+}
+
+async fn submit_workflow(
+    job: JobRequest,
+    body: WorkflowBody,
+    review: Option<WorkflowReview>,
+) -> Reply<Value> {
+    if !(1..=MAX_STEPS).contains(&body.steps.len()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "A workflow needs one to sixteen steps.",
+        ));
+    }
+    let (cadence, due_at) = if body.every_seconds.is_some() || body.cron.is_some() {
+        validate_schedule_name(body.name.as_deref())?;
+        let (cadence, due) = recurrence(body.every_seconds, body.cron, body.due_at)?;
+        (Some(cadence), due)
+    } else {
+        if body.name.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Only recurring workflows have a name. Omit name for a single run.",
+            ));
+        }
+        (
+            None,
+            body.due_at
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "Choose a run time."))?,
+        )
+    };
+    let personal = body.run_as == RunMode::Personal;
+    let (mut request, targets, policies) = job_scope(
+        job.clone(),
+        move |scope| {
+            scope.run_identity(body.run_as)?;
+            let JobScope {
+                state, app, actor, ..
+            } = scope;
+            let mut policies = Vec::new();
+            let mut scoped = personal;
+            let mut steps = Vec::with_capacity(body.steps.len());
+            let mut targets = BTreeMap::new();
+            for step in body.steps {
+                let target = step.app_id.as_deref().unwrap_or(app);
+                if target != app {
+                    let permitted = if personal {
+                        state.accounts.can_use(target, actor)?
+                    } else {
+                        state.accounts.can_edit(target, actor)?
+                    };
+                    if !permitted {
+                        return Err(ApiError::not_found());
+                    }
+                    scoped = true;
+                }
+                let (version, manifest) = match targets.entry(target.to_owned()) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(active_target(state, target)?)
+                    }
+                };
+                if step.version.as_ref().is_some_and(|expected| expected != version) {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "A workflow step targets a different build. Check the active versions and review the plan again.",
+                    ));
+                }
+                let tool = tool_definition(manifest, &step.tool)?;
+                step.validate_input(&tool.input)?;
+                if step.from_previous.is_empty() && tool.approval_policy.is_some() {
+                    policies.push(steps.len());
+                }
+                steps.push(WorkflowStep {
+                    selected_accounts: None,
+                    target: Schedule {
+                        app_id: target.into(),
+                        version: version.clone(),
+                        tool: step.tool,
+                        input: step.input,
+                        effect: effect(manifest, tool, body.run_as != RunMode::App),
+                        due_at,
+                    },
+                    approval_required: step.approval_required || tool.static_approval(),
+                    from_previous: step.from_previous,
+                });
+            }
+            let owner = scoped.then(|| WorkflowOwner {
+                subject: actor.subject().into(),
+                personal,
+            });
+            let request = WorkflowRequest::new(app.into(), steps, owner);
+            request.validate().map_err(job_error)?;
+            Ok((request, targets, policies))
+        },
+    )
+    .await?;
+    for index in policies {
+        let step = &mut request.steps[index];
+        let target = &mut step.target;
+        let (schedule, required, _) = schedule_target(
+            &JobRequest::new(&job.state, &job.actor, target.app_id.clone()),
+            &target.tool,
+            target.input.take(),
+            body.run_as,
+            due_at,
+            step.approval_required,
+            Some(target.version.clone()),
+        )
+        .await?;
+        step.target = schedule;
+        step.approval_required = required;
+    }
+    job_scope(job, move |scope| {
+        save_workflow(scope, request, targets, cadence, body.name, review)
+    })
+    .await
+}
+
+fn save_workflow(
+    scope: JobScope<'_>,
+    mut request: WorkflowRequest,
+    mut targets: BTreeMap<String, (String, Manifest)>,
+    cadence: Option<Cadence>,
+    name: Option<String>,
+    review: Option<WorkflowReview>,
+) -> Reply<Value> {
+    let JobScope {
+        state,
+        store,
+        app,
+        actor,
+        ..
+    } = scope;
+    let personal = request.owner.as_ref().is_some_and(|owner| owner.personal);
+    if review.is_some() && !targets.contains_key(app) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Choose an app used in the workflow as its owner.",
+        ));
+    }
+    let root = if cadence.is_some() {
+        if !targets.contains_key(app) {
+            targets.insert(app.into(), active_target(state, app)?);
+        }
+        Some(targets[app].0.clone())
+    } else {
+        None
+    };
+    let slots = if review.is_some() {
+        if let Some(mut timing) = cadence.clone() {
+            timing
+                .initial_due(request.steps[0].target.due_at, now_millis())
+                .map_err(job_error)?;
+        }
+        for step in &request.steps {
+            crate::jobs::schedule_input(&step.target, now_millis()).map_err(job_error)?;
+        }
+        let steps: Vec<_> = request
+            .steps
+            .iter()
+            .map(|s| (s.target.app_id.as_str(), s.target.tool.as_str()))
+            .collect();
+        workflow_slots(&targets, &steps, personal)
+    } else {
+        BTreeMap::new()
+    };
+    let pins = targets
+        .iter()
+        .map(|(app, (version, _))| (app.clone(), version.clone()));
+    let workspace = review.as_ref().map(|r| &r.agent);
+    scope.with_pins(pins, !personal, &slots, workspace, None, |links| {
+        if let Some(proposal) = &review {
+            request.select_accounts(&targets, &slots, &links)?;
+            let current = request.review(
+                &proposal.plan,
+                Some(actor),
+                &targets,
+                &slots,
+                links.accounts,
+            )?;
+            let Some((id, approved)) = &proposal.expected else {
+                return Ok(current);
+            };
+            if approved != &current {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Workflow changed. Review the current apps and accounts again.",
+                ));
+            }
+            request.approved_id = Some(id.clone());
+        }
+        let now = now_millis();
+        let saved = if let Some((cadence, version)) = cadence.zip(root) {
+            let cli = actor.cli.as_ref().map(|session| session.grant());
+            let origin = workspace
+                .map(|agent| agent.grant_id())
+                .or(cli.as_deref())
+                .map(|id| (actor.subject(), id));
+            serde_json::to_value(
+                store
+                    .schedule_workflow(request, &version, cadence, name.as_deref(), origin, now)
+                    .map_err(job_error)?,
+            )
+        } else {
+            serde_json::to_value(store.create_workflow(request, now).map_err(job_error)?)
+        };
+        saved.map_err(|_| ApiError::internal())
+    })
 }
 
 impl WorkflowRequest {
@@ -154,7 +391,7 @@ impl WorkflowRequest {
             })
             .collect::<Vec<_>>();
         let mut plan = json!(rule.cadence);
-        if matches!(rule.cadence, super::Cadence::Interval { .. }) {
+        if matches!(rule.cadence, Cadence::Interval { .. }) {
             plan["due_at"] = json!(rule.next_due);
         }
         plan["name"] = json!(rule.name);
@@ -275,7 +512,7 @@ mod tests {
     }
 
     fn work_id() -> String {
-        super::super::random_id::<16>().unwrap()
+        crate::jobs::random_id::<16>().unwrap()
     }
 
     async fn workspace_control(
