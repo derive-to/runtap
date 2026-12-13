@@ -167,6 +167,9 @@ holding a worker. Use `step.sleepUntil` for an absolute timestamp or Date.
 with their receipt. Put provider calls inside `step.do`, which exposes the existing
 network and account broker. When the destination supports idempotent writes, send
 the step's `idempotencyKey` as its `Idempotency-Key` header.
+Put each independent write in its own step so it has a separate key. Keep the
+destination and payload stable on retry. If a step sends multiple writes and a
+response is lost, Runtap marks the outcome uncertain and stops automatic retries.
 
 Set `{ retries: { limit, delay, backoff }, timeout }` on a step to retry known failures.
 Throw `NonRetryableError` to stop retries. A run with an unknown provider write

@@ -26,27 +26,32 @@ pub(super) struct WorkflowLease {
     reviewed: Option<(Arc<Manifest>, usize)>,
 }
 
+#[derive(Default)]
+struct Writes {
+    sent: usize,
+    acknowledged: usize,
+}
+
 pub(super) struct ExternalStep {
     key: String,
-    pending: Mutex<Option<usize>>,
+    writes: Mutex<Option<Writes>>,
 }
 
 impl ExternalStep {
     pub(super) fn acknowledge(&self) -> Result<()> {
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_| InvocationError::Uncertain)?;
-        if let Some(count) = pending.as_mut() {
-            *count -= 1;
+        let mut open = self.writes.lock().map_err(|_| InvocationError::Uncertain)?;
+        if let Some(writes) = open.as_mut() {
+            writes.acknowledged += 1;
         }
         Ok(())
     }
 
     fn close_and_confirm(&self) -> bool {
-        self.pending
-            .lock()
-            .is_ok_and(|mut pending| pending.take() == Some(0))
+        let Ok(mut open) = self.writes.lock() else {
+            return false;
+        };
+        open.take()
+            .is_some_and(|writes| writes.sent == writes.acknowledged)
     }
 }
 
@@ -180,17 +185,14 @@ impl WorkflowLease {
             return Ok(None);
         }
         let step = self.external.as_deref().ok_or(InvocationError::Forbidden)?;
-        let mut pending = step
-            .pending
-            .lock()
-            .map_err(|_| InvocationError::Uncertain)?;
-        let count = pending.as_mut().ok_or(InvocationError::Forbidden)?;
-        if !idempotent {
+        let mut open = step.writes.lock().map_err(|_| InvocationError::Uncertain)?;
+        let writes = open.as_mut().ok_or(InvocationError::Forbidden)?;
+        if !idempotent || writes.sent > 0 {
             self.store
                 .mark_authored_in_flight(&self.claim)
                 .map_err(workflow_error)?;
         }
-        *count += 1;
+        writes.sent += 1;
         Ok(Some(step))
     }
 }
@@ -493,7 +495,7 @@ impl AuthoredExecution {
         let step = external.as_ref().map(|(_, key, ..)| {
             Arc::new(ExternalStep {
                 key: (*key).into(),
-                pending: Mutex::new(Some(0)),
+                writes: Mutex::new(Some(Writes::default())),
             })
         });
         let authority = external.map(|(name, key, AuthoredCaller { caller, .. }, _)| {
