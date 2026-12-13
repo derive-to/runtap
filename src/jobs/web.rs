@@ -1963,6 +1963,31 @@ mod tests {
             assert!(blocked.can_control && !blocked.retired && !blocked.rule.steps[0].retired);
             assert!(!blocked.rule.paused && !blocked.rule.account_changed);
             assert_eq!(blocked.rule.next_due, None);
+            let page = listed_schedules(
+                (State(host.clone()), member.clone(), Path("digest".into())),
+                None,
+                None,
+            )
+            .await
+            .map_err(|ApiError(status, message)| (status, message))
+            .unwrap();
+            assert_eq!(page.schedules.len(), 2);
+            for row in &page.schedules {
+                let item = serde_json::to_value(row).unwrap();
+                if row.id == healthy.id {
+                    assert!(item.get("version_unavailable").is_none());
+                    assert_eq!(row.next_due, Some(5000));
+                } else {
+                    assert_eq!(row.id, plan.id);
+                    assert_eq!(item["version_unavailable"], true);
+                    assert_eq!(row.next_due, None);
+                }
+            }
+            let saved = schedule_plan((
+                State(host.clone()), member.clone(), Path(("digest".into(), plan.id.clone()))
+            )).await.map_err(|ApiError(status, message)| (status, message)).unwrap().0;
+            assert_eq!(saved["plan"]["steps"][0]["tool"], "record");
+            assert!(saved.get("apps").is_none() && saved.get("token").is_none());
             let counts = summary().await;
             assert_eq!(
                 (counts.total, counts.attention, counts.next_due),
