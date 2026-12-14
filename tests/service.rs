@@ -898,6 +898,7 @@ fn deployment_requires_the_core_tables_in_each_store() {
         ("host.sqlite", "group_members"),
         ("host.sqlite", "app_permissions"),
         ("host.sqlite", "eligible_invites"),
+        ("host.sqlite", "member_directory"),
         ("host.sqlite", "oauth_clients"),
         ("host.sqlite", "oauth_registrations"),
         ("host.sqlite", "oauth_grant_sessions"),
@@ -911,7 +912,10 @@ fn deployment_requires_the_core_tables_in_each_store() {
     ] {
         let path = profile.join(name);
         let original = fs::read(&path).unwrap();
-        let kind = if matches!(table, "app_permissions" | "eligible_invites") {
+        let kind = if matches!(
+            table,
+            "app_permissions" | "eligible_invites" | "member_directory"
+        ) {
             "VIEW"
         } else {
             "TABLE"

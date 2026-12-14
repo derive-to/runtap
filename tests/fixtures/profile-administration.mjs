@@ -54,7 +54,7 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   const invitation = await api(operator, origin, "/api/members", "POST", { label: "App editor" }, 201);
   const teammate = await signUp((await invitation.json()).link);
   const editor = (await (await api(teammate, origin, "/api/session", "GET")).json()).subject;
-  for (const id of [identity.subject, editor]) await api(operator, origin, membership + id, "PUT", undefined, 204);
+  await api(operator, origin, "/api/members", "POST", { label: "App editor" }, 201);
   const grant = "/api/apps/ledger/members/" + editor;
   await api(operator, origin, grant, "PUT", { role: "editor" }, 204);
   const preview = inspect.locator("#group-impact");
@@ -63,6 +63,9 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await inspect.locator("#share-group-choice").selectOption(ordinaryGroup.id);
   assert.equal(await roleField.inputValue(), "");
   const unassigned = "/api/apps/ledger/groups/" + ordinaryGroup.id;
+  await inspect.locator("#share-member").selectOption(identity.subject);
+  const memberAccess = inspect.locator("#member-access");
+  await memberAccess.getByText("No access to this app.", exact).waitFor();
   await roleField.selectOption("user");
   await api(operator, origin, unassigned, "PUT", { role: "editor" }, 204);
   const staleWrite = inspect.waitForResponse(response => response.url().endsWith(unassigned) && response.request().method() === "PUT");
@@ -70,11 +73,13 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   assert.equal((await staleWrite).status(), 412, "A new grant must never downgrade another operator's edit");
   await inspect.getByText(staleNotice, exact).waitFor();
   await inspect.locator('#share-group-role option[value="editor"]:checked').waitFor({ state: "attached" });
+  await memberAccess.getByText("Can edit and deploy via Ordinary fixture group.", exact).waitFor();
   await api(operator, origin, unassigned, "PUT", { role: null }, 204);
+  for (const id of [identity.subject, editor]) await api(operator, origin, membership + id, "PUT", undefined, 204);
   await inspect.locator("#share-group-choice").selectOption(protectedGroup.id);
   await roleField.selectOption("");
-  await preview.getByText("App editor", exact).waitFor();
   await preview.getByText("Profile fixture", exact).waitFor();
+  assert.ok(await preview.getByText("App editor · " + editor.slice(0, 8), exact).isVisible());
   await preview.getByText("Loses access", exact).waitFor();
   await preview.getByText("Can still edit and deploy via direct access", exact).waitFor();
   await api(operator, origin, grant, "PUT", { role: "user" }, 204);
@@ -274,16 +279,33 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await updated.waitFor();
   assert.notEqual(await updated.textContent(), await invite.textContent());
   const newRole = operator.getByLabel("Role for New member", exact);
-  await newRole.selectOption("admin");
   const savedRole = operator.locator('#member-list[aria-busy="false"]').getByLabel("Role for New member");
+  await newRole.selectOption("admin");
   await savedRole.locator('option[value="admin"]:checked').waitFor({ state: "attached" });
   assert.equal(await invite.count(), 0, "A superseded invitation must disappear on directory refresh");
   await newRole.selectOption("member");
   await savedRole.locator('option[value="member"]:checked').waitFor({ state: "attached" });
   const reissue = "/api/members/" + replaced.get("enroll") + "/invite";
+  const replace = second.waitForResponse(response => response.url().endsWith(reissue));
+  await button(second, "Renew invitation for Cancelled invite").click();
+  assert.equal((await replace).status(), 201);
+  operator.once("dialog", dialog => dialog.accept());
+  const staleCancel = operator.waitForResponse(response => response.url().endsWith(reissue) && response.request().method() === "DELETE");
+  await button(operator, "Cancel invitation for Cancelled invite").click();
+  assert.equal((await staleCancel).status(), 409, "Cancelling a stale invitation cannot withdraw its replacement");
+  await operator.getByText("This invitation was replaced. The newer link is unchanged.", exact).waitFor();
+  await button(operator, "Cancel invitation for Cancelled invite").waitFor();
+  await overlappingDirectoryReads(operator, "Cancelled invite", newRole);
+  await savedRole.locator('option[value="admin"]:checked').waitFor({ state: "attached" });
+  await invite.waitFor();
+  await newRole.selectOption("member");
+  await savedRole.locator('option[value="member"]:checked').waitFor({ state: "attached" });
+  assert.equal(await invite.count(), 1, "The current link remains available through overlapping refreshes");
   await operator.route("**" + reissue, async route => {
     const first = await route.fetch();
-    await api(second, origin, reissue, "POST", undefined, 201);
+    const revision = (await first.json()).revision;
+    const newer = await second.request.post(origin + reissue, { headers: { origin, "If-Match": '"' + revision + '"' } });
+    assert.equal(newer.status(), 201);
     await route.fulfill({ response: first });
   }, { times: 1 });
   await button(operator, "Renew invitation for Cancelled invite").click();
@@ -300,4 +322,30 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(member, origin, app + "/tools/list", "POST", {}, 404);
   await api(newMember, origin, app + "/tools/list", "POST", {}, 404);
   console.log("PASS Everyone grants present and newly enrolled members run-only access, which the app owner can withdraw from both live sessions.");
+}
+
+async function overlappingDirectoryReads(page, label, role) {
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.reads = [];
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (new URL(response.url).pathname === "/api/members") {
+        await new Promise(resolve => window.reads.push(resolve));
+      }
+      return response;
+    };
+    window.finishReads = () => {
+      window.fetch = fetch;
+      window.reads[1]();
+      delete window.reads;
+      delete window.finishReads;
+    };
+  });
+  await button(page, "Renew invitation for " + label).click();
+  await page.waitForFunction(() => window.reads.length === 1);
+  await role.selectOption("admin");
+  await page.waitForFunction(() => window.reads.length === 2);
+  await page.evaluate(() => window.reads[0]());
+  await page.evaluate(() => window.finishReads());
 }

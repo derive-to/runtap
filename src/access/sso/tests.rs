@@ -75,7 +75,7 @@ fn company_identity_is_stable_separate_from_manual_users_and_revocable() {
         Err(UserError::Denied)
     ));
     assert!(matches!(
-        users.renew_member_invite(&operator.principal(), &session.user.id, now_secs()),
+        users.renew_member_invite(&operator.principal(), &session.user.id, None, now_secs()),
         Err(UserError::Denied)
     ));
     users

@@ -15,6 +15,12 @@ pub(in crate::access) const SCHEMA: &str = "CREATE VIEW IF NOT EXISTS hosted_act
                     SELECT 1 FROM hosted_oidc_identities i WHERE i.user=u.id
                 )
             );
+         CREATE VIEW IF NOT EXISTS member_directory AS
+            SELECT u.id,
+                CASE WHEN count(*) OVER (PARTITION BY u.label)>1
+                     THEN u.label || ' · ' || substr(u.id,1,8) ELSE u.label END AS label,
+                u.operator,u.administrator,a.id IS NOT NULL AS active,u.revoked_at IS NOT NULL AS revoked
+            FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id;
          CREATE VIEW IF NOT EXISTS eligible_invites AS
             SELECT i.subject,i.expires_at FROM hosted_invites i
             JOIN hosted_users u ON u.id=i.subject

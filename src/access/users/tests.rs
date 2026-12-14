@@ -163,7 +163,13 @@ fn member_invitation_binds_a_subject_survives_reopen_and_consumes_once() {
         users.enroll(&alice.subject, &bob.token, 4),
         Err(UserError::Denied)
     ));
-    let minted = users.renew_member_invite(&ops, &bob.subject, 5).unwrap();
+    let minted = users
+        .renew_member_invite(&ops, &bob.subject, Some(&bob.revision), 5)
+        .unwrap();
+    assert!(matches!(
+        users.renew_member_invite(&ops, &bob.subject, Some(&bob.revision), 5),
+        Err(UserError::InviteChanged)
+    ));
     assert_eq!(bob.subject, minted.subject);
     assert!(matches!(
         users.enroll(&bob.subject, &bob.token, 6),
@@ -429,7 +435,7 @@ fn suspended_invitation_still_has_a_cancellable_revision() {
     let original = target();
     assert!(original["invite_revision"].is_string());
     let replacement = users
-        .renew_member_invite(&admin, &invite.subject, now)
+        .renew_member_invite(&admin, &invite.subject, Some(&invite.revision), now)
         .unwrap();
     let latest = target();
     assert_ne!(original["invite_revision"], latest["invite_revision"]);
@@ -440,7 +446,13 @@ fn suspended_invitation_still_has_a_cancellable_revision() {
     let held = target();
     assert_eq!(held["invited"], false);
     assert_eq!(held["invite_revision"], latest["invite_revision"]);
-    assert!(users.cancel_member_invite(&ops, &invite.subject).unwrap());
+    assert!(matches!(
+        users.cancel_member_invite(&ops, &invite.subject, &invite.revision, now),
+        Err(UserError::InviteChanged)
+    ));
+    users
+        .cancel_member_invite(&ops, &invite.subject, &replacement.revision, now)
+        .unwrap();
     users.enroll(&reset.subject, &reset.token, now).unwrap();
     assert!(
         users
@@ -458,13 +470,18 @@ fn cancelling_an_invitation_only_withdraws_that_sign_in_link() {
     let actor = ops.user.principal();
     let subject = &alice.user.id;
     let reset = users.reset_member_sign_in(&actor, subject, 2).unwrap();
-    assert!(users.cancel_member_invite(&actor, subject).unwrap());
+    users
+        .cancel_member_invite(&actor, subject, &reset.revision, 3)
+        .unwrap();
     assert!(users.enroll(subject, &reset.token, 3).is_err());
     assert!(users.revoked_ids().unwrap().is_none());
-    let replacement = users.renew_member_invite(&actor, subject, 4).unwrap();
+    let replacement = users.renew_member_invite(&actor, subject, None, 4).unwrap();
     let joined = users.enroll(subject, &replacement.token, 5).unwrap();
     assert_eq!(joined.user, alice.user);
-    assert!(!users.cancel_member_invite(&actor, subject).unwrap());
+    assert!(matches!(
+        users.cancel_member_invite(&actor, subject, &replacement.revision, 6),
+        Err(UserError::InviteChanged)
+    ));
     assert_eq!(users.active_user(subject).unwrap(), Some(alice.user));
 }
 

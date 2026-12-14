@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
-  import { impact, labelMembers, listMembers, lostAccess, lostEditing, permission, type AppRole as Role, type Member, type Remaining } from "../access/members";
+  import { impact, listMembers, lostAccess, lostEditing, permission, type AppRole as Role, type Member, type Remaining } from "../access/members";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Checkbox from "../ui/checkbox.svelte";
@@ -40,7 +40,7 @@
   const reviewing = $derived(reducing && session.operator);
   let review = $state<RoleReview>();
   let reviewError = $state("");
-  const changes = $derived(review && labelMembers(Object.entries(review.members).map(([id, person]) => ({id, ...person}))));
+  const changes = $derived(review && Object.values(review.members));
   const stale = $derived(review && (review.name !== selectedGroup?.name || review.role !== savedGroupRole));
 
   $effect(() => {
@@ -90,6 +90,22 @@
     return () => lifetime.abort();
   });
 
+  async function saveGroup() {
+    const headers: Record<string, string> = {};
+    if (reviewing && review) headers["If-Match"] = `"${review.revision}"`;
+    if (!savedGroupRole) headers["If-None-Match"] = "*";
+    try {
+      await api(groupPath, "PUT", { role: groupRole || null }, signal, headers);
+    } catch (error) {
+      if (!(error instanceof RequestError && error.status === 412)) throw error;
+      await load();
+      groupNote = "Access changed. Review the updated permissions before continuing.";
+      return;
+    }
+    await loadGroups();
+    groupNote = "Group access updated.";
+  }
+
   async function update(section: "group" | "everyone" | "member" | "inspect") {
     if (pending) return;
     pending = section;
@@ -98,12 +114,7 @@
     try {
       if (section === "group") {
         if (reviewing && (!review || stale)) return;
-        const headers: Record<string, string> = {};
-        if (reviewing && review) headers["If-Match"] = `"${review.revision}"`;
-        if (!savedGroupRole) headers["If-None-Match"] = "*";
-        await api(groupPath, "PUT", { role: groupRole || null }, signal, headers);
-        await loadGroups();
-        groupNote = "Group access updated.";
+        await saveGroup();
       } else if (section === "everyone") {
         await api(path + "/everyone", "PUT", { enabled: everyone }, signal);
         savedEveryone = !!everyone;
@@ -121,11 +132,6 @@
       }
     } catch (error) {
       if (signal.aborted) return;
-      if (section === "group" && error instanceof RequestError && error.status === 412) {
-        groupNote = "Access changed. Review the updated permissions before continuing.";
-        await load();
-        return;
-      }
       if (section === "group") groupNote = errorMessage(error);
       if (section === "everyone") everyoneNote = errorMessage(error);
       if (!access) memberNote = errorMessage(error);
@@ -223,7 +229,7 @@
               <p>Checking access…</p>
             {:else}
               {#if review && changes}
-                {#each changes as person (person.id)}
+                {#each changes as person}
                   <div><bdi class="font-medium">{person.label}</bdi>
                     <p class="muted">{person.active ? "" : "After signing back in · "}{!person.remaining && groupRole === "user"
                       ? "Loses editing · Can still run tools through this group"

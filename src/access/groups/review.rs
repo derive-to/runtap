@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::{
     AccountError, Accounts, AppRole, Principal, Result, require_admin, require_group,
-    require_group_manager, role, users,
+    require_group_manager, role,
 };
 use crate::access::{
     accounts::provider_clients::{GroupIntegration, group_integrations},
@@ -15,6 +15,8 @@ use crate::access::{
 pub(super) struct GroupAccess {
     apps: Vec<GroupApp>,
     integrations: Vec<GroupIntegration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    member: Option<ReviewedMember>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) included: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,9 +64,24 @@ pub(super) struct RoleReview {
 }
 
 #[derive(Serialize)]
-struct RoleImpact {
+struct ReviewedMember {
     label: String,
     active: bool,
+}
+
+impl ReviewedMember {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            label: row.get(1)?,
+            active: row.get(2)?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct RoleImpact {
+    #[serde(flatten)]
+    member: ReviewedMember,
     remaining: Option<Remaining>,
 }
 
@@ -113,18 +130,18 @@ fn fingerprint(value: impl Serialize) -> Result<String> {
 fn member_impacts<T>(
     db: &Connection,
     group: &str,
-    assess: impl Fn(&str, String, bool) -> Result<T>,
+    assess: impl Fn(&str, ReviewedMember) -> Result<T>,
 ) -> Result<BTreeMap<String, T>> {
     let mut members = BTreeMap::new();
     let mut query = db.prepare(
-        "SELECT u.id,u.label,a.id IS NOT NULL FROM group_members m
-         JOIN hosted_users u ON u.id=m.subject LEFT JOIN hosted_active_users a ON a.id=u.id
+        "SELECT u.id,u.label,u.active FROM group_members m
+         JOIN member_directory u ON u.id=m.subject
          WHERE group_id=?1",
     )?;
     let mut roster = query.query([group])?;
     while let Some(row) = roster.next()? {
         let subject: String = row.get(0)?;
-        let impact = assess(&subject, row.get(1)?, row.get(2)?)?;
+        let impact = assess(&subject, ReviewedMember::read(row)?)?;
         members.insert(subject, impact);
     }
     Ok(members)
@@ -147,10 +164,9 @@ pub(super) fn role_review(
         )
         .optional()?
         .ok_or(AccountError::Forbidden)?;
-    let members = member_impacts(db, group, |subject, label, active| {
+    let members = member_impacts(db, group, |subject, member| {
         Ok(RoleImpact {
-            label,
-            active,
+            member,
             remaining: remaining(db, app, subject, group)?,
         })
     })?;
@@ -166,8 +182,10 @@ pub(super) fn role_review(
 pub(super) fn removal(db: &Connection, actor: &Principal, group: &str) -> Result<GroupRemoval> {
     let name = require_group(db, group)?;
     let access = grants(db, actor, group, None)?;
-    let members = member_impacts(db, group, |subject, _, _| {
-        grants(db, actor, group, Some(subject))
+    let members = member_impacts(db, group, |subject, member| {
+        let mut access = grants(db, actor, group, Some(subject))?;
+        access.member = Some(member);
+        Ok(access)
     })?;
     let revision = fingerprint((
         actor.subject(),
@@ -192,33 +210,29 @@ pub(super) fn snapshot(
     name: &str,
     member: Option<&str>,
 ) -> Result<GroupAccess> {
-    let included = member
-        .map(|subject| {
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id=?1 AND subject=?2)",
-                params![group, subject],
-                |row| row.get(0),
-            )
-        })
-        .transpose()?;
-    if let Some(subject) = member
-        && included == Some(false)
-        && !users::user_active(db, subject)?
-    {
+    let Some(subject) = member else {
+        return grants(db, actor, group, None);
+    };
+    let (included, person) = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id=?1 AND subject=?2),label,active
+         FROM member_directory WHERE id=?2 AND NOT revoked",
+        params![group, subject],
+        |row| Ok((row.get::<_, bool>(0)?, ReviewedMember::read(row)?)),
+    ).optional()?.ok_or(AccountError::Forbidden)?;
+    if !included && !person.active {
         return Err(AccountError::Forbidden);
     }
     let mut access = grants(db, actor, group, member)?;
-    access.included = included;
-    if let Some(subject) = member {
-        access.revision = Some(fingerprint((
-            actor.subject(),
-            group,
-            name,
-            subject,
-            &access,
-            access.registrations(),
-        ))?);
-    }
+    access.member = Some(person);
+    access.included = Some(included);
+    access.revision = Some(fingerprint((
+        actor.subject(),
+        group,
+        name,
+        subject,
+        &access,
+        access.registrations(),
+    ))?);
     Ok(access)
 }
 
@@ -248,6 +262,7 @@ fn grants(
     Ok(GroupAccess {
         apps: rows.collect::<rusqlite::Result<_>>()?,
         integrations: group_integrations(db, actor, group, member)?,
+        member: None,
         included: None,
         revision: None,
     })

@@ -299,6 +299,9 @@ impl Profile {
             )?;
             db.prepare("SELECT app,subject,editor,group_id,source FROM app_permissions")?;
             db.prepare("SELECT subject,expires_at FROM eligible_invites")?;
+            db.prepare(
+                "SELECT id,label,operator,administrator,active,revoked FROM member_directory",
+            )?;
             crate::access::Accounts::check_provider_registry(&db)?;
             let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
             crate::jobs::JobStore::check_queue(&jobs)?;

@@ -12,9 +12,10 @@
   type Setup = {
     label: string; resource: string; scopes: string[]; profile_origin?: string; retained?: boolean;
   };
-  type Access = { apps: App[]; integrations: Setup[]; included?: boolean; revision?: string };
+  type Person = Pick<Member, "label" | "active">;
+  type Access = { apps: App[]; integrations: Setup[]; member?: Person; included?: boolean; revision?: string };
 
-  type Removal = { name: string; access: Access; members: Record<string, Access>; revision: string };
+  type Removal = { name: string; access: Access; members: Record<string, Access & { member: Person }>; revision: string };
 
   let { group, members, memberById, load }: {
     group: Group; members: Member[]; memberById: Map<string, Member>; load: () => Promise<void>;
@@ -32,7 +33,7 @@
     group.members.some(id => !removal.members[id] || !memberById.has(id))));
   let failure = $state("");
   let notice = $state("");
-  const member = $derived(memberById.get(selected));
+  const member = $derived(access?.member ?? memberById.get(selected));
   const removing = $derived(group.members.includes(selected));
   const affected = $derived(removal ? Object.values(removal.members) : removing && access ? [access] : []);
 
@@ -64,7 +65,7 @@
       if (removal) {
         await api(path, "DELETE", undefined, undefined, headers);
       } else if (member && access?.included === removing) {
-        await api(path + "/members/" + encodeURIComponent(member.id), removing ? "DELETE" : "PUT",
+        await api(path + "/members/" + encodeURIComponent(selected), removing ? "DELETE" : "PUT",
           undefined, undefined, headers);
         notice = removing ? `Removed ${member.label} from ${group.name}.` : `Added ${member.label} to ${group.name}.`;
         selected = "";
@@ -165,9 +166,10 @@
     {:else}
       {#if removal && group.members.length}
         {#each group.members as id (id)}
+          {@const person = removal.members[id].member}
           <section class="grid gap-2 border-t pt-3">
-            <h5 class="font-semibold"><bdi>{memberById.get(id)?.label}</bdi></h5>
-            {#if !memberById.get(id)?.active}<p>Permissions after signing back in</p>{/if}
+            <h5 class="font-semibold"><bdi>{person.label}</bdi></h5>
+            {#if !person.active}<p>Permissions after signing back in</p>{/if}
             {@render permissions(removal.members[id], true)}
           </section>
         {/each}

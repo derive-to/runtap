@@ -26,6 +26,8 @@ pub enum UserError {
     Denied,
     #[error("The operator has already enrolled")]
     OperatorEnrolled,
+    #[error("The invitation has changed")]
+    InviteChanged,
     #[error("Invalid user settings")]
     Invalid,
     #[error("Could not generate user credentials")]
@@ -209,10 +211,10 @@ impl Users {
         require_operator(&tx, actor)?;
         let mut recovery = departure::recoveries(&tx, actor, None)?;
         let mut query = tx.prepare(
-            "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL,
+            "SELECT u.id,u.label,u.operator,u.administrator,u.active,u.revoked,
                 EXISTS(SELECT 1 FROM eligible_invites i WHERE i.subject=u.id AND i.expires_at>?1),
                 pending.digest
-             FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id
+             FROM member_directory u
              LEFT JOIN hosted_invites pending ON pending.subject=u.id AND pending.expires_at>?1
              ORDER BY u.operator DESC,u.label COLLATE NOCASE,u.id",
         )?;
@@ -265,24 +267,28 @@ impl Users {
         &self,
         operator: &Principal,
         subject: &str,
+        expected: Option<&str>,
         now: i64,
     ) -> Result<Invite> {
         self.write(|tx| {
             require_operator(tx, operator)?;
-            if !pending_member(tx, subject)? {
-                return Err(UserError::Denied);
-            }
+            require_current_invite(tx, subject, expected, now)?;
             issue_invite(tx, subject.to_owned(), Some(operator.subject()), now)
         })
     }
 
-    pub(super) fn cancel_member_invite(&self, actor: &Principal, subject: &str) -> Result<bool> {
+    pub(super) fn cancel_member_invite(
+        &self,
+        actor: &Principal,
+        subject: &str,
+        expected: &str,
+        now: i64,
+    ) -> Result<()> {
         self.write(|tx| {
             require_operator(tx, actor)?;
-            if !pending_member(tx, subject)? {
-                return Ok(false);
-            }
-            Ok(tx.execute("DELETE FROM hosted_invites WHERE subject=?1", [subject])? == 1)
+            require_current_invite(tx, subject, Some(expected), now)?;
+            tx.execute("DELETE FROM hosted_invites WHERE subject=?1", [subject])?;
+            Ok(())
         })
     }
 
@@ -647,13 +653,27 @@ fn reset_sign_in(
     issue_invite(db, subject, inviter, now)
 }
 
-fn pending_member(db: &Connection, subject: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM hosted_users WHERE id=?1 AND operator=0 AND revoked_at IS NULL
-         AND NOT EXISTS(SELECT 1 FROM hosted_active_users WHERE id=?1))",
-        [subject],
-        |row| row.get(0),
-    )
+fn require_current_invite(
+    db: &Connection,
+    subject: &str,
+    expected: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    let current = db
+        .query_row(
+            "SELECT i.digest FROM hosted_users u
+         LEFT JOIN hosted_invites i ON i.subject=u.id AND (i.expires_at>?2 OR ?3)
+         WHERE u.id=?1 AND u.operator=0 AND u.revoked_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM hosted_active_users WHERE id=?1)",
+            params![subject, now, expected.is_some()],
+            |row| row.get::<_, Option<Vec<u8>>>(0),
+        )
+        .optional()?;
+    match current {
+        None if expected.is_none() => Err(UserError::Denied),
+        Some(digest) if digest.as_deref().map(invite_revision).as_deref() == expected => Ok(()),
+        _ => Err(UserError::InviteChanged),
+    }
 }
 
 fn invite_revision(digest: &[u8]) -> String {

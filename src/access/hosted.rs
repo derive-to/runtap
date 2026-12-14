@@ -216,22 +216,35 @@ async fn renew_invite(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Reply<(StatusCode, Json<Value>)> {
     let users = state.users().clone();
-    let issued = member_admin(move || users.renew_member_invite(&actor, &id, now_secs())).await?;
+    let expected = invite_version(&headers)?;
+    let issued = member_admin(move || {
+        users.renew_member_invite(&actor, &id, expected.as_deref(), now_secs())
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(invitation(&state, issued))))
+}
+
+fn invite_version(headers: &HeaderMap) -> Reply<Option<String>> {
+    crate::service::api::expected_version(headers).map_err(|_| StatusCode::BAD_REQUEST)
 }
 
 async fn cancel_invite(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Reply<StatusCode> {
-    if member_admin(move || state.users().cancel_member_invite(&actor, &id)).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(StatusCode::CONFLICT)
-    }
+    let expected = invite_version(&headers)?.ok_or(StatusCode::PRECONDITION_REQUIRED)?;
+    member_admin(move || {
+        state
+            .users()
+            .cancel_member_invite(&actor, &id, &expected, now_secs())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn invitation(state: &Host, issued: Invite) -> Value {
@@ -345,7 +358,7 @@ pub(super) async fn blocking<T: Send + 'static>(
         .map_err(|error| match error {
             UserError::Denied => StatusCode::UNAUTHORIZED,
             UserError::Invalid => StatusCode::BAD_REQUEST,
-            UserError::OperatorEnrolled => StatusCode::CONFLICT,
+            UserError::OperatorEnrolled | UserError::InviteChanged => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         })
 }

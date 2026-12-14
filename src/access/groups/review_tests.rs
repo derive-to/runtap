@@ -269,7 +269,16 @@ async fn group_removal_during_recovery_preserves_personal_links_to_everyone_apps
         .await
         .1;
     assert_eq!(prior["members"][subject]["active"], true);
+    let path = format!("/api/groups/{group}");
+    let removal = format!("{path}/removal");
+    let before = request(&routes, &op, Method::GET, &removal, None).await.1;
     let invite = users.reset_member_sign_in(&operator, subject, now).unwrap();
+    let after = request(&routes, &op, Method::GET, &removal, None).await.1;
+    assert_ne!(before["revision"], after["revision"]);
+    assert_eq!(
+        after["members"][subject]["member"],
+        json!({"label":"Reader","active":false})
+    );
     let suspended = request(&routes, &op, Method::GET, &role_review, None)
         .await
         .1;
@@ -280,7 +289,6 @@ async fn group_removal_during_recovery_preserves_personal_links_to_everyone_apps
         suspended["members"][subject]["remaining"],
         json!({"role":"user","via":["Everyone"]})
     );
-    let path = format!("/api/groups/{group}");
     let (status, review) = request(
         &routes,
         &op,
@@ -290,6 +298,7 @@ async fn group_removal_during_recovery_preserves_personal_links_to_everyone_apps
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(review["member"], after["members"][subject]["member"]);
     assert_eq!(review["apps"][0]["app"], "both");
     assert_eq!(
         review["apps"][0]["remaining"],
