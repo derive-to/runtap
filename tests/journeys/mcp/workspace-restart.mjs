@@ -178,6 +178,17 @@ async function checkPartialAccess() {
   const done = [["archive", "approved"], ["briefing", "expired"], ["drafts", "denied"]];
   assert.deepEqual(outcomes(remaining), done);
   assert.deepEqual(remaining.results[1].tools, ["list"]);
+  const offline = profileDatabase("apps/briefing.sqlite3");
+  offline.exec("ALTER TABLE __runtap_app RENAME COLUMN active_digest TO unavailable");
+  try {
+    const degraded = await status();
+    assert.deepEqual(outcomes(degraded), done);
+    assert.equal(degraded.approval_url, remaining.approval_url);
+    assert.match(degraded.results[1].next, /couldn.t verify/i);
+  } finally {
+    offline.exec("ALTER TABLE __runtap_app RENAME COLUMN unavailable TO active_digest");
+    offline.close();
+  }
   await stop();
   await start();
   assert.deepEqual(await status(), remaining);

@@ -378,23 +378,34 @@ impl Workspace {
         if result["status"] == "approved" {
             self.describe_access(actor, &mut result);
         } else if result["status"] == "expired" {
-            let app = result["app"].as_str().ok_or_else(ApiError::internal)?;
-            if self.host.accounts.can_use(app, actor.principal())?
-                && let Some(version) = self.host.apps.active_digest(app)?
-            {
-                let granted = self
-                    .host
-                    .accounts
-                    .workspace_tools(actor, app, &version, false)?;
-                if let Some(tools) = result["tools"].as_array_mut() {
-                    tools.retain(|tool| !tool.as_str().is_some_and(|name| granted.contains(name)));
-                }
-            }
-            result["next"] = json!(
-                "Check current access. Request only remaining tools if needed, using the original catalog entry for installation. Respect denials."
-            );
+            result["next"] = json!(self.remaining_access(actor, &mut result).unwrap_or(
+                "Couldn't verify current access. Check this app before requesting access again."
+            ));
         }
         Ok(result)
+    }
+
+    fn remaining_access(&self, actor: &AuthorizedAgent, result: &mut Value) -> Reply<&'static str> {
+        let app = result["app"].as_str().ok_or_else(ApiError::internal)?;
+        if !self.host.accounts.can_use(app, actor.principal())? {
+            return Ok(
+                "Check availability before retrying. Use the original catalog entry and settings for installation.",
+            );
+        }
+        let version = self.host.apps.active_digest(app)?.ok_or_else(missing)?;
+        let granted = self
+            .host
+            .accounts
+            .workspace_tools(actor, app, &version, false)?;
+        let tools = result["tools"]
+            .as_array_mut()
+            .ok_or_else(ApiError::internal)?;
+        tools.retain(|tool| !tool.as_str().is_some_and(|name| granted.contains(name)));
+        Ok(if tools.is_empty() {
+            "Check current access. No outstanding tool request is needed."
+        } else {
+            "Request only the remaining tools if still needed. Respect denials."
+        })
     }
 
     fn describe_access(&self, actor: &AuthorizedAgent, receipt: &mut Value) {
