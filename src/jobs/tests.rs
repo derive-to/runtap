@@ -1784,7 +1784,14 @@ fn reviewed_repair_keeps_failed_results_and_fences_old_occurrences() {
     assert!(!repaired.suspended);
     assert_eq!(repaired.next_due, Some(100_000));
     assert_eq!(repaired.id, original.id);
+    assert_eq!(repaired.last_job, broken.last_job);
+    assert_eq!(repaired.last_workflow, broken.last_workflow);
+    assert_eq!(repaired.last_state, Some(State::Failed));
+    assert_eq!(repaired.last_failure, Some(Failure::InvalidInput));
     let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    let restored = reopened.list_recurring("digest", 1).unwrap().pop().unwrap();
+    assert_eq!(restored.last_workflow, broken.last_workflow);
+    assert!(!restored.suspended);
     assert_eq!(
         reopened.saved_plan("digest", "repair").unwrap().unwrap(),
         json!({"id":original.id,"name":"Fixed digest","next_due":100_000})
@@ -1808,6 +1815,8 @@ fn reviewed_repair_keeps_failed_results_and_fences_old_occurrences() {
     reopened.mark_uncertain(&next, 100_002).unwrap();
     let uncertain = access.read(&db).unwrap();
     assert_eq!(uncertain.last_state, Some(State::Uncertain));
+    assert!(uncertain.suspended);
+    assert_ne!(uncertain.last_workflow, restored.last_workflow);
     assert!(matches!(
         replacement(&uncertain, access.plan(&db, &uncertain).unwrap(), "unsafe"),
         Err(JobError::ScheduleConflict(_))
