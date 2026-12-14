@@ -416,6 +416,8 @@ impl Accounts {
 
 #[derive(Serialize)]
 pub(in crate::access) struct GroupIntegration {
+    #[serde(skip)]
+    pub(in crate::access) registration: (String, i64),
     label: String,
     resource: String,
     scopes: Vec<String>,
@@ -466,6 +468,7 @@ pub(in crate::access) fn group_integrations(
                     .is_some_and(|access| access.iter().any(|other| other.permits(&policy)))
             });
             integrations.push(GroupIntegration {
+                registration: (client.id.clone(), client.revision),
                 label: client.label.clone(),
                 resource: policy.resource,
                 scopes: policy.scopes,

@@ -169,9 +169,18 @@ impl Accounts {
         })
     }
 
-    pub(super) fn remove_group(&self, actor: &Principal, id: &str) -> Result<()> {
+    pub(super) fn remove_group(
+        &self,
+        actor: &Principal,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
         self.write(|tx| {
             require_group_manager(tx, actor, id)?;
+            let expected = expected.ok_or(AccountError::GroupReviewRequired)?;
+            if review::removal(tx, actor, id)?.revision != expected {
+                return Err(AccountError::StaleApproval);
+            }
             tx.execute(
                 "UPDATE provider_oauth_clients SET revision=revision+1 WHERE id IN (
                     SELECT client FROM provider_oauth_client_access a
@@ -632,7 +641,10 @@ mod tests {
                 .is_ok()
         );
 
-        accounts.remove_group(&operator, &readers.id).unwrap();
+        let removal = accounts.group_removal(&operator, &readers.id).unwrap();
+        accounts
+            .remove_group(&operator, &readers.id, Some(&removal.revision))
+            .unwrap();
         assert!(accounts.visible_apps(&member).unwrap().is_empty());
         assert!(accounts.agent_tools(&http).unwrap().is_empty());
         assert!(

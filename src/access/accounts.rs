@@ -38,6 +38,8 @@ pub enum AccountError {
     OutsideConnection,
     #[error("The reviewed account changed")]
     StaleApproval,
+    #[error("Review access before deleting this group")]
+    GroupReviewRequired,
     #[error("The MCP connection account policy changed")]
     PolicyChanged,
     #[error("Reconnect this provider account in Connections")]

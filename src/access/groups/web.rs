@@ -12,11 +12,15 @@ use crate::{
     service::api::{ApiError, Reply, expected_version},
 };
 
-use super::{AppGroup, Group, review::GroupAccess};
+use super::{
+    AppGroup, Group,
+    review::{GroupAccess, GroupRemoval},
+};
 
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .route("/api/groups", get(list).post(create))
+        .route("/api/groups/{group}/removal", get(removal))
         .route(
             "/api/groups/{group}",
             get(access).put(rename).delete(remove),
@@ -133,13 +137,30 @@ async fn rename(
     .await
 }
 
+async fn removal(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(group): Path<String>,
+) -> Reply<Json<GroupRemoval>> {
+    run(move || state.accounts.group_removal(&actor, &group).map(Json)).await
+}
+
+fn reviewed_revision(headers: &HeaderMap) -> Reply<Option<String>> {
+    expected_version(headers)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid access review."))
+}
+
 async fn remove(
     State(state): State<HostState>,
     actor: Principal,
     Path(group): Path<String>,
+    headers: HeaderMap,
 ) -> Reply<StatusCode> {
+    let revision = reviewed_revision(&headers)?;
     run(move || {
-        state.accounts.remove_group(&actor, &group)?;
+        state
+            .accounts
+            .remove_group(&actor, &group, revision.as_deref())?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -152,8 +173,7 @@ async fn change_membership(
     method: Method,
     headers: HeaderMap,
 ) -> Reply<StatusCode> {
-    let revision = expected_version(&headers)
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid membership review."))?;
+    let revision = reviewed_revision(&headers)?;
     run(move || {
         state.accounts.set_group_member(
             &actor,
@@ -198,6 +218,10 @@ async fn run<T: Send + 'static>(
         .map_err(|_| ApiError::internal())?
         .map_err(|error| match error {
             AccountError::Forbidden => ApiError::not_found(),
+            AccountError::GroupReviewRequired => ApiError(
+                StatusCode::PRECONDITION_REQUIRED,
+                "Review access before deleting this group.",
+            ),
             AccountError::StaleApproval => ApiError(
                 StatusCode::PRECONDITION_FAILED,
                 "Group access changed. Review the membership change again.",

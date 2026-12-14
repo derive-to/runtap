@@ -142,9 +142,23 @@ impl HostFixture {
         origin: &str,
         body: Value,
     ) -> (StatusCode, Value) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
+        self.send(
+            Request::builder().method(method).uri(path),
+            login,
+            origin,
+            body,
+        )
+        .await
+    }
+
+    async fn send(
+        &self,
+        request: axum::http::request::Builder,
+        login: Option<&Login>,
+        origin: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let mut request = request
             .header("host", "runtap.test")
             .header("origin", origin)
             .header("content-type", "application/json");
@@ -596,15 +610,27 @@ async fn removing_a_group_retires_only_its_last_permission_and_invalidates_open_
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let endpoint = format!("{path}/{}", created["id"].as_str().unwrap());
     let patch = |body| host.request(Method::PATCH, &endpoint, Some(owner), ORIGIN, body);
-    let remove = host
+    let group = format!("/api/groups/{a}");
+    let direct = host
+        .request(Method::DELETE, &group, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(direct.0, StatusCode::PRECONDITION_REQUIRED);
+    let (status, review) = host
         .request(
-            Method::DELETE,
-            &format!("/api/groups/{a}"),
+            Method::GET,
+            &format!("{group}/removal"),
             Some(owner),
             ORIGIN,
             Value::Null,
         )
         .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        review["access"]["integrations"].as_array().unwrap().len(),
+        2
+    );
+    let request = Request::delete(&group).header("if-match", review["revision"].to_string());
+    let remove = host.send(request, Some(owner), ORIGIN, Value::Null).await;
     assert_eq!(remove.0, StatusCode::NO_CONTENT, "{remove:?}");
     let listed = host
         .request(Method::GET, path, Some(owner), ORIGIN, Value::Null)

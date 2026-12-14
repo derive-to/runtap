@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use super::{
     AccountError, Accounts, AppRole, Principal, Result, require_admin, require_group,
@@ -20,6 +21,15 @@ pub(super) struct GroupAccess {
     pub(super) revision: Option<String>,
 }
 
+impl GroupAccess {
+    fn registrations(&self) -> Vec<&(String, i64)> {
+        self.integrations
+            .iter()
+            .map(|setup| &setup.registration)
+            .collect()
+    }
+}
+
 #[derive(Serialize)]
 struct GroupApp {
     app: String,
@@ -35,7 +45,22 @@ struct Remaining {
     via: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub(super) struct GroupRemoval {
+    name: String,
+    access: GroupAccess,
+    members: BTreeMap<String, GroupAccess>,
+    pub(super) revision: String,
+}
+
 impl Accounts {
+    pub(super) fn group_removal(&self, actor: &Principal, group: &str) -> Result<GroupRemoval> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        require_group_manager(&tx, actor, group)?;
+        removal(&tx, actor, group)
+    }
+
     pub(super) fn group_access(
         &self,
         actor: &Principal,
@@ -55,6 +80,37 @@ impl Accounts {
         let name = require_group(&tx, group)?;
         snapshot(&tx, actor, group, &name, member)
     }
+}
+
+fn fingerprint(value: impl Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(&value).map_err(|_| AccountError::Store)?;
+    Ok(hex::encode(digest(&bytes)))
+}
+
+pub(super) fn removal(db: &Connection, actor: &Principal, group: &str) -> Result<GroupRemoval> {
+    let name = require_group(db, group)?;
+    let access = snapshot(db, actor, group, &name, None)?;
+    let mut members = BTreeMap::new();
+    let mut query = db.prepare("SELECT subject FROM group_members WHERE group_id=?1")?;
+    for row in query.query_map([group], |row| row.get::<_, String>(0))? {
+        let subject = row?;
+        let impact = snapshot(db, actor, group, &name, Some(&subject))?;
+        members.insert(subject, impact);
+    }
+    let revision = fingerprint((
+        actor.subject(),
+        group,
+        &name,
+        &access,
+        access.registrations(),
+        &members,
+    ))?;
+    Ok(GroupRemoval {
+        name,
+        access,
+        members,
+        revision,
+    })
 }
 
 pub(super) fn snapshot(
@@ -80,9 +136,14 @@ pub(super) fn snapshot(
         revision: None,
     };
     if let Some(subject) = member {
-        let bytes = serde_json::to_vec(&(actor.subject(), group, name, subject, &access))
-            .map_err(|_| AccountError::Store)?;
-        access.revision = Some(hex::encode(digest(&bytes)));
+        access.revision = Some(fingerprint((
+            actor.subject(),
+            group,
+            name,
+            subject,
+            &access,
+            access.registrations(),
+        ))?);
     }
     Ok(access)
 }

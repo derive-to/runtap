@@ -417,6 +417,30 @@ async fn integration_review_checks_each_complete_grant_on_the_same_registration(
         .collect::<Vec<_>>();
     assert_eq!(retained, [true; 5]);
     accounts
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE provider_oauth_clients SET revision=revision+1,client_id='updated' WHERE id=?1",
+            [&client.id],
+        )
+        .unwrap();
+    let updated = request(&routes, &op, Method::GET, &path, None).await.1;
+    assert_eq!(updated["integrations"], review["integrations"]);
+    assert_ne!(updated["revision"], review["revision"]);
+    assert!(!updated.to_string().contains(&client.id));
+    assert_eq!(
+        request(
+            &routes,
+            &op,
+            Method::DELETE,
+            &format!("{summary}/members/{subject}"),
+            Some(&review)
+        )
+        .await
+        .0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    accounts
         .set_group_member(&operator, &group, subject, false, None)
         .unwrap();
     for (target, expected) in client.access.iter().zip([false, true, false, false, true]) {
@@ -425,4 +449,67 @@ async fn integration_review_checks_each_complete_grant_on_the_same_registration(
             .unwrap();
         assert_eq!(visible.iter().any(|entry| entry.id == client.id), expected);
     }
+}
+
+#[tokio::test]
+async fn deleting_a_group_checks_the_reviewed_roster_and_remaining_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let Fixture {
+        accounts,
+        routes,
+        group,
+        operator: (operator, op),
+        admin: (_, admin),
+        member: (member, guest),
+        ..
+    } = host(&dir);
+    accounts.register_app("calendar", &operator).unwrap();
+    accounts
+        .set_group_role(&operator, "calendar", &group, Some(AppRole::Editor))
+        .unwrap();
+    let path = format!("/api/groups/{group}");
+    let preview = format!("{path}/removal");
+    for token in [&guest, &admin] {
+        assert_eq!(
+            request(&routes, token, Method::GET, &preview, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let read = || request(&routes, &op, Method::GET, &preview, None);
+    let (status, empty) = read().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["members"], json!({}));
+    assert_eq!(empty["name"], "Design");
+    let subject = member.subject();
+    accounts
+        .set_group_member(&operator, &group, subject, true, None)
+        .unwrap();
+    let delete = |review| request(&routes, &op, Method::DELETE, &path, review);
+    assert_eq!(delete(None).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(
+        delete(Some(&empty)).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    let alone = read().await.1;
+    assert_eq!(
+        alone["members"][subject]["apps"][0]["remaining"],
+        Value::Null
+    );
+    accounts
+        .set_role("calendar", &operator, &member, Some(AppRole::User))
+        .unwrap();
+    assert_eq!(
+        delete(Some(&alone)).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert!(accounts.can_edit("calendar", &member).unwrap());
+    let updated = read().await.1;
+    assert_eq!(
+        updated["members"][subject]["apps"][0]["remaining"],
+        json!({"role":"user","via":["direct access"]})
+    );
+    assert_eq!(delete(Some(&updated)).await.0, StatusCode::NO_CONTENT);
+    assert!(accounts.can_use("calendar", &member).unwrap());
+    assert!(!accounts.can_edit("calendar", &member).unwrap());
+    assert_eq!(read().await.0, StatusCode::NOT_FOUND);
 }

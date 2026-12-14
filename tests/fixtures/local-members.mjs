@@ -325,6 +325,22 @@ try {
   await assert.rejects(record("Denied on the old grant after rejoin"), /outside the agent grant/);
   assert.deepEqual(await (await api(operator, "/api/apps/ledger/tools/list", "POST", {})).json(), shared);
   console.log("PASS Local group removal closes the open app and revokes an existing MCP grant across rejoin");
+  await api(operator, `/api/apps/ledger/groups/${group.id}`, "PUT", { role: "editor" }, 204);
+  await button(operator, "Delete Reviewers").click();
+  await operator.getByText("Delete Reviewers?", { exact: true }).waitFor();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  await operator.getByText(/shared accounts.*deployment tokens/i).waitFor();
+  await api(operator, directPath, "PUT", { role: "user" }, 204);
+  await button(operator, "Delete group").click();
+  await operator.getByText(/Access changed/).waitFor();
+  await operator.getByText("Loses editing · Can still run tools via direct access", { exact: true }).waitFor();
+  await api(member, "/api/apps/ledger/source", "GET", undefined, 200);
+  await button(operator, "Delete group").click();
+  await operator.getByText("Reviewers", { exact: true }).waitFor({ state: "detached" });
+  assert.deepEqual(await (await api(operator, "/api/groups")).json(), []);
+  await api(member, "/api/apps/ledger/source", "GET", undefined, 404);
+  assert.deepEqual(await (await api(member, "/api/apps/ledger/tools/list", "POST", {})).json(), shared);
+  console.log("PASS deleting a group requires the current membership and grant review and leaves direct grants intact");
 } catch (error) {
   console.error(String(error?.stack ?? error)
     .replace(/([?&#](?:pair|enroll|invite)=)[^&\s"'<>]+/g, "$1[redacted]")
