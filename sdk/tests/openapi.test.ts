@@ -56,7 +56,9 @@ test("advertises the selected operation and sends only the declared capability",
   });
   const manifest = inspectApp(app);
   assert.deepEqual(manifest.tools, [{
-    name: "putItem", description: "Write an item", input: {
+    name: "putItem", description: "Write an item",
+    network: { accounts: ["writer"], publicOrigins: [] },
+    input: {
       type: "object",
       properties: {
         path: {

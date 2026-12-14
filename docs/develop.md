@@ -1,43 +1,91 @@
 # Develop an app
 
-Use [the SDK](../sdk/README.md) to define tools, accounts and workflows.
+## Try a tool before deployment
 
-## Author and deploy from Git
-
-Create a project with an `app.ts` starter and the SDK types. Check the code,
-commit it, and deploy that commit to a running instance. You need Git.
-
-On a fresh machine, check `git var GIT_AUTHOR_IDENT` before committing.
-If Git needs your name or email, set them for this checkout with
-`git config user.name` and `git config user.email` using your chosen values.
+Create an app and run it without an account, running instance or Git commit.
+You need Git and the installed Runtap CLI.
 
 ```sh
 runtap init my-app
 cd my-app
-runtap check
+runtap check greet --input '{"name":"Ada"}'
+```
+
+Expect `{"greeting":"Hello, Ada!"}`. Edit `app.ts` and try a different greeting.
+Each check builds Git-visible working files, validates the manifest and tool
+schemas and runs migrations in a fresh temporary database. You can try
+SQL-backed tools. External requests, account access and actions that need
+approval stop before the effect. Each invocation discards its test data.
+
+Run `runtap check` without a tool to inspect declared accounts, public
+origins and approval policies. The check is offline. It cannot verify
+a deployed app's migration history, credentials or provider availability.
+For TypeScript diagnostics use your editor or `tsc --noEmit`.
+The SDK types come with the starter. Run `runtap sdk` to restore them after
+cloning. See [the SDK](../sdk/README.md) for workflows and scheduled work.
+
+## When writes commit
+
+Ask for input before accessing storage. Keep related changes in one SQL
+operation when possible. A later exception can leave earlier writes in place.
+
+- Ordinary calls commit each SQL operation separately. This keeps a slow
+  provider request from holding the database writer.
+- An app that declares events commits writes and emitted events together on
+  success. A scheduled local write commits its recovery receipt with the data.
+  An app-authored workflow commits each local mutation at its own checkpoint.
+  In these cases the host starts a transaction on first use and can roll it
+  back if the step fails.
+- Give a SQL-only tool `network: {}` so a scheduled write stays local even
+  if you add workflows or integrations later. Without a per-tool restriction,
+  a writable tool can start or stop workflows declared by the app. Those
+  actions can outlive a failure and SQL operations may already have committed.
+- A workflow can use the app’s accounts. Changing a linked account while
+  the workflow sleeps can stop it on resume, even when its next step uses
+  a different account. Check completed steps before starting a replacement.
+- An external send can succeed even if its response gets lost. Use a provider
+  idempotency key when available. Check the destination before retrying an
+  uncertain run. A rate limit on a GET can leave the next occurrence active.
+  A POST can change data even if the app labels it a read or the server
+  returns a rate limit. Runtap suspends the schedule when it cannot rule
+  out a write.
+
+## Deploy a Git commit
+
+Start Runtap or [sign in to a hosted instance](integrations.md#connect-a-hosted-cli-or-an-agent).
+Check the destination with `runtap whoami`. If Git requests an identity,
+set `git config user.name` and `git config user.email` in this checkout.
+
+```sh
 git add .
 git commit -m 'Initial app'
-
-runtap app create my-app
-runtap deploy
+runtap deploy --new
 runtap app call my-app greet --input '{"name":"Ada"}'
 ```
 
-`runtap check` bundles the Git-visible working files and validates the app
-manifest and tool schemas. Run it before the first commit. Run TypeScript's type
-checker separately when you need type diagnostics. After cloning an app
-checkout, run `runtap sdk` to install the bundled editor types.
+`--new` creates a private app only if the commit builds and activates.
+It refuses to overwrite an existing app. For hosted creation, sign in
+with **All apps I can access** and terminal approvals.
 
-`runtap deploy` reads a clean checkout and uses the directory name as the app ID.
-Use `runtap deploy my-app` to target a different ID. Your checkout can use any
-Git remote or live entirely on your machine. The app's **Deployments** tab shows
+For updates, commit your changes and use `runtap deploy`. It requires
+a clean checkout. `runtap init` saves the default app ID in local Git
+configuration so renaming the directory is safe.
+After cloning, for a different target, or from a subdirectory, use
+`runtap deploy my-app`. Set a default for a clone with
+`git config --local runtap.app my-app`. The app's **Deployments** tab shows
 the active build digest and its Git commit.
+
+For an existing app, copy the command from **Deployments** to target the
+hosted instance or local profile open in your browser. The local CLI runs
+as the profile operator. To deploy as an invited local user, use
+[an app token](#stage-or-deploy-from-ci).
 
 ### Build a dashboard
 
 Run `runtap init updates --page` to start with a working dashboard. In
-`updates`, run `runtap check`, commit the files, run `runtap app create updates`
-and `runtap deploy`. Run `runtap app call updates record --input '{"message":"First update"}'`.
+`updates`, try `runtap check record --input '{"message":"Test"}'`. Commit the
+files and run `runtap deploy --new`. Save a persistent note with
+`runtap app call updates record --input '{"message":"First update"}'`.
 Open **Apps → updates → Open app page** on the same instance.
 
 Edit `page.html` to change the view and `app.ts` to add tools. The page is
@@ -52,9 +100,10 @@ the handler argument. Render returned text with
 
 ### Stage a single file
 
-For a new single-file app, use `runtap app stage my-app app.ts` and pass the
-returned revision to `runtap app publish my-app REVISION`. Staging replaces the
-entire working source. When updating, get the current revision with
+To stage a single file without a Git checkout, first reserve the ID with
+`runtap app create my-app`. Use `runtap app stage my-app app.ts` and pass
+the returned revision to `runtap app publish my-app REVISION`. Staging
+replaces the entire working source. When updating, get the current revision with
 `runtap app export my-app` and pass it as `--base REVISION` to `app stage`.
 Export returns the staged source, or the active source when the app has no
 staged revision. Staging keeps the current source, up to two unused revisions by first upload date and the sources of retained builds. Keep your full history in Git.
@@ -63,10 +112,14 @@ staged revision. Staging keeps the current source, up to two unused revisions by
 
 A deployment that changes permissions, applies migrations, or affects pinned
 work can require review. The active build continues serving calls while the
-review is pending.
+review is pending. A workflow keeps its starting build. Let running workflows
+finish before a database migration. Later steps from the old build stop before
+accessing the new schema. Completed writes keep their original receipts.
 
 In **Deployments**, choose the build under **Retained build** and select
-**Activate build**. Inspect the changes and affected work before confirming.
+**Activate build**. In the review, open **Database changes** to see each new
+SQL statement. Back up the instance before a destructive change. Activating
+a previous build cannot undo a migration.
 Use the same steps to reactivate an earlier build. Runtap checks that the
 selected build supports the app's current database schema.
 
@@ -90,7 +143,9 @@ to submit a build for activation. Each token applies to one app and expires on
 its configured date. Save it in your CI secret store when it appears. To cancel
 access sooner, select **Revoke token**.
 
-Set `RUNTAP_ORIGIN` to the instance's HTTPS origin and `RUNTAP_APP` to its app ID.
+Set `RUNTAP_APP` to the app ID. For a hosted instance, set `RUNTAP_ORIGIN`
+to its HTTPS origin. For a local profile, run on the same computer and use
+the dashboard's loopback origin, including its port, such as `http://127.0.0.1:8123`.
 Use Bash, curl, jq, and the Runtap CLI in a clean Git checkout. Define this helper
 in your CI job to send the token as a request header.
 

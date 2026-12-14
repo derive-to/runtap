@@ -26,14 +26,78 @@ struct Feed {
     feed: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub(crate) struct Install {
     pub(crate) feed: Option<String>,
     pub(crate) entry: String,
     pub(crate) id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suggest_id: bool,
     pub(crate) index_digest: Option<String>,
     pub(crate) reviewed: Option<String>,
     pub(crate) origin: Option<String>,
+}
+
+pub(crate) fn install_id(
+    state: &HostState,
+    actor: &Principal,
+    entry: &str,
+    requested: Option<&str>,
+) -> Reply<String> {
+    let mut id = requested.unwrap_or(entry).to_owned();
+    if !crate::apps::valid_app_id(&id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Use a valid app ID."));
+    }
+    for number in 2u32.. {
+        if state.accounts.app_id_available(&id, actor)?
+            && !state
+                .apps
+                .database_path_occupied(&id)
+                .map_err(|_| ApiError::internal())?
+        {
+            return Ok(id);
+        }
+        if requested.is_some() {
+            break;
+        }
+        let suffix = format!("-{number}");
+        id = format!("{}{suffix}", &entry[..entry.len().min(64 - suffix.len())]);
+    }
+    Err(ApiError(
+        StatusCode::CONFLICT,
+        "App ID unavailable. Choose a new ID and review again.",
+    ))
+}
+
+impl Install {
+    pub(crate) async fn select(
+        state: &HostState,
+        entry: &str,
+        id: &str,
+        origin: Option<String>,
+    ) -> Reply<(Self, Catalog)> {
+        let bundled = Catalog::bundled().map_err(catalog_issue)?;
+        let (feed, index) = if bundled.get(entry).is_ok() {
+            (None, bundled)
+        } else {
+            let feed = super::suggested().ok_or_else(ApiError::not_found)?;
+            let index = catalog(&state.public_http, Some(&feed)).await?;
+            index.get(entry).map_err(catalog_issue)?;
+            (Some(feed), index)
+        };
+        Ok((
+            Self {
+                feed,
+                entry: entry.into(),
+                id: id.into(),
+                suggest_id: false,
+                origin,
+                index_digest: Some(index.digest().to_owned()),
+                reviewed: None,
+            },
+            index,
+        ))
+    }
 }
 
 pub(crate) fn routes() -> Router<HostState> {
@@ -77,6 +141,9 @@ async fn list(
                 if let Some(onboarding) = &entry.onboarding {
                     listing["onboarding"] = json!(onboarding);
                 }
+                if !entry.without_account.is_empty() {
+                    listing["without_account"] = json!(entry.without_account);
+                }
                 if input.suggested {
                     listing["feed"] = json!(feed);
                 }
@@ -96,14 +163,20 @@ pub(crate) async fn install(
     if release.is_some() && input.reviewed.is_none() {
         return Err(review_changed());
     }
-    let id = input.id;
+    let id = install_id(
+        &state,
+        &actor,
+        &input.entry,
+        (!input.suggest_id).then_some(input.id.as_str()),
+    )?;
     let version = install_source(
         &state,
         runtime,
         &actor,
         &id,
         files,
-        release.zip(input.reviewed),
+        release,
+        input.reviewed.as_deref(),
     )
     .await?;
     let revision = &version.source_revision;
@@ -136,10 +209,12 @@ async fn download(
         ));
     }
     let catalog = catalog(&state.public_http, input.feed.as_deref()).await?;
-    if input.feed.is_some() && input.index_digest.as_deref() != Some(catalog.digest()) {
+    if (input.feed.is_some() || input.index_digest.is_some())
+        && input.index_digest.as_deref() != Some(catalog.digest())
+    {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "The custom catalog changed. Reload it before installing.",
+            "The catalog changed. Reload it before installing.",
         ));
     }
     let entry = catalog.get(&input.entry).map_err(catalog_issue)?;
@@ -181,20 +256,26 @@ async fn download(
     Ok((catalog, files, release))
 }
 
-pub(crate) async fn inspect(
+async fn inspect(
     State(state): State<HostState>,
-    _: Principal,
-    Json(input): Json<Install>,
+    actor: Principal,
+    Json(mut install): Json<Install>,
 ) -> Reply<Json<Value>> {
-    let (_, files, release) = download(&state, &input).await?;
-    let build = state.runtime()?.build_new_source(&files).await?;
-    let reviewed = release
-        .as_ref()
-        .map(|r| build.catalog_digest(r))
-        .transpose()?;
+    if install.suggest_id {
+        install.id = install_id(&state, &actor, &install.entry, None)?;
+    }
+    let mut manifest = preview(&state, &install).await?;
+    manifest["install_id"] = json!(install.id);
+    Ok(Json(manifest))
+}
+
+pub(crate) async fn preview(state: &HostState, input: &Install) -> Reply<Value> {
+    let (_, files, release) = download(state, input).await?;
+    let build = state.runtime()?.catalog_build(&files).await?;
+    let reviewed = build.catalog_review(&input.id, release.as_ref())?;
     let mut manifest = build.manifest;
     manifest["reviewed"] = json!(reviewed);
-    Ok(Json(manifest))
+    Ok(manifest)
 }
 
 #[derive(Deserialize)]
@@ -266,11 +347,12 @@ async fn install_source(
     actor: &Principal,
     id: &str,
     files: Vec<SourceFile>,
-    release: Option<(super::Release, String)>,
+    release: Option<super::Release>,
+    reviewed: Option<&str>,
 ) -> Reply<Version> {
-    let build = runtime.build_new_source(&files).await?;
-    if let Some((release, reviewed)) = &release
-        && &build.catalog_digest(release)? != reviewed
+    let build = runtime.catalog_build(&files).await?;
+    if let Some(reviewed) = reviewed
+        && build.catalog_review(id, release.as_ref())? != reviewed
     {
         return Err(review_changed());
     }
@@ -278,7 +360,7 @@ async fn install_source(
         state,
         actor,
         id,
-        crate::apps::web::NewApp::Catalog(files, build, release.map(|(r, _)| r)),
+        crate::apps::web::NewApp::Source(files, build, release),
     )
     .await?
     .active
@@ -383,7 +465,7 @@ mod tests {
             panic!("test runner is unavailable");
         };
         let Err(ApiError(status, _)) =
-            install_source(&state, runtime, &actor, id, broken, None).await
+            install_source(&state, runtime, &actor, id, broken, None, None).await
         else {
             panic!("invalid catalog source installed");
         };
@@ -400,9 +482,37 @@ mod tests {
         assert!(text.contains("BROKEN SQL"));
         entry.bytes = text.into_bytes();
         assert!(
-            install_source(&state, runtime, &actor, id, invalid_sql, None)
+            install_source(&state, runtime, &actor, id, invalid_sql, None, None)
                 .await
                 .is_err()
+        );
+        assert!(!state.apps.database_path_occupied(id).unwrap());
+        assert!(!state.accounts.owns_app(id, &actor).unwrap());
+
+        let mut proposed = Install {
+            feed: None,
+            entry: "ledger".into(),
+            id: id.into(),
+            suggest_id: false,
+            origin: None,
+            index_digest: Some("reviewed-before-upgrade".into()),
+            reviewed: None,
+        };
+        assert!(
+            matches!(
+                install(State(state.clone()), actor.clone(), Json(proposed.clone())).await,
+                Err(ApiError(StatusCode::CONFLICT, _))
+            ),
+            "a pending bundled install cannot follow a changed catalog"
+        );
+        proposed.index_digest = Some(Catalog::bundled().unwrap().digest().to_owned());
+        proposed.reviewed = Some("different-build".into());
+        assert!(
+            matches!(
+                install(State(state.clone()), actor.clone(), Json(proposed.clone())).await,
+                Err(ApiError(StatusCode::CONFLICT, _))
+            ),
+            "a reviewed install cannot accept a different binary"
         );
         assert!(!state.apps.database_path_occupied(id).unwrap());
         assert!(!state.accounts.owns_app(id, &actor).unwrap());
@@ -414,6 +524,7 @@ mod tests {
                 feed: None,
                 entry: "ledger".into(),
                 id: id.into(),
+                suggest_id: false,
                 index_digest: None,
                 reviewed: None,
                 origin: None,

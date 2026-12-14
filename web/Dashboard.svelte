@@ -1,11 +1,12 @@
 <script lang="ts">
+  import Label from "./ui/label.svelte";
   import mark from "./runtap.svg";
   import Card from "./ui/card.svelte";
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { CalendarClock, Activity, Blocks, Cable, CircleUserRound, Users, ListChecks, Menu, X } from "@lucide/svelte";
+  import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -16,17 +17,18 @@
   const view = review ? "approvals" : params.get("view");
   const inbox = "/connection?view=approvals";
   const request = path === "/connection" && params.has("request");
-  const links = [
-    ["/apps", "Apps", Blocks], ["/automations", "Automations", CalendarClock],
+  const primary = [
+    ["/apps", "Apps", LayoutGrid], ["/automations", "Automations", CalendarClock],
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
-    [inbox, "Approvals", ListChecks],
-    ["/connection?view=members", "Members & groups", Users],
-    ["/connection?view=profile", "Your profile", CircleUserRound],
   ] as const;
-  const tabs = [["/connection","Agents"],["/accounts","Services"],["/catalog","Catalog"]];
-  const nav = $derived(links.filter(([url]) => session.operator || !url.endsWith("=members")));
+  const approvalsLink = [inbox, "Approvals", ListChecks] as const;
+  const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
+  const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
+  const tabs = [["/connection","Agents"],["/accounts","Integrations"]];
+  const section = $derived(path === "/catalog" || session.integrationOpen ? "/accounts" : path);
+  const nav = $derived([...primary, approvalsLink, ...(session.operator ? [membersLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
-    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === path) ? "/connection" : path)));
+    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === section) ? "/connection" : section)));
   const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
     : path === "/activity" && session.operator && view === "instance" ? "Instance activity"
     : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
@@ -44,13 +46,31 @@
     };
   });
 
+  const pending = $derived(count ? String(count) + (session.inbox?.jobs.length === 100 ? "+" : "") : "");
+
   let invitation = $state<{subject: string; key: string}>();
   let subject = $state("");
   let key = $state("");
   let issued = $state("");
   let sso = $state(false);
   let busy = $state(false);
+  function sidebarPreference() {
+    try { return localStorage.getItem("runtap.sidebar") === "compact"; }
+    catch { return false; }
+  }
+
+  let hint = $state("");
+  let compact = $state(sidebarPreference());
+  function toggleSidebar() {
+    compact = !compact;
+    try { localStorage.setItem("runtap.sidebar", compact ? "compact" : "expanded"); }
+    catch { return; }
+  }
+
   let menu = $state(false);
+  function dismiss(event: Event) {
+    if (menu && event.target instanceof Element && !event.target.closest("#preferences")) menu = false;
+  }
   let ready = $state(false);
 
   async function connect() {
@@ -129,6 +149,8 @@
     } finally {
       busy = false;
     }
+    menu = false;
+    hint = "";
     session.user = undefined;
     session.message = "You’re signed out.";
   }
@@ -136,58 +158,124 @@
   async function companyLogin() {
     busy = true;
     try {
-      location.assign((await api<{authorization_url: string}>("/api/sso/start", "POST")).authorization_url);
+      const dashboard = location.pathname === "/" ? undefined : {
+        page: path, selection: [...new URLSearchParams(location.search)],
+      };
+      const start = await api<{authorization_url: string}>("/api/sso/start", "POST", dashboard);
+      location.assign(start.authorization_url);
     } catch (e) {
       report(e);
       busy = false;
     }
   }
 
-  onMount(() => { void connect(); });
+  onMount(() => {
+    void connect();
+    const mobile = matchMedia("(max-width: 960px)");
+    const resize = () => {
+      if (!mobile.matches) menu = false;
+      const active = document.activeElement;
+      if (mobile.matches && !menu && active?.matches("#sidebar-toggle, #account-links *")) document.getElementById("menu")?.focus();
+      if (!mobile.matches && active?.id === "menu") document.getElementById("sidebar-toggle")?.focus();
+    };
+    mobile.addEventListener("change", resize);
+    return () => mobile.removeEventListener("change", resize);
+  });
 </script>
 
 <svelte:head><title>{title} · Runtap</title></svelte:head>
-<svelte:window onhashchange={connect} onkeydown={e => {
-  if (menu && e.key === "Escape") {
+<svelte:window onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
+  if (e.key !== "Escape") return;
+  hint = "";
+  if (menu) {
     menu = false;
     document.getElementById("menu")?.focus();
   }
 }}/>
-<div class="shell" class:guest={!session.user}>
+<div class="shell" class:compact={compact && !!session.user} class:guest={!session.user}>
   <a class="skip-link" href="#workspace" onclick={e => {e.preventDefault(); document.getElementById("workspace")?.focus()}}>Skip to content</a>
   <header class="bar"><div class="rail">
-    <a class="brand" href="/">
-      {#if session.instance?.icon_version != null}
-        <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="24" height="24">
-      {:else}
-        <img id="brand-mark" src={mark} width="26" height="26" alt="">
+    <div class="workspace-brand">
+      <a class="brand" href="/" aria-label={session.instance?.name ?? "Runtap"} title={session.instance?.name ?? "Runtap"}>
+        {#if session.instance?.icon_version != null}
+          <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="30" height="30">
+        {:else}
+          <img id="brand-mark" src={mark} width="30" height="30" alt="">
+        {/if}
+        <span class="brand-copy">
+          <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
+          {#if session.user}<small>{session.instance?.hosted ? "Hosted workspace" : "Local workspace"}</small>{/if}
+        </span>
+      </a>
+      {#if session.user}
+        {@const action = compact ? "Expand sidebar" : "Collapse sidebar"}
+        <Button id="sidebar-toggle" size="icon" variant="ghost" title={action} aria-label={action}
+          aria-expanded={!compact} aria-controls="navigation" onclick={toggleSidebar}>
+          {#if compact}<PanelLeftOpen/>{:else}<PanelLeftClose/>{/if}
+        </Button>
       {/if}
-      <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
-    </a>
+    </div>
     {#if session.user}
-      <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="navigation" onclick={() => menu = !menu}>
-        {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
-      </Button>
-      <nav class:expanded={menu} id="navigation" aria-label="Workspace">
-        {#each nav as [href, label, Icon]}
-          <a {href} title={label} aria-label={href === inbox && count ? label + ", " + count + " pending" : label} id={href.endsWith("=members") ? "members-link" : undefined} aria-current={current?.[0] === href ? "page" : undefined}>
-            <Icon size={16} strokeWidth={1.8}/><span>{label}</span>
-            {#if href === inbox && count}<Badge class="ml-auto min-w-5" aria-label="{count} pending">{count}{session.inbox?.jobs.length === 100 ? "+" : ""}</Badge>{/if}
+      <nav id="navigation" aria-label="Workspace">
+        {#snippet link([href,label,Icon]: typeof nav[number])}
+          {@const badge = href === inbox && pending}
+          <a {href} class:hint={hint === href} onpointerenter={() => hint = href} onfocus={() => hint = href}
+            aria-label={badge ? label + ", " + badge + " pending" : label}
+            class:profile={href === profileLink[0]} aria-current={current?.[0] === href ? "page" : undefined}>
+            {#if href === profileLink[0] && session.user}
+              <span class="avatar" aria-hidden="true">{Array.from(session.user.label.trim())[0]?.toUpperCase()}</span>
+              <span class="profile-copy">
+                <bdi>{session.user.label}</bdi>
+                <small>{label}</small>
+              </span>
+            {:else}
+              <Icon size={17} strokeWidth={1.8} aria-hidden="true"/>
+              <span class="nav-label">{label}</span>
+              {#if badge}<Badge class="min-w-5 whitespace-nowrap px-1 text-[11px] leading-4 tabular-nums" aria-hidden="true">{badge}</Badge>{/if}
+            {/if}
           </a>
-        {/each}
+        {/snippet}
+        <div class="destinations">
+          {#each primary as item}{@render link(item)}{/each}
+        </div>
+        {@render link(approvalsLink)}
+        <div id="preferences">
+          <Button variant="ghost" size="icon" id="menu" aria-label="Toggle navigation" aria-expanded={menu} aria-controls="account-links" onclick={() => menu = !menu}>
+            {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
+          </Button>
+          <div id="account-links">
+            {#if session.operator}{@render link(membersLink)}{/if}
+            <div class="identity">
+              {@render link(profileLink)}
+              <Button variant="ghost" id="leave" aria-label="Sign out" title="Sign out"
+                class="text-muted-foreground" disabled={busy} onclick={leave}>
+                <LogOut aria-hidden="true"/><span>Sign out</span>
+              </Button>
+            </div>
+          </div>
+        </div>
       </nav>
       {#if session.instance?.hosted && session.operator}<Release/>{/if}
     {/if}
   </div></header>
   <main id="workspace" tabindex="-1">
-    <div class="page-title row justify-between">
-      <h1 id="heading">{title}</h1>
-      {#if session.user && (title === "Your profile" || path === "/connection" && title === "Connections")}<Button variant="outline" id="leave" disabled={busy} onclick={leave}>Sign out</Button>{/if}
-    </div>
-    {#if session.user && title === "Connections"}
-      <nav class="tabs" aria-label="Connections">
+    <h1 id="heading" class="page-title w-fit">{title}</h1>
+    {#if session.user?.restoring}
+      <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">
+        <strong>Restored backup.</strong> Jobs, webhooks and tool calls are on hold.
+        Each member must check their own Runs and <a class="underline" href="/automations">Automations</a> against provider records.
+        Pause schedules and cancel runs that could repeat work.
+        {#if session.user.role === "operator" && session.instance && !session.instance.hosted}
+          <span class="mt-1 block">When ready, run <code class="whitespace-nowrap">runtap resume-restored</code> in Terminal.</span>
+        {/if}
+      </p>
+    {/if}
+    {#if session.user && session.integrationOpen}
+      <a href="/accounts" aria-current="page" class="mb-3 inline-flex min-h-(--control) items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft size={15}/>Integrations</a>
+    {:else if session.user && title === "Connections"}
+      <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
         {#each tabs as [href, label]}
-          <a {href} aria-current={path === href ? "page" : undefined}>{label}</a>
+          <Button variant="tab" size="compact" {href} aria-current={section === href ? "page" : undefined}>{label}</Button>
         {/each}
       </nav>
     {/if}
@@ -212,7 +300,7 @@
         {#if issued}
           <div id="enrollment-key" class="stack">
             <p>Save your user ID and key. You’ll need them each time you sign in.</p>
-            <label>New sign-in key<Input id="issued-key" value={issued} autocomplete="off" readonly /></label>
+            <Label>New sign-in key<Input id="issued-key" value={issued} autocomplete="off" readonly /></Label>
             <Button variant="outline" id="continue-sign-in" onclick={async () => {key = issued; issued = ""; await tick(); document.getElementById("sign-in-key")?.focus()}}>Continue to sign in</Button>
           </div>
         {:else if invitation}
@@ -224,8 +312,8 @@
           {#if !session.instance?.hosted}<p id="pairing-help">Run <code>runtap pair</code> in your terminal, then open the link it prints here.</p>{/if}
           {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
-            <label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></label>
-            <label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></label>
+            <Label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></Label>
+            <Label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></Label>
             <Button type="submit" disabled={busy}>Sign in</Button>
           </form>
         {/if}

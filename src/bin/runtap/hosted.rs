@@ -87,14 +87,16 @@ pub(super) fn origin(value: &str) -> Result<Url> {
 }
 
 pub(super) fn target(profile: &Profile, requested: Option<&str>) -> Result<Option<Url>> {
-    let configured = match requested {
-        Some(value) => Some(value.into()),
-        None => std::env::var("RUNTAP_HOST")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .or(Saved::read(profile)?.default_host),
-    };
-    configured.as_deref().map(origin).transpose()
+    let host = std::env::var("RUNTAP_HOST").ok().filter(|s| !s.is_empty());
+    match requested.or(host.as_deref()) {
+        Some("local") => Ok(None),
+        Some(value) => origin(value).map(Some),
+        None => Saved::read(profile)?
+            .default_host
+            .as_deref()
+            .map(origin)
+            .transpose(),
+    }
 }
 
 pub(super) fn http() -> Result<Client> {

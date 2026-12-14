@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
+  import { Plus } from "@lucide/svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -7,27 +9,25 @@
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
-  import { accountNames, connectionLabel, type Account, type Installation } from "../apps/account";
-  import type { CatalogEntry } from "../Catalog.svelte";
+  import { accountNames, connectionLabel, type Account } from "../apps/account";
+  import { installationStatus, localCatalog, type InstallationEntry } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import AccountEditor from "./AccountEditor.svelte";
-  import { grantName, serviceAccess, type Grant } from "./client-scope";
+  import { grantName, accessByApp, type Grant } from "./client-scope";
 
-  let services = $state<Installation[] | null>();
-  let catalog = $state<CatalogEntry[]>();
-  $effect(() => {
-    if (!catalog && services?.some(app => app.catalog?.feed === "local")) {
-      catalog = [];
-      void api<CatalogEntry[]>("/api/catalog?feed=local").then(entries => catalog = entries).catch(() => {});
-    }
-  });
+  let apps = $state<InstallationEntry[] | null>();
+  const { installed: available, warning } = $derived(installationStatus(apps ?? []));
+  const entryFor = localCatalog(() => available);
   let grants = $state<Grant[] | null>();
-  const access = $derived(serviceAccess(grants ?? []));
-  const installed = $derived(new Map(services?.map(service => [service.id, service])));
+  const access = $derived(accessByApp(grants ?? []));
+  const installed = $derived(new Map(available.map(app => [app.id, app])));
   const listed = $derived(new Set([
-    ...(services ?? []).filter(service => service.connection?.total).map(service => service.id),
+    ...available.filter(app => app.integration || app.connection?.total).map(app => app.id),
     ...access.keys(),
   ]));
+
+  const integrations = $derived([...listed].filter(id => installed.get(id)?.integration));
+  const otherAccess = $derived([...listed].filter(id => !installed.get(id)?.integration));
 
   let editor: AccountEditor;
   let accounts = $state<Account[]>([]);
@@ -72,7 +72,7 @@
       }
     }
     await Promise.all([
-      (!retry || services === null) && read<Installation>("/api/apps?connections=true", data => services = data),
+      (!retry || apps === null) && read<InstallationEntry>("/api/apps?connections=true", data => apps = data),
       (!retry || grants === null) && read<Grant>("/api/mcp/grants", data => grants = data),
     ]);
   }
@@ -105,56 +105,84 @@
 
 <AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
 <section id="accounts" class="stack">
-  {#if services === null || grants === null}
+  {#if apps === null || grants === null}
     <div role="alert">
-      {services === null ? "Service details unavailable." : ""}
+      {apps === null ? "Integration details unavailable." : ""}
       {grants === null ? "Agent access unavailable." : ""}
-      <Button variant="outline" onclick={() => loadAccess(true)}>Retry loading service access</Button>
+      <Button variant="outline" onclick={() => loadAccess(true)}>Retry loading access</Button>
     </div>
   {/if}
-  {#if services === undefined || grants === undefined}
-    <p role="status">{services === undefined ? "Loading services…" : "Loading agent access…"}</p>
+  {#if apps === undefined || grants === undefined}
+    <p role="status">{apps === undefined ? "Loading integrations…" : "Loading agent access…"}</p>
   {/if}
-  {#if listed.size}
-    <Card as="section">
-      <h2>Service access</h2>
-      {#if access.size}<p class="muted">Select an agent to review its permissions. Personal account access is separate.</p>{/if}
-      <ul class="record-list" aria-label="Service access">
-        {#each listed as id (id)}
-          {@const app = installed.get(id)}
-          {@const entry = app?.catalog?.feed === "local" ? catalog?.find(item => item.id === app.catalog?.entry) : undefined}
-          {@const title = app?.name || entry?.title || id}
-          {@const connection = app?.connection}
-          {@const agents = access.get(id)}
-          <li>
-            <div class="section-heading">
-              <strong class="row">{#if entry}<Mark {entry} compact />{/if}<bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
-              {#if connection?.total}
-                <a class="inline-flex min-h-11 items-center" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</a>
-              {:else if app}
-                <a class="inline-flex min-h-11 items-center" href={appUrl(id)}>Open app</a>
-              {/if}
-            </div>
-            {#each agents ?? [] as [grant, scopes] (grant.id)}
-              <a class="grant-link" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
-                <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
-                <span class="muted">{scopes.join(", ")}</span>
+  {#if access.size}<p class="muted">Select an agent to review its permissions. Connecting an account doesn’t grant agent access.</p>{/if}
+  {#snippet rows(ids: string[], label: string)}
+    <ul class="record-list" aria-label={label}>
+      {#each ids as id (id)}
+        {@const app = installed.get(id)}
+        {@const entry = app && entryFor(app)}
+        {@const title = app?.name || entry?.title || id}
+        {@const connection = app?.connection}
+        {@const agents = access.get(id)}
+        <li>
+          <div class="section-heading">
+            {#if app?.integration}
+              <a class="row min-h-11 font-medium" href={appUrl(id)} aria-describedby="installed-integrations">
+                {#if entry}<Mark {entry} compact/>{/if}
+                <bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}
               </a>
             {:else}
-              {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
-            {/each}
-          </li>
-        {/each}
-      </ul>
+              <strong><bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
+            {/if}
+            {#if connection?.total}
+              <Button variant="outline" size="sm" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</Button>
+            {:else if app?.integration}
+              <Button variant="outline" size="sm" href={appUrl(id)}>View tools</Button>
+            {:else if app}
+              <Button variant="outline" size="sm" href={appUrl(id)}>Open app</Button>
+            {/if}
+          </div>
+          {#each agents ?? [] as [grant, scopes] (grant.id)}
+            <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
+              <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
+              <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
+            </a>
+          {:else}
+            {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
+          {/each}
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
+  <Card as="section">
+    <div class="section-heading">
+      <h2 id="installed-integrations">Installed integrations</h2>
+      <Button variant="outline" size="sm" href="/catalog"><Plus/>{session.user?.catalog ? "Add integration" : "Browse catalog"}</Button>
+    </div>
+    {#if warning}
+      <p class="wrap-anywhere text-sm" role="status">{warning} <Button size="sm" variant="link" onclick={() => loadAccess()}>Retry</Button></p>
+    {/if}
+    {#if integrations.length}
+      {@render rows(integrations, "Installed integrations")}
+      {#if grants && !access.size && !warning}<small class="block">No active agent grants for these integrations.</small>{/if}
+    {:else if apps && !warning}
+      <p class="muted">No integrations installed.</p>
+    {/if}
+  </Card>
+  {#if otherAccess.length}
+    {@const label = apps ? "App access" : "Agent access"}
+    <Card as="section">
+      <h2>{label}</h2>
+      {@render rows(otherAccess, label)}
     </Card>
   {/if}
+  {#if !ready || unavailable || accounts.length || !listed.size}
   <Card>
     <h2>Connected accounts</h2>
     {#if unavailable}<Button variant="outline" onclick={() => load().catch(fail)}>Retry account lookup</Button>
     {:else if !ready}<p role="status">Loading accounts…</p>
     {:else if !accounts.length}
-      <p id="empty-accounts" class="muted">No accounts connected yet. Choose a service to sign in.</p>
-      <Button variant="outline" href="/catalog">Browse services</Button>
+      <p id="empty-accounts" class="muted">No accounts connected yet.</p>
     {/if}
     <ul id="account-list" class="record-list" aria-label="Connected accounts">
       {#each accounts as account (account.id)}
@@ -166,31 +194,32 @@
             <strong><bdi>{name}</bdi></strong>
             <small class="block">{account.oauth ? "OAuth" : tokenAccount ? origin : "Remote MCP"}{path ? " · URL path token" : ""}</small>
           </div>
-          <div class="actions gap-1 [&>button]:px-1 [&>button]:text-[13px] [&>button]:shadow-none">
-            <Button variant="outline" aria-label={`Rename ${name}`} onclick={() => editor.open(account, name, "Rename")}>Rename</Button>
+          <div class="actions gap-1">
+            <Button size="sm" variant="outline" aria-label={`Rename ${name}`} onclick={() => editor.open(account, name, "Rename")}>Rename</Button>
             {#if tokenAccount}
-              <Button variant="outline" aria-label={`Replace token for ${name}`} onclick={() => editor.open(account, name, "Replace token")}>Replace token</Button>
+              <Button size="sm" variant="outline" aria-label={`Replace token for ${name}`} onclick={() => editor.open(account, name, "Replace token")}>Replace token</Button>
             {/if}
-            <Button variant="ghost" class="text-destructive" aria-label={`Disconnect ${name}`} onclick={() => editor.open(account, name, "Disconnect")}>Disconnect</Button>
+            <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label={`Disconnect ${name}`} onclick={() => editor.open(account, name, "Disconnect")}>Disconnect</Button>
           </div>
         </li>
       {/each}
     </ul>
   </Card>
-  <details class="panel">
-    <summary>Connect with an access token</summary>
+  {/if}
+  <details class="border-t pt-2">
+    <summary class="w-full justify-start">Connect with an access token</summary>
     <form id="connect-account" method="post" onsubmit={connectToken}>
-      <p class="muted">For a service without browser sign-in, use its API address and a token limited to the permissions you need.</p>
-      <label for="provider-label">Account name</label>
+      <p class="muted">For an integration without browser sign-in, use its API address and a token limited to the permissions you need.</p>
+      <Label for="provider-label">Account name</Label>
       <Input id="provider-label" placeholder="Work or personal" required maxlength={160} bind:value={label} />
-      <label for="provider-origin">Provider HTTPS origin</label>
+      <Label for="provider-origin">Provider HTTPS origin</Label>
       <Input id="provider-origin" placeholder="https://api.example.com" type="url" required bind:value={origin} />
-      <label for="provider-token">Provider access token</label>
+      <Label for="provider-token">Provider access token</Label>
       <Input id="provider-token" type="password" autocomplete="off" required bind:value={token} />
       <details>
         <summary>Token in the request URL</summary>
         <p class="muted" id="provider-path-risk">Use this only when the provider requires it. The provider may record the token in its URL logs.</p>
-        <label for="provider-path-prefix">Path token prefix</label>
+        <Label for="provider-path-prefix">Path token prefix</Label>
         <Input id="provider-path-prefix" autocomplete="off" maxlength={32} pattern="[A-Za-z0-9]+" bind:value={pathPrefix} aria-describedby="provider-path-risk" />
       </details>
       <Button variant="outline" type="submit" disabled={pending.token}>Connect account</Button>
@@ -199,8 +228,3 @@
   <ProviderClients />
   <RemoteConnectors onSaved={reload} />
 </section>
-
-<style>
-  .grant-link {display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; min-height:var(--control); font-size:14px}
-  .grant-link .muted {font-weight:400}
-</style>

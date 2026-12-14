@@ -2,17 +2,59 @@ use std::{
     collections::BTreeSet,
     env, fs,
     path::{Component, Path, PathBuf},
+    process::Command,
 };
 
+fn runner_pins() {
+    println!("cargo:rerun-if-changed=deploy/runner.json");
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        _ => return,
+    };
+    let pins: serde_json::Value = serde_json::from_str(include_str!("deploy/runner.json")).unwrap();
+    if let Some(assets) = pins[format!("{os}-{arch}")].as_object() {
+        for (name, asset) in assets {
+            let hash = asset["sha256"].as_str().expect("runner checksum");
+            assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            println!("cargo:rustc-env=RUNTAP_{}_SHA={hash}", name.to_uppercase());
+        }
+    }
+}
+
 fn main() {
-    println!("cargo:rerun-if-changed=web/dist");
+    println!("cargo:rerun-if-env-changed=RUNTAP_REVISION");
+    let revision = env::var("RUNTAP_REVISION").unwrap_or_default();
+    let build = if revision.is_empty() {
+        "dev"
+    } else {
+        assert!(
+            revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "RUNTAP_REVISION must be a full Git commit hash"
+        );
+        &revision[..12]
+    };
+    println!(
+        "cargo:rustc-env=RUNTAP_VERSION={}+{build}",
+        env!("CARGO_PKG_VERSION")
+    );
+    runner_pins();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let dist = root.join("web/dist");
-    assert!(
-        dist.join("index.html").is_file(),
-        "Build the dashboard first: npm ci --prefix web --include=dev && npm run build --prefix web"
-    );
+    let dist = if root.join("web").is_dir() {
+        println!("cargo:rerun-if-changed=web");
+        let status = Command::new("node")
+            .arg("web/build.mjs")
+            .status()
+            .expect("Install Node.js 24 and npm to build the dashboard");
+        assert!(status.success(), "Dashboard build failed");
+        out.join("dist")
+    } else {
+        println!("cargo:rerun-if-changed=docker-dashboard");
+        root.join("docker-dashboard")
+    };
+    println!("cargo:rustc-env=RUNTAP_DIST={}", dist.display());
     let mut assets: Vec<_> = fs::read_dir(dist.join("assets"))
         .unwrap()
         .map(|entry| entry.unwrap().path())

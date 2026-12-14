@@ -10,8 +10,8 @@ pub(crate) use health::{AccountHealth, HealthBinding, HealthCheck, HealthState};
 pub use vault::VaultKey;
 use vault::{Sealed, Vault};
 pub(super) mod provider_clients;
-pub(crate) use event_access::EventAccountBinding;
 pub(super) use event_access::advance_event_epoch;
+pub(crate) use event_access::{ResultSources, SourceAccount};
 
 use std::{collections::BTreeMap, io, path::Path, sync::Mutex, time::Duration};
 
@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    AuthorizedAgent, Principal, account_policy, provider_oauth::ProviderOAuth, random_secret,
+    AuthorizedAgent, Principal, account_policy,
+    provider_oauth::{ProviderOAuth, Target, TokenBundle},
+    random_secret,
     users::user_active,
 };
 
@@ -38,10 +40,14 @@ pub enum AccountError {
     StaleApproval,
     #[error("The MCP connection account policy changed")]
     PolicyChanged,
-    #[error("Reconnect this provider account from the app’s Access tab")]
+    #[error("Reconnect this provider account in Connections")]
     Reconnect,
     #[error("Authorize the same provider account or connect a new account")]
     IdentityMismatch,
+    #[error("The provider setup does not cover every linked service")]
+    IncompleteGrant,
+    #[error("This sign-in would disable automatic renewal")]
+    MissingRenewal,
     #[error("The account provider is temporarily unavailable")]
     ProviderUnavailable,
     #[error("Account vault is locked")]
@@ -74,6 +80,7 @@ pub enum SlotScope {
 pub struct Slot<'a> {
     pub name: &'a str,
     pub provider: &'a str,
+    pub oauth_origin: Option<&'a str>,
     pub scope: SlotScope,
     pub many: bool,
 }
@@ -83,6 +90,10 @@ impl<'a> Slot<'a> {
         Self {
             name,
             provider: declaration.provider(),
+            oauth_origin: declaration
+                .oauth
+                .as_ref()
+                .map(|_| declaration.origin.as_str()),
             scope: match declaration.scope {
                 crate::runner::AccountScope::Personal => SlotScope::Personal,
                 crate::runner::AccountScope::App => SlotScope::App,
@@ -103,6 +114,7 @@ impl<'a> Slot<'a> {
 #[derive(Clone, Copy)]
 pub enum Caller<'a> {
     User(&'a Principal),
+    Selected(&'a Principal, &'a BTreeMap<String, String>),
     Agent(&'a AuthorizedAgent),
     Background,
 }
@@ -127,6 +139,16 @@ pub struct ResolvedAccount {
     pub id: String,
     pub(crate) oauth: bool,
     pub(super) secret: Zeroizing<Vec<u8>>,
+}
+
+pub(crate) struct JobLinks<'a> {
+    pub accounts: BTreeMap<&'a str, Vec<Vec<ReviewLink>>>,
+    pub selected: bool,
+}
+
+pub(crate) struct WorkflowLinks {
+    pub identities: BTreeMap<String, String>,
+    pub credentials: BTreeMap<String, String>,
 }
 
 pub(crate) struct ReviewLink {
@@ -155,19 +177,14 @@ pub(super) struct OAuthVersion {
     nonce: Vec<u8>,
 }
 
-pub(super) struct CustomAccountSave<'a> {
+pub(super) struct OAuthConsent<'a> {
     pub(super) linked: Option<&'a str>,
     pub(super) app: &'a str,
     pub(super) slot: Slot<'a>,
-    pub(super) target: OAuthSaveTarget<'a>,
-    pub(super) client_revision: Option<(&'a str, i64)>,
-    pub(super) family: &'a str,
-    pub(super) identity: &'a str,
-}
-
-pub(super) enum OAuthSaveTarget<'a> {
-    New(&'a str),
-    Existing(&'a str),
+    pub(super) target: &'a Target,
+    pub(super) client_revision: Option<(&'a str, i64, &'a provider_clients::ClientAccess)>,
+    pub(super) allowed_origins: &'a [String],
+    pub(super) family: String,
 }
 
 struct Binding {
@@ -178,12 +195,18 @@ struct Binding {
     oauth: bool,
 }
 
+pub(crate) type PersonalLabels = BTreeMap<String, (String, String)>;
+
+fn approval_key(account: &str, token_nonce: Option<&[u8]>) -> String {
+    match token_nonce {
+        Some(nonce) => format!("{account}:{}", hex::encode(nonce)),
+        None => account.to_owned(),
+    }
+}
+
 impl Binding {
     fn approval_key(&self) -> String {
-        if self.oauth {
-            return self.account.clone();
-        }
-        format!("{}:{}", self.account, hex::encode(&self.sealed.nonce))
+        approval_key(&self.account, (!self.oauth).then_some(&self.sealed.nonce))
     }
 }
 
@@ -193,6 +216,8 @@ pub(crate) struct AppAccess {
     pub editable: bool,
     pub name: Option<String>,
 }
+
+const ACCOUNT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Accounts {
     db: Mutex<Connection>,
@@ -219,8 +244,10 @@ pub(super) const SCHEMAS: &[&str] = &[
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS vault_check (
                  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                 nonce BLOB NOT NULL, ciphertext BLOB NOT NULL
+                 nonce BLOB, ciphertext BLOB,
+                 CHECK ((nonce IS NULL) = (ciphertext IS NULL))
              );
+             INSERT INTO vault_check(singleton) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM vault_check);
              CREATE TABLE IF NOT EXISTS provider_accounts (
                  id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL CHECK(owner <> ''), provider TEXT NOT NULL,
                  label TEXT NOT NULL, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL
@@ -230,21 +257,17 @@ pub(super) const SCHEMAS: &[&str] = &[
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS provider_oauth_grants (
                  account TEXT NOT NULL REFERENCES native_oauth_accounts(account) ON DELETE CASCADE,
-                 provider TEXT NOT NULL, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL,
+                 provider TEXT NOT NULL, resources TEXT NOT NULL,
+                 nonce BLOB NOT NULL, ciphertext BLOB NOT NULL,
                  PRIMARY KEY(account,provider)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS account_links (
                  app TEXT NOT NULL REFERENCES apps(app) ON DELETE CASCADE,
                  slot TEXT NOT NULL, subject TEXT NOT NULL,
                  account TEXT NOT NULL REFERENCES provider_accounts(id) ON DELETE CASCADE,
-                 PRIMARY KEY(app,slot,subject,account)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS oauth_account_links (
-                 app TEXT NOT NULL, slot TEXT NOT NULL, subject TEXT NOT NULL,
-                 account TEXT NOT NULL, provider TEXT NOT NULL,
-                 FOREIGN KEY(app,slot,subject,account)
-                     REFERENCES account_links(app,slot,subject,account) ON DELETE CASCADE,
-                 FOREIGN KEY(account,provider)
+                 oauth_grant TEXT, oauth_origin TEXT,
+                 CHECK ((oauth_grant IS NULL) = (oauth_origin IS NULL)),
+                 FOREIGN KEY(account,oauth_grant)
                      REFERENCES provider_oauth_grants(account,provider) ON DELETE CASCADE,
                  PRIMARY KEY(app,slot,subject,account)
              ) WITHOUT ROWID;",
@@ -259,7 +282,7 @@ pub(super) const SCHEMAS: &[&str] = &[
 impl Accounts {
     pub fn open(profile: &Path) -> Result<Self> {
         let mut db = Connection::open(profile.join("host.sqlite"))?;
-        db.busy_timeout(Duration::from_secs(2))?;
+        db.busy_timeout(ACCOUNT_BUSY_TIMEOUT)?;
         db.pragma_update(None, "foreign_keys", true)?;
         super::initialize(&mut db)?;
         let mut oauth_retry_key = Zeroizing::new([0; 32]);
@@ -289,11 +312,7 @@ impl Accounts {
     }
 
     pub(crate) fn has_vault(&self) -> Result<bool> {
-        Ok(self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM vault_check) OR EXISTS(SELECT 1 FROM provider_accounts)",
-            [],
-            |row| row.get(0),
-        )?)
+        VaultKey::configured(&*self.db()?)
     }
 
     pub fn unlock(&self, key: VaultKey) -> Result<()> {
@@ -318,6 +337,15 @@ impl Accounts {
             params![app, owner.subject()],
         )?;
         require_owner(&db, app, owner.subject())
+    }
+
+    pub(crate) fn app_id_available(&self, app: &str, actor: &Principal) -> Result<bool> {
+        let db = self.db()?;
+        match check_app_id(&db, app, actor) {
+            Ok(()) => Ok(true),
+            Err(AccountError::AppExists | AccountError::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn check_app_copy(
@@ -433,7 +461,7 @@ impl Accounts {
 
     pub fn can_use(&self, app: &str, principal: &Principal) -> Result<bool> {
         let db = self.db()?;
-        Ok(current_session(&db, principal)? && can_use(&db, app, principal.subject(), false)?)
+        Ok(principal.session_current(&db)? && can_use(&db, app, principal.subject(), false)?)
     }
 
     pub(crate) fn owns_app(&self, app: &str, actor: &Principal) -> Result<bool> {
@@ -445,16 +473,52 @@ impl Accounts {
 
     pub fn can_edit(&self, app: &str, principal: &Principal) -> Result<bool> {
         let db = self.db()?;
-        Ok(current_session(&db, principal)? && can_use(&db, app, principal.subject(), true)?)
+        Ok(principal.session_current(&db)? && can_use(&db, app, principal.subject(), true)?)
+    }
+
+    pub(crate) fn personal_labels(&self, actor: &Principal) -> Result<PersonalLabels> {
+        let db = self.db()?;
+        require_current_session(&db, actor)?;
+        let mut query = db.prepare(
+            "SELECT id, label, CASE WHEN account IS NULL THEN nonce END
+             FROM provider_accounts LEFT JOIN native_oauth_accounts ON account=id
+             WHERE owner=?1",
+        )?;
+        let labels = query.query_map([actor.subject()], |row| {
+            let account: String = row.get(0)?;
+            let nonce: Option<Vec<u8>> = row.get(2)?;
+            let key = approval_key(&account, nonce.as_deref());
+            Ok((account, (row.get(1)?, key)))
+        })?;
+        Ok(labels.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn personal_links(
+        &self,
+        app: &str,
+        actor: &Principal,
+        manifest: &crate::runner::Manifest,
+    ) -> Result<BTreeMap<(String, String), String>> {
+        let db = self.db()?;
+        let mut links = BTreeMap::new();
+        for (name, declaration) in &manifest.accounts {
+            let slot = Slot::for_account(name, declaration);
+            if slot.scope == SlotScope::Personal {
+                for link in Self::read_bindings(&db, app, Caller::User(actor), &slot, None)? {
+                    links.insert((name.clone(), link.approval_key()), link.label);
+                }
+            }
+        }
+        Ok(links)
     }
 
     pub(crate) fn with_job_access<'a, T>(
         &self,
-        apps: impl IntoIterator<Item = (&'a str, &'a [Slot<'a>])>,
+        apps: impl IntoIterator<Item = (&'a str, &'a [Slot<'a>], Option<BTreeMap<String, String>>)>,
         actor: &Principal,
         editing: bool,
         workspace: Option<&AuthorizedAgent>,
-        action: impl FnOnce(BTreeMap<&'a str, Vec<Vec<ReviewLink>>>) -> T,
+        action: impl FnOnce(JobLinks<'a>) -> T,
     ) -> Result<T> {
         self.write(|tx| {
             require_current_session(tx, actor)?;
@@ -469,24 +533,38 @@ impl Accounts {
             } else {
                 Caller::User(actor)
             };
-            let mut links = BTreeMap::new();
-            for (app, slots) in apps {
+            let selected = match workspace {
+                Some(agent) if !editing => account_policy::agent_selection(tx, agent)?,
+                _ => None,
+            };
+            let mut links = JobLinks {
+                accounts: BTreeMap::new(),
+                selected: selected.is_some(),
+            };
+            for (app, slots, pins) in apps {
                 allowed(can_use(tx, app, actor.subject(), editing)?)?;
                 if !slots.is_empty() {
-                    let reviewed = Self::review_links(tx, app, caller, slots)?;
-                    if let Some(agent) = workspace {
-                        let personal = slots
-                            .iter()
-                            .zip(&reviewed)
-                            .filter(|(slot, _)| slot.scope == SlotScope::Personal)
-                            .flat_map(|(_, links)| links);
-                        for link in personal {
-                            if !account_policy::agent_can_use(tx, agent, app, &link.account)? {
+                    let caller = pins
+                        .as_ref()
+                        .map_or(caller, |pins| Caller::Selected(actor, pins));
+                    let mut reviewed = Self::review_links(tx, app, caller, slots)?;
+                    if let Some(selection) = &selected {
+                        for (slot, rows) in slots.iter().zip(&mut reviewed) {
+                            if slot.scope != SlotScope::Personal || rows.is_empty() {
+                                continue;
+                            }
+                            let before = rows.len();
+                            rows.retain(|row| {
+                                selection
+                                    .iter()
+                                    .any(|entry| entry.app == app && entry.account == row.account)
+                            });
+                            if rows.is_empty() || (pins.is_some() && before != rows.len()) {
                                 return Err(AccountError::OutsideConnection);
                             }
                         }
                     }
-                    links.insert(app, reviewed);
+                    links.accounts.insert(app, reviewed);
                 }
             }
             Ok(action(links))
@@ -546,7 +624,7 @@ impl Accounts {
     ) -> Result<Vec<AppAccess>> {
         let connection = self.db()?;
         let db = connection.unchecked_transaction()?;
-        if !current_session(&db, actor)? || !user_active(&db, actor.subject())? {
+        if !actor.session_current(&db)? || !user_active(&db, actor.subject())? {
             return Ok(Vec::new());
         }
         let mut query = db.prepare_cached(
@@ -626,6 +704,14 @@ impl Accounts {
     }
 
     pub fn list(&self, owner: &Principal) -> Result<Vec<Account>> {
+        self.list_for_origin(owner, None)
+    }
+
+    pub(super) fn list_for_origin(
+        &self,
+        owner: &Principal,
+        origin: Option<&str>,
+    ) -> Result<Vec<Account>> {
         let db = self.db.lock().map_err(|_| AccountError::Store)?;
         let mut stmt = db.prepare(
             "SELECT id, label, provider, EXISTS(SELECT 1 FROM native_oauth_accounts WHERE account=id)
@@ -643,11 +729,12 @@ impl Accounts {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut grants = db.prepare(
-            "SELECT provider FROM provider_oauth_grants WHERE account=?1 ORDER BY provider",
+            "SELECT provider FROM provider_oauth_grants WHERE account=?1
+             AND (?2 IS NULL OR ?2 IN (SELECT value FROM json_each(resources))) ORDER BY provider",
         )?;
         for account in accounts.iter_mut().filter(|account| account.oauth) {
             account.grants = grants
-                .query_map([&account.id], |row| row.get(0))?
+                .query_map(params![account.id, origin], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
         }
         Ok(accounts)
@@ -780,6 +867,47 @@ impl Accounts {
         account: Option<&str>,
     ) -> Result<()> {
         self.change_link(app, principal, slot, account, None, None)
+    }
+
+    fn occupied(db: &Connection, app: &str, user: &Principal, slot: &Slot<'_>) -> Result<bool> {
+        Ok(db
+            .prepare_cached("SELECT 1 FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3")?
+            .exists(params![
+                app,
+                slot.name,
+                subject_for(slot.scope, user.subject())
+            ])?)
+    }
+
+    pub(crate) fn link_occupied(
+        &self,
+        app: &str,
+        user: &Principal,
+        slot: &Slot<'_>,
+    ) -> Result<bool> {
+        let db = self.db()?;
+        require_app_access(&db, app, user, slot.scope == SlotScope::App)?;
+        Self::occupied(&db, app, user, slot)
+    }
+
+    pub(super) fn connect_token(
+        &self,
+        app: &str,
+        user: &Principal,
+        slot: &Slot<'_>,
+        label: &str,
+        token: &[u8],
+    ) -> Result<Account> {
+        allowed(slot.scope == SlotScope::Personal && !slot.many)?;
+        self.write(|tx| {
+            require_app_access(tx, app, user, false)?;
+            if Self::occupied(tx, app, user, slot)? {
+                return Err(AccountError::StaleApproval);
+            }
+            let account = self.insert_account(tx, user, slot.provider, label, token, false)?;
+            write_link(tx, app, user, slot, &account.id)?;
+            Ok(account)
+        })
     }
 
     pub(crate) fn change_link(
@@ -927,27 +1055,78 @@ impl Accounts {
             if let Some(actor) = actor {
                 require_app_access(db, app, actor, matches!(caller, Caller::Background))?;
             }
-            if let Caller::Agent(agent) = caller {
-                super::grants::require_permission(db, agent, super::AgentPermission::Schedule)?;
-                super::grants::require_tool(
-                    db,
-                    agent,
-                    app,
-                    origin.ok_or(AccountError::Forbidden)?,
-                    Some(false),
-                )?;
+            let links = Self::read_workflow_links(db, app, caller, slots, origin)?;
+            Ok(use_links(links.identities, links.credentials))
+        })
+    }
+
+    pub(crate) fn try_dispatch_workflow<T>(
+        &self,
+        app: &str,
+        caller: Caller<'_>,
+        slots: &[Slot<'_>],
+        origin: Option<&str>,
+        dispatch: impl FnOnce(WorkflowLinks) -> T,
+    ) -> Result<Option<T>> {
+        use std::sync::TryLockError;
+        let db = match self.db.try_lock() {
+            Ok(db) => db,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err(AccountError::Store),
+        };
+        db.busy_timeout(Duration::ZERO)?;
+        let tx = rusqlite::Transaction::new_unchecked(&db, TransactionBehavior::Immediate);
+        db.busy_timeout(ACCOUNT_BUSY_TIMEOUT)?;
+        let tx = match tx {
+            Err(error) if crate::sqlite::busy(&error) => return Ok(None),
+            other => other?,
+        };
+        let links = Self::read_workflow_links(&tx, app, caller, slots, origin)?;
+        Ok(Some(dispatch(links)))
+    }
+
+    pub(crate) fn workflow_links(
+        &self,
+        app: &str,
+        caller: Caller<'_>,
+        slots: &[Slot<'_>],
+        origin: Option<&str>,
+    ) -> Result<WorkflowLinks> {
+        let connection = self.db()?;
+        let db = connection.unchecked_transaction()?;
+        Self::read_workflow_links(&db, app, caller, slots, origin)
+    }
+
+    fn read_workflow_links(
+        db: &Connection,
+        app: &str,
+        caller: Caller<'_>,
+        slots: &[Slot<'_>],
+        origin: Option<&str>,
+    ) -> Result<WorkflowLinks> {
+        if let Caller::Agent(agent) = caller {
+            super::grants::require_permission(db, agent, super::AgentPermission::Schedule)?;
+            super::grants::require_tool(
+                db,
+                agent,
+                app,
+                origin.ok_or(AccountError::Forbidden)?,
+                Some(false),
+            )?;
+        }
+        let mut identities = BTreeMap::new();
+        let mut credentials = BTreeMap::new();
+        let visible = Self::review_links(db, app, caller, slots)?;
+        for (slot, links) in slots.iter().zip(visible) {
+            for link in links {
+                let key = slot.binding_key(&link.account);
+                credentials.insert(key.clone(), link.approval_key);
+                identities.insert(key, link.account);
             }
-            let mut identities = BTreeMap::new();
-            let mut credentials = BTreeMap::new();
-            let visible = Self::review_links(db, app, caller, slots)?;
-            for (slot, links) in slots.iter().zip(visible) {
-                for link in links {
-                    let key = slot.binding_key(&link.account);
-                    credentials.insert(key.clone(), link.approval_key);
-                    identities.insert(key, link.account);
-                }
-            }
-            Ok(use_links(identities, credentials))
+        }
+        Ok(WorkflowLinks {
+            identities,
+            credentials,
         })
     }
 
@@ -1025,7 +1204,7 @@ impl Accounts {
         selected: Option<&str>,
     ) -> Result<Vec<Binding>> {
         let subject = match caller {
-            Caller::User(principal) => {
+            Caller::User(principal) | Caller::Selected(principal, _) => {
                 if principal.browser_session.is_some() {
                     require_current_browser_session(db, principal)?;
                 }
@@ -1044,9 +1223,8 @@ impl Accounts {
             "SELECT a.id,a.owner,COALESCE(g.nonce,a.nonce),COALESCE(g.ciphertext,a.ciphertext),
              a.label,g.account IS NOT NULL
              FROM account_links l JOIN provider_accounts a ON a.id=l.account
-             LEFT JOIN oauth_account_links o USING(app,slot,subject,account)
-             LEFT JOIN provider_oauth_grants g ON g.account=o.account AND g.provider=o.provider
-             WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3
+             LEFT JOIN provider_oauth_grants g ON g.account=l.account AND g.provider=l.oauth_grant
+             WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.oauth_origin IS ?6
              AND (g.provider=?4 OR (a.provider=?4 AND NOT EXISTS (
                  SELECT 1 FROM native_oauth_accounts WHERE account=a.id
              )))
@@ -1055,7 +1233,14 @@ impl Accounts {
              ORDER BY l.account",
         )?;
         let rows = statement.query_map(
-            params![app, slot.name, subject, slot.provider, selected],
+            params![
+                app,
+                slot.name,
+                subject,
+                slot.provider,
+                selected,
+                slot.oauth_origin
+            ],
             |row| {
                 Ok(Binding {
                     account: row.get(0)?,
@@ -1089,68 +1274,78 @@ impl Accounts {
         if !slot.many && result.len() > 1 {
             result.clear();
         }
+        if let Caller::Selected(_, pins) = caller
+            && slot.scope == SlotScope::Personal
+        {
+            result.retain(|link| {
+                pins.get(&slot.binding_key(&link.account))
+                    .is_some_and(|key| *key == link.approval_key())
+            });
+            if selected.is_none()
+                && result.len()
+                    != pins
+                        .keys()
+                        .filter(|key| key.split('/').next() == Some(slot.name))
+                        .count()
+            {
+                return Err(AccountError::StaleApproval);
+            }
+        }
         Ok(result)
     }
 
-    pub(super) fn oauth_target(&self, actor: &Principal, family: &str, id: &str) -> Result<()> {
+    pub(super) fn review_oauth(
+        &self,
+        actor: &Principal,
+        consent: OAuthConsent<'_>,
+    ) -> Result<Option<i64>> {
+        let Target::Existing(id) = consent.target else {
+            return Ok(None);
+        };
         let db = self.db()?;
-        owned_oauth_identity(&db, actor, family, id).map(drop)
+        let tx = db.unchecked_transaction()?;
+        owned_oauth_identity(&tx, actor, &consent.family, id)?;
+        consent.check(&tx, actor)?;
+        consent.grant_revision(&tx)
     }
 
     pub(super) fn save_custom_oauth(
         &self,
         actor: &Principal,
-        save: CustomAccountSave<'_>,
-        encoded: &[u8],
+        save: OAuthConsent<'_>,
+        grant_revision: Option<i64>,
+        bundle: &TokenBundle,
     ) -> Result<Account> {
+        let identity = bundle.identity();
+        let encoded = bundle.encode()?;
         self.write(|tx| {
-            require_current_browser_session(tx, actor)?;
-            allowed(can_use(
-                tx,
-                save.app,
-                actor.subject(),
-                save.slot.scope == SlotScope::App,
-            )?)?;
-            let selected = match &save.target {
-                OAuthSaveTarget::Existing(id) if save.slot.many => Some(*id),
-                _ => None,
-            };
-            if !save.slot.many || selected.is_some() {
-                Self::check_link(
-                    tx,
-                    save.app,
-                    actor,
-                    &save.slot,
-                    selected,
-                    save.linked.unwrap_or_default(),
-                )?;
-            }
-            if let Some((id, revision)) = save.client_revision {
-                provider_clients::check_client_use(tx, actor, id, revision)?;
+            let resources = save.check(tx, actor)?;
+            if save.grant_revision(tx)? != grant_revision {
+                return Err(AccountError::StaleApproval);
             }
             let mut account = match save.target {
-                OAuthSaveTarget::New(label) => {
+                Target::New(label) => {
                     let identity = Zeroizing::new(
-                        serde_json::to_vec(save.identity).map_err(|_| AccountError::Cipher)?,
+                        serde_json::to_vec(identity).map_err(|_| AccountError::Cipher)?,
                     );
-                    self.insert_account(tx, actor, save.family, label, &identity, true)?
+                    self.insert_account(tx, actor, &save.family, label, &identity, true)?
                 }
-                OAuthSaveTarget::Existing(id) => {
-                    let (label, sealed) = owned_oauth_identity(tx, actor, save.family, id)?;
+                Target::Existing(id) => {
+                    let (label, sealed) = owned_oauth_identity(tx, actor, &save.family, id)?;
                     let stored = self.vault.open(
-                        &associated_data(id, actor.subject(), save.family, true),
+                        &associated_data(id, actor.subject(), &save.family, true),
                         &sealed,
                     )?;
                     let former: String =
                         serde_json::from_slice(&stored).map_err(|_| AccountError::Cipher)?;
-                    if former != save.identity {
+                    if former != identity {
                         return Err(AccountError::IdentityMismatch);
                     }
                     health::revise_consent(tx, id)?;
                     Account {
-                        id: id.into(),
+                        id: id.clone(),
                         label,
-                        provider: save.family.into(),
+                        provider: save.family,
                         oauth: true,
                         grants: Vec::new(),
                     }
@@ -1158,12 +1353,29 @@ impl Accounts {
             };
             let provider = save.slot.provider;
             let aad = associated_data(&account.id, actor.subject(), provider, true);
-            let sealed = self.vault.seal(&aad, encoded)?;
+            if grant_revision.is_some() && bundle.expires_without_refresh() {
+                let current = tx.query_row(
+                    "SELECT nonce,ciphertext FROM provider_oauth_grants WHERE account=?1 AND provider=?2",
+                    params![account.id, provider],
+                    |row| Ok(Sealed { nonce: row.get(0)?, ciphertext: row.get(1)? }),
+                )?;
+                let prior = self.vault.open(&aad, &current)?;
+                if TokenBundle::decode(&prior)?.can_refresh() {
+                    return Err(AccountError::MissingRenewal);
+                }
+            }
+            let sealed = self.vault.seal(&aad, &encoded)?;
             tx.execute(
-                "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4)
-                 ON CONFLICT(account,provider) DO UPDATE SET nonce=excluded.nonce,
-                     ciphertext=excluded.ciphertext",
-                params![account.id, provider, sealed.nonce, sealed.ciphertext],
+                "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(account,provider) DO UPDATE SET resources=excluded.resources,
+                     nonce=excluded.nonce, ciphertext=excluded.ciphertext",
+                params![
+                    account.id,
+                    provider,
+                    resources,
+                    sealed.nonce,
+                    sealed.ciphertext
+                ],
             )?;
             account.grants = tx
                 .prepare(
@@ -1171,7 +1383,9 @@ impl Accounts {
                 )?
                 .query_map([&account.id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            write_link(tx, save.app, actor, &save.slot, &account.id)?;
+            if save.linked != Some(&account.id) {
+                write_link(tx, save.app, actor, &save.slot, &account.id)?;
+            }
             Ok(account)
         })
     }
@@ -1208,6 +1422,81 @@ impl Accounts {
     pub(crate) fn open_webhook(&self, id: &str, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         self.vault
             .open_blob(format!("runtap-managed-webhook-v1:{id}").as_bytes(), blob)
+    }
+}
+
+impl OAuthConsent<'_> {
+    pub(super) fn grant_revision(&self, db: &Connection) -> Result<Option<i64>> {
+        let Target::Existing(id) = self.target else {
+            return Ok(None);
+        };
+        Ok(db
+            .query_row(
+                "SELECT COALESCE(r.revision,0) FROM provider_oauth_grants g
+             LEFT JOIN oauth_consent_revision r USING(account)
+             WHERE g.account=?1 AND g.provider=?2",
+                params![id, self.slot.provider],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn check(&self, tx: &Connection, actor: &Principal) -> Result<String> {
+        require_current_browser_session(tx, actor)?;
+        allowed(can_use(
+            tx,
+            self.app,
+            actor.subject(),
+            self.slot.scope == SlotScope::App,
+        )?)?;
+        let selected = match self.target {
+            Target::Existing(id) if self.slot.many => Some(id.as_str()),
+            _ => None,
+        };
+        if !self.slot.many || selected.is_some() {
+            Accounts::check_link(
+                tx,
+                self.app,
+                actor,
+                &self.slot,
+                selected,
+                self.linked.unwrap_or_default(),
+            )?;
+        }
+        let origin = self.slot.oauth_origin.ok_or(AccountError::Invalid)?;
+        let resources = if let Some((id, revision, request)) = self.client_revision {
+            provider_clients::approved_resources(
+                tx,
+                actor,
+                id,
+                revision,
+                request,
+                self.allowed_origins,
+            )?
+        } else {
+            vec![origin]
+        };
+        let resources = serde_json::to_string(&resources).map_err(|_| AccountError::Invalid)?;
+        if let Target::Existing(id) = self.target {
+            let other = tx
+                .prepare_cached(
+                    "SELECT 1 FROM account_links WHERE account=?1 AND oauth_grant=?2
+                 AND oauth_origin NOT IN (SELECT value FROM json_each(?3))
+                 AND NOT (app=?4 AND slot=?5 AND subject=?6)",
+                )?
+                .exists(params![
+                    id,
+                    self.slot.provider,
+                    resources,
+                    self.app,
+                    self.slot.name,
+                    subject_for(self.slot.scope, actor.subject()),
+                ])?;
+            if other {
+                return Err(AccountError::IncompleteGrant);
+            }
+        }
+        Ok(resources)
     }
 }
 
@@ -1248,25 +1537,33 @@ fn write_link(
     let subject = subject_for(slot.scope, actor.subject());
     allowed(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM provider_accounts a WHERE a.id=?1 AND a.owner=?2 AND
-            ((a.provider=?3 AND NOT EXISTS(SELECT 1 FROM native_oauth_accounts WHERE account=a.id))
-             OR EXISTS(SELECT 1 FROM provider_oauth_grants WHERE account=a.id AND provider=?3)))",
-        params![account, actor.subject(), slot.provider],
+            ((?4 IS NULL AND a.provider=?3 AND NOT EXISTS(SELECT 1 FROM native_oauth_accounts WHERE account=a.id))
+             OR EXISTS(SELECT 1 FROM provider_oauth_grants WHERE account=a.id AND provider=?3
+                       AND ?4 IN (SELECT value FROM json_each(resources)))))",
+        params![account, actor.subject(), slot.provider, slot.oauth_origin],
         |row| row.get(0),
     )?)?;
     if slot.many {
-        db.execute(
-            "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
-             AND account IN (SELECT id FROM provider_accounts a
-                 WHERE a.provider<>?4 AND NOT EXISTS(
-                     SELECT 1 FROM oauth_account_links o WHERE o.app=?1 AND o.slot=?2
-                         AND o.subject=?3 AND o.account=a.id AND o.provider=?4
-                 ))",
-            params![app, slot.name, subject, slot.provider],
-        )?;
-
+        if slot.scope == SlotScope::Personal {
+            db.execute(
+                "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
+                 AND (oauth_origin IS NOT ?5 OR
+                      COALESCE(oauth_grant,(SELECT provider FROM provider_accounts WHERE id=account))<>?4)",
+                params![app, slot.name, subject, slot.provider, slot.oauth_origin],
+            )?;
+        }
         let count = db.query_row(
-            "SELECT count(*) FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3 AND account<>?4",
-            params![app, slot.name, subject, account],
+            "SELECT count(*) FROM account_links l JOIN provider_accounts a ON a.id=l.account
+             WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.account<>?4
+               AND l.oauth_origin IS ?5 AND COALESCE(l.oauth_grant,a.provider)=?6",
+            params![
+                app,
+                slot.name,
+                subject,
+                account,
+                slot.oauth_origin,
+                slot.provider
+            ],
             |row| row.get::<_, i64>(0),
         )?;
         if count >= MAX_LINKS {
@@ -1279,15 +1576,17 @@ fn write_link(
         )?;
     }
     db.execute(
-        "INSERT INTO account_links VALUES (?1,?2,?3,?4)
-         ON CONFLICT(app,slot,subject,account) DO NOTHING",
-        params![app, slot.name, subject, account],
-    )?;
-    db.execute(
-        "INSERT INTO oauth_account_links
-         SELECT ?1,?2,?3,account,provider FROM provider_oauth_grants WHERE account=?4 AND provider=?5
-         ON CONFLICT(app,slot,subject,account) DO UPDATE SET provider=excluded.provider",
-        params![app, slot.name, subject, account, slot.provider],
+        "INSERT INTO account_links VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(app,slot,subject,account) DO UPDATE SET
+            oauth_grant=excluded.oauth_grant,oauth_origin=excluded.oauth_origin",
+        params![
+            app,
+            slot.name,
+            subject,
+            account,
+            slot.oauth_origin.map(|_| slot.provider),
+            slot.oauth_origin
+        ],
     )?;
     Ok(())
 }
@@ -1328,12 +1627,8 @@ pub(super) fn require_owner(db: &Connection, app: &str, subject: &str) -> Result
     )?)
 }
 
-fn current_session(db: &Connection, actor: &Principal) -> rusqlite::Result<bool> {
-    Ok(super::cli::current(db, actor)? && actor.browser_current_or_absent(db)?)
-}
-
 fn require_current_session(db: &Connection, actor: &Principal) -> Result<()> {
-    allowed(current_session(db, actor)?)
+    allowed(actor.session_current(db)?)
 }
 
 fn require_app_access(db: &Connection, app: &str, actor: &Principal, editing: bool) -> Result<()> {
@@ -1355,6 +1650,10 @@ fn check_new_app(
     actor: &Principal,
 ) -> Result<()> {
     require_publisher(db, source, actor)?;
+    check_app_id(db, destination, actor)
+}
+
+fn check_app_id(db: &Connection, destination: &str, actor: &Principal) -> Result<()> {
     app_lifecycle::available_id(db, destination)?;
     let owner = db
         .query_row(
@@ -1409,16 +1708,55 @@ mod tests {
 
     const PERSONAL: Slot<'static> = Slot {
         name: "person",
+        oauth_origin: None,
         provider: "fixture-provider",
         scope: SlotScope::Personal,
         many: false,
     };
     const APP: Slot<'static> = Slot {
         name: "service",
+        oauth_origin: None,
         provider: "fixture-provider",
         scope: SlotScope::App,
         many: false,
     };
+
+    #[test]
+    fn personal_token_connection_requires_a_vacant_personal_destination() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Accounts::open(home.path()).unwrap();
+        db.unlock(VaultKey::new(Zeroizing::new([1; 32]))).unwrap();
+        let user = crate::access::users::fixture_principal(home.path(), "owner");
+        let guest = crate::access::users::fixture_principal(home.path(), "guest");
+        db.register_app("journal", &user).unwrap();
+        let connect = |actor: &Principal, slot: &Slot| {
+            db.connect_token("journal", actor, slot, "Work", b"fixture")
+        };
+        assert!(connect(&guest, &PERSONAL).is_err());
+        assert!(connect(&user, &APP).is_err());
+        let id = connect(&user, &PERSONAL).unwrap().id;
+        assert!(matches!(
+            connect(&user, &PERSONAL),
+            Err(AccountError::StaleApproval)
+        ));
+        assert_eq!(db.list(&user).unwrap().len(), 1);
+        assert!(db.list(&guest).unwrap().is_empty());
+        assert_eq!(
+            db.resolve("journal", Caller::User(&user), &PERSONAL)
+                .unwrap()
+                .id,
+            id
+        );
+        db.db().unwrap().execute_batch("CREATE TRIGGER reject_link BEFORE INSERT ON account_links BEGIN SELECT RAISE(FAIL,'fixture');END;").unwrap();
+        db.link("journal", &user, &PERSONAL, None).unwrap();
+        assert!(connect(&user, &PERSONAL).is_err());
+        assert_eq!(db.list(&user).unwrap().len(), 1);
+        assert!(
+            db.linked_accounts("journal", &user, &PERSONAL)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn stale_slot_changes_preserve_the_newer_link() {
@@ -1495,11 +1833,34 @@ mod tests {
         let db = Accounts::open(profile.path()).unwrap();
         unlock(&db);
         assert_eq!(db.linked_account_ids(app, caller, &many).unwrap().len(), 2);
+        let labels = |provider: &str, many: bool| {
+            let manifest = serde_json::from_value(serde_json::json!({
+                "accounts":{"person":{"origin":provider,"scope":"personal","many":many}},
+                "publicOrigins":[], "migrations":[], "skills":{}, "tools":[]
+            }))
+            .unwrap();
+            db.personal_links(app, &owner, &manifest).unwrap()
+        };
+        assert_eq!(labels(PERSONAL.provider, true).len(), 2);
+        assert!(labels(PERSONAL.provider, false).is_empty());
+        assert!(labels("another-provider", true).is_empty());
         assert!(matches!(
             db.resolve(app, caller, &PERSONAL),
             Err(AccountError::MissingLink)
         ));
+        assert!(matches!(
+            db.connect_token(app, &owner, &PERSONAL, "Third", b"third"),
+            Err(AccountError::StaleApproval)
+        ));
+        assert_eq!(db.list(&owner).unwrap().len(), 2);
+        assert_eq!(db.linked_account_ids(app, caller, &many).unwrap().len(), 2);
         db.link(app, &owner, &PERSONAL, Some(&second.id)).unwrap();
+        assert_eq!(
+            labels(PERSONAL.provider, false)
+                .into_values()
+                .collect::<Vec<_>>(),
+            ["Second"]
+        );
         assert_eq!(
             db.resolve(app, caller, &PERSONAL).unwrap().broker_secret(),
             b"second"

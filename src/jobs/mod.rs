@@ -1,4 +1,5 @@
 pub(crate) mod web;
+use crate::access::ResultSources;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,9 +12,10 @@ use std::{
 };
 use thiserror::Error;
 use tokio::sync::Notify;
-mod workspace;
-pub(crate) use web::{workspace_control, workspace_schedule, workspace_schedules};
-pub(crate) use workspace::{activate_workflow, review_workflow};
+pub(crate) use web::{
+    plan::{activate_workflow, review_workflow},
+    workspace_control, workspace_schedule, workspace_schedules,
+};
 
 pub(crate) mod authored;
 mod authored_execution;
@@ -23,8 +25,10 @@ pub(crate) use declared::DeclaredSchedule;
 mod identity;
 mod impact;
 pub(crate) mod managed_hooks;
+mod recovery;
 mod recurring;
 mod scheduler;
+pub(crate) mod selections;
 mod webhooks;
 mod workflows;
 pub(crate) use authored::{
@@ -32,7 +36,9 @@ pub(crate) use authored::{
 };
 pub use cadence::Cadence;
 pub use identity::{RunIdentity, RunMode};
+pub(crate) use impact::DeploymentKind;
 pub use impact::{AffectedTool, AffectedWork, DeploymentImpact};
+pub use recovery::Recovered;
 pub use recurring::RecurringSchedule;
 pub use scheduler::Scheduler;
 pub use webhooks::{IssuedWebhook, Webhook, WebhookDelivery, WebhookRequest, WebhookTarget};
@@ -44,10 +50,13 @@ const MAX_PAYLOAD_DEPTH: usize = 96;
 const LOCAL_RETRY_DELAY_MS: i64 = 1000;
 const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
-    approval_bindings,subject,grant_id,workflow";
-const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at";
-const CANCEL_JOB: &str = "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2
-    WHERE id=?1 AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL";
+    approval_bindings,subject,grant_id,workflow,selected_accounts,source_accounts,
+    (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope, pending_inputs IS NOT NULL AS waiting_for_input";
+const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, pending_inputs IS NOT NULL AS waiting_for_input";
+const CANCEL_JOB: &str =
+    "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
+    WHERE id=coalesce((SELECT stored_id FROM job_reviews WHERE id=?1),?1)
+    AND state IN ('awaiting_approval','pending','claimed') AND dispatched_at IS NULL";
 const RUNNABLE: &str = "ready.state='pending' AND NOT EXISTS (
     SELECT 1 FROM scheduled_jobs AS running
     WHERE running.app_id=ready.app_id AND running.id<>ready.id
@@ -61,6 +70,7 @@ const RUNNABLE: &str = "ready.state='pending' AND NOT EXISTS (
 
 pub type Result<T> = std::result::Result<T, JobError>;
 pub(crate) type ApprovalBindings = BTreeMap<String, String>;
+pub(crate) type WorkflowSelections = BTreeMap<String, ApprovalBindings>;
 
 #[derive(Debug, Error)]
 pub enum JobError {
@@ -183,10 +193,15 @@ pub struct JobSummary {
     pub claimed_at: Option<i64>,
     pub dispatched_at: Option<i64>,
     pub finished_at: Option<i64>,
+    #[serde(flatten)]
+    review: Option<selections::ReviewContext>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    waiting_for_input: bool,
 }
 
 impl JobSummary {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let state = State::from_row(row, 7)?;
         Ok(Self {
             id: row.get(0)?,
             app_id: row.get(1)?,
@@ -195,10 +210,13 @@ impl JobSummary {
             effect: Effect::from_row(row, 4)?,
             due_at: row.get(5)?,
             created_at: row.get(6)?,
-            state: State::from_row(row, 7)?,
+            state,
+            waiting_for_input: matches!(state, State::Pending | State::AwaitingApproval)
+                && row.get("waiting_for_input")?,
             claimed_at: row.get(8)?,
             dispatched_at: row.get(9)?,
             finished_at: row.get(10)?,
+            review: None,
         })
     }
 }
@@ -213,6 +231,8 @@ pub struct Job {
     pub identity: RunIdentity,
     pub(crate) automatic_approval: bool,
     pub(crate) approval_bindings: Option<ApprovalBindings>,
+    pub(crate) selected_accounts: Option<ApprovalBindings>,
+    pub(crate) sources: ResultSources,
 }
 
 impl Job {
@@ -230,6 +250,8 @@ impl Job {
             identity: RunIdentity::from_row(row)?,
             automatic_approval: false,
             approval_bindings: crate::sqlite::optional_json(row, 15)?,
+            selected_accounts: crate::sqlite::optional_json(row, 19)?,
+            sources: crate::sqlite::optional_json(row, 20)?.unwrap_or_default(),
         })
     }
 }
@@ -260,12 +282,6 @@ impl Claim {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Recovered {
-    pub queued: usize,
-    pub uncertain: usize,
-}
-
 #[derive(Clone, Debug)]
 pub struct JobStore {
     database: PathBuf,
@@ -283,6 +299,12 @@ impl JobStore {
             tx.execute(
                 "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2
              WHERE app_id=?1 AND dispatched_at IS NULL AND state IN ('claimed','pending','awaiting_approval')",
+                params![app, now],
+            )?;
+            tx.execute(
+                "UPDATE scheduled_jobs SET state='uncertain',finished_at=?2
+                 WHERE app_id=?1 AND finished_at IS NULL AND dispatched_at IS NOT NULL AND effect='local'
+                   AND NOT EXISTS(SELECT 1 FROM authored_workflow_runs WHERE job=scheduled_jobs.id)",
                 params![app, now],
             )?;
             recurring::retire(tx,app,now)?;
@@ -335,6 +357,8 @@ impl JobStore {
                 pending_inputs TEXT CHECK(json_type(pending_inputs)='object'),
                 approved_at INTEGER,
                 approval_bindings TEXT CHECK(json_type(approval_bindings)='object'),
+                selected_accounts TEXT CHECK(json_type(selected_accounts)='object'),
+                source_accounts TEXT CHECK(json_type(source_accounts)='object'),
                 deferrals INTEGER NOT NULL DEFAULT 0 CHECK(deferrals >= 0),
                 result_omitted INTEGER NOT NULL DEFAULT 0 CHECK(result_omitted IN (0,1)),
                 CHECK((workflow IS NULL) = (ordinal IS NULL)),
@@ -347,6 +371,10 @@ impl JobStore {
             ) STRICT;
             CREATE UNIQUE INDEX IF NOT EXISTS workflow_order ON scheduled_jobs(workflow,ordinal)
             WHERE workflow IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS scheduled_jobs_recent ON scheduled_jobs(app_id,created_at DESC,id);
+            CREATE INDEX IF NOT EXISTS scheduled_jobs_visible ON scheduled_jobs(app_id,finished_at IS NULL,created_at,id);
+            CREATE INDEX IF NOT EXISTS scheduled_jobs_unfinished ON scheduled_jobs(subject,workflow)
+            WHERE finished_at IS NULL;
             CREATE INDEX IF NOT EXISTS scheduled_jobs_review ON scheduled_jobs(created_at,id)
             WHERE state='awaiting_approval';
             CREATE INDEX IF NOT EXISTS scheduled_jobs_due ON scheduled_jobs(due_at,created_at,id)
@@ -393,7 +421,8 @@ impl JobStore {
         approval: bool,
         identity: RunIdentity,
     ) -> Result<JobSummary> {
-        self.write(|tx| insert_job(tx, &request, now, approval, Origin::Direct(&identity)))
+        let origin = Origin::Direct(&identity, None);
+        self.write(|tx| insert_job(tx, &request, now, approval, origin, None))
             .inspect(|_| self.notify())
     }
 
@@ -406,8 +435,7 @@ impl JobStore {
     ) -> Result<()> {
         self.transition(
             "UPDATE scheduled_jobs SET state='pending',approved_at=?4,approval_bindings=?5
-             WHERE id=?1 AND app_id=?2 AND input=?3 AND state='awaiting_approval'
-               AND pending_inputs IS NULL",
+             WHERE id=(SELECT stored_id FROM job_reviews WHERE id=?1 AND app_id=?2 AND input=?3)",
             params![
                 id,
                 app,
@@ -434,13 +462,39 @@ impl JobStore {
         ).inspect(|_| self.notify())
     }
 
+    fn scheduled_input(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.connect(false)?.query_row(
+            "SELECT input FROM scheduled_jobs WHERE id=?1 AND state IN ('pending','failed','uncertain')
+             AND pending_inputs IS NULL AND failure IS NOT 'access_denied'
+             AND NOT EXISTS (SELECT 1 FROM authored_workflow_runs WHERE job=?1)
+             AND NOT EXISTS (SELECT 1 FROM webhook_deliveries WHERE job=?1)",
+            [id], |row| row.get(0),
+        ).optional()?)
+    }
+
     pub fn approval_input(&self, app: &str, id: &str) -> Result<Value> {
+        self.review_target(app, id).map(|(input, _)| input)
+    }
+
+    fn review_target(
+        &self,
+        app: &str,
+        id: &str,
+    ) -> Result<(Value, Option<authored::WorkflowAccess>)> {
         self.connect(false)?
             .query_row(
-                "SELECT input FROM scheduled_jobs WHERE id=?1 AND app_id=?2 AND state='awaiting_approval'
-                 AND pending_inputs IS NULL",
+                "SELECT input,origin_tool,bindings FROM job_reviews WHERE id=?1 AND app_id=?2",
                 params![id, app],
-                |row| crate::sqlite::json(row, 0),
+                |row| {
+                    let access = match crate::sqlite::optional_json(row, 2)? {
+                        Some(bindings) => Some(authored::WorkflowAccess {
+                            origin_tool: row.get(1)?,
+                            bindings,
+                        }),
+                        None => None,
+                    };
+                    Ok((crate::sqlite::json(row, 0)?, access))
+                },
             )
             .optional()?
             .ok_or(JobError::Conflict)
@@ -536,27 +590,57 @@ impl JobStore {
     }
 
     pub fn complete(&self, claim: &Claim, result: &Value, now: i64) -> Result<()> {
+        self.complete_with_sources(claim, result, &claim.job.sources, now, None)
+    }
+
+    fn complete_with_sources(
+        &self,
+        claim: &Claim,
+        result: &Value,
+        sources: &ResultSources,
+        now: i64,
+        runtime: Option<&crate::apps::runtime::AppRuntime>,
+    ) -> Result<()> {
         let encoded = match payload(result) {
             Ok(encoded) => Some(encoded),
             Err(JobError::Invalid(_)) => None,
             Err(error) => return Err(error),
         };
         let omitted = encoded.is_none();
-        self.write(|tx| {
-            if tx.execute(
-                "UPDATE scheduled_jobs SET state='completed', finished_at=?3, result=?4, result_omitted=?5
+        let stored_sources = if !omitted && matches!(claim.job.identity, RunIdentity::Agent { .. })
+        {
+            encode_sources(sources)?
+        } else {
+            None
+        };
+        let mut db = self.connect(false)?;
+        let next = workflows::resolve_next_input(
+            &db,
+            &claim.job.summary,
+            (!omitted).then_some(result),
+            runtime,
+        )?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE scheduled_jobs SET state='completed',finished_at=?3,result=?4,
+             result_omitted=?5,source_accounts=coalesce(?6,source_accounts)
              WHERE id=?1 AND generation=?2 AND state='dispatched'",
-                params![claim.job.summary.id, claim.generation, now, encoded, omitted],
-            )? != 1 {
-                return Err(JobError::Conflict);
-            }
-            workflows::resolve_next_input(
-                tx,
-                &claim.job.summary.id,
-                (!omitted).then_some(result),
+            params![
+                claim.job.summary.id,
+                claim.generation,
                 now,
-            )
-        })
+                encoded,
+                omitted,
+                stored_sources
+            ],
+        )? != 1
+        {
+            return Err(JobError::Conflict);
+        }
+        if let Some(next) = next {
+            next.apply(&tx, &claim.job.summary, sources, now)?;
+        }
+        Ok(tx.commit()?)
     }
 
     pub fn fail_known(&self, claim: &Claim, reason: Failure, now: i64) -> Result<()> {
@@ -643,54 +727,48 @@ impl JobStore {
     }
 
     pub fn cancel(&self, id: &str, now: i64) -> Result<()> {
-        self.transition(CANCEL_JOB, params![id, now])
-            .inspect(|_| self.notify())
+        self.write(|tx| {
+            let workflow: Option<String> = tx
+                .query_row(
+                    &format!("{CANCEL_JOB} RETURNING workflow"),
+                    params![id, now],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(JobError::Conflict)?;
+            if let Some(workflow) = workflow {
+                workflows::stop_steps(tx, &workflow, now)?;
+            }
+            Ok(())
+        })
+        .inspect(|_| self.notify())
     }
 
     fn notify(&self) {
         self.changed.notify_one();
     }
 
-    /// Recover only after obtaining exclusive daemon ownership.
-    pub fn recover(&self, now: i64) -> Result<Recovered> {
-        self.write(|tx| {
-            tx.execute_batch(
-                "UPDATE managed_webhooks SET status='register_failed' WHERE status='registering';
-             UPDATE managed_webhooks SET status='remove_failed' WHERE status='removing';",
-            )?;
-            tx.execute(
-                "UPDATE scheduled_jobs SET state='cancelled', finished_at=?1, generation=generation+1
-             WHERE state IN ('claimed','dispatched') AND id IN (
-                 SELECT job FROM authored_workflow_runs WHERE stopped=1)",
-                [now],
-            )?;
-            let uncertain_authored = tx.execute(
-                "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
-             WHERE state='dispatched' AND id IN (
-                 SELECT job FROM authored_workflow_runs WHERE in_flight=1)",
-                [now],
-            )?;
-            let queued = tx.execute(
-                "UPDATE scheduled_jobs SET state='pending', claimed_at=NULL,
-                                       generation=generation+1
-             WHERE state='claimed' OR (state='dispatched' AND effect='local')",
-                [],
-            )?;
-            let uncertain = tx.execute(
-                "UPDATE scheduled_jobs SET state='uncertain', finished_at=?1, generation=generation+1
-             WHERE state='dispatched' AND effect='external'",
-                [now],
-            )?;
-            Ok(Recovered {
-                queued,
-                uncertain: uncertain + uncertain_authored,
-            })
-        })
-    }
-
     pub fn get(&self, id: &str) -> Result<Job> {
         let db = self.connect(false)?;
-        self.get_from(&db, id)
+        let tx = db.unchecked_transaction()?;
+        match self.get_from(&tx, id) {
+            Err(JobError::NotFound) => {
+                let (parent, tool, input): (String, String, Value) = tx
+                    .query_row(
+                        "SELECT stored_id,tool,input FROM job_reviews WHERE id=?1",
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?, crate::sqlite::json(row, 2)?)),
+                    )
+                    .optional()?
+                    .ok_or(JobError::NotFound)?;
+                let mut job = self.get_from(&tx, &parent)?;
+                job.summary.id = id.into();
+                job.summary.tool = tool;
+                job.input = input;
+                Ok(job)
+            }
+            result => result,
+        }
     }
 
     fn get_from(&self, db: &Connection, id: &str) -> Result<Job> {
@@ -725,7 +803,17 @@ impl JobStore {
     }
 
     fn transition(&self, sql: &str, values: impl rusqlite::Params) -> Result<()> {
-        if self.connect(false)?.execute(sql, values)? != 1 {
+        self.transition_with_timeout(crate::sqlite::BUSY_TIMEOUT, sql, values)
+    }
+
+    fn transition_with_timeout(
+        &self,
+        timeout: std::time::Duration,
+        sql: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<()> {
+        let db = crate::sqlite::connect_with_timeout(&self.database, false, timeout)?;
+        if db.execute(sql, values)? != 1 {
             return Err(JobError::Conflict);
         }
         Ok(())
@@ -741,12 +829,19 @@ impl JobStore {
 }
 
 enum Origin<'a> {
-    Direct(&'a RunIdentity),
+    Direct(&'a RunIdentity, Option<String>),
+    Authored(&'a RunIdentity, &'a ResultSources),
     Step {
         workflow: &'a str,
         ordinal: usize,
         bindings: Option<String>,
     },
+}
+
+fn encode_sources(sources: &ResultSources) -> Result<Option<String>> {
+    Ok((!sources.is_empty())
+        .then(|| serde_json::to_string(sources))
+        .transpose()?)
 }
 
 fn insert_job(
@@ -755,12 +850,21 @@ fn insert_job(
     now: i64,
     approval: bool,
     origin: Origin<'_>,
+    selected_accounts: Option<&ApprovalBindings>,
 ) -> Result<JobSummary> {
+    let id = match &origin {
+        Origin::Direct(_, Some(id)) => id.clone(),
+        _ => random_id::<16>()?,
+    };
+    let sources = match &origin {
+        Origin::Authored(_, sources) => encode_sources(sources)?,
+        _ => None,
+    };
     let (subject, grant, workflow, ordinal, bindings) = match origin {
-        Origin::Direct(RunIdentity::Workflow { .. }) => {
+        Origin::Direct(RunIdentity::Workflow { .. }, _) => {
             return Err(JobError::Invalid("detached workflow identity"));
         }
-        Origin::Direct(identity) => {
+        Origin::Direct(identity, _) | Origin::Authored(identity, _) => {
             let grant = match identity {
                 RunIdentity::Agent { grant, .. } => Some(grant),
                 _ => None,
@@ -781,11 +885,11 @@ fn insert_job(
     };
     Ok(db.query_row(
         &format!(
-            "INSERT INTO scheduled_jobs(id,app_id,version,tool,effect,due_at,created_at,state,input,workflow,ordinal,pending_inputs,subject,grant_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) RETURNING {SUMMARY_FIELDS}"
+            "INSERT INTO scheduled_jobs(id,app_id,version,tool,effect,due_at,created_at,state,input,workflow,ordinal,pending_inputs,subject,grant_id,selected_accounts,source_accounts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) RETURNING {SUMMARY_FIELDS}"
         ),
         params![
-            random_id::<16>()?,
+            id,
             request.app_id,
             request.version,
             request.tool,
@@ -794,6 +898,7 @@ fn insert_job(
             now,
             state,
             input, workflow, ordinal, bindings, subject, grant,
+            selected_accounts.map(serde_json::to_string).transpose()?, sources,
         ],
         JobSummary::from_row,
     )?)
@@ -804,7 +909,11 @@ fn schedule_input(request: &Schedule, now: i64) -> Result<String> {
     if request.due_at < 0 || now < 0 {
         return Err(JobError::Invalid("timestamp"));
     }
-    let input = payload(&request.input)?;
+    scheduled_payload(&request.input)
+}
+
+fn scheduled_payload(value: &Value) -> Result<String> {
+    let input = payload(value)?;
     if input.len() > MAX_SCHEDULED_INPUT {
         return Err(JobError::Invalid("input size"));
     }

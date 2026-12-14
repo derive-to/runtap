@@ -134,13 +134,14 @@ pub(super) async fn check(
         ));
     }
     let manifest = build.manifest.clone();
+    let runner = runtime.isolated_runner();
     let run = async {
-        let Ok(app) = blocking(move || Ok(OfflineApp::new(build, &files)?)).await else {
+        let Ok(app) = blocking(move || Ok(OfflineApp::new(runner, build, &files)?)).await else {
             return json!({"valid":false,"error":"Could not initialize the test database. Check your migrations."});
         };
         let mut results = Vec::new();
         for TestCall { tool, input } in tests {
-            let output = match app.call(runtime, &tool, input).await {
+            let output = match app.call(&tool, input).await {
                 Ok(value) => value,
                 Err(err) => {
                     let message = test_error(err);
@@ -237,7 +238,7 @@ impl Prepared {
         } = self;
         let Some(update) = update else {
             let published =
-                publish_app(state, actor, app, NewApp::Catalog(files, build, None)).await?;
+                publish_app(state, actor, app, NewApp::Source(files, build, None)).await?;
             return published
                 .active
                 .map(|v| v.digest)
@@ -358,7 +359,17 @@ mod tests {
             .unwrap();
         assert!(!accounts.app_exists(app).unwrap());
         let digest = create.review["activation"]["version"]["digest"].clone();
-        assert_eq!(create.review["activation"]["migrations"], 1);
+        assert_eq!(
+            create.review["activation"]["migrations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            create.review["activation"]["migrations"],
+            result["manifest"]["migrations"]
+        );
         assert!(
             create.review["activation"]["changes"]
                 .as_array()

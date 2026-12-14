@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,14 +11,30 @@ use crate::access::{
     users::user_active,
 };
 
-#[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub(crate) struct EventAccountBinding {
+pub(crate) type ResultSources = BTreeMap<String, BTreeSet<SourceAccount>>;
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub(crate) struct SourceAccount {
     pub account: String,
     pub slot: String,
     pub personal: bool,
 }
 
 impl Accounts {
+    pub(crate) fn agent_can_read_sources(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        sources: &ResultSources,
+    ) -> Result<bool> {
+        if sources.is_empty() {
+            return Ok(true);
+        }
+        let db = self.db()?;
+        let read = db.unchecked_transaction()?;
+        can_read_sources(&read, app, actor, sources)
+    }
+
     pub(crate) fn event_grant_epoch(&self, actor: &AuthorizedAgent) -> Result<i64> {
         let db = self.db()?;
         if !user_active(&db, actor.principal().subject())? {
@@ -56,14 +72,14 @@ impl Accounts {
         event: &str,
         epoch: i64,
         read_only: bool,
-        bindings: &BTreeSet<EventAccountBinding>,
+        bindings: &ResultSources,
     ) -> Result<bool> {
         let mut db = self.db()?;
         let read = db.transaction()?;
         if event_epoch(&read, recipient, access, event, read_only)? != epoch {
             return Err(AccountError::Forbidden);
         }
-        check_event_accounts(&read, &access.app, recipient, bindings)
+        can_read_sources(&read, &access.app, recipient, bindings)
     }
 
     pub(crate) fn require_agent_app_event(
@@ -83,14 +99,14 @@ impl Accounts {
         app: &str,
         event: &str,
         epoch: i64,
-        bindings: &BTreeSet<EventAccountBinding>,
+        bindings: &ResultSources,
     ) -> Result<bool> {
         let mut db = self.db()?;
         let read = db.transaction()?;
         if app_event_epoch(&read, actor, app, event)? != epoch {
             return Err(AccountError::Forbidden);
         }
-        check_event_accounts(&read, app, actor, bindings)
+        can_read_sources(&read, app, actor, bindings)
     }
 
     pub(crate) fn seal_webhook_secret(&self, id: &str, secret: &[u8]) -> Result<Vec<u8>> {
@@ -133,15 +149,19 @@ fn app_event_epoch(
     app: &str,
     event: &str,
 ) -> Result<i64> {
+    if !can_receive_from(db, actor, app)? {
+        return Err(AccountError::Forbidden);
+    }
+    event_scope_epoch(db, actor, app, event)
+}
+
+fn can_receive_from(db: &Connection, actor: &AuthorizedAgent, app: &str) -> Result<bool> {
     let scoped: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_tool_scope WHERE grant_id=?1 AND app=?2)",
         params![actor.grant_id(), app],
         |row| row.get(0),
     )?;
-    if !scoped || !can_use(db, app, actor.principal().subject(), false)? {
-        return Err(AccountError::Forbidden);
-    }
-    event_scope_epoch(db, actor, app, event)
+    Ok(scoped && can_use(db, app, actor.principal().subject(), false)?)
 }
 
 fn event_scope_epoch(
@@ -164,32 +184,41 @@ fn event_scope_epoch(
     ).optional()?.ok_or(AccountError::Forbidden)
 }
 
-fn check_event_accounts(
+fn can_read_sources(
     db: &Connection,
     app: &str,
     recipient: &AuthorizedAgent,
-    bindings: &BTreeSet<EventAccountBinding>,
+    bindings: &ResultSources,
 ) -> Result<bool> {
     let member = recipient.principal().subject();
-    for binding in bindings {
-        if binding.personal && !account_policy::agent_can_use(db, recipient, app, &binding.account)?
-        {
+    for (source, accounts) in bindings {
+        if source != app && !can_receive_from(db, recipient, source)? {
             return Ok(false);
         }
-        let subject = if binding.personal { member } else { "" };
-        let owner = db
-            .query_row(
-                "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
+        for SourceAccount {
+            account,
+            slot,
+            personal,
+        } in accounts
+        {
+            if *personal && !account_policy::agent_can_use(db, recipient, source, account)? {
+                return Ok(false);
+            }
+            let subject = if *personal { member } else { "" };
+            let owner = db
+                .query_row(
+                    "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
              WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
-                params![app, binding.slot, binding.account, subject],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let Some(owner) = owner.filter(|owner| !binding.personal || owner == member) else {
-            return Ok(false);
-        };
-        if !can_use(db, app, &owner, !binding.personal)? {
-            return Ok(false);
+                    params![source, slot, account, subject],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let Some(owner) = owner.filter(|owner| !*personal || owner == member) else {
+                return Ok(false);
+            };
+            if !can_use(db, source, &owner, !*personal)? {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

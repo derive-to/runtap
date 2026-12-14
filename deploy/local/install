@@ -30,7 +30,11 @@ if ! /usr/bin/shlock -p "$$" -f "$store/install.lock"; then
     echo 'Could not lock the installation. Wait for any other installer to finish and try again.' >&2
     exit 1
 fi
-stage=$(mktemp -d "$store/install.XXXXXXXX")
+stage=$(mktemp -d "$bin/.runtap-install.XXXXXXXX") || {
+    unlink "$store/install.lock"
+    echo "Cannot write to $bin. Check launcher directory permissions." >&2
+    exit 1
+}
 trap 'rm -rf "$stage"; unlink "$store/install.lock"' EXIT
 previous=
 if [ -e "$target" ] || [ -L "$target" ]; then
@@ -46,6 +50,12 @@ if [ -e "$target" ] || [ -L "$target" ]; then
         echo "Move the existing $target aside before installing." >&2
         exit 1
     fi
+    flags=$(stat -f '%Sf' "$target")
+    case "$flags" in
+        *uchg*|*schg*|*uappnd*|*sappnd*)
+            echo "Unlock the launcher at $target before changing the installation." >&2
+            exit 1 ;;
+    esac
 fi
 if [ "${1-}" = --uninstall ]; then
     ps -axww -o comm= > "$stage/processes"
@@ -109,28 +119,13 @@ if [ -z "$release" ]; then
 fi
 "$release/runtap" --version
 ln -s "$release/runtap" "$stage/current"
-mv -fh "$stage/current" "$target"
 if [ "$release" = "$current" ] && [ "$state" != Stopped ]; then
     echo 'This release is already running. Open the pairing link to reconnect.'
-    "$target" pair
-    exit 0
+    "$release/runtap" pair
+else
+    "$release/runtap" restart
 fi
+mv -fh "$stage/current" "$target"
 printf 'Installed %s\n' "$target"
 case ":$PATH:" in *":$bin:"*) ;; *) echo 'For shorter commands, run: export PATH="$HOME/.local/bin:$PATH"' ;; esac
-if ! "$target" restart; then
-    if ! state=$("$target" status); then
-        echo "Unable to check service state. Verify the selected release and profile." >&2
-        exit 1
-    fi
-    if [ "$state" != Stopped ]; then
-        echo "Check $target status. If ready, run $target pair for a fresh link." >&2
-        exit 1
-    fi
-    if [ -n "$previous" ] && [ "$(readlink "$target")" = "$release/runtap" ]; then
-        ln -s "$previous" "$stage/previous"
-        mv -fh "$stage/previous" "$target"
-        echo "Restored the previous launcher. Run $target start after resolving the error." >&2
-    fi
-    exit 1
-fi
 echo 'Open the pairing link in your browser to get started.'

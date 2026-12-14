@@ -12,9 +12,10 @@ usage() {
 Usage: runtap-host COMMAND
 
   install HTTPS_ORIGIN      Install this release and start the instance
-  upgrade                   Replace a running instance with this release
-  status                    Show container state and published ports
-  start                    Start the configured image and HTTPS edge
+  upgrade                   Apply this release or resume an interrupted upgrade
+  status                    Show installed and running versions, health and ports
+  start                    Start the instance, keeping restored work on hold
+  resume-restored          Resume jobs and webhooks after reviewing a restore
   invite                   Print a one-use operator enrollment URL
   reset                    Revoke the operator's access and print a new enrollment URL
   backup ABSOLUTE_PATH      Save settings, profile, vault key and TLS to a private archive
@@ -28,14 +29,18 @@ HELP
 case "${1:-help}" in
   help|-h|--help) usage; exit ;;
   install|backup|restore) expected=2 ;;
-  upgrade|status|start|invite|reset|stop) expected=1 ;;
+  upgrade|status|start|resume-restored|invite|reset|stop) expected=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [[ $# == "$expected" ]] || { usage >&2; exit 2; }
 [[ $EUID == 0 ]] || fail 'Run runtap-host as root on the Docker host.'
 
-here=$(cd -- "$(dirname -- "$0")" && pwd -P)
-data=$(realpath -m -- "${RUNTAP_DATA:-/srv/runtap}")
+here=$(dirname -- "$(realpath -- "$0")")
+if [[ $0 -ef $here/../runtap-host ]]; then
+  data=${here%/*}
+else
+  data=$(realpath -m -- "${RUNTAP_DATA:-/srv/runtap}")
+fi
 [[ $data != / && -d $(dirname -- "$data") ]] || fail 'Choose a data directory in an existing parent directory.'
 project_hash=$(printf '%s' "$data" | sha256sum)
 project="runtap-${project_hash:0:16}"
@@ -43,16 +48,27 @@ install -d -m 0700 /run/runtap-self-host
 exec 9>"/run/runtap-self-host/$project.lock"
 flock 9
 
+current=$data/runtap-host
+pending=$data/upgrade
+hold=$data/restore-hold
 settings=$data/runtap.env
 staging=''
 archive_tmp=''
 running=()
 
-policy=$(sha256sum "$here/runner/apparmor")
-profile="runtap-container-${policy:0:16}"
-
 engine() {
-  env -i RUNTAP_APPARMOR="$profile" PATH="$PATH" HOME="${HOME:-/root}" RUNTAP_DATA="$data" docker --context default "$@"
+  local restoring='' probe=ready
+  if [[ -d $hold ]]; then
+    restoring=1
+    probe=health
+  fi
+  env -i PATH="$PATH" HOME="${HOME:-/root}" RUNTAP_DATA="$data" \
+    RUNTAP_RESTORE_HOLD="$restoring" RUNTAP_EDGE_PROBE="$probe" \
+    RUNTAP_APPARMOR="${profile:-}" RUNTAP_IMAGE="${image:-}" docker --context default "$@"
+}
+
+restore_notice() {
+  printf 'Restored work is on hold. Stop the old instance. Have each member check Runs and Automations against provider records before running %s resume-restored.\n' "$current"
 }
 
 compose() {
@@ -62,6 +78,7 @@ compose() {
 cleanup() {
   local status=$?
   trap - EXIT
+  exec 8<&-
   if [[ ${#running[@]} -gt 0 ]] && ! compose start "${running[@]}"; then
     printf 'Could not resume the instance. Check Docker and run runtap-host start.\n' >&2
     status=1
@@ -75,11 +92,34 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-files=(-f "$here/compose.yaml")
 security=$(engine info --format '{{range .SecurityOptions}}{{println .}}{{end}}')
-if grep -qE '^name=apparmor(,|$)' <<< "$security"; then
-  files+=(-f "$here/apparmor.yaml")
-fi
+
+use_release() {
+  local policy
+  control=$1
+  image=$(release_image "$control")
+  policy=$(sha256sum "$control/runner/apparmor")
+  profile="runtap-container-${policy:0:16}"
+  files=(-f "$control/compose.yaml")
+  if grep -qE '^name=apparmor(,|$)' <<< "$security"; then
+    files+=(-f "$control/apparmor.yaml")
+  fi
+}
+
+save_release() {
+  local folder
+  folder=$(mktemp -d -- "$1/.release.XXXXXXXX")
+  (cd "$here" && cp -R -- runtap-host compose.yaml Caddyfile apparmor.yaml runner SHA256SUMS VERSION "$folder/")
+  chmod 0644 "$folder/Caddyfile"
+  ln -s -- "${folder##*/}/runtap-host" "$1/$2"
+}
+
+load_control() {
+  local path
+  path=$(readlink -- "$1") || fail "No installed release at $1."
+  [[ $path =~ ^\.release\.[a-zA-Z0-9]{8}/runtap-host$ ]] || fail "Invalid release at $1."
+  use_release "$data/${path%/*}"
+}
 
 private_entry() {
   [[ ! -L $1 && $(stat -c '%a:%u:%g' -- "$1") == "$2" ]] || fail "Unexpected ownership or permissions on $1"
@@ -97,6 +137,29 @@ validate_data() {
   [[ $(<"$directory/vault.key") =~ ^[[:xdigit:]]{64}$ ]] || fail 'Invalid vault key file.'
 }
 
+check_profile() {
+  local origin settings="$1/runtap.env"
+  origin=$(compose config | sed -n 's/^ *RUNTAP_ORIGIN: //p')
+  engine run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+    --volume "$1/profile:/profile:ro" --volume "$1/vault.key:/vault.key:ro" \
+    --env RUNTAP_VAULT_KEY_FILE=/vault.key "$image" --profile /profile host --origin "$origin" --check "${@:2}"
+}
+
+stop_and_check() {
+  local active lease="$data/profile/service.lock"
+  active=$(compose ps --status running --status restarting --services)
+  if [[ -n $active ]]; then
+    check_profile "$data"
+    mapfile -t running <<< "$active"
+  fi
+  compose stop
+  if [[ -f $lease && ! -L $lease ]]; then
+    exec 8<"$lease"
+    flock -sn 8 || fail 'The service is still running. Stop it and try again.'
+  fi
+  check_profile "$data"
+}
+
 require_local_image() {
   if ! engine image inspect "$1" >/dev/null 2>&1; then
     fail "Image $1 is unavailable. Run upgrade from the matching release directory."
@@ -104,14 +167,15 @@ require_local_image() {
 }
 
 release_image() {
-  [[ -f $here/IMAGE && -f $here/image.tar.gz ]] || fail 'Extract the Linux release bundle before running this command.'
   local checksum
-  read -r checksum _ < "$here/SHA256SUMS"
+  read -r checksum _ < "$1/SHA256SUMS"
   [[ $checksum =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid release checksum.'
   printf 'runtap:%s' "$checksum"
 }
 
 load_release() {
+  [[ -f $here/IMAGE && -f $here/image.tar.gz && -f $here/VERSION ]] || fail 'Use an extracted Linux release bundle.'
+  use_release "$here"
   [[ $(engine version --format '{{.Server.Os}}/{{.Server.Arch}}') == "$(<"$here/PLATFORM")" ]] ||
     fail "Choose a release matching this Docker host. This release requires $(<"$here/PLATFORM")."
   (cd "$here" && sha256sum --check SHA256SUMS)
@@ -127,7 +191,7 @@ load_release() {
     apparmor_parser -r -T "$path"
   fi
   engine load --input "$here/image.tar.gz"
-  engine tag "$(<"$here/IMAGE")" "$1"
+  engine tag "$(<"$here/IMAGE")" "$image"
 }
 
 stage_data() {
@@ -139,14 +203,25 @@ publish_data() {
   validate_data "$staging"
   settings=$staging/runtap.env
   compose config -q
+  save_release "$staging" runtap-host
   mv -Tn -- "$staging" "$data"
   [[ ! -e $staging ]] || fail "Data directory already exists: $data"
   staging=''
+  settings=$data/runtap.env
+  load_control "$current"
+}
+
+start() {
+  exec 8<&-
+  require_local_image "$image"
+  compose up -d --no-build --wait --wait-timeout 60 "$@" ||
+    fail "Startup incomplete. Run $current status and check the container logs."
+  running=()
+  rm -f -- "$data/installing"
 }
 
 case "$1" in
   install)
-    image=$(release_image)
     label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
     [[ $2 =~ ^https://$label(\.$label)*(:[1-9][0-9]{0,4})?$ ]] ||
       fail 'Use an HTTPS origin with a lowercase hostname and without a path.'
@@ -165,7 +240,7 @@ case "$1" in
     (( https_port != 80 )) || fail 'Port 80 is reserved for HTTP redirects. Choose a different HTTPS port.'
     stage_data
     install -d -m 0700 -o 65534 -g 65534 "$staging/profile" "$staging/tls"
-    printf 'RUNTAP_ORIGIN=%s\nRUNTAP_HTTPS_PORT=%s\nRUNTAP_IMAGE=%s\n' "$2" "$https_port" "$image" > "$staging/runtap.env"
+    printf 'RUNTAP_ORIGIN=%s\nRUNTAP_HTTPS_PORT=%s\n' "$2" "$https_port" > "$staging/runtap.env"
     openssl rand -hex 32 > "$staging/vault.key"
     chown 65534:65534 -- "$staging/vault.key"
     if [[ $hostname == localhost ]]; then
@@ -174,12 +249,12 @@ case "$1" in
         fail 'Choose a distinct HTTP port between 1 and 65535.'
       printf 'RUNTAP_LISTEN_IP=127.0.0.1\nRUNTAP_HTTP_PORT=%s\n' "$http_port" >> "$staging/runtap.env"
     fi
-    load_release "$image"
+    load_release
+    : > "$staging/installing"
     publish_data
-    printf 'Deployment settings saved in %s/runtap.env\n' "$data"
-    settings=$data/runtap.env
-    compose up -d --no-build
-    printf 'Check %s/health and run ./runtap-host invite to sign in.\n' "$2"
+    printf 'Installed %s in %s. Manage it with %s.\n' "$(<"$control/VERSION")" "$data" "$current"
+    start
+    printf 'Check %s/ready and run %s invite to sign in.\n' "$2" "$current"
     ;;
   restore)
     [[ $2 == /* && -f $2 ]] || fail 'Specify the absolute path of a Runtap backup archive.'
@@ -187,23 +262,55 @@ case "$1" in
     gzip -t -- "$2"
     tar -C "$staging" --numeric-owner --same-owner --keep-old-files -xpzf "$2"
     validate_data "$staging"
-    settings=$staging/runtap.env
-    image=$(release_image)
-    [[ $(compose config --images runtap) == "$image" ]] || fail 'Use the release matching the backup.'
-    load_release "$image"
+    [[ $(release_image "$staging") == "$(release_image "$here")" ]] || fail 'Use the release matching the backup.'
+    rm -- "$staging/SHA256SUMS"
+    load_release
+    check_profile "$staging"
+    mkdir -- "$staging/restore-hold"
     publish_data
-    printf 'Restored %s. Run runtap-host start with this data directory to bring it online.\n' "$data"
+    printf 'Restored %s. Run %s start for dashboard review.\n' "$data" "$current"
+    restore_notice
     ;;
   *)
     validate_data "$data"
-    if [[ -e $data/upgrade.env && $1 != upgrade && $1 != status && $1 != stop ]]; then
-      fail 'Upgrade interrupted. Run upgrade from the new release directory before continuing.'
+    load_control "$current"
+    if [[ -L $pending && $1 != upgrade && $1 != status && $1 != stop ]]; then
+      fail "Upgrade interrupted. Run $current upgrade before continuing."
     fi
     case "$1" in
-      status) compose ps --all ;;
+      status)
+        printf 'Installed %s in %s\n' "$(<"$control/VERSION")" "$data"
+        container=$(compose ps -q runtap)
+        if [[ -n $container ]]; then
+          engine inspect --format 'Running {{index .Config.Labels "org.opencontainers.image.version"}}' "$container"
+        elif [[ ! -L $pending ]]; then
+          printf 'Daemon stopped. Run %s start.\n' "$current"
+        fi
+        if [[ -d $hold ]]; then restore_notice; fi
+        if [[ -L $pending ]]; then
+          load_control "$pending"
+          printf 'Upgrade interrupted. Run %s upgrade to finish installing %s.\n' "$current" "$(<"$control/VERSION")"
+        fi
+        engine ps --all --filter "label=com.docker.compose.project=$project" \
+          --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+        ;;
       start)
-        require_local_image "$(compose config --images runtap)"
-        compose up -d --no-build
+        container=$(compose ps --status running --status restarting -q runtap)
+        if [[ -f $data/installing && -z $container ]]; then
+          check_profile "$data" --retry-install
+        else
+          check_profile "$data"
+        fi
+        start
+        if [[ -d $hold ]]; then restore_notice; fi
+        ;;
+      resume-restored)
+        [[ -d $hold ]] || fail 'No restored work is on hold.'
+        require_local_image "$image"
+        stop_and_check
+        rmdir -- "$hold"
+        running=()
+        start --force-recreate
         ;;
       invite) compose exec -T runtap runtap operator-invite ;;
       reset) compose exec -T runtap runtap operator-reset ;;
@@ -219,33 +326,42 @@ case "$1" in
           [[ $(engine inspect --format '{{.Config.Image}}' "$container") == "$(compose config --images runtap)" ]] ||
             fail 'Deployment differs from saved settings. Finish the upgrade before backing up.'
         fi
-        active=$(compose ps --status running --status restarting --services)
-        if [[ -n $active ]]; then
-          mapfile -t running <<< "$active"
-        fi
-        compose stop
-        tar -C "$data" -czf "$archive_tmp" -- runtap.env vault.key profile tls
+        stop_and_check
+        tar -czf "$archive_tmp" -C "$data" runtap.env vault.key profile tls -C "$control" SHA256SUMS
         ln -T -- "$archive_tmp" "$destination"
         printf 'Saved backup to %s\n' "$destination"
         ;;
       upgrade)
-        image=$(release_image)
-        pending=$data/upgrade.env
-        if [[ -e $pending ]]; then
-          private_entry "$pending" 600:0:0
-          [[ $(head -n 1 "$pending") == "RUNTAP_IMAGE=$image" ]] ||
-            fail 'Resume the interrupted upgrade from the same release directory.'
+        if [[ -d $hold ]]; then
+          if [[ $(release_image "$here") == "$image" ]] && ! engine image inspect "$image" >/dev/null 2>&1; then
+            load_release
+            restore_notice
+            exit
+          fi
+          fail "Review restored work and run $current resume-restored before upgrading."
         fi
-        archive_tmp=$(mktemp -- "$data/.runtap-env.XXXXXXXX")
-        printf 'RUNTAP_IMAGE=%s\n' "$image" > "$archive_tmp"
-        sed -E '/^[[:space:]]*RUNTAP_IMAGE[[:space:]]*=/d' "$settings" >> "$archive_tmp"
-        settings=$archive_tmp
-        [[ $(compose config --images runtap) == "$image" ]] || fail 'Unexpected deployment image. Check runtap.env.'
-        load_release "$image"
-        mv -T -- "$settings" "$pending"
-        settings=$pending
-        compose up -d --no-build --force-recreate --wait --wait-timeout 60
-        mv -T -- "$settings" "$data/runtap.env"
+        previous=$control
+        if [[ -L $pending ]]; then
+          load_control "$pending"
+          if [[ $here != "$previous" ]]; then
+            [[ $(release_image "$here") == "$image" ]] ||
+              fail "Resume the interrupted upgrade with the same release. Run $current upgrade."
+            load_release
+            load_control "$pending"
+          fi
+          require_local_image "$image"
+        else
+          load_release
+        fi
+        stop_and_check
+        if [[ ! -L $pending ]]; then
+          save_release "$data" upgrade
+          load_control "$pending"
+        fi
+        start --force-recreate
+        mv -Tf -- "$pending" "$current"
+        rm -r -- "$previous"
+        printf 'Running %s. Manage it with %s.\n' "$(<"$control/VERSION")" "$current"
         ;;
     esac
     ;;

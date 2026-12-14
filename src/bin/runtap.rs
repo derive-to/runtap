@@ -17,20 +17,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::Router;
 use clap::{Parser, Subcommand};
 use runtap::service::{self, Connection, Profile, Result};
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("RUNTAP_VERSION"),
     about = "Run apps and connect your tools to AI clients",
     after_help = "Start with runtap start. Run runtap pair for a fresh dashboard link or runtap guide connect for agent setup."
 )]
 struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     profile: Option<PathBuf>,
-    #[arg(long, global = true, value_name = "HTTPS_ORIGIN")]
+    #[arg(long, global = true, value_name = "local|HTTPS_ORIGIN")]
     host: Option<String>,
     #[command(subcommand)]
     command: Command,
@@ -59,12 +58,23 @@ enum Command {
         #[arg(value_enum, default_value = "agent")]
         topic: Guide,
     },
-    /// Build and validate the app in the working directory
-    Check,
+    /// Build the working files and test migrations or a tool in a temporary database
+    Check {
+        /// Run this tool offline, without accounts or network access
+        tool: Option<String>,
+        #[arg(long, requires = "tool", value_name = "JSON")]
+        input: Option<String>,
+    },
     /// Restore bundled SDK types in an app checkout
     Sdk,
     /// Deploy the clean Git checkout to the selected instance
-    Deploy { id: Option<String> },
+    Deploy {
+        /// Override the default app ID set by runtap init
+        id: Option<String>,
+        /// Create a private app. Refuse to update an existing app with this ID
+        #[arg(long = "new")]
+        create: bool,
+    },
     /// Author, install and call native apps on the selected instance
     App {
         #[command(subcommand)]
@@ -85,6 +95,11 @@ enum Command {
     Host {
         #[arg(long)]
         origin: String,
+        /// Verify a saved profile and its HTTPS origin without starting the service
+        #[arg(long)]
+        check: bool,
+        #[arg(long, hide = true, requires = "check")]
+        retry_install: bool,
         #[arg(long, default_value = "0.0.0.0:8080")]
         bind: SocketAddrV4,
     },
@@ -106,7 +121,12 @@ enum Command {
     Start {
         #[arg(long, default_value_t)]
         port: u16,
+        /// Hold all work in a restored profile until you run resume-restored
+        #[arg(long)]
+        review_restored: bool,
     },
+    /// Resume work after reviewing a restored profile against provider records
+    ResumeRestored,
     /// See whether the service is ready
     Status,
     /// Print a new dashboard pairing link
@@ -120,9 +140,8 @@ enum Command {
     },
 }
 
-#[tokio::main(worker_threads = 2)]
-async fn main() -> process::ExitCode {
-    if let Err(message) = run(Cli::parse()).await {
+fn main() -> process::ExitCode {
+    if let Err(message) = run(Cli::parse()) {
         if std::env::var_os("RUNTAP_BACKGROUND").is_some() {
             use std::io::Write;
             let _ = writeln!(std::io::stdout(), "Startup error: {message}");
@@ -134,7 +153,25 @@ async fn main() -> process::ExitCode {
     process::ExitCode::SUCCESS
 }
 
-async fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<()> {
+    let (bind, origin) = match cli.command {
+        Command::Serve { port } => (SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), None),
+        Command::Host {
+            origin,
+            bind,
+            check: false,
+            ..
+        } => (bind, Some(origin)),
+        _ => return client(cli),
+    };
+    if cli.host.is_some() {
+        return Err("--host selects a remote instance. Omit it when starting the daemon.".into());
+    }
+    service::serve(Profile::open(cli.profile)?, bind, origin)
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn client(cli: Cli) -> Result<()> {
     if let Command::App {
         command: client::AppCommand::SnapshotGit { directory },
     } = &cli.command
@@ -158,12 +195,20 @@ async fn run(cli: Cli) -> Result<()> {
             print!("{text}");
             return Ok(());
         }
-        Command::Check => return project::check().await,
+        Command::Check { tool, input } => {
+            return project::check(tool.as_deref(), input.as_deref()).await;
+        }
         Command::Sdk => return project::restore_sdk(),
         _ => {}
     }
     let profile = match &cli.command {
-        Command::Diagnostics { .. } => Profile::open_existing(cli.profile)?,
+        Command::Diagnostics { .. }
+        | Command::Host { check: true, .. }
+        | Command::Start {
+            review_restored: true,
+            ..
+        }
+        | Command::ResumeRestored => Profile::open_existing(cli.profile)?,
         _ => Profile::open(cli.profile)?,
     };
     if cli.host.is_some()
@@ -180,12 +225,17 @@ async fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::Diagnostics { command } => diagnostics::run(&profile, command),
-        Command::Init { .. } | Command::Guide { .. } | Command::Check | Command::Sdk => {
+        Command::Init { .. } | Command::Guide { .. } | Command::Check { .. } | Command::Sdk => {
             unreachable!("offline project command")
         }
         Command::App { command } => dispatch_app(&profile, cli.host.as_deref(), command).await,
-        Command::Deploy { id } => {
-            dispatch_app(&profile, cli.host.as_deref(), project::deployment(id)?).await
+        Command::Deploy { id, create } => {
+            dispatch_app(
+                &profile,
+                cli.host.as_deref(),
+                project::deployment(id, create)?,
+            )
+            .await
         }
         Command::Login => {
             let origin = hosted::target(&profile, cli.host.as_deref())?
@@ -212,21 +262,37 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Host { origin, bind } => service::serve_hosted(profile, bind, origin).await,
+        Command::Host {
+            origin,
+            check: true,
+            retry_install,
+            ..
+        } => profile.check_deployment(&origin, retry_install),
+        Command::Host { .. } | Command::Serve { .. } => unreachable!("daemon command"),
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
         Command::Stdio => runtap::mcp::relay(&profile).await,
-        Command::Serve { port } => {
-            service::serve(
-                profile,
-                SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
-                Router::new(),
-            )
-            .await
-        }
-        Command::Start { port } => {
+        Command::Start {
+            port,
+            review_restored,
+        } => {
             let _guard = profile.lifecycle_lock()?;
+            if review_restored {
+                profile.set_local_restore_hold(true)?;
+            } else {
+                profile.check_mode(None)?;
+            }
             start(&profile, port).await
+        }
+        Command::ResumeRestored => {
+            let _guard = profile.lifecycle_lock()?;
+            if !profile.local_restore_hold()? {
+                return Err("No restored work is on hold.".into());
+            }
+            profile.check_mode(None)?;
+            stop(&profile).await?;
+            profile.set_local_restore_hold(false)?;
+            start(&profile, 0).await
         }
         Command::Status => status(&profile).await,
         Command::Pair => print_link(await_ready(&profile, None).await?).await,
@@ -236,6 +302,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Restart { port } => {
             let _guard = profile.lifecycle_lock()?;
+            profile.check_mode(None)?;
             stop(&profile).await?;
             start(&profile, port).await
         }
@@ -256,6 +323,7 @@ async fn dispatch_app(
 
 fn operator_invite(profile: &Profile, label: Option<&str>) -> Result<()> {
     use runtap::access::users::{Users, now_secs};
+    let _guard = profile.lifecycle_lock()?;
     let origin = profile.hosted_origin()?;
     let users = Users::open(profile.dir())?;
     let invite = match label {
@@ -290,7 +358,17 @@ async fn start(profile: &Profile, port: u16) -> Result<()> {
                 .spawn()?,
         )
     };
-    print_link(await_ready(profile, child).await?).await
+    print_link(await_ready(profile, child).await?).await?;
+    restore_notice(profile)
+}
+
+fn restore_notice(profile: &Profile) -> Result<()> {
+    if profile.local_restore_hold()? {
+        println!(
+            "Restored work is on hold. Have each member check Runs and Automations against provider records before running runtap resume-restored."
+        );
+    }
+    Ok(())
 }
 
 async fn print_link(connection: Connection) -> Result<()> {
@@ -340,10 +418,12 @@ async fn await_ready(profile: &Profile, mut child: Option<process::Child>) -> Re
 }
 
 async fn status(profile: &Profile) -> Result<()> {
+    profile.check_mode(None)?;
     if let Some(connection) = profile.connection()?
         && connection.is_ready().await?
     {
         println!("Ready {} (pid {})", connection.origin(), connection.pid);
+        restore_notice(profile)?;
     } else if profile.is_active()? {
         println!("Starting or stopping");
     } else {

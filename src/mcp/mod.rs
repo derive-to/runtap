@@ -324,9 +324,9 @@ impl ServerHandler for Mcp {
                 .enable_prompts()
                 .build(),
         )
-        .with_instructions("For saved data or connected services, start with runtap_search if listed. Otherwise call listed tools directly. Stay within this connection. Share action_url for account setup and approval_url for review. Wait for the user. Never ask for credentials. Check the returned status tool instead of retrying a write. If available, __runtap.execute runs multiple calls. Earlier calls can commit before a pause.")
+        .with_instructions("For saved data or connected integrations, start with runtap_search if listed. Otherwise call listed tools directly. Stay within this connection. End your turn with action_url for account setup or approval_url for review. Never ask for credentials. Check the returned status tool instead of retrying a write. If available, __runtap.execute runs multiple calls. Earlier calls can commit before a pause.")
         .with_server_info(
-            Implementation::new("runtap", env!("CARGO_PKG_VERSION")).with_title("Runtap"),
+            Implementation::new("runtap", env!("RUNTAP_VERSION")).with_title("Runtap"),
         )
     }
 
@@ -563,7 +563,7 @@ impl ServerHandler for Mcp {
             }
             runs::STATUS_TOOL => {
                 let (runtime, store) = self.dispatch.background().ok_or_else(outside_grant)?;
-                runs::status(&self.accounts, actor, runtime, store, arguments).await?
+                runs::status(self, actor, runtime, store, arguments).await?
             }
             _ => {
                 return self
@@ -654,6 +654,7 @@ async fn authorize(
         (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, challenge)],
+            "Authorize this agent in Runtap. If it was already connected, reconnect it or ask your operator to check access.",
         )
             .into_response()
     };

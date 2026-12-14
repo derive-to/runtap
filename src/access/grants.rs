@@ -224,8 +224,22 @@ impl Accounts {
         if !workspace_current(&db, actor)? {
             return Err(AccountError::Forbidden);
         }
-        Ok(db.query_row("SELECT id,transport,expires_at FROM agent_grants WHERE id=?1",[actor.grant_id()],|r|
-            Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"transport":r.get::<_,String>(1)?,"expires_at":r.get::<_,i64>(2)?})))?)
+        Ok(db.query_row(
+            "SELECT g.id,g.transport,g.expires_at,c.name
+             FROM agent_grants g
+             LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
+             LEFT JOIN oauth_clients c ON c.id=s.client_id
+             WHERE g.id=?1",
+            [actor.grant_id()],
+            |row| {
+                Ok(serde_json::json!({
+                    "id": row.get::<_, String>(0)?,
+                    "transport": row.get::<_, String>(1)?,
+                    "expires_at": row.get::<_, i64>(2)?,
+                    "client": row.get::<_, Option<String>>(3)?,
+                }))
+            },
+        )?)
     }
 
     pub(crate) fn check_workspace_version(
@@ -242,6 +256,37 @@ impl Accounts {
             |r| r.get(0),
         )?;
         valid.then_some(()).ok_or(AccountError::Forbidden)
+    }
+
+    pub(crate) fn workspace_covers(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        version: &str,
+        tools: &[&str],
+        edit: bool,
+    ) -> Result<bool> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if !workspace_current(&tx, actor)?
+            || !super::accounts::can_use(&tx, app, actor.principal().subject(), edit)?
+        {
+            return Ok(false);
+        }
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_apps w
+             WHERE w.grant_id=?1 AND w.app=?2 AND w.version=?3 AND (w.maintenance OR NOT ?4)
+             AND NOT EXISTS(SELECT value FROM json_each(?5)
+                            EXCEPT SELECT tool FROM tool_access WHERE grant_id=?1 AND app=?2))",
+            params![
+                actor.grant_id(),
+                app,
+                version,
+                edit,
+                serde_json::json!(tools).to_string()
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn workspace_editor(&self, actor: &AuthorizedAgent, app: &str) -> Result<bool> {
@@ -418,6 +463,21 @@ impl Accounts {
         require_permission(&db, agent, access)
     }
 
+    pub(crate) fn resume_workspace(
+        &self,
+        owner: &Principal,
+        grant: String,
+    ) -> Result<AuthorizedAgent> {
+        let actor = AuthorizedAgent {
+            grant,
+            caller: Principal::new(owner.subject().to_owned()),
+        };
+        if !self.workspace_allowed(&actor)? {
+            return Err(AccountError::Forbidden);
+        }
+        Ok(actor)
+    }
+
     pub(crate) fn resume_agent(
         &self,
         owner: &Principal,
@@ -568,12 +628,24 @@ pub(super) fn workspace_current(
     db: &rusqlite::Connection,
     actor: &AuthorizedAgent,
 ) -> Result<bool> {
-    Ok(db.query_row(
+    Ok(workspace_active(
+        db,
+        actor.grant_id(),
+        actor.principal().subject(),
+    )?)
+}
+
+pub(super) fn workspace_active(
+    db: &rusqlite::Connection,
+    grant: &str,
+    subject: &str,
+) -> rusqlite::Result<bool> {
+    db.query_row(
         "SELECT EXISTS(SELECT 1 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
              WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3)",
-        params![actor.grant, actor.caller.subject(), now()],
+        params![grant, subject, now()],
         |r| r.get(0),
-    )?)
+    )
 }
 
 fn write_agent_grant(
@@ -682,7 +754,7 @@ pub(super) fn require_current_principal(
     db: &rusqlite::Connection,
     caller: &Principal,
 ) -> Result<()> {
-    (super::users::user_active(db, caller.subject())? && caller.browser_current_or_absent(db)?)
+    (super::users::user_active(db, caller.subject())? && caller.session_current(db)?)
         .then_some(())
         .ok_or(AccountError::Forbidden)
 }
@@ -695,6 +767,40 @@ pub(super) fn now() -> i64 {
 mod tests {
     use super::*;
     use crate::access::AppRole;
+
+    #[test]
+    fn workspace_consent_requires_one_current_version_with_every_tool() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Accounts::open(home.path()).unwrap();
+        let user = crate::access::users::fixture_principal(home.path(), "owner");
+        db.register_app("journal", &user).unwrap();
+        let url = "https://runtap.example/mcp";
+        let grant = db
+            .issue_workspace(&user, url, Transport::Http, Duration::from_secs(60))
+            .unwrap();
+        let agent = db
+            .authenticate_agent(grant.token(), url, Transport::Http)
+            .unwrap();
+        let covers = |version: &str, tools: &[&str], edit: bool| {
+            db.workspace_covers(&agent, "journal", version, tools, edit)
+                .unwrap()
+        };
+        let approve = |version: &str, name: &str, edit: bool| {
+            db.grant_workspace_tools(&agent, &user, "journal", &[name.to_owned()], version, edit)
+                .unwrap()
+        };
+        assert!(!covers("one", &["record"], false));
+        approve("one", "record", false);
+        assert!(covers("one", &["record"], false));
+        assert!(!covers("one", &["record"], true));
+        assert!(!covers("one", &["record", "erase"], false));
+        approve("two", "list", true);
+        assert!(!covers("one", &["record"], false));
+        assert!(!covers("two", &["record"], false));
+        assert!(covers("two", &["list"], true));
+        db.revoke_agent(&user, &grant.id).unwrap();
+        assert!(!covers("two", &["list"], false));
+    }
 
     #[test]
     fn workspace_discovery_is_explicit_and_revocable_without_installed_apps() {

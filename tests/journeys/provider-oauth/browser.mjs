@@ -10,11 +10,11 @@ const fixture = JSON.parse(Buffer.concat(chunks).toString());
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_PROVIDER_PLAYWRIGHT));
 const ca = await readFile(process.env.RUNTAP_PROVIDER_FIXTURE_CA);
 const browser = await chromium.launch({ executablePath: process.env.RUNTAP_PROVIDER_CHROMIUM });
-try {
+async function session(cookie, second = false) {
   const context = await browser.newContext();
   await context.addCookies([{
     name: "__Host-runtap",
-    value: fixture.cookie,
+    value: cookie,
     url: fixture.origin,
     secure: true,
     httpOnly: true,
@@ -47,6 +47,7 @@ try {
       return route.fulfill(response);
     }
     if (url.origin === fixture.provider && url.pathname === "/authorize/custom") {
+      if (second) url.searchParams.set("scenario", "different_identity");
       const consent = await new Promise((resolve, reject) => {
         https.get({
           hostname: "127.0.0.1",
@@ -80,7 +81,33 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   page.on("pageerror", error => console.error("Runtap dashboard error:", error.message));
-  if (fixture.slotsApp === "path-credential") {
+  return page;
+}
+
+try {
+  const page = await session(fixture.member ?? fixture.cookie, Boolean(fixture.member));
+  if (fixture.automatic) {
+    const callback = fixture.origin + "/api/provider-oauth/custom/callback/" + "a".repeat(64);
+    for (const [query, message] of [
+      ["?code=unused", "Could not connect your account."],
+      ["?state=expired&code=unused", "Start a new connection"],
+    ]) {
+      await page.goto(callback + query);
+      await page.getByRole("status").filter({ hasText: message }).waitFor();
+      assert.equal(page.url(), callback);
+      assert.match(await page.getByRole("status").innerText(), /Connections → Integrations/);
+      await page.getByRole("link", { name: "Return to integrations" }).click();
+      await page.waitForURL(fixture.origin + "/accounts");
+    }
+    const { automaticConsent } = await import("./team.mjs");
+    await automaticConsent(fixture.origin, page);
+  } else if (fixture.members) {
+    const { teamConsent } = await import("./team.mjs");
+    await teamConsent(fixture.origin, page, await session(fixture.members[0]), await session(fixture.members[1], true));
+  } else if (fixture.member) {
+    const { recoverAccounts } = await import("./recovery.mjs");
+    await recoverAccounts(fixture.origin, page, await session(fixture.cookie, true), fixture.recovery, fixture.restore);
+  } else if (fixture.slotsApp === "path-credential") {
     await page.goto(`${fixture.origin}/apps?app=path-credential&view=access`);
     await page.getByText("The provider may record it in URL logs.", { exact: false }).waitFor();
     await page.getByLabel("Account name", { exact: true }).fill("Browser URL token");
@@ -94,7 +121,7 @@ try {
   } else if (fixture.slotsApp) {
     const access = `${fixture.origin}/apps?app=${fixture.slotsApp}&view=access`;
     await page.goto(access);
-    await page.getByLabel("Slot", { exact: true }).selectOption({ label: "personal (personal)" });
+    await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     const accounts = page.getByRole("list", { name: "Linked accounts" });
     await accounts.getByText("Signed in as Owner A", { exact: true }).waitFor();
     await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
@@ -102,7 +129,7 @@ try {
     await page.getByRole("button", { name: "Link account", exact: true }).click();
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
     await page.goto(access);
-    await page.getByLabel("Slot", { exact: true }).selectOption({ label: "personal (personal)" });
+    await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
     await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).click();
     await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).waitFor({ state: "detached" });
@@ -111,28 +138,57 @@ try {
   } else {
     const accountsPage = await page.goto(`${fixture.origin}/accounts`);
     assert.equal(accountsPage.status(), 200);
+    await page.getByText("Provider setup", { exact: true }).click();
     await page.getByText("Register an OAuth client", { exact: true }).click();
     const registration = page.locator("#provider-client-form");
     await registration.getByLabel("Client name", { exact: true }).fill("Browser fixture client");
     await registration.getByLabel("OAuth issuer", { exact: true }).fill(`${fixture.provider}/tenant`);
     await registration.getByLabel("Approved API origin", { exact: true }).fill(fixture.provider);
     await registration.getByLabel("Approved scopes, separated by spaces", { exact: true }).fill("work:read");
+    const method = registration.getByLabel("Client authentication");
+    const secret = registration.getByLabel("Client secret", { exact: true });
+    await method.selectOption("client_secret_basic");
+    assert.equal(await secret.getAttribute("type"), "password");
+    await secret.fill("temporary-fixture-input");
+    await method.selectOption("none");
+    assert.equal(await secret.count(), 0);
+    await method.selectOption("client_secret_post");
+    assert.equal(await secret.inputValue(), "");
+    await method.selectOption("none");
     await registration.getByLabel("Client ID", { exact: true }).fill("public-custom");
     await registration.getByRole("button", { name: "Save OAuth client" }).click();
     await page.getByText("OAuth client saved.", { exact: true }).waitFor();
 
-    await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access`);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(`${fixture.origin}/apps?app=custom-oauth&view=access&purpose=work&tool=whoami`);
+    await page.getByText("Connect or reconnect an account", { exact: true }).click();
     const connect = page.locator("#connect-custom-provider");
+    await connect.getByText("Connection options", { exact: true }).click();
+    const client = connect.getByLabel("Connection setup", { exact: true });
+    await client.selectOption({ label: "Enter a client" });
     await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
-    await connect.getByLabel("OAuth client", { exact: true }).selectOption({ label: "Browser fixture client" });
+    await connect.getByLabel("Client authentication").selectOption("client_secret_post");
+    await connect.getByLabel("Client secret", {exact: true}).fill("discard-this-value");
+    await client.selectOption({ label: "Browser fixture client · Personal" });
+    await client.selectOption({ label: "Enter a client" });
+    await connect.getByRole("heading", { name: "Connect with OAuth" }).waitFor();
+    assert.equal(await connect.getByLabel("Client secret", {exact: true}).inputValue(), "");
+    await client.selectOption({ label: "Browser fixture client · Personal" });
+    assert.equal(await connect.locator("#custom-oauth-credentials").count(), 0);
+    assert.equal(await connect.locator("#custom-oauth-redirect").count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
     await connect.getByLabel("New account name", { exact: true }).fill("Browser fixture account");
-    await connect.getByRole("button", { name: "Continue to provider" }).click();
+    await connect.getByRole("button", { name: "Connect custom-oauth", exact: true }).click();
     await page.getByRole("link", { name: "Authorize fixture account" }).click();
     await page.getByText("Your account is connected.", { exact: true }).waitFor();
     await page.getByRole("link", { name: "Return to app access" }).click();
     const account = page.getByLabel("Connected account", { exact: true });
     await page.waitForFunction(() => document.getElementById("account-id")?.selectedOptions[0]?.textContent === "Browser fixture account");
     assert.notEqual(await account.inputValue(), "");
+    assert.equal(new URL(page.url()).searchParams.get("purpose"), "work");
+    assert.equal(new URL(page.url()).searchParams.get("tool"), "whoami");
+    await page.getByText("Connect or reconnect an account", { exact: true }).waitFor();
+    assert.equal(await connect.isVisible(), false);
     await page.getByRole("button", { name: "Tools", exact: true }).click();
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("first-fixture-user", { exact: true }).waitFor();

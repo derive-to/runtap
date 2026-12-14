@@ -275,12 +275,12 @@ fn committed_job_can_retry_a_temporary_failure_reading_its_receipt() {
 }
 
 fn workflow_request(effect: Effect, requires_approval: bool) -> WorkflowRequest {
-    WorkflowRequest {
-        app_id: "ledger".into(),
-        owner: None,
-        steps: ["first", "second"]
+    WorkflowRequest::new(
+        "ledger".into(),
+        ["first", "second"]
             .into_iter()
             .map(|tool| WorkflowStep {
+                selected_accounts: None,
                 target: Schedule {
                     tool: tool.into(),
                     input: json!({"note":tool}),
@@ -290,7 +290,39 @@ fn workflow_request(effect: Effect, requires_approval: bool) -> WorkflowRequest 
                 from_previous: Default::default(),
             })
             .collect(),
-    }
+        None,
+    )
+}
+
+#[test]
+fn cancelling_a_later_step_stops_pending_work_in_the_same_occurrence_only() {
+    let (dir, store) = temp_store();
+    let mut request = workflow_request(Effect::External, false);
+    request.steps[1].approval_required = true;
+    let run = store.create_workflow(request, 10).unwrap();
+    let first = store.claim_due(20).unwrap().unwrap();
+    let another = store
+        .create_workflow(workflow_request(Effect::Local, false), 20)
+        .unwrap();
+    store.cancel(&run.steps[1].id, 21).unwrap();
+    assert!(matches!(
+        store.mark_dispatched(&first, 22),
+        Err(JobError::Conflict)
+    ));
+    drop(store);
+    let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    let stopped = reopened.workflow("ledger", &run.id).unwrap();
+    assert_eq!(stopped.state, WorkflowState::Cancelled);
+    assert!(
+        stopped
+            .steps
+            .iter()
+            .all(|step| step.state == State::Cancelled && step.dispatched_at.is_none())
+    );
+    assert_eq!(
+        reopened.claim_due(23).unwrap().unwrap().job().summary.id,
+        another.steps[0].id
+    );
 }
 
 #[test]
@@ -777,6 +809,58 @@ fn recurring_jobs_coalesce_missed_intervals_and_keep_cadence_after_reopen() {
 }
 
 #[test]
+fn downtime_runs_once_but_manual_pause_skips_missed_times() {
+    for timing in [
+        Cadence::Interval { every_seconds: 60 },
+        Cadence::Calendar {
+            cron: cadence::CronTiming {
+                expression: "* * * * *".into(),
+                timezone: "UTC".into(),
+            },
+        },
+    ] {
+        let (dir, store) = temp_store();
+        let rule = store
+            .create_recurring_as(
+                schedule(60_000, Effect::Local),
+                timing,
+                false,
+                0,
+                RunIdentity::App,
+                Some(recurring::ScheduleName::Label("Morning digest")),
+            )
+            .unwrap();
+        drop(store);
+        let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+        let claim = store.claim_due(321_000).unwrap().unwrap();
+        store.mark_dispatched(&claim, 321_001).unwrap();
+        store.complete(&claim, &json!({}), 321_002).unwrap();
+        assert_eq!(
+            store.list_recurring("ledger", 1).unwrap()[0]
+                .name
+                .as_deref(),
+            Some("Morning digest")
+        );
+        assert!(store.claim_due(321_003).unwrap().is_none());
+        assert_eq!(store.next_due().unwrap(), Some(360_000));
+        let access = || recurring::ScheduleAccess {
+            app: "ledger",
+            id: &rule.id,
+            active_version: Some(VERSION),
+            subject: "editor",
+            shared: true,
+        };
+        store.set_recurring_paused(access(), true, 330_000).unwrap();
+        store
+            .set_recurring_paused(access(), false, 510_000)
+            .unwrap();
+        assert!(store.claim_due(510_000).unwrap().is_none());
+        assert_eq!(store.next_due().unwrap(), Some(540_000));
+        assert_eq!(store.list(Some("ledger"), 100).unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn recurring_approvals_do_not_accumulate_and_cancellation_fences_dispatch() {
     let (_dir, store) = temp_store();
     let series = store
@@ -863,6 +947,111 @@ fn an_uncertain_occurrence_pauses_the_series_across_restart() {
 }
 
 #[test]
+fn newer_history_keeps_pending_work_visible_and_cancellable() {
+    let (dir, store) = temp_store();
+    let accounts = crate::access::Accounts::open(dir.path()).unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    let other = crate::access::users::fixture_principal(dir.path(), "other");
+    accounts.register_app("ledger", &owner).unwrap();
+    let pending = store
+        .schedule_as(
+            schedule(1_000, Effect::Local),
+            0,
+            false,
+            RunIdentity::personal(&owner),
+        )
+        .unwrap();
+    for created in 1..=100 {
+        let job = store
+            .schedule(schedule(500, Effect::Local), created)
+            .unwrap();
+        store.cancel(&job.id, created + 1).unwrap();
+    }
+    store
+        .schedule_as(
+            schedule(500, Effect::Local),
+            101,
+            false,
+            RunIdentity::personal(&other),
+        )
+        .unwrap();
+
+    let list = store
+        .visible_jobs("ledger", &owner, &accounts, true, Default::default())
+        .unwrap();
+    assert_eq!(list.len(), 100);
+    assert_eq!(list[0].id, pending.id);
+    assert_eq!(list[1].created_at, 100);
+    store.cancel(&list[0].id, 200).unwrap();
+    assert_eq!(
+        store.get(&pending.id).unwrap().summary.state,
+        State::Cancelled
+    );
+}
+
+#[test]
+fn schedule_pages_keep_tied_rows_in_order_before_cancelled_work() {
+    let (_dir, store) = temp_store();
+    let create = |now| {
+        store
+            .create_recurring(schedule(500, Effect::Local), 60, false, now)
+            .unwrap()
+            .id
+    };
+    let mut active = [create(10), create(10)];
+    active.sort();
+    let cancelled = create(20);
+    store.cancel_recurring("ledger", &cancelled, 21).unwrap();
+    let mut after = None;
+    for id in active.into_iter().chain([cancelled]) {
+        let page = store
+            .recurring_matching("ledger", None, 1, after.as_deref(), |_| Ok(true))
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, id);
+        after = Some(page[0].cursor());
+    }
+    assert!(
+        store
+            .recurring_matching("ledger", None, 1, after.as_deref(), |_| Ok(true))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn pending_pages_keep_tied_jobs_reachable_after_an_insertion() {
+    let (dir, store) = temp_store();
+    let accounts = crate::access::Accounts::open(dir.path()).unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    accounts.register_app("ledger", &owner).unwrap();
+    let mut ids =
+        [500, 600].map(|due| store.schedule(schedule(due, Effect::Local), 10).unwrap().id);
+    let list = |page| {
+        store
+            .visible_jobs("ledger", &owner, &accounts, true, page)
+            .unwrap()
+    };
+    let first = list(identity::JobList {
+        limit: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(first.len(), 1);
+    store.schedule(schedule(700, Effect::Local), 11).unwrap();
+    let rest = list(identity::JobList {
+        limit: Some(10),
+        unfinished: Some(true),
+        created_at: Some(first[0].created_at),
+        id: Some(first[0].id.clone()),
+    });
+    assert_eq!(rest.len(), 1);
+    let mut seen = [first[0].id.clone(), rest[0].id.clone()];
+    seen.sort();
+    ids.sort();
+    assert_eq!(seen, ids);
+}
+
+#[test]
 fn a_scheduled_agent_can_only_read_its_exact_live_grant_jobs() {
     use crate::access::{Accounts, AgentPermissions, GrantScope, ToolAccess, Transport};
 
@@ -911,13 +1100,13 @@ fn a_scheduled_agent_can_only_read_its_exact_live_grant_jobs() {
     let other = crate::access::users::fixture_principal(dir.path(), "other");
     assert_eq!(
         store
-            .visible_jobs("ledger", &other, &accounts, true)
+            .visible_jobs("ledger", &other, &accounts, true, Default::default())
             .unwrap(),
         [shared]
     );
     assert_eq!(
         store
-            .visible_jobs("ledger", &owner, &accounts, false)
+            .visible_jobs("ledger", &owner, &accounts, false, Default::default())
             .unwrap(),
         std::slice::from_ref(&created)
     );
@@ -974,6 +1163,16 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
     accounts.register_app("ledger", &owner).unwrap();
     assert!(store.pending_reviews(&owner, &accounts).unwrap().is_empty());
     let second = &workflow.steps[1].id;
+    let assert_waiting = |item: &JobSummary| {
+        assert_eq!(json!(item)["waiting_for_input"], true);
+    };
+    assert!(json!(workflow.steps[0]).get("waiting_for_input").is_none());
+    assert_waiting(&workflow.steps[1]);
+    assert_waiting(&store.get(second).unwrap().summary);
+    let list = store
+        .visible_jobs("ledger", &owner, &accounts, true, Default::default())
+        .unwrap();
+    assert_waiting(list.iter().find(|job| &job.id == second).unwrap());
     assert!(matches!(
         store.approve("ledger", second),
         Err(JobError::Conflict)
@@ -992,6 +1191,16 @@ fn a_bound_workflow_approves_only_the_resolved_input_and_survives_reopen() {
 
     let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
     let resolved = json!({"note":"second", "message":"passed through"});
+    assert!(
+        json!(store.get(second).unwrap().summary)
+            .get("waiting_for_input")
+            .is_none()
+    );
+    assert!(
+        json!(store.workflow("ledger", &workflow.id).unwrap().steps[1])
+            .get("waiting_for_input")
+            .is_none()
+    );
     assert_eq!(store.approval_input("ledger", second).unwrap(), resolved);
     assert_eq!(
         store.pending_reviews(&owner, &accounts).unwrap()[0]["id"],
@@ -1011,6 +1220,7 @@ fn an_unavailable_workflow_binding_stops_its_successors() {
         .from_previous
         .insert("message".into(), "/missing".into());
     request.steps.push(WorkflowStep {
+        selected_accounts: None,
         target: Schedule {
             tool: "last".into(),
             input: json!({}),
@@ -1035,6 +1245,49 @@ fn an_unavailable_workflow_binding_stops_its_successors() {
         store.get(&failed.steps[1].id).unwrap().failure,
         Some(Failure::InvalidInput)
     );
+}
+
+#[test]
+fn authored_child_preserves_the_source_selection_and_key_scope_after_restart() {
+    let (dir, store) = temp_store();
+    let start = |account: &str| {
+        let mut plan = workflow_request(Effect::Local, false);
+        plan.owner = Some(WorkflowOwner {
+            subject: "editor".into(),
+            personal: true,
+        });
+        plan.steps[0].selected_accounts =
+            Some(ApprovalBindings::from([("inbox".into(), account.into())]));
+        plan.steps[1].target.app_id = "handoff".into();
+        plan.steps[1].selected_accounts = Some(ApprovalBindings::new());
+        let target = plan.steps[1].target.clone();
+        let flow = store.create_workflow(plan, 10).unwrap();
+        let step = store.get(&flow.steps[1].id).unwrap();
+        let child = store
+            .start_authored(
+                AuthoredStart {
+                    sources: Default::default(),
+                    target,
+                    identity: step.identity.clone(),
+                    key: Some("ticket".into()),
+                    origin_tool: None,
+                    bindings: ApprovalBindings::new(),
+                    selected_accounts: step.selected_accounts,
+                },
+                true,
+                None,
+            )
+            .unwrap();
+        (step.identity, child.id)
+    };
+    let (work, child) = start("work");
+    assert_eq!(start("work").1, child);
+    let (personal, other) = start("personal");
+    assert_ne!(child, other);
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert_eq!(store.get(&child).unwrap().identity, work);
+    assert_eq!(store.get(&other).unwrap().identity, personal);
 }
 
 #[test]
@@ -1094,7 +1347,7 @@ fn revoking_upstream_access_hides_cross_app_workflow_steps_from_its_owner() {
     );
     assert_eq!(
         store
-            .visible_jobs("handoff", &editor, &accounts, true)
+            .visible_jobs("handoff", &editor, &accounts, true, Default::default())
             .unwrap()
             .len(),
         1
@@ -1117,7 +1370,7 @@ fn revoking_upstream_access_hides_cross_app_workflow_steps_from_its_owner() {
     );
     assert!(
         store
-            .visible_jobs("handoff", &editor, &accounts, true)
+            .visible_jobs("handoff", &editor, &accounts, true, Default::default())
             .unwrap()
             .is_empty()
     );
@@ -1139,6 +1392,7 @@ fn a_private_recurring_rule_preserves_its_subject_and_hides_each_occurrence() {
             false,
             1,
             private.clone(),
+            None,
         )
         .unwrap();
     assert_eq!(rule.run_as, RunMode::Personal);
@@ -1156,7 +1410,7 @@ fn a_private_recurring_rule_preserves_its_subject_and_hides_each_occurrence() {
     assert_eq!(first.job().identity, private);
     assert!(
         store
-            .visible_jobs("ledger", &editor, &accounts, true)
+            .visible_jobs("ledger", &editor, &accounts, true, Default::default())
             .unwrap()
             .is_empty()
     );
@@ -1199,6 +1453,7 @@ fn cron_controls_persist_pause_skip_muted_ticks_and_keep_the_original_cadence() 
             true,
             1,
             RunIdentity::App,
+            None,
         )
         .unwrap();
     let access = || ScheduleAccess {
@@ -1210,7 +1465,7 @@ fn cron_controls_persist_pause_skip_muted_ticks_and_keep_the_original_cadence() 
     };
     assert_eq!(rule.next_due, Some(60_000));
     let now = 15_000;
-    let first = store.run_recurring_now(access(), now).unwrap();
+    let first = store.run_recurring_now(access(), now, None).unwrap();
     assert_eq!(first.due_at, now);
     assert_eq!(first.state, State::AwaitingApproval);
     assert_eq!(
@@ -1228,7 +1483,7 @@ fn cron_controls_persist_pause_skip_muted_ticks_and_keep_the_original_cadence() 
 
     assert!(store.list_recurring("ledger", 1).unwrap()[0].manually_paused);
     assert!(matches!(
-        store.run_recurring_now(access(), 70_000),
+        store.run_recurring_now(access(), 70_000, None),
         Err(JobError::ScheduleConflict(_))
     ));
     assert_eq!(store.next_due().unwrap(), None);
@@ -1269,6 +1524,7 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
             true,
             0,
             identity.clone(),
+            None,
         )
         .unwrap();
     let access = |subject, active_version| ScheduleAccess {
@@ -1279,7 +1535,7 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
         shared: true,
     };
     assert!(matches!(
-        store.run_recurring_now(access("somebody-else", Some(VERSION)), 5),
+        store.run_recurring_now(access("somebody-else", Some(VERSION)), 5, None),
         Err(JobError::NotFound)
     ));
     assert!(matches!(
@@ -1287,7 +1543,7 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
         Err(JobError::NotFound)
     ));
     assert!(matches!(
-        store.run_recurring_now(access(owner.subject(), None), 5),
+        store.run_recurring_now(access(owner.subject(), None), 5, None),
         Err(JobError::ScheduleConflict(_))
     ));
     let barrier = Barrier::new(9);
@@ -1300,8 +1556,11 @@ fn run_now_cannot_race_a_due_tick_and_private_controls_recheck_identity_and_pin(
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    let result =
-                        store.run_recurring_now(access(owner.subject(), Some(VERSION)), 60_000);
+                    let result = store.run_recurring_now(
+                        access(owner.subject(), Some(VERSION)),
+                        60_000,
+                        None,
+                    );
                     assert!(result.is_ok() || matches!(result, Err(JobError::ScheduleConflict(_))));
                 })
             })
@@ -1335,6 +1594,7 @@ fn opening_existing_interval_rules_keeps_pin_identity_and_approval() {
             true,
             10,
             RunIdentity::personal(&owner),
+            None,
         )
         .unwrap();
     assert!(store.claim_due(1000).unwrap().is_none());
@@ -1383,6 +1643,7 @@ fn an_unusable_stored_cron_rule_cannot_block_unrelated_jobs() {
             false,
             1,
             RunIdentity::App,
+            None,
         )
         .unwrap();
     let db = store.connect(false).unwrap();
@@ -1442,6 +1703,7 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
     ]
     .into_iter()
     .map(|(app, tool, input, binding)| WorkflowStep {
+        selected_accounts: None,
         target: Schedule {
             app_id: app.into(),
             tool: tool.into(),
@@ -1464,18 +1726,20 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
     .collect();
     store
         .schedule_workflow(
-            WorkflowRequest {
-                app_id: "digest".into(),
+            WorkflowRequest::new(
+                "digest".into(),
                 steps,
-                owner: Some(WorkflowOwner {
+                Some(WorkflowOwner {
                     subject: "operator".into(),
                     personal: true,
                 }),
-            },
+            ),
             VERSION,
             Cadence::Interval {
                 every_seconds: 604800,
             },
+            Some("Weekly digest"),
+            None,
             1,
         )
         .unwrap()
@@ -1505,7 +1769,8 @@ fn recurring_workflow_rebinds_approvals_and_coalesces_missed_weeks() {
         RunIdentity::Workflow {
             subject: "operator".into(),
             personal: true,
-            apps: vec!["digest".into(), "github".into(), "slack".into()]
+            apps: vec!["digest".into(), "github".into(), "slack".into()],
+            selected_by_app: Default::default(),
         }
     );
     let last = &flow.steps[2].id;
@@ -1644,8 +1909,12 @@ fn malformed_recurring_plan_cannot_block_other_due_work() {
     let independent = store.schedule(schedule(15, Effect::Local), 2).unwrap();
     let (due, _) = recurring::due_target(&db, 20, |_, _| Some(())).unwrap();
     assert!(store.list_recurring("digest", 1).unwrap()[0].suspended);
-    let active = store
-        .active_schedules("member", "", None, |_| Ok(true))
+    let mut active = Vec::new();
+    store
+        .visit_active_schedules("member", "", None, None, |rule| {
+            active.push(rule);
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
         .unwrap();
     assert!(active.iter().any(|rule| rule.id == other.id));
     assert!(!active.iter().any(|rule| rule.id == series.id));
@@ -1669,12 +1938,20 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
     let (dir, store) = temp_store();
     let mut request = workflow_request(Effect::External, false);
     request.steps.push(WorkflowStep {
+        selected_accounts: None,
         target: schedule(20, Effect::Local),
         approval_required: false,
         from_previous: Default::default(),
     });
     store
-        .schedule_workflow(request, VERSION, Cadence::Interval { every_seconds: 60 }, 1)
+        .schedule_workflow(
+            request,
+            VERSION,
+            Cadence::Interval { every_seconds: 60 },
+            None,
+            None,
+            1,
+        )
         .unwrap();
     let first = store.claim_due(20).unwrap().unwrap();
     store.begin_external(&first, 21).unwrap();
@@ -1696,5 +1973,1137 @@ fn uncertain_downstream_dispatch_does_not_repeat_completed_work_or_continue() {
     assert_eq!(
         rule.last_job.as_deref(),
         Some(second.job().summary.id.as_str())
+    );
+}
+
+fn local_authored_run(store: &JobStore) -> AuthoredRun {
+    authored_run_as(store, RunIdentity::App)
+}
+
+fn authored_run_as(store: &JobStore, identity: RunIdentity) -> AuthoredRun {
+    let request = AuthoredStart {
+        sources: Default::default(),
+        target: schedule(10, Effect::Local),
+        identity,
+        origin_tool: None,
+        key: None,
+        bindings: Default::default(),
+        selected_accounts: None,
+    };
+    store.start_authored(request, true, None).unwrap()
+}
+
+#[test]
+fn checking_workflow_visibility_does_not_hold_the_jobs_writer() {
+    let (_dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let stopped = store
+        .terminate_authored("ledger", &run.id, |_| {
+            let other = local_authored_run(&store);
+            assert_ne!(other.id, run.id);
+            true
+        })
+        .unwrap();
+    assert_eq!(stopped.status, "terminated");
+}
+
+#[test]
+fn stopping_requires_the_same_sources_that_passed_visibility() {
+    let (_dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let result = store.terminate_authored("ledger", &run.id, |job| {
+        assert!(job.sources.is_empty());
+        store
+            .connect(false)
+            .unwrap()
+            .execute(
+                "UPDATE scheduled_jobs SET source_accounts=?2 WHERE id=?1",
+                rusqlite::params![run.id, r#"{"github":[]}"#],
+            )
+            .unwrap();
+        true
+    });
+    assert!(matches!(result, Err(JobError::Conflict)));
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+}
+
+#[test]
+fn an_external_dispatch_after_retry_selection_overrides_retry_and_stop() {
+    for stopping in [false, true] {
+        let (_dir, store) = temp_store();
+        let run = local_authored_run(&store);
+        let claim = store.claim_due(10).unwrap().unwrap();
+        store.mark_dispatched(&claim, 11).unwrap();
+        store.begin_authored_step(&claim, "send").unwrap();
+        let retry = authored::Progress::Retry(12);
+        store.mark_authored_in_flight(&claim, None, false).unwrap();
+        if stopping {
+            store
+                .terminate_authored("ledger", &run.id, |_| true)
+                .unwrap();
+        }
+        store.record_authored_progress(&claim, 0, &retry).unwrap();
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+        assert!(store.claim_due(12).unwrap().is_none());
+    }
+}
+
+fn ready_to_send(store: &JobStore) -> (AuthoredRun, Claim) {
+    let run = authored_run_as(
+        store,
+        RunIdentity::Personal {
+            subject: "writer".into(),
+        },
+    );
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "send").unwrap();
+    (run, claim)
+}
+
+fn keyed_write(store: &JobStore) -> (AuthoredRun, Claim) {
+    let (run, claim) = ready_to_send(store);
+    store
+        .mark_authored_in_flight(&claim, Some([1; 32]), false)
+        .unwrap();
+    (run, claim)
+}
+
+#[test]
+fn keyed_delivery_stays_uncertain_if_stopped_during_backoff_or_retry() {
+    for during_backoff in [true, false] {
+        let (dir, store) = temp_store();
+        let (run, claim) = keyed_write(&store);
+        store
+            .record_authored_progress(&claim, 0, &authored::Progress::Retry(20))
+            .unwrap();
+        drop(store);
+        let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+        assert_eq!(store.recover(12).unwrap().uncertain, 0);
+        assert!(store.claim_due(19).unwrap().is_none());
+        if during_backoff {
+            store
+                .terminate_authored("ledger", &run.id, |_| true)
+                .unwrap();
+        } else {
+            let retry = store.claim_due(20).unwrap().unwrap();
+            let saved = JobStore::authored_state_on(&store.connect(false).unwrap(), &retry)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.attempts, 1);
+            assert_eq!(saved.pending_write.as_deref(), Some("send"));
+            store.mark_dispatched(&retry, 21).unwrap();
+            assert!(matches!(
+                store.mark_authored_in_flight(&retry, Some([2; 32]), true),
+                Err(JobError::Conflict)
+            ));
+            store
+                .mark_authored_in_flight(&retry, Some([1; 32]), true)
+                .unwrap();
+            let stop = store
+                .terminate_authored("ledger", &run.id, |_| true)
+                .unwrap();
+            assert_eq!(stop.status, "terminating");
+            store
+                .record_authored_progress(&retry, 0, &authored::Progress::Retry(30))
+                .unwrap();
+        }
+        let status = store.authored_run("ledger", &run.id, |_| true).unwrap();
+        assert_eq!(status.status, "uncertain");
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+        assert!(store.claim_due(30).unwrap().is_none());
+    }
+}
+
+#[test]
+fn retiring_an_app_or_revoking_a_member_preserves_an_unanswered_send() {
+    let retire = |store: &JobStore| store.stop_retired_app("ledger", 13);
+    let revoke = |store: &JobStore| {
+        store.stop_revoked_work(
+            Some(crate::access::users::Revocations {
+                subjects: r#"["writer"]"#.into(),
+                accounts: "[]".into(),
+            }),
+            13,
+        )
+    };
+    for cancel in [retire, revoke] {
+        use authored::Progress;
+        for outcome in [
+            Progress::Retry(20),
+            Progress::Fail("external step"),
+            Progress::Checkpoint {
+                due: 20,
+                receipt: authored::step_receipt("send", "external", json!("fallback")),
+                sources: Default::default(),
+                mutation_key: None,
+            },
+        ] {
+            let (_dir, store) = temp_store();
+            let (run, claim) = ready_to_send(&store);
+            cancel(&store).unwrap();
+            assert!(matches!(
+                store.check_authored_claim(&claim, authored::InvocationPhase::BeforeDispatch),
+                Err(JobError::Conflict)
+            ));
+            assert!(matches!(
+                store.mark_mutation_in_flight(&claim),
+                Err(JobError::Conflict)
+            ));
+            assert!(matches!(
+                store.mark_authored_in_flight(&claim, Some([1; 32]), false),
+                Err(JobError::Conflict)
+            ));
+            store.record_authored_progress(&claim, 0, &outcome).unwrap();
+            assert_eq!(store.get(&run.id).unwrap().summary.state, State::Cancelled);
+            let saved = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+                .unwrap()
+                .unwrap();
+            assert!(saved.history.is_empty());
+            assert!(store.claim_due(20).unwrap().is_none());
+        }
+
+        for in_flight in [false, true] {
+            let (_dir, store) = temp_store();
+            let (run, claim) = keyed_write(&store);
+            if in_flight {
+                cancel(&store).unwrap();
+            }
+            store
+                .record_authored_progress(&claim, 0, &authored::Progress::Retry(20))
+                .unwrap();
+            if !in_flight {
+                cancel(&store).unwrap();
+            }
+            assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+            assert!(store.claim_due(20).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn interrupted_keyed_delivery_cannot_bypass_the_retry_limit() {
+    let (dir, store) = temp_store();
+    let (run, _claim) = keyed_write(&store);
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert_eq!(store.recover(12).unwrap().uncertain, 1);
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Uncertain);
+    assert!(store.claim_due(13).unwrap().is_none());
+}
+
+#[test]
+fn workflow_deadlines_and_app_retries_keep_independent_limits_after_restart() {
+    use authored::{Deferral, Progress};
+    let (dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let advance = |store: &JobStore, progress: Progress, attempts| {
+        let due = store.next_due().unwrap().unwrap();
+        let claim = store.claim_due(due).unwrap().unwrap();
+        let db = store.connect(false).unwrap();
+        let state = JobStore::authored_state_on(&db, &claim).unwrap().unwrap();
+        assert_eq!(state.attempts, attempts);
+        store.mark_dispatched(&claim, due).unwrap();
+        store
+            .record_authored_progress(&claim, state.history.len(), &progress)
+            .unwrap();
+    };
+    advance(&store, Progress::Retry(11), 0);
+    for _ in 0..3 {
+        advance(&store, Progress::Defer(Deferral::Busy), 1);
+        advance(&store, Progress::Defer(Deferral::ReplayDeadline), 1);
+    }
+    advance(
+        &store,
+        Progress::Checkpoint {
+            due: 12,
+            receipt: json!({"step":{"name":"preview","kind":"query"},"output":"ok"}),
+            sources: Default::default(),
+            mutation_key: None,
+        },
+        1,
+    );
+    for _ in 0..3 {
+        advance(&store, Progress::Defer(Deferral::ReplayDeadline), 0);
+    }
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    store.recover(now_millis()).unwrap();
+    advance(&store, Progress::Defer(Deferral::ReplayDeadline), 0);
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Failed);
+    assert_eq!(store.next_due().unwrap(), None);
+}
+
+#[test]
+fn stopped_query_does_not_require_a_mutation_receipt_after_restart() {
+    let (dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "preview").unwrap();
+    store
+        .terminate_authored("ledger", &run.id, |_| true)
+        .unwrap();
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    store.recover(12).unwrap();
+    let db = store.connect(false).unwrap();
+    let claim = store.claim_due(13).unwrap().unwrap();
+    let state = JobStore::authored_state_on(&db, &claim).unwrap().unwrap();
+    assert!(state.stopped);
+    assert_eq!(state.pending_mutation, None);
+}
+
+#[test]
+fn mutation_dispatch_yields_to_a_busy_queue_and_rejects_an_expired_claim() {
+    let (_dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "save").unwrap();
+    let writer = store.connect(false).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    assert!(matches!(
+        store.mark_mutation_in_flight(&claim),
+        Err(JobError::Sql(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(matches!(
+        store.mark_authored_in_flight(&claim, Some([1;32]), false),
+        Err(JobError::Sql(error)) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    writer.execute_batch("ROLLBACK").unwrap();
+    store.recover(12).unwrap();
+    let current = store.claim_due(13).unwrap().unwrap();
+    store.mark_dispatched(&current, 14).unwrap();
+    assert!(matches!(
+        store.mark_mutation_in_flight(&claim),
+        Err(JobError::Conflict)
+    ));
+    store
+        .terminate_authored("ledger", &run.id, |_| true)
+        .unwrap();
+    assert!(matches!(
+        store.mark_mutation_in_flight(&current),
+        Err(JobError::Conflict)
+    ));
+}
+
+#[test]
+fn stopped_receipt_recovery_survives_repeated_claims_and_restarts() {
+    let (dir, store) = temp_store();
+    let run = local_authored_run(&store);
+    let claim = store.claim_due(10).unwrap().unwrap();
+    store.mark_dispatched(&claim, 11).unwrap();
+    store.begin_authored_step(&claim, "save").unwrap();
+    store.mark_mutation_in_flight(&claim).unwrap();
+    assert_eq!(store.recover(12).unwrap().queued, 1);
+    let stopped = store
+        .terminate_authored("ledger", &run.id, |_| true)
+        .unwrap();
+    assert_eq!(stopped.status, "terminating");
+    let interrupted = store.claim_due(13).unwrap().unwrap();
+    drop(store);
+    let store = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    assert_eq!(store.recover(14).unwrap().queued, 1);
+    assert!(matches!(
+        store.mark_dispatched(&interrupted, 15),
+        Err(JobError::Conflict)
+    ));
+    let resumed = store.claim_due(16).unwrap().unwrap();
+    store.mark_dispatched(&resumed, 17).unwrap();
+    for phase in [
+        authored::InvocationPhase::Running,
+        authored::InvocationPhase::SettlingWrite,
+    ] {
+        assert!(matches!(
+            store.check_authored_claim(&resumed, phase),
+            Err(JobError::Conflict)
+        ));
+    }
+    assert!(matches!(
+        store.begin_authored_step(&resumed, "copy"),
+        Err(JobError::Conflict)
+    ));
+    let sibling = store.schedule(schedule(18, Effect::Local), 17).unwrap();
+    let deferred = authored::Progress::Defer(authored::Deferral::Receipt);
+    store
+        .record_authored_progress(&resumed, 0, &deferred)
+        .unwrap();
+    let waiting = store.get(&run.id).unwrap();
+    assert_eq!(waiting.summary.dispatched_at, Some(11));
+    assert!(store.claim_due(18).unwrap().is_none());
+    let resumed = store.claim_due(waiting.summary.due_at).unwrap().unwrap();
+    assert_eq!(resumed.job().summary.id, run.id);
+    store
+        .mark_dispatched(&resumed, waiting.summary.due_at)
+        .unwrap();
+    let progress = authored::Progress::Checkpoint {
+        due: waiting.summary.due_at,
+        receipt: json!({"step":{"name":"save","kind":"mutation"},"output":"saved"}),
+        sources: Default::default(),
+        mutation_key: Some("save".into()),
+    };
+    store
+        .record_authored_progress(&resumed, 0, &progress)
+        .unwrap();
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Cancelled);
+    assert_eq!(
+        store
+            .authored_run("ledger", &run.id, |_| true)
+            .unwrap()
+            .status,
+        "terminated"
+    );
+    let next = store.claim_due(waiting.summary.due_at).unwrap().unwrap();
+    assert_eq!(next.job().summary.id, sibling.id);
+    assert_eq!(store.next_due().unwrap(), None);
+}
+
+#[test]
+fn stopping_an_authored_workflow_waits_for_the_provider_outcome() {
+    let receipt = authored::step_receipt("send", "external", json!({"status":201}));
+    let acknowledged = authored::Progress::Checkpoint {
+        due: 12,
+        receipt: receipt.clone(),
+        sources: Default::default(),
+        mutation_key: None,
+    };
+    for (progress, expected, history) in [
+        (Some(acknowledged), "terminated", vec![receipt]),
+        (Some(authored::Progress::Uncertain), "uncertain", vec![]),
+        (None, "uncertain", vec![]),
+    ] {
+        let (_dir, store) = temp_store();
+        let run = local_authored_run(&store);
+        let claim = store.claim_due(10).unwrap().unwrap();
+        store.mark_dispatched(&claim, 11).unwrap();
+        store.begin_authored_step(&claim, "send").unwrap();
+        store.mark_authored_in_flight(&claim, None, false).unwrap();
+        let stopped = store
+            .terminate_authored("ledger", &run.id, |_| true)
+            .unwrap();
+        assert_eq!(stopped.status, "terminating");
+        assert!(matches!(
+            store.check_authored_claim(&claim, authored::InvocationPhase::Running),
+            Err(JobError::Conflict)
+        ));
+        store
+            .check_authored_claim(&claim, authored::InvocationPhase::SettlingWrite)
+            .unwrap();
+        if let Some(progress) = progress {
+            store
+                .record_authored_progress(&claim, 0, &progress)
+                .unwrap();
+        } else {
+            assert_eq!(store.recover(12).unwrap().uncertain, 1);
+        }
+        let status = store.authored_run("ledger", &run.id, |_| true).unwrap();
+        assert_eq!(status.status, expected);
+        assert_eq!(status.step.as_deref(), Some("send"));
+        let saved = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.history, history);
+        if expected == "terminated" {
+            assert!(
+                status
+                    .error
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Check the destination"))
+            );
+        }
+        assert!(store.claim_due(12).unwrap().is_none());
+    }
+}
+
+#[test]
+fn mutation_budget_matches_exact_checkpoint_size_and_depth() {
+    use authored::{CheckpointBudget, step_receipt};
+    let name = "Review \"a\" — 週";
+    let mut output = json!({"row": "A \n\"title\""});
+    let receipt = |value| step_receipt(name, "mutation", value);
+    let len = payload(&receipt(output.clone())).unwrap().len();
+    let budget = |available| CheckpointBudget::for_step(available, name, "mutation");
+    assert!(budget(len).unwrap().permits(&output));
+    assert!(!budget(len - 1).unwrap().permits(&output));
+    let smallest = payload(&receipt(json!(0))).unwrap().len();
+    assert!(budget(smallest - 1).is_none());
+    assert!(budget(smallest).unwrap().permits(&json!(0)));
+    assert!(!budget(smallest).unwrap().permits(&json!(10)));
+    let limit = budget(MAX_PAYLOAD_BYTES).unwrap();
+    for _ in 0..=MAX_PAYLOAD_DEPTH {
+        assert_eq!(
+            limit.permits(&output),
+            payload(&receipt(output.clone())).is_ok()
+        );
+        output = Value::Array(vec![output]);
+    }
+    assert!(!limit.permits(&output));
+}
+
+async fn authored_fixture(
+    profile: &Path,
+) -> (
+    JobStore,
+    crate::apps::runtime::AppRuntime,
+    Arc<crate::access::Accounts>,
+    crate::access::Principal,
+) {
+    use crate::{
+        access::Accounts,
+        apps::{AppStore, SourceFile, runtime::AppRuntime},
+    };
+
+    let store = JobStore::open(profile.join("jobs.sqlite")).unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let apps = AppStore::open(profile).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    let owner = crate::access::users::fixture_principal(profile, "owner");
+    apps.create("ledger").unwrap();
+    accounts.register_app("ledger", &owner).unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone()).unwrap();
+    let source = SourceFile {
+        path: "app.ts".into(),
+        bytes: include_str!("../../tests/fixtures/authored-workflow.ts")
+            .replace(
+                r#""requires approval", "restricted", input)"#,
+                r#""requires approval", "restricted", input, { timeout: "1 second" })"#,
+            )
+            .into_bytes(),
+    };
+    let revision = apps.save_source("ledger", &[source]).unwrap();
+    runtime
+        .deploy_new("ledger", &revision, &owner)
+        .await
+        .unwrap();
+    (store, runtime, accounts, owner)
+}
+
+async fn execute_authored(store: &JobStore, runtime: &crate::apps::runtime::AppRuntime) {
+    let due = store.next_due().unwrap().unwrap();
+    let mut db = store.connect(false).unwrap();
+    let Some(ClaimedJob::Authored(claim, spec)) =
+        JobStore::claim_due_on(&mut db, due, |_| Ok(())).unwrap()
+    else {
+        panic!("expected workflow to be due");
+    };
+    let (_stop, signal) = tokio::sync::watch::channel(false);
+    authored_execution::execute(store.clone(), runtime.clone(), claim, spec, signal)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn approval_changes_during_runner_admission_distinguish_tokens_from_accounts() {
+    use crate::{
+        access::{AccountError, Caller, Slot, SlotScope},
+        apps::runtime::{InvocationError, StepAccess},
+    };
+    for (reviewed, replace_account) in [(true, false), (true, true), (false, false), (false, true)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, runtime, accounts, owner) = authored_fixture(dir.path()).await;
+        let runtime = runtime.with_activity(crate::activity::Activity::open(dir.path()).unwrap());
+        accounts
+            .unlock(crate::access::VaultKey::new(zeroize::Zeroizing::new(
+                [2; 32],
+            )))
+            .unwrap();
+        let slot = Slot {
+            name: "reporter",
+            oauth_origin: None,
+            provider: "https://reporter.example.test",
+            scope: SlotScope::Personal,
+            many: false,
+        };
+        let link = |secret| {
+            let account = accounts
+                .create_account(&owner, slot.provider, "Work", secret)
+                .unwrap();
+            accounts
+                .link("ledger", &owner, &slot, Some(&account.id))
+                .unwrap();
+            account.id
+        };
+        let id = link(b"fixture");
+        let input = json!({"text":"test"});
+        let (workflow, step) = if reviewed {
+            ("gated", "requires approval")
+        } else {
+            ("quick", "save")
+        };
+        let request = AuthoredStartInput {
+            workflow: workflow.into(),
+            input: input.clone(),
+            key: None,
+        };
+        let run = runtime
+            .begin_authored_run(&store, &owner, "ledger", false, request)
+            .unwrap();
+        let tool = if reviewed {
+            execute_authored(&store, &runtime).await;
+            let review = store
+                .authored_run("ledger", &run.id, |_| true)
+                .unwrap()
+                .review
+                .unwrap();
+            let approval = accounts
+                .workflow_approval_key("ledger", Caller::User(&owner), &slot, &id)
+                .unwrap();
+            let bindings = ApprovalBindings::from([("reporter".into(), approval)]);
+            store
+                .approve_reviewed("ledger", &review.id, &input, &bindings)
+                .unwrap();
+            review.tool
+        } else {
+            "record".into()
+        };
+        let claim = store.claim_due(now_millis()).unwrap().unwrap();
+        let spec = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+            .unwrap()
+            .unwrap();
+        store.mark_dispatched(&claim, now_millis()).unwrap();
+        store.begin_authored_step(&claim, step).unwrap();
+        let execution = runtime.authored_execution(store, claim, &spec).unwrap();
+        let caller = execution.authorize().unwrap();
+        let runner = runtime.isolated_runner();
+        let occupied = [runner.admit().await.unwrap(), runner.admit().await.unwrap()];
+        let mut pending = Box::pin(
+            execution.tool(
+                caller,
+                tool,
+                input,
+                StepAccess::Mutation(
+                    authored::CheckpointBudget::for_step(spec.remaining_bytes, step, "mutation")
+                        .unwrap(),
+                ),
+                "test".into(),
+                Duration::from_secs(1),
+            ),
+        );
+        assert!(futures::poll!(&mut pending).is_pending());
+        if replace_account {
+            link(b"other");
+        } else {
+            accounts.reconnect(&owner, &id, b"replacement").unwrap();
+        }
+        drop(occupied);
+        let result = pending.await;
+        let activity = Connection::open(dir.path().join("activity.sqlite")).unwrap();
+        let attempts: i64 = activity
+            .query_row("SELECT count(*) FROM tool_runs", [], |row| row.get(0))
+            .unwrap();
+        let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM records", [], |row| row.get(0))
+            .unwrap();
+        if !reviewed && !replace_account {
+            assert_eq!(result.unwrap().value, json!({"text":"test"}));
+            assert_eq!((attempts, rows), (1, 1));
+        } else {
+            assert_eq!((attempts, rows), (0, 0));
+            if replace_account {
+                assert!(matches!(
+                    result,
+                    Err(InvocationError::Account(AccountError::StaleApproval))
+                ));
+            } else {
+                assert!(matches!(result, Err(InvocationError::ApprovalRequired)));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn busy_claim_read_defers_without_misreporting_an_unavailable_build() {
+    use authored::{Deferral, Progress};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let input = AuthoredStartInput {
+        workflow: "quick".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    let claim = store.claim_due(now_millis()).unwrap().unwrap();
+    let spec = JobStore::authored_state_on(&store.connect(false).unwrap(), &claim)
+        .unwrap()
+        .unwrap();
+    store.mark_dispatched(&claim, now_millis()).unwrap();
+    let hold = Connection::open(dir.path().join("jobs.sqlite")).unwrap();
+    hold.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let progress = authored_execution::advance(&store, &runtime, &claim, &spec).await;
+    drop(hold);
+    if let Progress::Fail(reason) = progress {
+        panic!("transient jobs lock reported as {reason}");
+    }
+    assert!(matches!(progress, Progress::Defer(Deferral::Busy)));
+    store
+        .record_authored_progress(&claim, 0, &progress)
+        .unwrap();
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    let deferred = store.authored_run("ledger", &run.id, |_| true).unwrap();
+    assert_eq!(deferred.status, "queued");
+    assert_eq!(deferred.step, None);
+    execute_authored(&store, &runtime).await;
+    execute_authored(&store, &runtime).await;
+    let done = store.authored_run("ledger", &run.id, |_| true).unwrap();
+    assert_eq!(done.status, "complete");
+    assert_eq!(done.output, Some(json!({"text":"once"})));
+    let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn busy_app_does_not_fail_a_delayed_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let input = AuthoredStartInput {
+        workflow: "delayed".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    let read = || store.authored_run("ledger", &run.id, |_| true).unwrap();
+    execute_authored(&store, &runtime).await;
+    assert_eq!(read().status, "waiting");
+    let app = dir.path().join("apps/ledger.sqlite3");
+    for (lock, step) in [
+        ("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE", "wait"),
+        ("BEGIN IMMEDIATE", "save"),
+    ] {
+        let hold = Connection::open(&app).unwrap();
+        hold.execute_batch(lock).unwrap();
+        execute_authored(&store, &runtime).await;
+        drop(hold);
+        let deferred = read();
+        assert_eq!(deferred.step.as_deref(), Some(step));
+        assert_eq!(deferred.error, None);
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    }
+    execute_authored(&store, &runtime).await;
+    execute_authored(&store, &runtime).await;
+    let done = read();
+    assert_eq!(done.status, "complete");
+    assert_eq!(done.output, Some(json!({"text":"once"})));
+    let data = Connection::open(app).unwrap();
+    assert_eq!(
+        data.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn saturated_runner_delays_final_workflow_replay_without_repeating_the_write() {
+    use crate::runner::RunnerError;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let input = AuthoredStartInput {
+        workflow: "quick".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    let execute = async |store: &JobStore| execute_authored(store, &runtime).await;
+    execute(&store).await;
+    assert_eq!(
+        store
+            .authored_run("ledger", &run.id, |_| true)
+            .unwrap()
+            .step
+            .as_deref(),
+        Some("save")
+    );
+    let runner = runtime.isolated_runner();
+    let saturate = || Box::pin(futures::future::join_all((0..8).map(|_| runner.admit())));
+    let mut occupied = saturate();
+    assert!(futures::poll!(&mut occupied).is_pending());
+    assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
+    for _ in 0..4 {
+        execute(&store).await;
+        assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+        let deferred = store.authored_run("ledger", &run.id, |_| true).unwrap();
+        assert_eq!(deferred.status, "queued");
+        assert_eq!(deferred.step.as_deref(), Some("save"));
+    }
+    drop(occupied);
+    drop(store);
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    store.recover(now_millis()).unwrap();
+    execute(&store).await;
+    let done = store.authored_run("ledger", &run.id, |_| true).unwrap();
+    assert_eq!(done.status, "complete");
+    assert_eq!(done.output, Some(json!({"text":"once"})));
+    let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+
+    let input = AuthoredStartInput {
+        workflow: "gated".into(),
+        input: json!({"text":"approved"}),
+        key: None,
+    };
+    let gated = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, input)
+        .unwrap();
+    execute(&store).await;
+    let review = store
+        .authored_run("ledger", &gated.id, |_| true)
+        .unwrap()
+        .review
+        .unwrap();
+    store.approve("ledger", &review.id).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN result TO unavailable")
+        .unwrap();
+    execute(&store).await;
+    let deferred = store.get(&gated.id).unwrap();
+    let due = deferred.summary.due_at;
+    let interrupted = store.claim_due(due).unwrap().unwrap();
+    store.mark_dispatched(&interrupted, due).unwrap();
+    store.recover(due).unwrap();
+    execute(&store).await;
+    let resumed = store.get(&gated.id).unwrap();
+    assert_eq!(resumed.summary.dispatched_at, None);
+    assert!(resumed.approved());
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
+        .unwrap();
+    let mut occupied = saturate();
+    assert!(futures::poll!(&mut occupied).is_pending());
+    assert!(matches!(runner.admit().await, Err(RunnerError::Busy)));
+    execute(&store).await;
+    let blocked = store.get(&gated.id).unwrap();
+    assert_eq!(
+        (
+            deferred.summary.dispatched_at,
+            blocked.summary.state,
+            blocked.approved()
+        ),
+        (None, State::Pending, true)
+    );
+    drop(occupied);
+    let active = [runner.admit().await.unwrap(), runner.admit().await.unwrap()];
+    execute(&store).await;
+    let waiting = store.get(&gated.id).unwrap();
+    assert_eq!(
+        (waiting.summary.state, waiting.approved()),
+        (State::Pending, true)
+    );
+    drop(active);
+    execute(&store).await;
+    execute(&store).await;
+    assert_eq!(
+        store.get(&gated.id).unwrap().result,
+        Some(json!({"text":"approved"}))
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM records WHERE text='approved'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn token_rotation_while_child_start_waits_for_storage_requires_fresh_review() {
+    use crate::{
+        access::{Accounts, Caller, Slot, SlotScope, VaultKey},
+        apps::{AppStore, runtime::AppRuntime},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (store, runtime, accounts, owner) = authored_fixture(profile).await;
+    let runtime = runtime.with_jobs(Some(store.clone()));
+    let key = || VaultKey::new(zeroize::Zeroizing::new([2; 32]));
+    accounts.unlock(key()).unwrap();
+    let slot = Slot {
+        name: "reporter",
+        oauth_origin: None,
+        provider: "https://reporter.example.test",
+        scope: SlotScope::Personal,
+        many: false,
+    };
+    let work = accounts
+        .create_account(&owner, slot.provider, "Work", b"fixture")
+        .unwrap();
+    accounts
+        .link("ledger", &owner, &slot, Some(&work.id))
+        .unwrap();
+    let input = json!({"text":"once"});
+    let request = AuthoredStartInput {
+        workflow: "delegate".into(),
+        input: input.clone(),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, request)
+        .unwrap();
+    let read = |store: &JobStore| store.authored_run("ledger", &run.id, |_| true).unwrap();
+    let approve = |store: &JobStore, accounts: &Accounts, id: &str| {
+        let credential = accounts
+            .workflow_approval_key("ledger", Caller::User(&owner), &slot, &work.id)
+            .unwrap();
+        let bindings = ApprovalBindings::from([("reporter".into(), credential)]);
+        store.approve_reviewed("ledger", id, &input, &bindings)
+    };
+    let effects = |store: &JobStore| {
+        let db = Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM records", [], |row| row.get(0))
+            .unwrap();
+        let jobs = store.list(Some("ledger"), 10).unwrap();
+        let children = jobs.iter().filter(|job| job.tool == "later").count();
+        (rows, children)
+    };
+    execute_authored(&store, &runtime).await;
+    let first = read(&store).review.unwrap();
+    approve(&store, &accounts, &first.id).unwrap();
+    {
+        let writer = Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let attempt = execute_authored(&store, &runtime);
+        tokio::pin!(attempt);
+        tokio::select! {
+            _ = runtime.child_start_requested.notified() => {}
+            _ = &mut attempt => panic!("the child must wait for the app transaction"),
+        }
+        accounts
+            .reconnect(&owner, &work.id, b"replacement")
+            .unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+        attempt.await;
+    }
+    assert_eq!(effects(&store), (0, 0));
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    drop((runtime, store, accounts));
+
+    let store = JobStore::open(profile.join("jobs.sqlite")).unwrap();
+    store.recover(now_millis()).unwrap();
+    let accounts = Arc::new(Accounts::open(profile).unwrap());
+    accounts.unlock(key()).unwrap();
+    let assets = env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let runtime = AppRuntime::open(
+        Path::new(&assets),
+        AppStore::open(profile).unwrap(),
+        accounts.clone(),
+    )
+    .unwrap()
+    .with_jobs(Some(store.clone()));
+    execute_authored(&store, &runtime).await;
+    let renewed = read(&store).review.unwrap();
+    assert_ne!(renewed.id, first.id);
+    assert_eq!(effects(&store), (0, 0));
+    assert!(matches!(
+        approve(&store, &accounts, &first.id),
+        Err(JobError::Conflict)
+    ));
+    approve(&store, &accounts, &renewed.id).unwrap();
+    for _ in 0..3 {
+        if read(&store).status == "complete" {
+            break;
+        }
+        execute_authored(&store, &runtime).await;
+    }
+    assert_eq!(read(&store).output, Some(input));
+    assert_eq!(effects(&store), (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn saturated_runner_does_not_reserve_receipts_for_an_interrupted_approval() {
+    use crate::runner::RunnerError;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runtime, _, owner) = authored_fixture(dir.path()).await;
+    let request = AuthoredStartInput {
+        workflow: "gated".into(),
+        input: json!({"text":"once"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, request)
+        .unwrap();
+    execute_authored(&store, &runtime).await;
+    let review = store
+        .authored_run("ledger", &run.id, |_| true)
+        .unwrap()
+        .review
+        .unwrap();
+    store.approve("ledger", &review.id).unwrap();
+    {
+        let runner = runtime.isolated_runner();
+        let mut occupied = Box::pin(futures::future::join_all((0..7).map(|_| runner.admit())));
+        assert!(futures::poll!(&mut occupied).is_pending());
+        let queued = async {
+            loop {
+                if let std::task::Poll::Ready(result) = futures::poll!(Box::pin(runner.admit())) {
+                    assert!(matches!(result, Err(RunnerError::Busy)));
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = queued => {}
+            _ = execute_authored(&store, &runtime) => panic!("the mutation must wait for admission"),
+        }
+    }
+    drop(store);
+    let store = JobStore::open(dir.path().join("jobs.sqlite")).unwrap();
+    assert_eq!(store.recover(now_millis()).unwrap().queued, 1);
+    let sibling = store.schedule(schedule(1, Effect::Local), 1).unwrap();
+    let recovered = store.get(&run.id).unwrap();
+    let eligible = store.claim_due(now_millis()).unwrap().unwrap();
+    assert_eq!(
+        (recovered.summary.dispatched_at, &eligible.job().summary.id),
+        (None, &sibling.id)
+    );
+    store.cancel(&sibling.id, now_millis()).unwrap();
+    let db = Connection::open(dir.path().join("apps/ledger.sqlite3")).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN result TO unavailable")
+        .unwrap();
+    execute_authored(&store, &runtime).await;
+    let deferred = store.get(&run.id).unwrap();
+    assert!(deferred.approved());
+    assert_eq!(deferred.summary.state, State::Pending);
+    let now = now_millis();
+    let sibling = store.schedule(schedule(now, Effect::Local), now).unwrap();
+    let eligible = store.claim_due(now).unwrap();
+    assert_eq!(
+        (
+            deferred.summary.dispatched_at,
+            eligible.map(|claim| claim.job().summary.id.clone())
+        ),
+        (None, Some(sibling.id.clone()))
+    );
+    store.cancel(&sibling.id, now).unwrap();
+    db.execute_batch("ALTER TABLE __runtap_job_receipts RENAME COLUMN unavailable TO result")
+        .unwrap();
+    let jobs = store.connect(false).unwrap();
+    for update in [
+        "dispatch ON authored_workflow_runs WHEN NEW.dispatch='mutation'",
+        "current_step ON authored_workflow_runs",
+    ] {
+        jobs.execute_batch(&format!(
+            "CREATE TRIGGER stall_dispatch BEFORE UPDATE OF {update}
+             BEGIN SELECT RAISE(ABORT,'storage unavailable'); END;"
+        ))
+        .unwrap();
+        execute_authored(&store, &runtime).await;
+        let stalled = store.get(&run.id).unwrap();
+        assert_eq!(
+            (
+                stalled.summary.state,
+                stalled.approved(),
+                stalled.summary.dispatched_at
+            ),
+            (State::Pending, true, None)
+        );
+        jobs.execute_batch("DROP TRIGGER stall_dispatch").unwrap();
+    }
+    execute_authored(&store, &runtime).await;
+    execute_authored(&store, &runtime).await;
+    assert_eq!(
+        store.get(&run.id).unwrap().result,
+        Some(json!({"text":"once"}))
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
+async fn workflow_commit_reads_links_while_account_storage_has_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (store, runtime, _, owner) = authored_fixture(profile).await;
+    let request = AuthoredStartInput {
+        workflow: "quick".into(),
+        input: json!({"text":"test"}),
+        key: None,
+    };
+    let run = runtime
+        .begin_authored_run(&store, &owner, "ledger", false, request)
+        .unwrap();
+    let data = Connection::open(profile.join("apps/ledger.sqlite3")).unwrap();
+    let accounts = Connection::open(profile.join("host.sqlite")).unwrap();
+    accounts.execute_batch("BEGIN IMMEDIATE").unwrap();
+    execute_authored(&store, &runtime).await;
+    accounts.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(store.get(&run.id).unwrap().summary.state, State::Pending);
+    assert_eq!(
+        data.query_row("SELECT count(*) FROM records", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let jobs = store.connect(false).unwrap();
+    let dispatched = async {
+        while !jobs
+            .query_row(
+                "SELECT dispatch IS 'mutation' FROM authored_workflow_runs WHERE job=?1",
+                [&run.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    data.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let attempt = execute_authored(&store, &runtime);
+    tokio::pin!(attempt);
+    tokio::select! {
+        _ = dispatched => {}
+        _ = &mut attempt => panic!("the mutation must wait for app storage"),
+    }
+    accounts.execute_batch("BEGIN IMMEDIATE").unwrap();
+    data.execute_batch("ROLLBACK").unwrap();
+    attempt.await;
+    accounts.execute_batch("ROLLBACK").unwrap();
+    let rows = data
+        .query_row("SELECT count(*) FROM records", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(
+        (store.get(&run.id).unwrap().summary.state, rows),
+        (State::Pending, 1)
+    );
+    execute_authored(&store, &runtime).await;
+    assert_eq!(
+        store.get(&run.id).unwrap().result,
+        Some(json!({"text":"test"}))
     );
 }

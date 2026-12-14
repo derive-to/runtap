@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::Subcommand;
-use reqwest::{Client, Method};
+use reqwest::{Client, Method, Response, StatusCode};
 use runtap::service::{Connection, Profile, Result};
 use serde_json::{Value, json};
 use url::Url;
@@ -25,7 +25,11 @@ pub enum AppCommand {
     /// Publish an exact staged revision
     Publish { id: String, revision: String },
     #[command(skip)]
-    Checkout { id: String, directory: PathBuf },
+    Checkout {
+        id: String,
+        directory: PathBuf,
+        create: bool,
+    },
     /// Package a clean Git checkout for CI staging
     SnapshotGit { directory: PathBuf },
     /// List staged and retained builds
@@ -51,8 +55,13 @@ pub enum AppCommand {
         #[arg(long)]
         run: Option<String>,
     },
-    /// List recurring work, including the latest run IDs
-    Schedules { id: String },
+    /// List up to 100 schedules, including the latest run IDs
+    Schedules {
+        id: String,
+        /// Continue with the cursor printed after the previous page
+        #[arg(long)]
+        after: Option<String>,
+    },
     /// Read the result of a call that paused for approval
     Approval { id: String },
     /// Approve a pending call when terminal approvals are enabled
@@ -83,7 +92,7 @@ pub enum AppCommand {
 #[derive(clap::Args, serde::Serialize)]
 pub struct CatalogSelection {
     entry: String,
-    /// Target app ID (defaults to the catalog entry)
+    /// Target app ID. Omit for a new installation. For updates, inspect the existing ID.
     id: Option<String>,
     #[arg(long)]
     feed: Option<String>,
@@ -98,7 +107,10 @@ pub struct CatalogSelection {
 impl CatalogSelection {
     fn body(&self) -> Value {
         let mut body = json!(self);
-        body["id"] = json!(self.id.as_ref().unwrap_or(&self.entry));
+        if self.id.is_none() {
+            body["id"] = json!(self.entry);
+            body["suggest_id"] = json!(true);
+        }
         body
     }
 }
@@ -126,8 +138,12 @@ impl AppClient {
                 | AppCommand::Checkout { .. }
                 | AppCommand::Activate { .. }
         );
-        let result = self.run(command).await?;
+        let mut next_after = None;
+        let result = self.run(command, &mut next_after).await?;
         println!("{}", serde_json::to_string_pretty(&result)?);
+        if let Some(after) = next_after {
+            eprintln!("More schedules available. For the next page, set --after {after}");
+        }
         if activation && result.get("review").is_some() {
             return Err("Activation review required. Inspect the JSON and use runtap app approve-deploy to confirm.".into());
         }
@@ -172,6 +188,11 @@ impl AppClient {
     }
 
     async fn request(&mut self, method: Method, url: Url, data: Option<Value>) -> Result<Value> {
+        let response = self.fetch(method, url, data).await?;
+        self.decode(response).await
+    }
+
+    async fn fetch(&mut self, method: Method, url: Url, data: Option<Value>) -> Result<Response> {
         let client = &self.client;
         let build = || {
             let request = client.request(method.clone(), url.clone());
@@ -180,16 +201,19 @@ impl AppClient {
                 None => request,
             }
         };
-        let response = match &mut self.authentication {
+        match &mut self.authentication {
             Authentication::Hosted {
                 profile,
                 credentials,
-            } => super::hosted::request(profile, &self.origin, client, credentials, build).await?,
-            Authentication::Local => build().send().await?,
-        };
+            } => super::hosted::request(profile, &self.origin, client, credentials, build).await,
+            Authentication::Local => Ok(build().send().await?),
+        }
+    }
+
+    async fn decode(&self, response: Response) -> Result<Value> {
         let status = response.status();
-        if status == reqwest::StatusCode::NO_CONTENT
-            || (status == reqwest::StatusCode::ACCEPTED
+        if status == StatusCode::NO_CONTENT
+            || (status == StatusCode::ACCEPTED
                 && !response
                     .headers()
                     .contains_key(reqwest::header::CONTENT_TYPE))
@@ -250,7 +274,7 @@ impl AppClient {
         Ok(body)
     }
 
-    async fn run(&mut self, command: AppCommand) -> Result<Value> {
+    async fn run(&mut self, command: AppCommand, next_after: &mut Option<String>) -> Result<Value> {
         match command {
             AppCommand::List => self.send(Method::GET, &["apps"], None).await,
             AppCommand::Create { id } => {
@@ -279,13 +303,32 @@ impl AppClient {
                 )
                 .await
             }
-            AppCommand::Checkout { id, directory } => {
+            AppCommand::Checkout {
+                id,
+                directory,
+                create,
+            } => {
                 let input =
                     tokio::task::spawn_blocking(move || super::git::package(&directory)).await??;
                 let commit = input["git_commit"].clone();
-                let result = self
-                    .send(Method::POST, &["apps", &id, "deploy"], Some(input))
-                    .await?;
+                let origin = self.origin.origin().ascii_serialization();
+                let (method, url) = if create {
+                    eprintln!("Creating private app {id} on {origin}");
+                    (Method::PUT, self.endpoint(&["apps", &id])?)
+                } else {
+                    eprintln!("Deploying {id} to {origin}");
+                    (Method::POST, self.endpoint(&["apps", &id, "deploy"])?)
+                };
+                let response = self.fetch(method, url, Some(input)).await?;
+                match response.status() {
+                    StatusCode::NOT_FOUND if !create => return Err(format!("No editable app named {id}. Check the target or create a private app with runtap deploy --new {id}.").into()),
+                    StatusCode::FORBIDDEN if create => return Err("Creating an app requires all-app access and terminal approvals on this device (403).".into()),
+                    StatusCode::UNPROCESSABLE_ENTITY | StatusCode::INTERNAL_SERVER_ERROR => {
+                        eprintln!("Run runtap check to test the build and migrations locally.");
+                    }
+                    _ => {}
+                }
+                let result = self.decode(response).await?;
                 if result.get("digest").is_some() && result["git_commit"] != commit {
                     eprintln!("No executable changes. Kept the active build and its schedules.");
                 }
@@ -350,9 +393,16 @@ impl AppClient {
                 }
                 Ok(outcome)
             }
-            AppCommand::Schedules { id } => {
-                self.send(Method::GET, &["apps", &id, "schedules"], None)
-                    .await
+            AppCommand::Schedules { id, after } => {
+                let mut url = self.endpoint(&["apps", &id, "schedules"])?;
+                if let Some(after) = after {
+                    url.query_pairs_mut().append_pair("after", &after);
+                }
+                let response = self.fetch(Method::GET, url, None).await?;
+                if let Some(cursor) = response.headers().get("x-runtap-next-after") {
+                    *next_after = Some(cursor.to_str()?.to_owned());
+                }
+                self.decode(response).await
             }
             AppCommand::Workflow { id, plan, run } => {
                 if let Some(run) = run {
@@ -399,46 +449,34 @@ impl AppClient {
                         ),
                     }
                 }
-                let query = query.unwrap_or_default().to_lowercase();
-                let matches_tool = |entry: &Value| {
-                    entry["capabilities"].as_array().is_some_and(|tools| {
-                        tools.iter().any(|name| {
-                            name.as_str()
-                                .is_some_and(|name| name.eq_ignore_ascii_case(&query))
-                        })
-                    })
-                };
-                let exact_tool = query.contains('_') && entries.iter().any(matches_tool);
-                entries.retain_mut(|entry| {
+                let search = runtap::catalog::search::Query::new(
+                    query.as_deref().unwrap_or_default(),
+                    entries.iter().filter_map(|entry| entry["id"].as_str()),
+                );
+                let mut hits = Vec::new();
+                for mut entry in entries {
+                    let names = |field: &str| {
+                        entry[field]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                    };
+                    let Some((rank, _)) = search.entry(
+                        entry["id"].as_str().unwrap_or_default(),
+                        entry["title"].as_str().unwrap_or_default(),
+                        entry["description"].as_str().unwrap_or_default(),
+                        names("capabilities"),
+                        names("without_account"),
+                    ) else {
+                        continue;
+                    };
                     if let Some(fields) = entry.as_object_mut() {
                         fields.remove("icon");
                     }
-                    if exact_tool {
-                        return matches_tool(entry)
-                            || ["id", "title"].iter().any(|key| {
-                                entry[*key]
-                                    .as_str()
-                                    .is_some_and(|s| s.eq_ignore_ascii_case(&query))
-                            });
-                    }
-                    if query.is_empty() {
-                        return true;
-                    }
-                    let mut text = ["id", "title", "description"]
-                        .map(|key| entry[key].as_str().unwrap_or_default())
-                        .join(" ");
-                    if let Some(names) = entry["capabilities"].as_array() {
-                        for name in names.iter().filter_map(Value::as_str) {
-                            text.push(' ');
-                            text.push_str(name);
-                        }
-                    }
-                    let text = text.to_lowercase().replace(['_', '-'], " ");
-                    query
-                        .split([' ', '_', '-'])
-                        .all(|word| text.contains(if word == "email" { "mail" } else { word }))
-                });
-                Ok(Value::Array(entries))
+                    hits.push((rank, entry));
+                }
+                Ok(Value::Array(search.ranked(hits)))
             }
             AppCommand::Install(selection) => {
                 let body = self.catalog_body(selection, false).await?;
@@ -450,6 +488,12 @@ impl AppClient {
                 let mut manifest = self
                     .send(Method::POST, &["catalog", "inspect"], Some(body.clone()))
                     .await?;
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("suggest_id");
+                }
+                if let Some(id) = manifest.get("install_id") {
+                    body["id"] = id.clone();
+                }
                 body["reviewed"] = manifest["reviewed"].clone();
                 manifest["install"] = body;
                 Ok(manifest)

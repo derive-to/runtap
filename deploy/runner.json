@@ -1,0 +1,44 @@
+{
+  "macos-arm64": {
+    "esbuild": {
+      "url": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
+      "archive": "1980cde09749094452b20d36ff267585ccb3f72749c7bc97291cd9996ccf5a2a",
+      "sha256": "10b6243df618d374bb2d5c9cfbe7052e1405f6aa4e53a6164f11a91b9f2e1384"
+    },
+    "workerd": {
+      "url": "https://registry.npmjs.org/@cloudflare/workerd-darwin-arm64/-/workerd-darwin-arm64-1.20261117.1.tgz",
+      "archive": "287a6aa5d9a93e79f374cbe9a532cf7102d62c4cb8a119729bc1a5f42838c124",
+      "sha256": "16b474b900aed8c5ee321c12e3a591e36879fce446cf3bf614dcfe3ff6c158b2"
+    }
+  },
+  "linux-arm64": {
+    "esbuild": {
+      "url": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
+      "archive": "a96dbfa41d3ef5dbd1ef22b1c10d5187be9267e86093a870f06402a7ec931596",
+      "sha256": "90bd269553d258e80b19e3ccab4f98f0831f87442a2f056510ce24fd1b425fc2"
+    },
+    "workerd": {
+      "url": "https://registry.npmjs.org/@cloudflare/workerd-linux-arm64/-/workerd-linux-arm64-1.20261117.1.tgz",
+      "archive": "951f850f8889f21abb1c6f4f695e2e5e25b397996941257d00b9f02759ff54bf",
+      "sha256": "37007f28648931403563dbb75c6c784c3be0755d3a8793877c0d7ef33d116b7c"
+    },
+    "bubblewrap": {
+      "sha256": "ff5add553bea12a45c18ebe6c67d3ed637052b869a1ca2fc5d74a6a2e8c5cce6"
+    }
+  },
+  "linux-amd64": {
+    "esbuild": {
+      "url": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+      "archive": "9573bb2233aab0f9ea7647d5cca9726113cc1768de61d66b17267f4db84488f6",
+      "sha256": "e1698a3d5c6c0798fee4fd3b5cc816651f460c63d390a7a26ea4beb0b1884100"
+    },
+    "workerd": {
+      "url": "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261117.1.tgz",
+      "archive": "b7fa7bcbde8fc42e97cab6e6e72967b518e71f787e74d1599ee36c0f1c019bb9",
+      "sha256": "2c950df972c039779162ed3803db9fe3f407b70709db2c9ef5a523b36cac4583"
+    },
+    "bubblewrap": {
+      "sha256": "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e"
+    }
+  }
+}

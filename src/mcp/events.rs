@@ -69,6 +69,13 @@ impl Subscription {
 
 pub struct EventWorker(JoinHandle<()>);
 
+impl EventWorker {
+    pub(crate) async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
 impl Drop for EventWorker {
     fn drop(&mut self) {
         self.0.abort();

@@ -9,30 +9,24 @@ pub(crate) use control::LocalCli;
 pub use profile::Profile;
 
 use std::{
-    fs::File,
     io::{self, Write},
     net::SocketAddrV4,
     path::Path,
     str::FromStr,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
+    extract::{DefaultBodyLimit, MatchedPath, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
 use futures::FutureExt;
-use tokio::{
-    net::TcpListener,
-    signal,
-    sync::Notify,
-    time::{Instant, sleep, timeout},
-};
+use tokio::{net::TcpListener, signal, sync::Notify, time::timeout};
 
 use crate::{
     access::{Accounts, Pairing, hosted, local_routes, oauth::OAuth, users::Users},
@@ -47,12 +41,16 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 pub type HostState = Arc<Host>;
 
+const HTTP_DRAIN: Duration = Duration::from_secs(3);
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(20);
+
 pub struct Host {
-    _lease: Option<Arc<File>>,
     profile: Profile,
     authority: String,
     origin: String,
     stop: Notify,
+    pub(crate) restoring: bool,
+    scheduler: Option<Scheduler>,
     updates: Option<tokio::sync::watch::Receiver<updates::Check>>,
     users: Arc<Users>,
     pairing: Option<Pairing>,
@@ -146,6 +144,7 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
         .route("/activity", get(web::dashboard))
         .route("/assets/{name}", get(web::asset))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/ready", get(readiness))
         .merge(hosted::routes())
         .merge(crate::access::cli::routes())
         .merge(deployment_auth)
@@ -165,42 +164,50 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
         .with_state(state)
 }
 
-pub async fn serve(profile: Profile, bind: SocketAddrV4, routes: Router<HostState>) -> Result<()> {
-    if !bind.ip().is_loopback() {
-        return Err("Local service must bind to loopback".into());
+async fn readiness(State(state): State<HostState>) -> StatusCode {
+    if state.scheduler.as_ref().is_some_and(Scheduler::ready) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
     }
-    serve_instance(profile, bind, None, routes, crate::net::PublicHttp::new()?).await
 }
 
-pub async fn serve_hosted(profile: Profile, bind: SocketAddrV4, origin: String) -> Result<()> {
-    let uri = Uri::from_str(&origin)?;
+fn hosted_authority(origin: &str) -> Result<String> {
+    let uri = Uri::from_str(origin)?;
     let authority = uri.authority().ok_or("Enter the public HTTPS origin")?;
     if uri.scheme_str() != Some("https")
         || authority.as_str().contains('@')
         || origin != format!("https://{authority}")
-        || url::Url::parse(&origin)?.origin().ascii_serialization() != origin
+        || url::Url::parse(origin)?.origin().ascii_serialization() != origin
     {
         return Err("Use a canonical HTTPS origin without a path or default port".into());
     }
-    serve_instance(
-        profile,
-        bind,
-        Some((origin.clone(), authority.to_string())),
-        Router::new(),
-        crate::net::PublicHttp::new()?,
-    )
-    .await
+    Ok(authority.to_string())
 }
 
-async fn serve_instance(
-    profile: Profile,
-    bind: SocketAddrV4,
-    public: Option<(String, String)>,
-    routes: Router<HostState>,
-    public_http: crate::net::PublicHttp,
-) -> Result<()> {
+pub fn serve(profile: Profile, bind: SocketAddrV4, origin: Option<String>) -> Result<()> {
+    let public = match origin {
+        Some(origin) => {
+            let authority = hosted_authority(&origin)?;
+            Some((origin, authority))
+        }
+        None if bind.ip().is_loopback() => None,
+        None => return Err("Local service must bind to loopback".into()),
+    };
+    run_daemon(
+        &profile,
+        serve_instance(
+            profile.clone(),
+            bind,
+            public,
+            crate::net::PublicHttp::new()?,
+        ),
+    )
+}
+
+fn run_daemon(profile: &Profile, service: impl Future<Output = Result<()>>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_millis(150);
-    let lease = Arc::new(loop {
+    let _lease = loop {
         if let Some(lease) = profile.claim()? {
             break lease;
         }
@@ -209,9 +216,22 @@ async fn serve_instance(
                 "This profile is already running. Use runtap status or runtap start.".into(),
             );
         }
-        sleep(Duration::from_millis(5)).await;
-    });
-    profile.bind_mode(public.as_ref().map(|(origin, _)| origin.as_str()))?;
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(service)
+}
+
+async fn serve_instance(
+    profile: Profile,
+    bind: SocketAddrV4,
+    public: Option<(String, String)>,
+    public_http: crate::net::PublicHttp,
+) -> Result<()> {
+    let new_profile = profile.bind_mode(public.as_ref().map(|(origin, _)| origin.as_str()))?;
     profile.clear_registration()?;
     let terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     let mut bind = bind;
@@ -235,14 +255,26 @@ async fn serve_instance(
         users.prepare_local_operator()?;
     }
     let accounts = Arc::new(Accounts::open(profile.dir())?);
-    open_configured_vault(&accounts, public.is_none().then_some(&profile))?;
+    if let Some(key) = configured_key(public.is_none().then_some(&profile), accounts.has_vault()?)?
+    {
+        accounts.unlock(key).map_err(vault_error)?;
+    }
     let apps = AppStore::open(profile.dir())?;
     accounts.recover_app_claims(|app, stage| apps.discard_interrupted_app(app, stage))?;
     if let Err(error) = apps.clear_interrupted_apps() {
         eprintln!("App publication scratch cleanup failed: {error}");
     }
+    let restoring = if public.is_some() {
+        std::env::var_os("RUNTAP_RESTORE_HOLD").is_some_and(|hold| !hold.is_empty())
+    } else {
+        profile.local_restore_hold()?
+    };
     let mut activity = Activity::open(profile.dir())?;
-    let trace_export = activity.enable_export();
+    let trace_export = if restoring {
+        None
+    } else {
+        activity.enable_export()
+    };
     let runtime = std::env::var_os("RUNTAP_RUNNER_ASSETS")
         .map(|path| {
             AppRuntime::with_client(
@@ -255,6 +287,7 @@ async fn serve_instance(
         .transpose()?
         .map(|runtime| runtime.with_activity(activity.clone()));
     let store = JobStore::open(profile.dir().join("jobs.sqlite"))?;
+    store.stop_revoked_work(users.revoked_ids()?, crate::jobs::now_millis())?;
     for app in accounts.pending_app_cleanup()? {
         store.stop_retired_app(&app, crate::jobs::now_millis())?;
         if apps.remove_retired_files(&app).is_ok() {
@@ -262,13 +295,18 @@ async fn serve_instance(
         }
     }
     apps.recover_page_updates(&store)?;
-    let jobs = Some(store);
-    let runtime = runtime.map(|runtime| runtime.with_jobs(jobs.clone()));
-    let scheduler = jobs
-        .clone()
-        .zip(runtime.clone())
-        .map(|(jobs, runtime)| Scheduler::spawn(jobs, runtime))
-        .transpose()?;
+    let runtime = runtime.map(|runtime| runtime.with_jobs(Some(store.clone())));
+    let scheduler = if restoring {
+        store
+            .recover_restored(runtime.as_ref(), crate::jobs::now_millis())
+            .await?;
+        None
+    } else {
+        runtime
+            .clone()
+            .map(|runtime| Scheduler::spawn(store.clone(), runtime))
+            .transpose()?
+    };
     let oauth = OAuth::new(accounts.clone());
     let remote = Remote::open(profile.dir(), accounts.clone())?;
     let (origin, authority, pairing, registration) = match public {
@@ -280,7 +318,7 @@ async fn serve_instance(
             Some(connection),
         ),
     };
-    let (updates, update_worker) = if pairing.is_none() {
+    let (updates, update_worker) = if pairing.is_none() && !restoring {
         updates::start(&profile, &public_http).unzip()
     } else {
         (None, None)
@@ -288,13 +326,12 @@ async fn serve_instance(
     let state = Arc::new(Host {
         page_assets: apps::page::PageAssets::default(),
         app_lifecycle: Default::default(),
-        _lease: Some(lease.clone()),
         pairing,
         users,
         accounts,
         apps,
         runtime,
-        jobs,
+        jobs: Some(store),
         remote,
         public_http,
         activity,
@@ -302,17 +339,22 @@ async fn serve_instance(
         authority,
         origin,
         stop: Notify::new(),
+        restoring,
+        scheduler,
         updates,
     });
     let dispatch = Arc::new(PublishedTools::for_host(&state)?);
-    let _events = dispatch.spawn_event_delivery();
+    if let Some(binding) = new_profile {
+        profile.write_durable("instance-mode", binding.as_bytes())?;
+    }
+    let events = (!restoring).then(|| dispatch.spawn_event_delivery());
     let dashboard_origin: Arc<str> = state.origin().into();
-    let mut routes = routes.merge(oauth.routes()).merge(mcp::routes(
+    let mut routes = oauth.routes().merge(mcp::routes(
         state.accounts.clone(),
         dispatch.clone(),
         dashboard_origin.clone(),
     ));
-    let _stdio = if state.is_hosted() {
+    let stdio = if state.is_hosted() || restoring {
         None
     } else {
         routes = routes.merge(mcp::stdio_grant_routes(state.accounts.clone()));
@@ -366,34 +408,47 @@ async fn serve_instance(
             if let Some(worker) = &update_worker {
                 worker.release_waiters();
             }
-            match timeout(Duration::from_secs(3), &mut service).await {
+            match timeout(HTTP_DRAIN, &mut service).await {
                 Ok(result) => result.map_err(Into::into),
                 Err(_) => Err("Service stopped at the graceful shutdown deadline".into()),
             }
         },
     };
-    if let Some(scheduler) = scheduler {
-        scheduler.stop().await;
-    }
-    if let Some(worker) = update_worker {
-        worker.stop().await;
-    }
-    state.accounts.wait_for_provider_requests().await;
-    if let Some(worker) = trace_export {
-        worker.stop().await;
-    }
+    timeout(SHUTDOWN_BUDGET - HTTP_DRAIN, async {
+        if let Some(events) = events {
+            events.stop().await;
+        }
+        if let Some(bridge) = stdio {
+            bridge.stop().await;
+        }
+        if let Some(scheduler) = &state.scheduler {
+            scheduler.stop().await;
+        }
+        if let Some(worker) = update_worker {
+            worker.stop().await;
+        }
+        state.accounts.wait_for_provider_requests().await;
+        if let Some(worker) = trace_export {
+            worker.stop().await;
+        }
+    })
+    .await
+    .map_err(|_| "Background shutdown deadline reached. Check interrupted runs after restart.")?;
     result
 }
 
-fn open_configured_vault(accounts: &Accounts, local: Option<&Profile>) -> Result<()> {
+fn configured_key(
+    local: Option<&Profile>,
+    initialized: bool,
+) -> Result<Option<crate::access::VaultKey>> {
     use std::{
         io::Read,
         os::unix::fs::{MetadataExt, OpenOptionsExt},
     };
     let path = match (std::env::var_os("RUNTAP_VAULT_KEY_FILE"), local) {
         (Some(path), _) => std::path::PathBuf::from(path),
-        (None, Some(profile)) => profile.vault_key(accounts.has_vault()?)?,
-        (None, None) => return Ok(()),
+        (None, Some(profile)) => profile.vault_key(initialized)?,
+        (None, None) => return Ok(None),
     };
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK)
         .open(&path).map_err(|error|format!("Cannot open the vault key at {}. Restore the original key before starting. {error}",path.display()))?;
@@ -406,13 +461,18 @@ fn open_configured_vault(accounts: &Accounts, local: Option<&Profile>) -> Result
     let mut secret = zeroize::Zeroizing::new([0; 32]);
     hex::decode_to_slice(encoded.trim(), &mut *secret)
         .map_err(|_| "The vault key must contain 64 hex digits")?;
-    accounts
-        .unlock(crate::access::VaultKey::new(secret))
-        .map_err(|e|match e {
-            crate::access::AccountError::Cipher => "Cannot unlock the account vault. Restore its original key.",
-            _ => "Cannot open the account database. Check profile permissions and available disk space.",
-        })?;
-    Ok(())
+    Ok(Some(crate::access::VaultKey::new(secret)))
+}
+
+fn vault_error(error: crate::access::AccountError) -> &'static str {
+    match error {
+        crate::access::AccountError::Cipher => {
+            "Cannot unlock the account vault. Restore its original key."
+        }
+        _ => {
+            "Cannot open the account database. Check profile permissions and available disk space."
+        }
+    }
 }
 
 async fn shutdown(state: HostState, mut terminate: signal::unix::Signal) {
@@ -421,13 +481,57 @@ async fn shutdown(state: HostState, mut terminate: signal::unix::Signal) {
         _ = terminate.recv() => {}
         _ = signal::ctrl_c() => {}
     }
+    if let Some(scheduler) = &state.scheduler {
+        scheduler.request_stop();
+    }
 }
 
 async fn host_boundary(State(state): State<HostState>, request: Request, next: Next) -> Response {
     if one_header(request.headers(), header::HOST) != Some(state.authority.as_str()) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
+    if state.restoring && !allowed_during_restore(&request) {
+        return api::ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This action is on hold until the operator resumes the restored instance.",
+        )
+        .into_response();
+    }
     state.activity.request(request, next).await
+}
+
+fn allowed_during_restore(request: &Request) -> bool {
+    let Some(route) = request.extensions().get::<MatchedPath>() else {
+        return false;
+    };
+    let path = route.as_str();
+    match *request.method() {
+        Method::GET | Method::HEAD => match path {
+            "/mcp" | "/api/apps/{app}/accounts/{slot}/authorize" => false,
+            "/api/catalog" => request.uri().query() == Some("feed=local"),
+            _ => !path.starts_with("/api/webhooks/"),
+        },
+        Method::POST => matches!(
+            path,
+            "/api/pair" | "/api/sign-in" | "/api/enroll" | "/api/sso/start" | "/api/sso/callback"
+        ),
+        Method::PUT => path == "/api/members/{id}/apps/{app}",
+        Method::PATCH => path == "/api/apps/{id}/schedules/{schedule}",
+        Method::DELETE => matches!(
+            path,
+            "/api/session"
+                | "/api/members/{id}"
+                | "/api/cli/sessions/{id}"
+                | "/api/mcp/grants/{id}"
+                | "/api/oauth/clients/{id}"
+                | "/api/apps/{id}/jobs/{job}"
+                | "/api/apps/{id}/schedules/{schedule}"
+                | "/api/apps/{id}/workflows/{workflow}"
+                | "/api/apps/{id}/workflow-runs/{run}"
+                | "/api/apps/{id}/webhooks/{webhook}"
+        ),
+        _ => false,
+    }
 }
 
 async fn dashboard_headers(request: Request, next: Next) -> Response {
@@ -467,7 +571,6 @@ pub(crate) fn hosted_test_state(
     Arc::new(Host {
         page_assets: apps::page::PageAssets::default(),
         app_lifecycle: Default::default(),
-        _lease: None,
         pairing: None,
         users,
         apps,
@@ -486,6 +589,8 @@ pub(crate) fn hosted_test_state(
             .to_string(),
         origin: origin.into(),
         stop: Notify::new(),
+        restoring: false,
+        scheduler: None,
         updates: None,
     })
 }
@@ -498,19 +603,14 @@ mod tests {
     fn blocking_request_keeps_the_profile_leased_after_the_server_drops_its_state() {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::open(Some(directory.path().join("profile"))).unwrap();
-        let mut host = hosted_test_state(
-            profile.clone(),
-            Arc::new(Accounts::open(profile.dir()).unwrap()),
-            Arc::new(Users::open(profile.dir()).unwrap()),
-            crate::net::PublicHttp::new().unwrap(),
-            None,
-            "https://fixture.invalid",
-        );
-        Arc::get_mut(&mut host).unwrap()._lease = profile.claim().unwrap().map(Arc::new);
-        let running_request = host.clone();
-        drop(host);
-        assert!(profile.claim().unwrap().is_none());
-        drop(running_request);
+        let worker = profile.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        run_daemon(&profile, async move {
+            tokio::task::spawn_blocking(move || sent.send(worker.is_active().unwrap()).unwrap());
+            Ok(())
+        })
+        .unwrap();
+        assert!(received.try_recv().unwrap());
         assert!(profile.claim().unwrap().is_some());
     }
 }

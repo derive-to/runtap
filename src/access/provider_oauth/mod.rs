@@ -23,7 +23,7 @@ use super::{
 };
 use custom::CustomPending;
 use server::{Discovery, GrantKind, ServerDeclaration, reject_host_origin};
-use token::TokenBundle;
+pub(super) use token::TokenBundle;
 
 const FLOW_TTL: Duration = Duration::from_secs(600);
 const MAX_PENDING: usize = 256;
@@ -36,6 +36,8 @@ enum Error {
     State,
     Version,
     ConfigurationChanged,
+    EndpointsChanged,
+    UnexpectedPermissions,
     Rejected,
     Unavailable,
     Busy,
@@ -69,7 +71,7 @@ struct Pending {
     target: Target,
 }
 
-enum Target {
+pub(super) enum Target {
     New(String),
     Existing(String),
 }
@@ -216,15 +218,17 @@ impl Accounts {
             if bundle.grant.provider != resource {
                 return Err(AccountError::Cipher);
             }
-            let fresh = bundle.grant
-                .refresh(&http, bundle.refresh_token(), bundle.identity()).await
+            let fresh = bundle
+                .grant
+                .refresh(&http, bundle.refresh_token(), bundle.identity())
+                .await
                 .map_err(|error| match error {
                     Error::Unavailable | Error::Busy => AccountError::ProviderUnavailable,
                     _ => AccountError::Reconnect,
                 })?;
             let encoded = fresh.encode()?;
             let stored = accounts.replace_oauth(&resource, &version, &encoded);
-            if matches!(&stored, Err(AccountError::Sql(rusqlite::Error::SqliteFailure(error, _))) if matches!(error.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) {
+            if matches!(&stored, Err(AccountError::Sql(error)) if crate::sqlite::busy(error)) {
                 accounts.replace_oauth(&resource, &version, &encoded)?;
             } else {
                 stored?;

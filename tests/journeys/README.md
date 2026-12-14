@@ -1,26 +1,32 @@
 # Test a packaged release
 
-Run commands from the repository root with Node 24, OpenSSL 3 and a verified
-runtime. Use a disposable home for the processes under test. The browser
-fixtures use Playwright with Chromium installed.
+On Apple silicon, follow the [build instructions](../../DEVELOPMENT.md).
+From a clean checkout, set `CATALOG` to the archive named in
+[deploy/catalog.lock](../../deploy/catalog.lock). Then run the suite or
+select individual checks. Each invocation builds its own release.
 
 ```sh
-npm ci --prefix tests/journeys/mcp --ignore-scripts
-export RUNTAP_BROWSER_MODULE=/absolute/path/to/playwright/index.mjs
-export RUNTAP_MCP_BROWSER_MODULE="$RUNTAP_BROWSER_MODULE"
-export RUNTAP_BROWSER_EXECUTABLE=/absolute/path/to/chromium
-export RUNTAP_MCP_BROWSER_EXECUTABLE="$RUNTAP_BROWSER_EXECUTABLE"
-export RUNTAP_CLI_TEST_BIN=/absolute/path/to/runtap
-node tests/fixtures/dashboard-first-run.mjs "$RUNTAP_CLI_TEST_BIN"
-node tests/fixtures/tool-forms.mjs "$RUNTAP_CLI_TEST_BIN"
-node src/mcp/fixtures/connection.mjs "$RUNTAP_CLI_TEST_BIN"
-node src/mcp/fixtures/groups.mjs "$RUNTAP_CLI_TEST_BIN"
+python3 tests/verify.py --catalog "$CATALOG"
+python3 tests/verify.py --catalog "$CATALOG" --only portfolio hosted-navigation
+python3 tests/verify.py --help
 ```
 
-The first two journeys cover installation, authoring, validation, execution
-and scheduling. The next two cover tool selection, grant scope, membership
-and revocation. The local MCP package pins the official client for these tests
-and the remote connector fixture.
+Open the output directory printed at startup. The `checks.tsv` file pairs
+each outcome with a full commit ID. A focused run covers only the named checks.
+Each log starts with the command that ran. Keep the output private.
+
+| Check | What to inspect |
+| --- | --- |
+| `approvals` | Policy and user denial leave zero writes. Compare the approved payload with the physical SQLite rows after replay and the tool result after restart. |
+| `approval-entrypoints` | One reviewed write across concurrent decisions, browser edits, scheduled work, changed access and interrupted responses. |
+| `portfolio` | Installed first visit, service search, keyboard navigation, narrow layouts, approval editing, identity changes, shared access, busy schedules and error recovery. Screenshots are under `screens/portfolio/`. |
+| `connection`, `first-run` | Discovery and client setup with the independent catalog. |
+| `groups`, `hosted-navigation`, `diagnostics` | Separate operator and member sessions on loopback HTTPS, revocation, invitations and private diagnostics. |
+| `installed`, `release` | Fresh install, restart, safe removal and reinstall of a local profile. |
+
+The browser tests use the locked Playwright release and a fresh profile.
+The MCP client comes from the official SDK. Verify the independent catalog
+itself in its own repository.
 
 - [MCP transport and permission checks](../../src/mcp/fixtures/README.md)
 - [Provider sign-in and webhook fixtures](provider-oauth/README.md)

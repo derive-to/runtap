@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -79,29 +80,29 @@
 
 {#if session.instance?.hosted}
   <section id="device-login" class="stack">
-    <form id="device-enter-code" class="panel" method="post" onsubmit={check}>
-      <label for="device-code">Code from your terminal</label>
+    <form id="device-enter-code" data-slot="card" method="post" onsubmit={check}>
+      <Label for="device-code">Code from your terminal</Label>
       <Input id="device-code" type="text" autocomplete="off" spellcheck={false} maxlength={16} required readonly={pending || Boolean(review)} bind:value={code} bind:ref={codeInput} />
       <Button type="submit" id="check-device-code" disabled={pending || Boolean(review)}>Review access</Button>
     </form>
     {#if review}
-      <form id="device-review" class="panel" method="post" onsubmit={event => { event.preventDefault(); void decide(true); }}>
+      <form id="device-review" data-slot="card" method="post" onsubmit={event => { event.preventDefault(); void decide(true); }}>
         <p>Review access for code <code id="reviewed-device-code">{review.code}</code>.</p>
-        <label for="device-app-scope">App access</label>
+        <Label for="device-app-scope">App access</Label>
         <NativeSelect id="device-app-scope" bind:value={scope} bind:ref={scopePicker}>
           <option value="selected">Selected apps</option>
           <option value="all">All apps I can access</option>
         </NativeSelect>
         <div id="device-apps" hidden={scope === "all"}>
           {#each review.apps as app (app)}
-            <label><Checkbox value={app} bind:group={selected} />{app}</label>
+            <Label><Checkbox value={app} bind:group={selected} />{app}</Label>
           {/each}
         </div>
         {#if scope === "all"}
-          <label><Checkbox bind:checked={workflows} /> Create workflows and read runs across apps</label>
+          <Label><Checkbox bind:checked={workflows} /> Create workflows and read runs across apps</Label>
           <p>Scheduled work continues after this device disconnects. Stop it in Runs.</p>
         {/if}
-        <label for="device-approval-mode">Where to review tool approvals</label>
+        <Label for="device-approval-mode">Where to review tool approvals</Label>
         <NativeSelect id="device-approval-mode" bind:value={approval}>
           <option value="browser">In this browser</option>
           <option value="terminal">In the terminal</option>

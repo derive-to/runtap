@@ -35,33 +35,9 @@ pub(super) struct HookLease {
     jobs: JobStore,
     hook: ManagedHook,
     handling: bool,
-    transaction: Arc<tokio::sync::OnceCell<Arc<InvocationTransaction>>>,
 }
 
 impl HookLease {
-    pub(super) async fn transaction(
-        &self,
-        runtime: &AppRuntime,
-    ) -> Result<Arc<InvocationTransaction>> {
-        let opened = self
-            .transaction
-            .get_or_try_init(|| async {
-                let (store, app, version) = (
-                    runtime.apps.clone(),
-                    self.hook.app.clone(),
-                    self.hook.version.clone(),
-                );
-                let transaction = tokio::task::spawn_blocking(move || {
-                    InvocationTransaction::begin(&store, &app, &version, None)
-                })
-                .await
-                .map_err(|_| StoreError::Invalid("webhook transaction"))??;
-                Ok::<_, InvocationError>(Arc::new(transaction))
-            })
-            .await?;
-        Ok(opened.clone())
-    }
-
     pub(super) fn confirm(
         &self,
         runtime: &AppRuntime,
@@ -127,6 +103,7 @@ impl AppRuntime {
         let old_slot = managed_slot(&stored, &hook.slot)?;
         let slot = managed_slot(&current, &hook.slot)?;
         if old_slot.provider != slot.provider
+            || old_slot.oauth_origin != slot.oauth_origin
             || old_slot.scope != slot.scope
             || stored.webhooks.get(&hook.name) != current.webhooks.get(&hook.name)
         {
@@ -168,14 +145,13 @@ impl AppRuntime {
         let caller = if hook.subject.is_empty() {
             InvokeAs::Background
         } else {
-            InvokeAs::ScheduledUser(Principal::new(hook.subject.clone()))
+            InvokeAs::ScheduledUser(Principal::new(hook.subject.clone()), None)
         };
         let handling = matches!(&action, HookAction::Handle(_));
         let lease = HookLease {
             jobs,
             hook: hook.clone(),
             handling,
-            transaction: Arc::default(),
         };
         lease.confirm(self, &caller, manifest)?;
         let span = self.activity.as_ref().map(|activity| {
@@ -190,17 +166,9 @@ impl AppRuntime {
         });
         let context = Arc::new(ApplicationContext {
             approved_bindings: Some([(hook.slot.clone(), hook.account.clone())].into()),
-            events: Mutex::new(PendingEvents {
-                records: Vec::new(),
-                accounts: [EventAccountBinding {
-                    account: hook.account.clone(),
-                    slot: hook.slot.clone(),
-                    personal: !hook.subject.is_empty(),
-                }]
-                .into(),
-            }),
             trace: span.as_ref().map(crate::activity::Span::recorder),
-            authority: ExecutionAuthority::ManagedWebhook(lease.clone()),
+            authority: ExecutionAuthority::ManagedWebhook(Box::new(lease)),
+            transaction: handling.then(OnceCell::new),
             ..ApplicationContext::new(
                 self,
                 hook.app.clone(),
@@ -216,6 +184,8 @@ impl AppRuntime {
         let result = async {
             let result = self
                 .runner
+                .admit()
+                .await?
                 .execute(
                     &build,
                     Invocation::Webhook(&hook.name, invocation),
@@ -231,17 +201,8 @@ impl AppRuntime {
                 let accepted = result["status"]
                     .as_u64()
                     .is_some_and(|status| (200..300).contains(&status));
-                let emitted = !context
-                    .events
-                    .lock()
-                    .map_err(|_| StoreError::Invalid("event buffer"))?
-                    .records
-                    .is_empty();
-                if accepted && (lease.transaction.get().is_some() || emitted) {
-                    let transaction = lease.transaction(self).await?;
-                    tokio::task::spawn_blocking(move || context.commit(&transaction, &Value::Null))
-                        .await
-                        .map_err(|_| StoreError::Invalid("webhook commit"))??;
+                if accepted {
+                    return Ok(context.commit(result).await?.value);
                 }
             }
             Ok(result)
@@ -260,15 +221,7 @@ pub(crate) fn managed_slot<'a>(manifest: &'a Manifest, name: &'a str) -> Result<
         .get(name)
         .filter(|slot| !slot.many)
         .ok_or(InvocationError::Forbidden)?;
-    Ok(Slot {
-        name,
-        provider: slot.provider(),
-        many: false,
-        scope: match slot.scope {
-            AccountScope::App => SlotScope::App,
-            AccountScope::Personal => SlotScope::Personal,
-        },
-    })
+    Ok(Slot::for_account(name, slot))
 }
 
 pub(crate) fn managed_definition<'a>(

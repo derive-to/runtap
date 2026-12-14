@@ -68,7 +68,7 @@ try {
     }).map(([path, value]) => ({ path, base64: Buffer.from(value).toString("base64") }));
     const saved = await json("/api/apps/board/source", "PUT", { revision, files }, 200);
     const deployed = await json("/api/apps/board/deploy", "POST", { revision: saved.revision }, 200);
-    return { revision: saved.revision, version: deployed.digest };
+    return { revision: saved.revision, version: deployed.digest, files };
   }
   const first = await deploy("Board ready");
   const { chromium } = await import(process.env.RUNTAP_BROWSER_MODULE);
@@ -109,11 +109,85 @@ try {
   assert.equal(await leasedRange.text(), "h1");
   const wrongKey = leasedAsset.replace(/\/[a-f0-9]{64}\/assets\//, `/${"0".repeat(64)}/assets/`);
   assert.equal((await fetch(origin + wrongKey)).status, 404);
-  await deploy("Board updated", first.revision);
+  const updated = await deploy("Board updated", first.revision);
   await inside.getByRole("heading", { name: "Board updated" }).waitFor();
   assert.equal((await api(asset)).status, 404);
   assert.equal((await fetch(origin + leasedAsset)).status, 404);
   console.log("PASS authenticated app page loads versioned JavaScript and CSS, calls its app tool and reloads after activation.");
+
+  const rule = await json("/api/apps/board/schedules", "POST", {
+    tool: "status", input: {}, run_as: "personal", due_at: Date.now() + 3600000, every_seconds: 3600,
+  }, 201);
+  const control = "/api/apps/board/schedules/" + rule.id;
+  await json(control, "PATCH", { paused: true }, 200);
+  updated.files.find(file => file.path === "page-assets/main.css").base64 = Buffer.from("h1{color:navy}").toString("base64");
+  await json("/api/apps/board/source", "PUT", { revision: updated.revision, files: updated.files }, 200);
+  await page.goto(origin + "/apps?app=board&view=deployments");
+  const deployment = page.waitForResponse(response => response.url().endsWith("/api/apps/board/deploy"));
+  await page.getByRole("button", { name: "Deploy revision" }).click();
+  const deployed = await deployment;
+  assert.equal(deployed.status(), 202);
+  const pageBuild = (await deployed.json()).review.version.digest;
+  await page.locator("#activation-review").getByText(/Paused schedules \(1\).*restore/i).waitFor();
+  await page.getByRole("button", { name: "Confirm activation" }).click();
+  await page.getByText("Build activated.", { exact: true }).waitFor();
+  await page.goto(origin + "/apps?app=board&view=runs&schedule=" + rule.id);
+  const row = page.locator("#schedule-" + rule.id);
+  await row.getByText("Restore build " + updated.version.slice(0, 8), { exact: false }).waitFor();
+  assert.equal((await api(control, "PATCH", { paused: false })).status, 409);
+  await json("/api/apps/board/active", "POST", { digest: updated.version }, 200);
+  await page.reload();
+  const resumption = page.waitForResponse(response => response.url().endsWith(control) && response.request().method() === "PATCH");
+  await row.getByRole("button", { name: "Enable schedule" }).click();
+  const response = await resumption;
+  assert.equal(response.status(), 200);
+  const resumed = await response.json();
+  assert.equal(resumed.version, updated.version);
+  assert.equal(resumed.paused, false);
+  console.log("PASS a page update warns about paused schedules and Runs identifies the build that restores them.");
+
+  const owner = "/api/apps/reserved-name";
+  const source = await json(owner + "/source", "PUT", { files: updated.files.filter(file => file.path === "app.ts") }, 200);
+  await json(owner + "/deploy", "POST", { revision: source.revision }, 200);
+  const plan = await json(owner + "/workflows", "POST", {
+    run_as: "personal", due_at: Date.now() + 3600000, every_seconds: 3600,
+    steps: [
+      { app_id: "board", tool: "status", input: {}, approval_required: true },
+      { tool: "status", input: {} },
+    ],
+  }, 201);
+  const runNow = owner + "/schedules/" + plan.id + "/run";
+  const waiting = await json(runNow, "POST", undefined, 202);
+  assert.equal(waiting.state, "awaiting_approval");
+  assert.equal(waiting.version, updated.version);
+  const job = "/api/apps/board/jobs/" + waiting.id;
+  const approval = await json(job + "/approval", "GET", undefined, 200);
+  const { review } = await json("/api/apps/board/active", "POST", { digest: pageBuild }, 202);
+  assert.equal(review.continues_schedules, true);
+  assert.equal(review.affected.jobs.sample[0].id, waiting.id);
+  await json("/api/apps/board/activation-review", "POST", { token: review.token }, 200);
+  assert.equal((await api(job + "/approval", "GET")).status, 409);
+  assert.equal((await api(job + "/approve", "POST", { token: approval.token })).status, 409);
+  assert.equal((await api(runNow, "POST")).status, 409);
+  await page.goto(origin + "/apps?app=reserved-name&view=runs&schedule=" + plan.id);
+  const workflow = page.locator("#schedule-" + plan.id);
+  const inspect = workflow.getByRole("button", { name: "Review run input" });
+  const skip = workflow.getByRole("button", { name: "Skip this run" });
+  await skip.waitFor();
+  assert.equal(await inspect.count(), 0);
+  await workflow.getByText("Restore build " + updated.version.slice(0, 8), { exact: false }).waitFor();
+  await skip.click();
+  const rerun = page.waitForResponse(response => response.url().endsWith(runNow));
+  await workflow.getByRole("button", { name: "Run now" }).click();
+  const current = await (await rerun).json();
+  assert.equal(current.version, pageBuild);
+  assert.equal((await json(job, "GET", undefined, 200)).job.state, "cancelled");
+  const next = page.waitForResponse(response => response.url().endsWith("/jobs/" + current.id + "/approval"));
+  await inspect.click();
+  assert.equal((await next).status(), 200);
+  await workflow.getByRole("button", { name: "Approve step" }).waitFor();
+  assert.equal((await api(owner + "/schedules/" + plan.id, "DELETE")).status, 204);
+  console.log("PASS a page update keeps the old workflow step pinned and lets the owner skip it and review the next run.");
 
   await json("/api/apps", "POST", { id: "retry-board" }, 201);
   const blockedFile = join(profile, "apps", "retry-board.sqlite3-journal");
@@ -132,6 +206,62 @@ try {
   const memberHeaders = { Cookie:login.headers.get("set-cookie").split(";")[0] };
   const membership = `/api/apps/board/members/${invite.id}`;
   assert.equal((await api(membership, "PUT", { role:"user" })).status, 204);
+  await page.goto(origin + "/apps?app=reserved-name");
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.waitFor();
+  const grant = await json("/api/mcp/http-tokens", "POST", {
+    tools: [{ app: "reserved-name", tool: "status" }],
+  }, 201);
+  const reserved = new DatabaseSync(join(profile, "apps", "reserved-name.sqlite3"));
+  reserved.exec("ALTER TABLE __runtap_app RENAME COLUMN active_digest TO unavailable");
+  const directory = await json("/api/apps", "GET", undefined, 200);
+  assert.deepEqual(directory.find(app => app.id === "reserved-name"), { id: "reserved-name", unavailable: true });
+  assert.deepEqual((await (await api("/api/apps", "GET", undefined, memberHeaders)).json()).map(app => app.id), ["board"]);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const unavailable = page.getByText("reserved-name is temporarily unavailable.", { exact: true });
+  await unavailable.waitFor();
+  assert.equal(await settings.count(), 0);
+  await page.getByRole("link", { name: "Back to apps" }).click();
+  await unavailable.waitFor();
+  assert.equal(await page.getByRole("button", { name: "reserved-name" }).count(), 0);
+  await page.getByRole("button", { name: "board", exact: true }).click();
+  await settings.waitFor();
+  assert.equal(await page.getByLabel("Switch app", { exact: true }).count(), 0);
+  const integrations = await json("/api/apps?connections=true", "GET", undefined, 200);
+  assert.deepEqual(integrations.find(app => app.id === "reserved-name"), { id: "reserved-name", unavailable: true });
+  assert.equal(integrations.find(app => app.id === "board").connection.total, 1);
+  await page.goto(origin + "/accounts");
+  const incomplete = page.getByText(/Installation details are temporarily unavailable for reserved-name/);
+  await incomplete.waitFor();
+  assert.equal(await page.getByText("No integrations installed.").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Connect account", exact: true }).getAttribute("href"), "/apps?app=board&view=access");
+  assert.equal(await page.locator('#accounts a[href*="reserved-name"]').count(), 0);
+  await page.getByRole("link", { name: /Unlinked HTTP token.*status/ }).click({ timeout: 5000 });
+  const reviewGrant = page.locator("#grant-" + grant.id);
+  const revoke = reviewGrant.getByRole("button", { name: "Revoke grant" });
+  await revoke.waitFor();
+  assert.equal(await reviewGrant.evaluate(row => document.activeElement === row), true);
+  assert.match(await reviewGrant.innerText(), /reserved-name\.status/);
+  const revoked = page.waitForResponse(response => response.url().endsWith("/api/mcp/grants/" + grant.id) && response.request().method() === "DELETE");
+  await revoke.click();
+  assert.equal((await revoked).status(), 204);
+  await reviewGrant.waitFor({ state: "detached" });
+  assert.equal((await json("/api/mcp/grants", "GET", undefined, 200)).some(item => item.id === grant.id), false);
+  console.log("PASS a grant on an unavailable app can be inspected and revoked without an app link.");
+  await page.goto(origin + "/accounts");
+  await incomplete.waitFor();
+  await page.getByRole("link", { name: /^(Add integration|Browse catalog)$/ }).click();
+  await incomplete.waitFor();
+  await page.getByRole("list", { name: "Catalog entries" }).getByRole("heading").first().waitFor();
+  await page.goto(origin + "/apps?app=board");
+  await settings.waitFor();
+  reserved.exec("ALTER TABLE __runtap_app RENAME COLUMN unavailable TO active_digest");
+  reserved.close();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByLabel("Switch app", { exact: true }).selectOption("reserved-name");
+  await page.getByRole("heading", { name: "reserved-name", exact: true }).waitFor();
+  console.log("PASS a single unreadable app stays private, leaves the other app usable, and returns after recovery.");
+
   const connected = await api("/api/accounts", "POST", { origin: "https://account.example.test",label:"Member account",token:"fixture-member" }, memberHeaders);
   assert.equal(connected.status, 201);
   const memberAccount = await connected.json();

@@ -5,7 +5,7 @@ const signIn = document.body.hasAttribute("data-sign-in");
 const remote = location.pathname === "/api/remote/oauth/callback";
 const fallback = signIn
   ? "Could not complete sign-in. Start again from Runtap."
-  : "Could not connect your account. Start again from Accounts.";
+  : "Could not connect your account. Start again from Connections → Integrations.";
 
 async function finish() {
   const states = query.getAll("state");
@@ -30,13 +30,15 @@ async function finish() {
     notice.textContent = result?.error ?? fallback;
     return;
   }
-  if (signIn) return location.replace("/apps");
+  if (signIn) return location.replace((await response.json()).page);
   notice.textContent = "Your account is connected.";
   if (remote) return;
   const result = await response.json();
   if (result.app) {
     const link = document.querySelector("main a");
-    link.href = `/apps?${new URLSearchParams({ app: result.app, view: "access" })}`;
+    const route = new URLSearchParams({ app: result.app, view: "access", purpose: result.purpose });
+    if (result.tool) route.set("tool", result.tool);
+    link.href = `/apps?${route}`;
     link.textContent = "Return to app access";
   }
 }

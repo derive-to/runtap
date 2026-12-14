@@ -18,10 +18,13 @@ pub use account_policy::ConnectionAccount;
 pub use accounts::{
     Account, AccountError, Accounts, AppRole, Caller, ResolvedAccount, Slot, SlotScope, VaultKey,
 };
-pub(crate) use accounts::{AccountHealth, HealthBinding, HealthCheck, HealthState, ReviewLink};
+pub(crate) use accounts::{
+    AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, PersonalLabels, ReviewLink,
+};
 pub(crate) use accounts::{AppAccess, can_use};
 pub(crate) use accounts::{
-    DeployScope, DeployToken, DeployTokenInfo, EventAccountBinding, IssuedDeployToken, Publication,
+    DeployScope, DeployToken, DeployTokenInfo, IssuedDeployToken, Publication, ResultSources,
+    SourceAccount,
 };
 pub(crate) use provider_oauth::server::OAuthAccount;
 

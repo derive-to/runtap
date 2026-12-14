@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -7,8 +8,12 @@
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
   import InstanceSettings from "./InstanceSettings.svelte";
+  import { listMembers, type Member, type Recovery } from "./members";
 
-  type Member = { id: string; label: string; role: string; active: boolean; revoked: boolean };
+  type Impact = {
+    access: { apps: number; groups: number; agents: number; shared_accounts: number; shared_clients: number };
+    work: { schedules: number; queued: number; in_flight: number; subscriptions: number } | null;
+  };
   type Group = { id: string; name: string; members: string[]; can_manage_members: boolean };
   type Invite = { id: string; link: string; expires_at: number };
 
@@ -19,6 +24,7 @@
   let role = $state("member");
   let groupName = $state("");
   let selected = $state<Record<string, string>>({});
+  let successors = $state<Record<string, string>>({});
   const { action, fail, pending } = accountActions();
   let invite = $state<Invite & { label: string }>();
   let inviteStatus = $state("");
@@ -32,7 +38,7 @@
     const current = ++generation;
     reading = true;
     try {
-      const [nextMembers, nextGroups] = await Promise.all([api<Member[]>("/api/members"), api<Group[]>("/api/groups")]);
+      const [nextMembers, nextGroups] = await Promise.all([listMembers(), api<Group[]>("/api/groups")]);
       if (current !== generation) return;
       members = nextMembers;
       groups = nextGroups;
@@ -105,6 +111,47 @@
   const memberPath = (member: Member) => `/api/members/${encodeURIComponent(member.id)}`;
   const groupPath = (group: Group) => `/api/groups/${encodeURIComponent(group.id)}`;
 
+  async function refreshMember(member: Member) {
+    await load();
+    await tick();
+    if (document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(`[data-directory-key="member:${member.id}"]`)?.focus();
+    }
+  }
+
+  const count = (n: number, noun: string) => n ? `${n} ${noun}${n === 1 ? "" : "s"}` : "";
+
+  async function revoke(member: Member) {
+    const { access, work } = await api<Impact>(memberPath(member));
+    const links = [count(access.groups, "group membership"), count(access.agents, "agent connection"),
+      count(access.shared_accounts, "shared account"), count(access.shared_clients, "shared OAuth client")].filter(Boolean);
+    const jobs = work && [count(work.schedules, "schedule"), count(work.queued, "queued run")].filter(Boolean);
+    if (!confirm([
+      `Revoke access for ${member.label}?`,
+      member.active ? "This signs them out and removes their access permanently." : "This invalidates their invitation.",
+      links.length && `Removes ${links.join(", ")}.`,
+      !work ? "Couldn’t count their work. Their schedules and queued work will stop." : jobs?.length && `Stops ${jobs.join(" and ")}.`,
+      work?.subscriptions && `Stops ${count(work.subscriptions, "webhook")} here. Remove the corresponding subscriptions at the provider.`,
+      work?.in_flight && `${count(work.in_flight, "run")} may still finish. Check the destination before retrying.`,
+      access.apps && `Keeps ${count(access.apps, "app")} and all app data. The operator can assign new owners here.`,
+      member.active && "Work that runs as an app can continue. Replace any shared accounts it needs.",
+    ].filter(Boolean).join("\n\n"))) return;
+    const result = await api<{ cleanup_pending?: boolean } | undefined>(memberPath(member), "DELETE");
+    if (invite?.id === member.id) await clearInvite(member.id);
+    await refreshMember(member);
+    if (result?.cleanup_pending) session.message = "Access revoked. Restart Runtap to finish stopping their work.";
+  }
+
+  const ownerLabel = (id: string) => memberById.get(id)?.label;
+
+  async function transfer(member: Member, app: Recovery, owner: string) {
+    if (!confirm(`Make ${ownerLabel(owner)} the owner of ${app.name}?\n\nThey’ll manage sharing and can delete the app. Existing data stays in place. Accounts and personal work won’t transfer.`)) return;
+    await api(`${memberPath(member)}/apps/${encodeURIComponent(app.app)}`, "PUT", { owner });
+    delete successors[app.app];
+    await refreshMember(member);
+    session.message = `${ownerLabel(owner)} now owns ${app.name}.`;
+  }
+
   async function changeRole(member: Member, control: HTMLSelectElement) {
     await action(member.id, async () => {
       const next = control.value;
@@ -125,14 +172,14 @@
 </script>
 
 <div id="member-management" class="stack">
-  <form id="invite-member" class="panel" method="post" onsubmit={createInvite}>
+  <form id="invite-member" data-slot="card" method="post" onsubmit={createInvite}>
     <h2>Invite a member</h2>
-    <div class="invite-fields">
-      <label for="member-label">Name
+    <div class="invite-fields grid gap-3 md:grid-cols-[1.5fr_1fr_auto] md:items-end">
+      <Label for="member-label">Name
         <Input id="member-label" required maxlength={96} bind:value={label} />
-      </label>
+      </Label>
       <div>
-        <label for="invitation-role">Invitation role</label>
+        <Label for="invitation-role">Invitation role</Label>
         <NativeSelect id="invitation-role" bind:value={role}>
           <option value="member">Member</option>
           <option value="admin">Admin</option>
@@ -143,7 +190,7 @@
     {#if invite}
       <div id="invite-result" class="stack">
         <p><strong>Invitation for {invite.label}</strong></p>
-        <output id="invite-link" tabindex="-1" aria-live="off" bind:this={inviteOutput}>{invite.link}</output>
+        <output id="invite-link" class="select-all" tabindex="-1" aria-live="off" bind:this={inviteOutput}>{invite.link}</output>
         {#if invite.link}
           {@const expiry = new Date(invite.expires_at * 1000)}
           <time datetime={expiry.toISOString()}>Expires {expiry.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
@@ -157,7 +204,7 @@
     <h2>Members</h2>
     <ul id="member-list" class="record-list" aria-label="Members" aria-busy={reading}>
       {#each members as member (member.id)}
-        <li class="directory-row" tabindex="-1" data-directory-key={`member:${member.id}`}>
+        <li class="directory-row section-heading" tabindex="-1" data-directory-key={`member:${member.id}`}>
           <div class="directory-detail">
             <strong>{member.label}</strong><span aria-hidden="true">{" · "}</span><span>{member.revoked ? "Revoked" : member.active ? "Active" : "Invited"}</span>
           </div>
@@ -176,34 +223,52 @@
                   void action(member.id, async () => showInvite(await api<Invite>(memberPath(member) + "/invite", "POST"), member.label, trigger));
                 }}>Renew invitation</Button>
               {/if}
-              <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, async () => {
-                if (!confirm(`Revoke access for ${member.label}?`)) return;
-                await api(memberPath(member), "DELETE");
-                if (invite?.id === member.id) await clearInvite(member.id);
-                await load();
-                await tick();
-                const row = Array.from(document.querySelectorAll<HTMLElement>("[data-directory-key]")).find(element => element.dataset.directoryKey === `member:${member.id}`);
-                if (document.activeElement === document.body) row?.focus();
-              })}>Revoke</Button>
+              <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>
             </div>
           {/if}
+          {#each member.recovery ?? [] as app (app.app)}
+            {@const candidates = app.owners.filter(id => memberById.get(id)?.active)}
+            {@const owner = candidates.length === 1 ? candidates[0] : successors[app.app]}
+            <div class="flex w-full flex-col items-start gap-2 rounded-md bg-muted/50 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0 max-w-full">
+                <strong class="wrap-anywhere">{app.name}</strong>
+                <p class="muted">{candidates.length ? "Needs a new owner" : "An editor must sign in before taking ownership."}</p>
+              </div>
+              {#if candidates.length}
+                <div class="actions min-w-0 max-w-full">
+                  {#if candidates.length > 1}
+                    <NativeSelect aria-label={`New owner for ${app.name}`} bind:value={successors[app.app]}>
+                      <option value="">Choose an editor</option>
+                      {#each candidates as id (id)}<option value={id}>{ownerLabel(id)}</option>{/each}
+                    </NativeSelect>
+                  {/if}
+                  <Button variant="outline" type="button" class="wrap-anywhere" disabled={!owner || pending[member.id]}
+                    aria-label={`Assign ${app.name} to ${ownerLabel(owner) ?? "an editor"}`}
+                    onclick={() => action(member.id, () => transfer(member, app, owner))}>
+                    {candidates.length === 1 ? `Assign to ${ownerLabel(owner)}` : "Assign"}
+                  </Button>
+                </div>
+              {/if}
+            </div>
+          {/each}
         </li>
       {/each}
     </ul>
   </Card>
   <Card as="section" id="group-directory">
     <h2>Groups</h2>
-    <form id="create-group" method="post" onsubmit={createGroup}>
-      <label for="group-name">Group name
+    <form class="md:grid-cols-[minmax(0,1fr)_auto] md:items-end" id="create-group" method="post" onsubmit={createGroup}>
+      <Label for="group-name">Group name
         <Input id="group-name" maxlength={96} required bind:value={groupName} />
-      </label>
+      </Label>
       <Button variant="outline" type="submit" disabled={pending.group}>Create group</Button>
     </form>
     {#if !reading && groups.length === 0}<p class="muted">No groups yet.</p>{/if}
     <ul id="group-list" class="record-list" aria-label="Groups" aria-busy={reading}>
       {#each groups as group (group.id)}
-        {@const choices = members.filter(member => member.active && !member.revoked && !group.members.includes(member.id))}
-        <li class="directory-group" tabindex="-1" data-directory-key={`group:${group.id}`}>
+        {@const present = new Set(group.members)}
+        {@const choices = members.filter(member => member.active && !present.has(member.id))}
+        <li class="directory-group grid gap-3" tabindex="-1" data-directory-key={`group:${group.id}`}>
           <div class="actions">
             <h3>{group.name}</h3>
             {#if group.can_manage_members}
@@ -263,14 +328,3 @@
     <InstanceSettings />
   </div>
 </div>
-
-<style>
-  #invite-link { overflow-wrap: anywhere; }
-  .directory-group { display: grid; gap: .55rem; }
-  .directory-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px }
-  .invite-fields { display:grid; gap:10px }
-  @media (min-width:720px) {
-    .invite-fields, #create-group { align-items:end; grid-template-columns:minmax(0,1fr) auto }
-    .invite-fields { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto }
-  }
-</style>

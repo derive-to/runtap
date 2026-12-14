@@ -1,7 +1,7 @@
 <script module lang="ts">
   export type Destinations = {
     public_origins: string[];
-    accounts: { slot: string; scope: string; label?: string; hint?: string; origin: string }[];
+    accounts: { slot: string; scope: string; label?: string | null; hint?: string; origin: string }[];
   };
   export function needsExact(value: unknown): boolean {
     if (typeof value === "number") return !Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value));
@@ -12,7 +12,7 @@
 <script lang="ts">
   import NativeSelect from "./ui/native-select.svelte";
   import Textarea from "./ui/textarea.svelte";
-  import { isRecord } from "./apps/model";
+  import { displayName, isRecord, labelsFor } from "./apps/model";
   let { input, exact, destinations, edit, disabled }: {
     input?: unknown;
     exact: string;
@@ -21,16 +21,25 @@
     disabled?: boolean;
   } = $props();
   const fields = $derived(isRecord(input) ? Object.entries(input) : []);
+  const labels = $derived(labelsFor(fields.map(([name]) => name)));
+
+  function displayValue(value: unknown, text?: string) {
+    if (text && text.trim() === text && !/^(?:true|false|null|[+-]?[0-9]|[{"\[])/.test(text)) return text;
+    return JSON.stringify(value, null, 2);
+  }
 </script>
 
-<div class="preview">
+<div class="preview grid min-w-0 gap-4 wrap-anywhere">
   {#if destinations && (destinations.accounts.length || destinations.public_origins.length)}
     <div>
-      <h4>Declared accounts and destinations</h4>
-      <ul class="destinations">
+      <h4 class="text-[13px] font-medium text-muted-foreground">Accounts and destinations this tool can use</h4>
+      <ul class="mt-1.5 grid gap-2 text-sm [&_span]:block [&_span]:text-[13px] [&_span]:text-muted-foreground [&_strong]:font-medium">
         {#each destinations.accounts as account}
-          <li><strong><bdi>{account.label ?? "No account available. Check the link and agent permissions."}</bdi></strong>{#if account.hint} <small>· {account.hint}</small>{/if}
-            <span>{account.slot} · {account.scope === "app" ? "Shared app account" : "Personal account"} · {account.origin}</span>
+          <li>
+            <strong><bdi>{account.label ?? "No account available"}</bdi></strong>{" · "}{account.scope === "app" ? "Shared" : "Personal"}
+            {#if account.hint}<small>{" · "}{account.hint}</small>{/if}
+            <span><bdi title={account.slot}>{displayName(account.slot)}</bdi>{" · "}<bdi>{account.origin}</bdi></span>
+            {#if !account.label}<span>Check the account and agent permissions.</span>{/if}
           </li>
         {/each}
         {#each destinations.public_origins as origin}
@@ -39,15 +48,15 @@
       </ul>
     </div>
   {/if}
-  {#if !isRecord(input) || needsExact(input)}
+  {#if input !== undefined && (!isRecord(input) || needsExact(input))}
     <pre>{exact}</pre>
   {:else if fields.length}
-    <dl>
-      {#each fields as [name, value] (name)}
+    <dl class="divide-y rounded-lg border bg-card [&>div]:px-3 [&>div]:py-2.5">
+      {#each fields as [name, value], i (name)}
         {@const text = typeof value === "string" && !/[\u0000-\u0008\u000b-\u001f]/.test(value) ? value : undefined}
         <div>
-          <dt><bdi>{name}</bdi>{#if typeof value === "string" && !edit} <small>Text</small>{/if}</dt>
-          <dd dir="auto">
+          <dt class="mb-1 text-[13px] font-medium text-muted-foreground"><bdi title={name}>{name && name.trim() === name ? labels[i] : JSON.stringify(name)}</bdi></dt>
+          <dd class="min-w-0">
             {#if edit && text !== undefined && name.trim()}
               <Textarea aria-label={name} {disabled} value={text} rows={text.split("\n").length} oninput={event => edit?.(name, event.currentTarget.value)} />
               {#if text.trim() !== text || text === ""}<small>Exact text: <code>{JSON.stringify(text)}</code></small>{/if}
@@ -57,27 +66,13 @@
                 <option value="false">False</option>
               </NativeSelect>
             {:else}
-              {text?.trim() ? text : JSON.stringify(value, null, 2)}
+              <div dir="auto" class="whitespace-pre-wrap [unicode-bidi:plaintext]">{displayValue(value, text)}</div>
             {/if}
           </dd>
         </div>
       {/each}
     </dl>
-  {:else}
+  {:else if input !== undefined}
     <p class="muted">No input fields.</p>
   {/if}
 </div>
-
-<style>
-  .preview, .destinations { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
-  .destinations { margin-top: 6px; gap: 6px; }
-  .destinations span { display: block; font-size: 13px; color: var(--color-subtle); }
-  dl { display: grid; gap: 0; border: 1px solid var(--color-line); border-radius: 10px; background: white; }
-  dl > div { min-width: 0; padding: 10px 14px; }
-  dl > div + div { border-top: 1px solid var(--color-line); }
-  dt { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; }
-  @media (max-width: 560px) {
-    .preview dl > div { display: block; }
-  }
-  dd { min-width: 0; margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
-</style>

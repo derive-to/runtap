@@ -181,7 +181,7 @@ impl Configuration {
     pub(super) async fn exchange(
         &self,
         http: &PublicHttp,
-        flow: Flow,
+        flow: &Flow,
         code: &str,
     ) -> Result<CompanyIdentity> {
         let mut fields = vec![

@@ -46,6 +46,8 @@ fn selects_a_semver_update_for_the_running_channel() {
     };
     assert_eq!(available("0.2.9").as_deref(), Some("0.2.10"));
     assert_eq!(available("0.2.10"), None);
+    assert_eq!(available("0.2.10+0123456789ab"), None);
+    assert_eq!(available("0.2.9+dev").as_deref(), Some("0.2.10"));
     assert_eq!(available("0.3.0-beta.2").as_deref(), Some("0.3.0-beta.9"));
     assert_eq!(available("0.3.0-beta.10"), None);
     let stable = versions(json!({"latest":{"version":"0.3.0"}}));

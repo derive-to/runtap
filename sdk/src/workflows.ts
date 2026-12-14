@@ -16,7 +16,7 @@ export class NonRetryableError extends Error {
 }
 
 export type WorkflowStepContext<Slot extends string = string> =
-  Pick<AppContext<Slot>, "caller" | "http" | "account"> & {
+  Pick<AppContext<Slot>, "caller" | "http" | "account" | "accounts"> & {
     readonly runId: string;
     readonly stepId: string;
     readonly idempotencyKey: string;
@@ -58,10 +58,11 @@ export interface WorkflowRun {
   readonly app: string;
   readonly workflow: string;
   readonly version: string;
-  readonly status: "queued" | "running" | "waiting" | "complete" | "errored" | "terminated" | "uncertain";
+  readonly status: "queued" | "running" | "waiting" | "complete" | "errored" | "terminating" | "terminated" | "uncertain";
   readonly output?: Json;
   readonly error?: string;
   readonly step?: string;
+  readonly review?: { readonly id: string; readonly tool: string };
 }
 
 export interface WorkflowControls {

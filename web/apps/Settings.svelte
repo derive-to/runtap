@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
@@ -37,19 +38,23 @@
 </script>
 
 <div class="card-stack" data-app-pane="settings">
-  <form id="app-name-form" class="panel" method="post" onsubmit={rename}>
-    <label for="app-name">App name</label>
-    <Input id="app-name" maxlength={128} required bind:value={name} />
-    <Button variant="outline" type="submit" disabled={change.busy}>Save name</Button>
+  <form id="app-name-form" data-slot="card" method="post" onsubmit={rename}>
+    <div class="grid max-w-xl items-end gap-2 sm:grid-cols-[1fr_auto]">
+      <div>
+        <Label for="app-name">App name</Label>
+        <Input id="app-name" maxlength={128} required bind:value={name} oninput={() => status = ""} />
+      </div>
+      <Button type="submit" disabled={change.busy}>Save name</Button>
+    </div>
+    <p id="app-settings-status" role="status" class="text-muted-foreground">{status}</p>
   </form>
   {#if app.owned}
     <Card as="section" id="delete-app-panel">
       <details id="delete-app-details">
-        <summary>Delete app</summary>
-        <p>This removes the app, its source, and its app storage. It stops schedules and incoming webhooks. Saved accounts stay available.</p>
+        <summary class="w-full justify-start text-destructive hover:text-destructive">Delete app</summary>
+        <p class="text-muted-foreground">This removes the app, its source, and its app storage. It stops schedules and incoming webhooks. Saved accounts stay available.</p>
         <Button variant="destructive" type="button" id="delete-app" disabled={change.busy} onclick={remove}>Confirm delete app</Button>
       </details>
     </Card>
   {/if}
-  <p id="app-settings-status" role="status">{status}</p>
 </div>

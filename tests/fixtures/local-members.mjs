@@ -43,6 +43,73 @@ async function session(page, role) {
   return identity;
 }
 
+async function privateCatalogInstall(operator, member) {
+  const grant = await (await api(member, "/api/mcp/stdio-grants", "POST", { workspace: true, tools: [] }, 201)).json();
+  const agent = new Client({ name: "Catalog member", version: "1" });
+  await agent.connect(new StdioClientTransport({
+    command: binary, args: ["--profile", profile, "stdio"], stderr: "pipe",
+    env: { ...env, RUNTAP_MCP_STDIO_TOKEN: grant.token },
+  }));
+  const call = async (name, args) => (await agent.callTool({ name, arguments: args })).structuredContent;
+  const search = () => call("runtap_search", { query: "ledger.list" });
+  const access = () => call("runtap_request", { action: "access", app: "ledger", tools: ["list"] });
+  const request = id => "/api/mcp/requests/" + id;
+  const decide = async id => (await api(member, request(id), "POST", { approve: true })).json();
+  try {
+    const before = await search();
+    assert.deepEqual(before.integrations[0].tools, ["list"]);
+    assert.match(before.next, /access/);
+    await api(operator, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
+    assert.deepEqual(await search(), before);
+    assert.equal((await call("runtap_read", { topic: "app", app: "ledger" })).installed, false);
+    const contested = await access();
+    const first = (await (await api(member, request(contested.request_id))).json()).review;
+    assert.equal(first.app, "ledger-2");
+    await api(operator, "/api/apps", "POST", { id: "marker" }, 201);
+    await api(operator, "/api/apps/marker/name", "PATCH", { name: first.app.toUpperCase() }, 204);
+    assert.equal((await decide(contested.request_id)).status, "failed");
+    assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
+
+    const proposal = await access();
+    assert.equal(proposal.status, "pending");
+    assert.deepEqual(await access(), proposal);
+    const { review } = await (await api(member, request(proposal.request_id))).json();
+    assert.equal(review.action, "install");
+    assert.equal(review.entry, "ledger");
+    assert.notEqual(review.app, "ledger");
+    assert.notEqual(review.app, first.app);
+    await api(operator, "/api/apps/marker", "DELETE");
+    await api(member, "/api/catalog/install", "POST", {
+      entry: "ledger", id: first.app, reviewed: review.manifest.reviewed,
+    }, 409);
+    const approved = await decide(proposal.request_id);
+    assert.equal(approved.status, "approved", approved.error);
+    assert.equal(approved.app, review.app);
+    assert.deepEqual((await search()).granted, [{ app: review.app, tool: "list" }]);
+    assert.equal((await call("runtap_read", { topic: "app", app: "ledger", tool: "ledger.list" })).app, review.app);
+    assert.equal((await access()).already_granted, true);
+    assert.deepEqual(await call("runtap_query", { tool: review.app + ".list" }), { notes: [] });
+    assert.deepEqual((await (await api(operator, "/api/apps")).json()).map(app => app.id), ["ledger"]);
+
+    const deployments = await member.context().newPage();
+    await deployments.goto(origin + "/apps?app=" + review.app + "&view=deployments");
+    await deployments.getByText("App tokens", { exact: true }).waitFor();
+    assert.equal(await button(deployments, "Copy deploy command").count(), 0);
+    await deployments.close();
+
+    await api(member, "/api/apps/" + review.app, "DELETE");
+    const replacement = await access();
+    const next = await decide(replacement.request_id);
+    assert.equal(next.status, "approved", next.error);
+    assert.notEqual(next.app, review.app);
+    await api(member, "/api/apps/" + next.app, "DELETE");
+    console.log("PASS private catalog installs stay separate and repeat access finds the approved app after a collision");
+  } finally {
+    await agent.close();
+    await api(member, "/api/mcp/grants/" + grant.id, "DELETE", undefined, 204);
+  }
+}
+
 async function connectedAccount(page, label) {
   const response = await api(page, "/api/accounts", "POST", {
     label, origin: "https://provider.runtap.test", token: randomBytes(24).toString("hex"),
@@ -91,6 +158,7 @@ try {
   const memberIdentity = await session(member, "member");
   assert.equal(memberIdentity.label, "Fixture member");
   assert.equal(memberIdentity.profile, operatorIdentity.profile);
+  assert.equal(memberIdentity.local_profile, null);
   assert.notEqual(memberIdentity.subject, operatorIdentity.subject);
   assert.equal(await link(member, "Members & groups").count(), 0);
   await api(member, "/api/members", "GET", undefined, 403);
@@ -110,6 +178,7 @@ try {
     assert.equal(members.find(item => item.id === memberIdentity.subject).role, next);
     await operator.locator("#member-list[aria-busy=false] select:enabled").first().waitFor();
     assert.equal(await role.inputValue(), next);
+    assert.equal((await (await api(member, "/api/session")).json()).local_profile, null);
   }
   console.log("PASS the role picker shows the saved role after promotion and demotion");
 
@@ -128,7 +197,7 @@ try {
   await addMember.selectOption({ label: memberIdentity.label });
   await button(operator, "Add member to Reviewers").click();
   await removeMember.waitFor();
-  await api(operator, "/api/catalog/install", "POST", { entry: "ledger", id: "ledger" });
+  await privateCatalogInstall(operator, member);
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await link(operator, "Apps").click();
   await button(operator, "ledger").click();
@@ -170,6 +239,19 @@ try {
   const response = await issued;
   assert.equal(response.status(), 201);
   const grant = await response.json();
+  await connection.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => new Promise(resolve => { window.completeCopy = resolve; }) },
+    });
+  });
+  await button(connection, "Copy client settings").click();
+  await button(connection, "Codex").click();
+  await connection.evaluate(() => window.completeCopy());
+  const feedback = connection.locator("#agent-client-result").getByRole("status");
+  assert.equal(await feedback.innerText(), "", "A late copy must not confirm the new format");
+  await button(connection, "Copy client settings").click();
+  await connection.evaluate(() => window.completeCopy());
+  assert.equal(await feedback.innerText(), "Client settings copied.");
   await connection.close();
   client = new Client({ name: "Runtap Local member", version: "1.0.0" });
   await client.connect(new StdioClientTransport({

@@ -1,10 +1,15 @@
 <script lang="ts">
+  import Label from "./ui/label.svelte";
   import NativeSelect from "./ui/native-select.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
   import { onDestroy } from "svelte";
-  import { RefreshCw } from "@lucide/svelte";
-  import { api, appUrl, errorMessage, RequestError } from "./api";
+  import ListToolbar from "./ui/ListToolbar.svelte";
+  import LoadingRows from "./ui/LoadingRows.svelte";
+  import { Activity, Check, Copy, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
+  import { api, appPath, runsUrl, errorMessage, RequestError } from "./api";
+  import { listFilters } from "./runs/filters.svelte";
+  import Outcome from "./runs/Outcome.svelte";
   import { session } from "./session.svelte";
 
   type Run = {app:string; tool:string; id:string; outcome:string; source:string; duration_ms:number; started_at:number; caller?:string};
@@ -31,26 +36,42 @@
   let pending = $state(true);
   let unavailable = $state(false);
   let records = $state.raw<(Run | Diagnostic)[]>([]);
-  let filter = $state("");
-  const terms = $derived(filter.trim().toLowerCase().split(/\s+/));
+  const filters = listFilters();
+  let inspected = $state("");
+  const terms = $derived(filters.text.trim().toLowerCase().split(/\s+/));
   const when = new Intl.DateTimeFormat(undefined, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
   const failures = $derived(records.filter(row => "tool" in row && row.outcome === "failed").length);
   const visible = $derived(instance || diagnostics ? records : records.filter(row => {
-    if (!("tool" in row) || (outcome && row.outcome !== outcome)) return false;
+    if (!("tool" in row) || (filters.status && row.outcome !== filters.status)) return false;
     const text = [row.app + "." + row.tool, row.outcome, row.source, origins[row.source], row.id].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   }));
-  let traces = $state<Record<string,Trace|null>>({});
+  let toolbar = $state<ListToolbar>();
+  let traces = $state<Record<string,Trace | null | "loading" | {error:string}>>({});
   let search = $state(new URLSearchParams());
+  let copy = $state<{id:string; ok?:boolean}>();
+
+  async function copyReference(id:string) {
+    copy = {id};
+    const request = copy;
+    try {
+      await navigator.clipboard.writeText(id);
+      request.ok = true;
+    } catch {
+      request.ok = false;
+    }
+  }
+
   let generation = 0;
   const endpoint = $derived(diagnostics ? "/api/instance/diagnostics/"+signal : instance ? "/api/instance/activity" : "/api/activity");
 
-  function fail(e:unknown, current:number) {
+  function fail(e:unknown, current:number, id?:string) {
     if (generation !== current) return;
     if ((instance || diagnostics) && e instanceof RequestError && [401,403].includes(e.status)) {
       records = [];
       location.replace("/activity");
-    } else status = errorMessage(e);
+    } else if (id) traces[id] = {error:errorMessage(e)};
+    else status = errorMessage(e);
   }
 
   async function load(event?:Event) {
@@ -67,6 +88,8 @@
     try {
       const rows = await api<(Run|Diagnostic)[]>(endpoint + (params.size ? "?"+params : ""));
       if (current !== generation) return;
+      copy = undefined;
+      inspected = "";
       records = rows;
       traces = {};
       search = params;
@@ -77,14 +100,22 @@
       fail(e,current);
     } finally { if (current === generation) pending = false; }
   }
-  async function inspect(id:string, open:boolean) {
-    if (!open || Object.hasOwn(traces,id)) return;
+  async function inspect(id:string) {
+    if (traces[id] === "loading") return;
+    traces[id] = "loading";
     const current = generation;
     try {
       const result = await api<{trace:Trace|null}>(endpoint+"/"+encodeURIComponent(id));
       if (current === generation) traces[id] = result.trace;
-    } catch (e) { fail(e,current); }
+    } catch (e) { fail(e,current,id); }
   }
+  const constrained = $derived(["reference","app","caller","outcome","request_span"].some(key => search.has(key)));
+  function broaden() {
+    if (constrained) reference = request_span = app = caller = outcome = "";
+    else hours = "168";
+    void load();
+  }
+
   function related(row:Diagnostic) {
     const params = new URLSearchParams({reference:row.run_id ?? row.trace_id,hours:search.get("hours") ?? "1"});
     if (!search.has("reference")) {
@@ -101,76 +132,121 @@
 
 <section id="activity" class="stack">
   {#if session.operator}
-    <nav id="activity-views" class="actions" aria-label="Activity views">
+    <nav id="activity-views" class="tabs mb-0" aria-label="Activity views">
       {#each views as [suffix,label]}
-        <a aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</a>
+        <Button variant="tab" size="compact" aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</Button>
       {/each}
     </nav>
   {/if}
   {#if instance || diagnostics}
-    <form class="panel sm:grid-cols-3 items-end" id={instance ? "activity-filters":"diagnostics-filters"} onsubmit={load}>
+    <form data-slot="card" class="sm:grid-cols-3 items-end" id={instance ? "activity-filters":"diagnostics-filters"} onsubmit={load}>
       {#if diagnostics}
-        <div><label for="filter-show">Show</label><NativeSelect id="filter-show" value={signal} onchange={e => {signal=e.currentTarget.value; void load()}}>
+        <div><Label for="filter-show">Show</Label><NativeSelect id="filter-show" value={signal} onchange={e => {signal=e.currentTarget.value; void load()}}>
           <option value="requests">Request traces</option><option value="logs">Diagnostic logs</option>
         </NativeSelect></div>
       {/if}
-      <label>{diagnostics ? "Trace ID" : "Run or trace reference"}<Input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""} /></label>
+      <Label>{diagnostics ? "Trace ID" : "Run or trace reference"}<Input bind:value={reference} maxlength={diagnostics ? 32 : 64} autocomplete="off" spellcheck="false" oninput={() => request_span=""} /></Label>
       {#if instance}
-        <label>App ID<Input bind:value={app} maxlength={64} autocomplete="off" spellcheck="false" /></label>
-        <label>Caller<Input bind:value={caller} maxlength={32} autocomplete="off" placeholder="User ID, me or shared" spellcheck="false" /></label>
-        <div><label for="filter-outcome">Outcome</label><NativeSelect id="filter-outcome" bind:value={outcome}>
+        <Label>App ID<Input bind:value={app} maxlength={64} autocomplete="off" spellcheck="false" /></Label>
+        <Label>Caller<Input bind:value={caller} maxlength={32} autocomplete="off" placeholder="User ID, me or shared" spellcheck="false" /></Label>
+        <div><Label for="filter-outcome">Outcome</Label><NativeSelect id="filter-outcome" bind:value={outcome}>
           <option value="">All outcomes</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option>
         </NativeSelect></div>
       {/if}
-      <div><label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</label><NativeSelect id="activity-hours" bind:value={hours}>
+      <div><Label for="activity-hours">{diagnostics ? "Diagnostics time range" : "Time range"}</Label><NativeSelect id="activity-hours" bind:value={hours}>
         <option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option>
       </NativeSelect></div>
       <Button type="submit">{diagnostics ? "Search diagnostics" : "Search activity"}</Button>
     </form>
   {/if}
   {#if !instance && !diagnostics}
-    <div class="actions">
-      {#if records.length}
-        <Input type="search" aria-label="Filter recent runs" placeholder="Search recent runs" bind:value={filter} />
-        <NativeSelect aria-label="Run outcome" bind:value={outcome}>
-          <option value="">Recent runs ({records.length})</option>
-          <option value="failed">Failed ({failures})</option>
-          <option value="completed">Completed</option>
-          <option value="cancelled">Cancelled</option>
-        </NativeSelect>
-      {/if}
-      <Button variant="outline" size="icon" id="refresh-activity" aria-label="Refresh activity" onclick={load} disabled={pending}><RefreshCw size={16}/></Button>
-    </div>
+    <ListToolbar bind:this={toolbar} bind:value={filters.text} label="Filter recent runs" placeholder="Search runs by app, tool or source"
+      emptyTitle={!records.length && !filters.text && !filters.status && !unavailable ? (pending ? "Recent runs" : "No tool runs yet") : undefined}
+      id="refresh-activity" refreshLabel="Refresh activity" refresh={load} busy={pending}>
+      <NativeSelect aria-label="Run outcome" bind:value={filters.status}>
+        <option value="">Recent runs{records.length ? " (" + records.length + ")" : ""}</option>
+        <option value="failed">Failed ({failures})</option>
+        <option value="completed">Completed</option>
+        <option value="cancelled">Cancelled</option>
+      </NativeSelect>
+    </ListToolbar>
   {/if}
   <p role="status" id="activity-status">{status}</p>
   {#key records}
-    <ul class="panel" id="run-list" aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
+    <ul class="divide-y rounded-xl border bg-background shadow-xs" id="run-list" aria-busy={pending} aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
       {#each visible as row (row)}
-        <li>
+        <li class={["border-t-0", "tool" in row ? "py-0" : "px-4 py-3"]}>
           {#if "tool" in row}
             {@const trace = traces[row.id]}
-            <details ontoggle={e => inspect(row.id,e.currentTarget.open)}>
-              <summary class="run-line">
-                <span class="operation"><strong>{row.app}.{row.tool}</strong> · <span class="outcome" class:success={row.outcome==="completed"} class:failed={row.outcome==="failed"}>{row.outcome}</span></span>
-                <small>{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
-                <small>{when.format(row.started_at)}</small>
-                <span class="inspect">Inspect trace</span>
+            <details class="group" ontoggle={e => {
+              if (e.currentTarget.open && trace === undefined) void inspect(row.id);
+              if (!e.currentTarget.open && inspected === row.id) inspected = "";
+            }}>
+              <summary class="run-line grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-3 text-left font-normal transition-colors before:hidden hover:bg-accent/60 focus-visible:-outline-offset-3 group-open:bg-accent/60 md:grid-cols-[2.3fr_1.4fr_1.5fr_auto] md:px-4">
+                <span class="flex min-w-0 items-center gap-2">
+                  {#if row.outcome === "completed"}<CircleCheck size={16} class="text-emerald-700"/>
+                  {:else if row.outcome === "failed"}<CircleX size={16} class="text-destructive"/>
+                  {:else}<CircleMinus size={16}/>{/if}
+                  <span><strong>{row.app}.{row.tool}</strong> · <span class="font-medium" class:text-emerald-700={row.outcome==="completed"} class:text-destructive={row.outcome==="failed"}>{row.outcome}</span></span>
+                </span>
+                <small class="max-md:pl-6">{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
+                <small class="max-md:col-start-2 max-md:row-start-1 max-md:text-right">{when.format(row.started_at)}</small>
+                <span class="flex items-center justify-end gap-2 text-[13px] text-muted-foreground group-hover:text-foreground">Inspect trace <ChevronDown size={15} class="transition-transform group-open:rotate-180"/></span>
               </summary>
-              <p>{new Date(row.started_at).toLocaleString()} · {row.duration_ms} ms</p>
-              <p>Run ID · <code>{row.id}</code></p>
-              {#if trace}
-                {#if trace.job}<Button variant="outline" href={appUrl(row.app) + "&view=runs"}>Open app runs</Button>{/if}
-                <p>Build {trace.version}</p>
-                {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
-                  {#if value}<p>{label} · {value}</p>{/if}
-                {/each}
-                <ol>
-                  {#each trace.capabilities as span}
-                    <li>{span.operation} · {span.completed ? "completed":"failed"} · {span.duration_ms} ms at +{span.offset_ms} ms</li>
-                  {/each}
-                  {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
-                </ol>
-              {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
+              <div class="mt-0 grid justify-items-start gap-2 border-t p-3 sm:p-4">
+                <div class="flex w-full flex-wrap items-center justify-between gap-2 text-[13px]">
+                  <p>{new Date(row.started_at).toLocaleString()} · <strong>{row.duration_ms} ms</strong></p>
+                  <Button variant="ghost" size="sm" aria-label="Copy run ID" onclick={() => copyReference(row.id)} onblur={() => copy = undefined}>
+                    {#if copy?.id === row.id && copy.ok}<Check size={15}/>Copied
+                    {:else}<Copy size={15}/>Copy run ID{/if}
+                  </Button>
+                </div>
+                {#if copy?.id === row.id && copy.ok !== undefined}
+                  <p role="status" class:sr-only={copy.ok}>{copy.ok ? "Run ID copied" : "Select the run ID below to copy it."}</p>
+                {/if}
+                {#if trace === "loading"}
+                  <p role="status">Loading trace…</p>
+                {:else if trace && "error" in trace}
+                  <p role="alert">Couldn’t load this trace. {trace.error}</p>
+                  <Button variant="outline" onclick={event => {
+                    event.currentTarget.closest("details")?.querySelector("summary")?.focus({preventScroll:true});
+                    void inspect(row.id);
+                  }}>Retry trace</Button>
+                {:else if trace}
+                  {#if trace.capabilities.length || trace.omitted}
+                    <ol aria-label="Operations" class="grid list-none gap-1 pl-0">
+                      {#each trace.capabilities as span}
+                        <li class:text-destructive={!span.completed}>
+                          <strong>{span.operation}</strong> · {span.completed ? "completed":"failed"} · <span class="text-[13px] text-muted-foreground">{span.duration_ms} ms at +{span.offset_ms} ms</span>
+                        </li>
+                      {/each}
+                      {#if trace.omitted}<li>{trace.omitted} more operations</li>{/if}
+                    </ol>
+                  {/if}
+                  {#if trace.job}
+                    <div class="flex flex-wrap items-center gap-2">
+                      {#if !instance}
+                        <Button variant="outline" size="sm" aria-expanded={inspected === row.id} onclick={() => inspected = inspected === row.id ? "" : row.id}>
+                          {inspected === row.id ? "Hide details" : row.outcome === "completed" ? "View result" : "View details"}
+                        </Button>
+                      {/if}
+                      <Button variant="ghost" size="sm" href={runsUrl(row.app, trace.job)}>Open scheduled run</Button>
+                    </div>
+                    {#if inspected === row.id}
+                      <Outcome path={appPath(row.app) + "/jobs/" + encodeURIComponent(trace.job)}/>
+                    {/if}
+                  {/if}
+                {:else if trace === null}<p>No detailed trace was recorded.</p>{/if}
+                <div class="references mt-1 grid w-full gap-1 border-t pt-3 text-[13px] text-muted-foreground">
+                  <p><span>Run ID · </span><code>{row.id}</code></p>
+                  {#if trace && trace !== "loading" && !("error" in trace)}
+                    {#each [["Trace ID",trace.trace_id],["Caller",trace.caller],["Scheduled run",trace.job],["Accounts",trace.accounts?.join(", ")]] as [label,value]}
+                      {#if value}<p><span>{label + " · "}</span><code>{value}</code></p>{/if}
+                    {/each}
+                    <p><span>{"Build "}</span><code>{trace.version}</code></p>
+                  {/if}
+                </div>
+              </div>
             </details>
           {:else}
             {#if "method" in row}
@@ -186,43 +262,37 @@
           {/if}
         </li>
       {:else}
-        {#if pending}<li>Loading activity…</li>
-        {:else if unavailable}<li>Activity could not load. Check the connection and try again.</li>
-        {:else if records.length}<li>No matching runs. <Button variant="ghost" onclick={() => {filter = ""; outcome = ""}}>Clear filter</Button></li>
-        {:else}<li id="empty-activity">{diagnostics ? "No diagnostic records match these filters." : instance ? "No tool runs match these filters." : "No tool runs yet."}
-          {#if !instance && !diagnostics}<p class="mt-2"><a href="/apps">Open an app</a> or ask your agent to run a tool. You’ll see what ran and whether it worked.</p>{/if}</li>{/if}
+        <li class="border-t-0" class:empty-state={!pending}>
+          {#if pending}
+            <LoadingRows label="Loading activity…"/>
+          {:else if unavailable}
+            <h2>Activity could not load</h2>
+            <Button variant="outline" onclick={load}>Try again</Button>
+          {:else if records.length}
+            <SearchX size={22}/>
+            <h2>No matching runs</h2>
+            <Button variant="outline" onclick={() => {filters.text = ""; filters.status = ""; toolbar?.focus()}}>Clear filter</Button>
+          {:else if instance || diagnostics}
+            <SearchX size={22}/>
+            <h2>{search.has("reference") ? "No match for this reference" : diagnostics ? "No diagnostic records in this range" : "No runs in this range"}</h2>
+            {#if constrained || search.get("hours") !== "168"}
+              <Button variant="outline" onclick={broaden}>{constrained ? "Clear filters" : "Show last 7 days"}</Button>
+            {/if}
+          {:else}
+            <Activity size={22}/>
+            <p>When your agent runs a tool, you’ll see who requested it, how long it took and what happened.</p>
+            <Button variant="outline" href="/connection">Agent access</Button>
+          {/if}
+        </li>
       {/each}
     </ul>
   {/key}
 </section>
 
 <style>
-  #activity-views {gap:16px;border-bottom:1px solid var(--color-line)}
-  #activity-views a {display:flex;align-items:center;min-height:var(--control);color:var(--color-subtle);font-size:14px}
-  #activity-views a[aria-current] {color:var(--accent);box-shadow:inset 0 -2px}
-  .actions :global(input) {flex:1 1 16rem}
-  .actions :global([data-slot="native-select-wrapper"]) {width:auto;flex:auto;max-width:16rem}
-  #run-list > li:first-child {border-top:none;padding-top:0}
-  #run-list li + li {border-top:1px solid var(--color-line);padding-top:16px;margin-top:12px}
-  #run-list small {color:var(--color-subtle);font-size:13px}
-  #activity-status:empty {display:none}
-  #run-list:has(.run-line) {padding:0;box-shadow:none}
-  #run-list > li:has(.run-line) {padding:0;margin:0}
-  .run-line {width:100%;display:grid;grid-template-columns:2.3fr 1.4fr 1.5fr auto;text-align:left;padding:9px 0;font-weight:450;font-variant-numeric:tabular-nums}
-  .operation strong {font-weight:600}
-  details[open] {padding-bottom:18px}
-  details[open] p {font-size:14px;margin-top:6px}
-  .run-line::before {display:none}
-  .inspect {color:var(--accent);font-size:13px}
-  details[open] .inspect {text-decoration:underline}
-  @media(max-width:800px) {
-    .actions :global([data-slot="native-select-wrapper"]) {max-width:none}
-    .run-line {grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:9px 0}
-    .run-line > small:last-of-type {grid-column:2;grid-row:1;text-align:right}
-    .inspect {text-align:right}
+  .references p {display:grid;grid-template-columns:7rem minmax(0,1fr);gap:8px;max-width:none}
+  .references code {user-select:all;overflow-wrap:anywhere}
+  @media(max-width:540px) {
+    .references p {grid-template-columns:5rem minmax(0,1fr)}
   }
-  .outcome {font-weight:550}
-  .success {color:#116446}
-  .failed {color:#a12738}
-  #empty-activity {padding-block:26px;text-align:center}
 </style>

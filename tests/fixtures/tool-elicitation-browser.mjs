@@ -92,16 +92,70 @@ try {
   await tool.getByRole("heading", { name: "Run completed", exact: true }).waitFor();
   assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { action: "decline" });
 
-  await run("collect", "restart");
+  const records = ["before:browser", "after:browser:reviewed", "before:approved"];
+  for (const [label, signal] of [["restart", "SIGKILL"], ["shutdown", "SIGTERM"]]) {
+    await run("collect", label);
+    await readyForm();
+    const [stale, abandoned] = await currentForm();
+    const before = performance.now();
+    const guard = setTimeout(() => daemon.kill("SIGKILL"), 25_000);
+    daemon.kill(signal);
+    const [code, reason] = await exited;
+    clearTimeout(guard);
+    if (signal === "SIGTERM") {
+      assert.equal(reason, null, "SIGTERM exceeded the container grace period");
+      assert.equal(code, 0);
+    }
+    console.log(signal, "with an unanswered prompt stopped in", Math.round(performance.now()-before), "ms");
+    await start(page);
+    await request("POST", stale, { prompt_id: abandoned.id, response: { action: "cancel" } }, 404);
+    records.push("before:" + label);
+    assert.deepEqual(await request("POST", app + "/tools/records", {}, 200), { records });
+    if (signal === "SIGKILL") {
+      await page.getByRole("link", { name: "Apps", exact: true }).click();
+      await page.getByRole("button", { name: "form-tool", exact: true }).click();
+    }
+  }
+  const interactive = `
+    import {defineApp} from "@runtap/sdk";
+    const input = {type:"object"};
+    const ask = ctx => ctx.elicit({mode:"form",message:"Save the summary?", requestedSchema:{
+      type:"object", properties:{summary:{type:"string"}}, required:["summary"]
+    }});
+    export default defineApp({
+      events:{saved:{payload:input}},
+      migrations:["CREATE TABLE notes (text TEXT NOT NULL)"],
+      tools:{
+        prepare:{input,async run(ctx) {
+          const answer=await ask(ctx);
+          if(answer.action!=="accept")return answer;
+          await ctx.sql.execute("INSERT INTO notes VALUES (?)",[answer.content.summary]);
+          await ctx.emit("saved",answer.content);
+          const again=await ask(ctx).catch(error=>error.reason);
+          return {again,rows:await ctx.sql.query("SELECT text FROM notes ORDER BY rowid")};
+        }},
+        other:{input,run:({sql})=>sql.execute("INSERT INTO notes VALUES ('concurrent')")}
+      }
+    });
+  `;
+  const notes = "/api/apps/notes";
+  await request("POST", "/api/apps", { id: "notes" }, 201);
+  const candidate = await request("PUT", notes + "/source", {
+    files: [{ path: "app.ts", base64: Buffer.from(interactive).toString("base64") }],
+  }, 200);
+  await request("POST", notes + "/deploy", candidate, 200);
+  await page.goto(origin + "/apps?app=notes&tool=prepare");
+  await tool.getByLabel("Tool", {exact:true}).selectOption("prepare");
+  await tool.getByRole("button", { name: "Run tool", exact: true }).click();
   await readyForm();
-  const [stale, abandoned] = await currentForm();
-  daemon.kill("SIGKILL");
-  await exited;
-  await start(page);
-  await request("POST", stale, { prompt_id: abandoned.id, response: { action: "cancel" } }, 404);
-  assert.deepEqual(await request("POST", app + "/tools/records", {}, 200), {
-    records: ["before:browser", "after:browser:reviewed", "before:approved", "before:restart"],
+  await request("POST", notes + "/tools/other", {}, 200);
+  await input.getByLabel("summary", {exact:true}).fill("approved");
+  await input.getByRole("button", {name:"Continue",exact:true}).click();
+  await tool.getByRole("heading", {name:"Run completed",exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), {
+    again:"unavailable", rows:[{text:"concurrent"},{text:"approved"}],
   });
+  console.log("PASS event app asks before SQL, a parallel write finishes, and no prompt can hold the transaction");
   assert.deepEqual(errors, []);
   console.log("PASS Chromium answered live tool forms and browser-approved calls, rejected replay, and did not restart or repeat an interrupted invocation");
 } finally {

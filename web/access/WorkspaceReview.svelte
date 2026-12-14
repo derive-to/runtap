@@ -1,32 +1,19 @@
 <script lang="ts">
+  import DecisionDeadline from "./DecisionDeadline.svelte";
+  import Identifier from "../ui/identifier.svelte";
+  import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
+  import DatabaseChanges from "../apps/DatabaseChanges.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
-  import { api, appUrl, errorMessage, RequestError } from "../api";
-  import { session } from "../session.svelte";
-  import { isRecord, type Manifest, type Slot } from "../apps/model";
-  import ActionPreview, { needsExact } from "../ActionPreview.svelte";
+  import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
+  import { refreshAt, session, type DecisionTime } from "../session.svelte";
+  import type { Manifest, Slot } from "../apps/model";
+  import PlanPreview, { type Workflow } from "../runs/PlanPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
   import type { Review as Activation } from "../apps/activation";
-  import { cadence, type Cadence, type Schedule } from "../runs/cadence";
+  import { cadence, type Schedule } from "../runs/cadence";
 
-  type Plan = {
-    run_as: "personal" | "app";
-    cron?: Cadence["cron"] | null;
-    every_seconds?: number | null;
-    due_at?: number | null;
-    steps: { input: unknown; from_previous?: Record<string, string> }[];
-  };
-  type Workflow = {
-    owner: string;
-    plan_json: string;
-    steps: { app_id: string; tool: string; approval_required: boolean; approval_policy?: string }[];
-    apps: Record<string, {
-      accounts: { slot: string; scope: string; label: string | null; hint?: string; origin: string }[];
-      public_origins: string[];
-      version: string;
-    }>;
-  };
   type Review = {
     action: "install" | "access" | "deploy" | "workflow" | "control";
     app: string;
@@ -49,35 +36,37 @@
   };
   type Request = {
     id?: string;
-    status: "pending" | "approved" | "denied" | "applying" | "failed";
-    grant?: { id: string; transport: string; expires_at: number };
+    name?: string | null;
+    job?: string | null;
+    job_app?: string;
+    step_count?: number;
+    schedule?: string;
+    command?: string;
+    grant?: { client: string | null; id: string; transport: string; expires_at: number };
     review: Review;
     error?: string;
-  };
-
-  function stepInputs({ input, from_previous }: Plan["steps"][number]) {
-    const mappings = Object.entries(from_previous ?? {});
-    if (!isRecord(input)) {
-      const exact = needsExact(input);
-      return { mappings, omitted: exact ? ["Input"] : [], preview: exact ? undefined : input };
-    }
-    const safe = { ...input };
-    const omitted = Object.keys(safe).filter(key => needsExact(safe[key]));
-    for (const key of omitted) delete safe[key];
-    const preview = !Object.keys(safe).length && (mappings.length || omitted.length) ? undefined : safe;
-    return { preview, mappings, omitted };
-  }
+  } & (
+    | ({ status: "pending" } & DecisionTime)
+    | { status: "approved" | "denied" | "applying" | "uncertain" | "failed" }
+  );
 
   let { id }: { id: string } = $props();
   let request = $state.raw<Request>();
   let busy = $state(false);
   let result = $state<HTMLElement>();
   let failure = $state("");
-  let stale = $state(false);
+  let stale = $state<DecisionTime>();
+  let deadline = $state<number>();
   const heading = { install: "Install", access: "Grant access to", deploy: "Deploy", workflow: "Start a workflow in" };
   const controls = { pause: "Pause the schedule in", resume: "Resume the schedule in", cancel: "Cancel the schedule in", run: "Run the schedule now in" };
 
   onMount(() => { void load(); });
+
+  $effect(() => {
+    if (!deadline) return;
+    const timer = setTimeout(() => void load(), deadline - Date.now());
+    return () => clearTimeout(timer);
+  });
 
   async function load(approve?: boolean) {
     if (busy) return;
@@ -85,24 +74,41 @@
       failure = "This review link is incomplete. Ask your agent for a new one.";
       return;
     }
+    const started = Date.now();
     busy = true;
     failure = "";
-    stale = false;
+    stale = undefined;
+    deadline = undefined;
     try {
       const path = "/api/mcp/requests/" + id;
       request = approve === undefined ? await api<Request>(path) : await api<Request>(path, "POST", { approve });
     } catch (error) {
       request = undefined;
-      stale = error instanceof RequestError && error.status === 409 && approve === undefined;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;
         session.message = "Sign in again to review this request.";
       } else if (error instanceof RequestError && [403, 404, 410].includes(error.status)) {
-        failure = "This request is unavailable. Check your signed-in account or ask your agent for a new link.";
+        failure = "This request expired or is unavailable. Check your signed-in account or ask your agent for a new link.";
+      } else if (error instanceof RequestError && error.status === 409 && approve === undefined) {
+        const { decision_due_at, server_time } = error.details ?? {};
+        if (typeof decision_due_at === "number" && typeof server_time === "number") {
+          stale = { decision_due_at, server_time };
+        }
+        failure = errorMessage(error);
       } else {
         failure = errorMessage(error) + " Refresh the status before trying again.";
       }
     } finally {
+      const pending = request?.status === "pending" ? request : stale;
+      if (pending) {
+        const next = refreshAt(pending, started);
+        if (next > Date.now()) deadline = next;
+        else {
+          request = undefined;
+          stale = undefined;
+          failure = "This request may have expired. Refresh the status to check the outcome.";
+        }
+      }
       busy = false;
       if (approve !== undefined) {
         await tick();
@@ -112,10 +118,13 @@
   }
 </script>
 
-<Card as="section" class="stack w-full max-w-[46rem]" aria-label="Agent request" aria-busy={busy}>
+<svelte:document onvisibilitychange={() => { if (!document.hidden && deadline) void load(); }} />
+
+<Card as="section" class="stack w-full max-w-[46rem] [&>section]:grid [&>section]:gap-2 [&>section]:border-t [&>section]:pt-4" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
     <p role="alert" tabindex="-1" bind:this={result}>{failure}</p>
-    <div class="actions">
+    {#if stale}<p><DecisionDeadline at={stale.decision_due_at} {id}/></p>{/if}
+    <div class="actions justify-end border-t pt-4 max-sm:[&>button]:w-full">
       {#if stale}<Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>{/if}
       <Button variant="outline" disabled={busy} onclick={() => load()}>Refresh status</Button>
     </div>
@@ -126,16 +135,36 @@
       {#if request.status === "approved"}Request approved
       {:else if request.status === "denied"}Request denied
       {:else if request.status === "applying"}Applying request…
+      {:else if request.status === "uncertain"}Check whether this change took effect
       {:else}Request failed{/if}
     </h2>
     {#if request.error}<p role="alert">{request.error}</p>{/if}
     {#if request.status === "applying"}
       <Button variant="outline" onclick={() => load()} disabled={busy}>Refresh status</Button>
-    {:else if request.status === "approved"}
-      <p>Return to your agent to continue.</p>
-      {#if request.review.workflow || request.review.control}
-        {#if request.id}<p>Run or schedule ID <code>{request.id}</code></p>{/if}
-        <Button variant="outline" href={appUrl(request.review.app) + "&view=runs"}>View runs</Button>
+    {:else if request.status === "approved" || request.status === "uncertain"}
+      {#if request.status === "approved"}<p>Return to your agent to continue.</p>{/if}
+      {#if request.review.action === "workflow" || request.review.action === "control"}
+        {@const app = request.review.app}
+        {@const schedule = request.command === "cancel" ? undefined : request.schedule}
+        {#if request.name}<p><bdi>{request.name}</bdi></p>{/if}
+        {#if request.job && request.job_app}
+          <Identifier label={request.id ? "Workflow ID" : "Run ID"} value={request.id ?? request.job} />
+          {@const multiple = (request.step_count ?? 1) > 1}
+          <div class="actions">
+            <Button variant="outline" href={runsUrl(request.job_app, request.job)}>{multiple ? "View first step" : "View run"}</Button>
+            {#if multiple && schedule}
+              <Button variant="ghost" href={runsUrl(app, undefined, schedule)}>View schedule</Button>
+            {:else if multiple && request.job_app !== app}
+              <Button variant="ghost" href={runsUrl(app)}>All runs in {app}</Button>
+            {/if}
+          </div>
+        {:else if schedule}
+          <Identifier label="Schedule ID" value={schedule} />
+          <Button variant="outline" href={runsUrl(app, undefined, schedule)}>View schedule</Button>
+        {:else}
+          {#if request.command === "cancel"}<p>Schedule cancelled.</p>{/if}
+          <Button variant="outline" href={runsUrl(app)}>View runs</Button>
+        {/if}
       {:else}
         <Button variant="outline" href={appUrl(request.review.app)}>Open {request.review.app}</Button>
       {/if}
@@ -146,12 +175,20 @@
     {@const review = request.review}
     {@const manifest = review.manifest}
     {@const workflow = review.workflow ?? review.control?.execution}
-    {@const plan = workflow && JSON.parse(workflow.plan_json) as Plan}
-    <header>
-      <small>Agent request · {session.user?.label}</small>
+    {@const plan = workflow?.plan}
+    <header class="grid gap-2">
+      <div class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        {#if request.grant?.client}
+          <Badge variant="secondary"><bdi>{request.grant.client}</bdi></Badge>
+        {:else}
+          <span>Agent request</span>
+        {/if}
+        <span>Reviewing as <bdi>{session.user?.label}</bdi></span>
+      </div>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
+      <p class="font-medium"><DecisionDeadline at={request.decision_due_at} {id}/></p>
       {#if request.grant}
-        <p class="muted text-sm">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
+        <p class="text-[13px] text-muted-foreground">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
       {/if}
       {#if review.entry}<p>Catalog entry <code>{review.entry}</code> · {review.feed === "local" ? "Runtap catalog" : review.feed || "Built-in"}</p>{/if}
     </header>
@@ -159,9 +196,16 @@
     {#if review.control}
       {@const schedule = review.control.schedule}
       <section>
-        <h3>{cadence(schedule)}</h3>
+        <h3>{#if schedule.name}<bdi>{schedule.name}</bdi>{" · "}{/if}{cadence(schedule)}</h3>
         <p>Schedule ID <code>{schedule.id}</code></p>
-        <p>{schedule.run_as === "personal" ? "Personal account" : "Shared app account"} · {review.control.retired ? "Retired version" : schedule.suspended ? "Suspended" : schedule.paused ? "Paused" : "Active schedule"}</p>
+        <p>
+          {schedule.run_as === "personal" ? "Personal account" : "Shared app account"}
+          {#if review.control.retired} · Retired version
+          {:else if schedule.suspended} · Suspended
+          {:else if schedule.paused} · Paused
+          {:else if !schedule.version_unavailable} · Active schedule{/if}
+          {#if schedule.version_unavailable} · Version unavailable{/if}
+        </p>
         {#if workflow}
           <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi></p>
         {:else if schedule.steps}
@@ -177,55 +221,18 @@
       </section>
     {:else if workflow && plan}
       <section>
-        <h3>{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
+        <h3>{#if plan.name}<bdi>{plan.name}</bdi>{" · "}{/if}{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
         {#if plan.due_at != null}<p>Starts {new Date(plan.due_at).toLocaleString()}</p>{/if}
+        {#if plan.every_seconds}<p>If the start time has passed, one run is due on approval.</p>{/if}
         <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
         <p>This workflow can run after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>
       </section>
     {/if}
     {#if workflow && plan}
-      <section>
-        <h3>{workflow.steps.length > 1 ? "Workflow steps" : "Tool"}</h3>
-        <ol class="steps">
-          {#each workflow.steps as step, i}
-            {@const { preview, mappings, omitted } = stepInputs(plan.steps[i])}
-            <li>
-              <div class="row">
-                <strong>{i + 1}. <bdi>{step.app_id}.{step.tool}</bdi></strong>
-                {#if step.approval_required}<small>Approval required</small>{:else if step.approval_policy}<small>Approval depends on input</small>{/if}
-              </div>
-              {#if preview !== undefined}
-                <ActionPreview input={preview} exact={JSON.stringify(preview, null, 2)} />
-              {/if}
-              {#if omitted.length}
-                <p>See the exact inputs below for {#each omitted as field, j}{j ? ", " : ""}<bdi>{field}</bdi>{/each}.</p>
-              {/if}
-              {#each mappings as [field, pointer]}
-                <p><strong><bdi>{field}</bdi></strong> uses {#if pointer}the value at <code><bdi>{pointer}</bdi></code> from step {i}{:else}the entire result of step {i}{/if}.</p>
-              {/each}
-            </li>
-          {/each}
-        </ol>
-      </section>
-      <section>
-        <h3>Accounts and destinations</h3>
-        <p>These are the current links. Future runs follow changes to the app’s linked accounts.</p>
-        {#each Object.entries(workflow.apps) as [app, target]}
-          <div>
-            <strong>{app}</strong>
-            <small> · Version {target.version.slice(0, 12)}</small>
-            {#each target.accounts as account}
-              <p>{account.scope === "app" ? "Shared" : "Personal"} · {account.slot} · <bdi>{account.label ?? "No linked account"}</bdi>{account.hint ? " · " + account.hint : ""} · <bdi>{account.origin}</bdi></p>
-            {/each}
-            {#each target.public_origins as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
-            {#if !target.accounts.length && !target.public_origins.length}<p>No accounts or public destinations declared.</p>{/if}
-          </div>
-        {/each}
-      </section>
-      <details open={needsExact(plan) || workflow.plan_json !== JSON.stringify(plan, null, 2)}>
-        <summary>Exact inputs and result mappings</summary>
-        <pre class="max-h-none">{workflow.plan_json}</pre>
-      </details>
+      {#if plan.run_as === "app" && workflow.owner === session.user?.subject}
+        <p>You need to keep editor access to every app in this shared workflow.</p>
+      {/if}
+      <PlanPreview {workflow}/>
     {:else if !review.control}
       <section>
         <h3>Agent access</h3>
@@ -253,7 +260,7 @@
       </section>
       {#if manifest}
         <section>
-          <h3>App permissions</h3>
+          <h3>{review.action === "access" && !review.edit ? "Tool permissions" : "App permissions"}</h3>
           {#if Object.keys(manifest.accounts ?? {}).length}
             <p>Calls use the app’s linked accounts, subject to connection permissions. Changing a link can change which account an agent uses.</p>
           {/if}
@@ -261,25 +268,23 @@
             <div>
               <strong>{account.scope === "app" ? "Shared" : "Personal"} account · {name}</strong>
               {#if review.linked?.[name]}
-                <p>Currently linked · <bdi>{review.linked[name].join(", ") || "No account linked"}</bdi></p>
+                <p>Eligible for permitted tools · <bdi>{review.linked[name].join(", ") || "No account available"}</bdi></p>
               {/if}
               <p><bdi>{account.origin}</bdi>{#if account.authorization} · {account.authorization}{/if}</p>
               {#if account.oauth}
                 {#if account.oauth.scopes?.length}<p>Required access · {account.oauth.scopes.join(", ")}</p>{/if}
                 {#if account.oauth.optionalScopes?.length}<p>Optional access · {account.oauth.optionalScopes.join(", ")}</p>{/if}
-                {#if account.oauth.allowedOrigins?.length}<p>Related services · {account.oauth.allowedOrigins.join(", ")}</p>{/if}
+                {#if account.oauth.allowedOrigins?.length}<p>Related domains · {account.oauth.allowedOrigins.join(", ")}</p>{/if}
                 {#if account.oauth.authorizationEndpoint}<p>Sign-in · <bdi>{account.oauth.authorizationEndpoint}</bdi></p>{/if}
               {/if}
             </div>
           {/each}
           {#each manifest.publicOrigins ?? [] as origin}<p>Public request · <bdi>{origin}</bdi></p>{/each}
           {#if !Object.keys(manifest.accounts ?? {}).length && !manifest.publicOrigins?.length}<p>No accounts or public destinations declared.</p>{/if}
-          {#if review.action !== "access" && manifest.migrations?.length}
-            <details><summary>Database changes ({manifest.migrations.length})</summary>
-              {#each manifest.migrations as migration}<pre>{migration}</pre>{/each}
-            </details>
+          {#if !review.activation && review.action !== "access" && manifest.migrations}
+            <DatabaseChanges migrations={manifest.migrations}/>
           {/if}
-          <details><summary>Full app manifest</summary><pre>{JSON.stringify(manifest, null, 2)}</pre></details>
+          <details><summary>{review.action === "access" && !review.edit ? "Tool definitions" : "Full app manifest"}</summary><pre>{JSON.stringify(manifest, null, 2)}</pre></details>
         </section>
       {/if}
       {#if review.activation}
@@ -300,23 +305,9 @@
         </section>
       {/if}
     {/if}
-    <div class="actions">
+    <div class="actions justify-end border-t pt-4 max-sm:[&>button]:w-full">
       <Button variant="outline" disabled={busy} onclick={() => load(false)}>Deny request</Button>
       <Button type="submit" disabled={busy} onclick={() => load(true)}>Approve request</Button>
     </div>
   {/if}
 </Card>
-
-<style>
-  header, :global([data-slot="card"]) > section { display: grid; gap: 7px; }
-  :global([data-slot="card"]) > section, .actions { border-top: 1px solid var(--color-line); padding-top: 18px; }
-  .steps { display: grid; gap: 12px; list-style: none; padding: 0; }
-  .steps li { display: grid; gap: 8px; padding: 14px; background: var(--color-paper); border-radius: 12px; }
-  .steps p { font-size: 14px; }
-  .steps bdi { white-space: pre-wrap; }
-  .actions { justify-content: flex-end; }
-  pre { font-size: 13px; overflow-wrap: anywhere; }
-  @media (max-width: 420px) {
-    .actions :global(button) { width: 100%; }
-  }
-</style>

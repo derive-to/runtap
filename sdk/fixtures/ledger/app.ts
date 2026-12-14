@@ -3,7 +3,7 @@ import { defineApp } from "@runtap/sdk";
 export default defineApp({
   name: "Notebook Ledger",
   accounts: {
-    mail: { scope: "personal", origin: "https://mail.example.test" },
+    mail: { scope: "personal", purpose: "Read mail", origin: "https://mail.example.test" },
     alerts: { scope: "app", origin: "https://alerts.example.test" },
   },
   publicOrigins: ["https://public.example.test"],

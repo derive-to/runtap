@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import ssl
 import subprocess
 import tempfile
@@ -18,6 +19,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 RELEASE = os.environ.get("RUNTAP_TEST_RELEASE")
+PREVIOUS = os.environ.get("RUNTAP_TEST_PREVIOUS")
 HTTPS_PORT = int(os.environ.get("RUNTAP_TEST_HTTPS_PORT", "443"))
 HTTP_PORT = int(os.environ.get("RUNTAP_TEST_HTTP_PORT", "80"))
 ORIGIN = "https://localhost" + (f":{HTTPS_PORT}" if HTTPS_PORT != 443 else "")
@@ -79,6 +81,30 @@ class Edge:
             except (OSError, AssertionError, subprocess.CalledProcessError):
                 time.sleep(0.1)
         raise AssertionError("Trusted HTTPS did not become ready")
+
+    def queue_recovery(self, profile):
+        def expect(status, timeout):
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    self.request("GET", "/ready", status)
+                    return
+                except AssertionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.25)
+
+        self.request("GET", "/ready", 204)
+        queue = profile / "jobs.sqlite"
+        mode = queue.stat().st_mode & 0o777
+        try:
+            queue.chmod(0)
+            expect(503, 40)
+            self.request("GET", "/health", 204)
+        finally:
+            queue.chmod(mode)
+        expect(204, 5)
+        print("PASS inaccessible queue changes readiness without losing liveness and recovers in place", flush=True)
 
     def sign_in_and_install(self):
         self.request("GET", "/", 200)
@@ -205,20 +231,19 @@ class Edge:
 
 def release_directory(data):
     if RELEASE:
-        if "RUNTAP_TEST_SKIP_BUILD" in os.environ or "RUNTAP_TEST_IMAGE" in os.environ:
-            raise ValueError("Use the release alone, without image overrides.")
         return Path(RELEASE).resolve()
 
     source = Path(__file__).resolve().parent
-    image = os.environ.get("RUNTAP_TEST_IMAGE", "runtap:compose-proof")
-    if os.environ.get("RUNTAP_TEST_SKIP_BUILD") != "1":
-        docker("build", "-f", source / "Dockerfile", "-t", image, source.parents[1])
+    image = "runtap:compose-proof-" + secrets.token_hex(8)
+    docker("build", "-f", source / "Dockerfile", "-t", image, source.parents[1])
     release = shutil.copytree(source, data / "release")
     platform = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image, capture=True)
+    identity = docker("run", "--rm", "--network=none", image, "--version", capture=True)
+    (release / "VERSION").write_text(identity.removeprefix("runtap "))
     (release / "IMAGE").write_text(image)
     (release / "PLATFORM").write_text(platform)
     archive = release / "image.tar.gz"
-    with gzip.open(archive, "wb", compresslevel=1) as output:
+    with gzip.GzipFile(archive, "wb", compresslevel=1, mtime=0) as output:
         with subprocess.Popen(["docker", "--context", "default", "save", image], stdout=subprocess.PIPE) as proc:
             shutil.copyfileobj(proc.stdout, output)
             if proc.wait():
@@ -231,34 +256,51 @@ def release_directory(data):
 
 def prove(data):
     release = release_directory(data)
+    baseline = Path(PREVIOUS).resolve() if PREVIOUS else release
+    version = (release / "VERSION").read_text().strip()
+    initial_version = (baseline / "VERSION").read_text().strip()
+    if PREVIOUS and (not RELEASE or initial_version == version):
+        raise ValueError("Supply two different releases for the upgrade proof.")
     deployment = data / "instance"
     recovered = data / "recovered"
     backup = data / "backup.tgz"
+    stale = data / "pending.tgz"
+    previous_backup = data / "previous.tgz"
     apparmor = os.environ.get("RUNTAP_TEST_APPARMOR") == "1"
 
-    def operator(*args, capture=False, check=True, **options):
+    def operator(*args, bundle=None, capture=False, check=True, **options):
         return subprocess.run(
-            [release / "runtap-host", *args], check=check, text=True, capture_output=capture,
-            env={**os.environ, "RUNTAP_DATA": str(deployment), **options},
+            [(bundle or deployment) / "runtap-host", *args], check=check, text=True, capture_output=capture,
+            env={**os.environ, **({"RUNTAP_DATA": str(deployment)} if bundle else {}), **options},
         )
 
     def compose(*args, capture=False):
         digest = hashlib.sha256(os.fsencode(deployment)).hexdigest()[:16]
-        env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "RUNTAP_DATA": str(deployment)}
+        control = (deployment / "runtap-host").resolve().parent
+        checksum = (control / "SHA256SUMS").read_text().split()[0]
+        env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+               "RUNTAP_DATA": str(deployment), "RUNTAP_IMAGE": "runtap:" + checksum}
         return docker(
             "compose", "-p", f"runtap-{digest}",
-            "-f", str(release / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
+            "-f", str(control / "compose.yaml"), "--env-file", str(deployment / "runtap.env"),
             *args, capture=capture, env=env,
         )
 
     started = time.monotonic()
     edge = Edge(compose, operator)
     try:
-        operator("install", ORIGIN, RUNTAP_HTTP_PORT=str(HTTP_PORT))
+        with tempfile.TemporaryDirectory(dir=data) as extraction:
+            extracted = shutil.copytree(baseline, Path(extraction) / "Runtap")
+            operator("install", ORIGIN, bundle=extracted, RUNTAP_HTTP_PORT=str(HTTP_PORT))
+        installed = operator("status", capture=True).stdout
+        assert "Installed " + initial_version in installed
+        if RELEASE:
+            assert "Running " + initial_version in installed
+        print("PASS stable operator commands and installed version after deleting the extraction", flush=True)
         old_id = compose("ps", "--all", "-q", "runtap", capture=True).strip()
         inspect = json.loads(docker("inspect", old_id, capture=True))[0]
         if apparmor:
-            policy = hashlib.sha256((release / "runner/apparmor").read_bytes()).hexdigest()
+            policy = hashlib.sha256((baseline / "runner/apparmor").read_bytes()).hexdigest()
             profile = "runtap-container-" + policy[:16]
             assert inspect["AppArmorProfile"] == profile, {
                 "container_profile": inspect["AppArmorProfile"],
@@ -292,24 +334,119 @@ def prove(data):
         assert tool("ledger.record", {"message": message}) == {"saved": message, "id": 1}
         assert tool("ledger.list", {}) == RECORD
         print(f"Completed the first Ledger MCP task in {time.monotonic() - started:.3f}s", flush=True)
-        operator("upgrade")
+        if PREVIOUS:
+            operator("backup", str(previous_backup))
+            edge.ready()
+        marker = deployment / "profile/instance-mode"
+        original = marker.read_bytes()
+        try:
+            marker.write_bytes(b"unknown")
+            refusal = operator("upgrade", bundle=release, capture=True, check=False)
+            assert refusal.returncode != 0 and "profile format" in refusal.stderr, refusal
+            assert not (deployment / "upgrade").is_symlink()
+            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+            assert tool("ledger.list", {}) == RECORD
+        finally:
+            marker.write_bytes(original)
+        print("PASS incompatible upgrade refused before stopping the live instance", flush=True)
+
+        def refuse_empty_profile(action, *, bundle=None):
+            path = deployment / "profile"
+            saved = path.rename(deployment / "saved-profile")
+            try:
+                path.mkdir(mode=0o700)
+                os.chown(path, saved.stat().st_uid, saved.stat().st_gid)
+                refusal = operator(action, bundle=bundle, capture=True, check=False)
+                assert refusal.returncode != 0 and "No initialized Runtap profile" in refusal.stderr, refusal
+                assert not (deployment / "upgrade").is_symlink() and not list(path.iterdir())
+            finally:
+                path.rmdir()
+                saved.rename(path)
+
+        refuse_empty_profile("upgrade", bundle=release)
+        assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+        assert tool("ledger.list", {}) == RECORD
+        print("PASS empty profile refused without reinitializing or replacing the daemon", flush=True)
+        operator("upgrade", bundle=release)
         initial_id = old_id
         old_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != initial_id
+        image = json.loads(docker("inspect", old_id, capture=True))[0]["Image"]
+        assert (image != inspect["Image"]) == bool(PREVIOUS)
+        if RELEASE:
+            assert "Running " + version in operator("status", capture=True).stdout
+            if PREVIOUS:
+                edge.check_catalog()
         assert edge.tools(token)("ledger.list", {}) == RECORD
-        pending = deployment / "upgrade.env"
-        wrong_image = "RUNTAP_IMAGE=runtap:other\n"
-        pending.touch(mode=0o600)
-        pending.write_text(wrong_image)
-        refusal = operator("upgrade", capture=True, check=False)
+        print(f"PASS scoped MCP grant and Ledger row after {initial_version} to {version}", flush=True)
+        def start_time():
+            return docker("inspect", "--format", "{{.State.StartedAt}}", old_id, capture=True)
+
+        started_at = start_time()
+        assert not (deployment / "installing").exists()
+        operator("start")
+        assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+        assert start_time() == started_at
+        print("PASS start verified a healthy deployment without restarting it", flush=True)
+        settings = deployment / "runtap.env"
+
+        def refuse_wrong_origin(action):
+            original_settings = settings.read_text()
+            try:
+                settings.write_text(original_settings.replace(ORIGIN, "https://other.example"))
+                refusal = operator(action, capture=True, check=False)
+                assert refusal.returncode != 0 and "different instance mode or HTTPS origin" in refusal.stderr, refusal
+                assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+            finally:
+                settings.write_text(original_settings)
+
+        refuse_wrong_origin("start")
+        installing = deployment / "installing"
+        installing.touch(mode=0o600)
+        refuse_wrong_origin("start")
+        refuse_empty_profile("start")
+        assert installing.exists() and start_time() == started_at
+        operator("start")
+        assert not installing.exists() and start_time() == started_at
+        print("PASS retrying an interrupted install checks the running instance before reconfiguration", flush=True)
+        key = deployment / "vault.key"
+        original_key = key.read_bytes()
+        try:
+            key.write_text(secrets.token_hex(32))
+            refusal = operator("backup", str(backup), capture=True, check=False)
+            assert refusal.returncode != 0 and "original key" in refusal.stderr, refusal
+            assert not backup.exists()
+            assert compose("ps", "-q", "runtap", capture=True).strip() == old_id
+            assert edge.tools(token)("ledger.list", {}) == RECORD
+        finally:
+            key.write_bytes(original_key)
+        print("PASS wrong origin and vault key refused before live reconfiguration or backup", flush=True)
+        pending = deployment / "upgrade"
+        with subprocess.Popen(
+            [release / "runtap-host", "upgrade"], start_new_session=True,
+            env={**os.environ, "RUNTAP_DATA": str(deployment)},
+        ) as process:
+            limit = time.monotonic() + 60
+            while not pending.is_symlink() and process.poll() is None and time.monotonic() < limit:
+                time.sleep(0.01)
+            os.killpg(process.pid, signal.SIGTERM)
+            assert process.wait(timeout=10) != 0
+        assert pending.is_symlink()
+        assert "Upgrade interrupted" in operator("status", capture=True).stdout
+        wrong = data / "different-build"
+        wrong.mkdir()
+        shutil.copy2(release / "runtap-host", wrong)
+        (wrong / "SHA256SUMS").write_text("0" * 64 + "  image.tar.gz\n")
+        target = pending.readlink()
+        refusal = operator("upgrade", bundle=wrong, capture=True, check=False)
         assert refusal.returncode != 0 and "same release" in refusal.stderr
-        assert pending.read_text() == wrong_image
-        shutil.copyfile(deployment / "runtap.env", pending)
+        assert pending.readlink() == target
         refusal = operator("backup", str(backup), capture=True, check=False)
         assert refusal.returncode != 0 and "Upgrade interrupted" in refusal.stderr
         assert not backup.exists()
-        with (deployment / "runtap.env").open("a") as settings:
-            settings.write("RUNTAP_NO_UPDATE_CHECK=1")
+        refuse_wrong_origin("upgrade")
+        assert pending.readlink() == target
+        settings.write_text(settings.read_text().replace(ORIGIN, f'"{ORIGIN}"') + "RUNTAP_NO_UPDATE_CHECK=1")
         due = int(time.time() * 1000) + 75000
         _, scheduled = edge.request("POST", "/api/apps/ledger/jobs", 201, headers=edge.session, data={
             "tool": "record", "input": {"message": "job survived Compose recreation"},
@@ -317,12 +454,16 @@ def prove(data):
         })
         assert scheduled["state"] == "pending"
         operator("upgrade")
-        assert not (deployment / "upgrade.env").exists()
+        assert not pending.is_symlink()
+        status = operator("status", capture=True).stdout
+        assert status.startswith("Installed " + version)
+        assert not re.search(r"runtap:[a-f0-9]{64}", status)
+        print("PASS real interrupted upgrade, refused different image and backup, resumed without extraction", flush=True)
         assert "RUNTAP_NO_UPDATE_CHECK=1" in (deployment / "runtap.env").read_text().splitlines()
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s after container recreate", flush=True)
         new_id = compose("ps", "-q", "runtap", capture=True).strip()
         assert old_id != new_id
-        assert json.loads(docker("inspect", new_id, capture=True))[0]["Image"] == inspect["Image"]
+        assert json.loads(docker("inspect", new_id, capture=True))[0]["Image"] == image
         edge.request("GET", "/api/session", 200, headers=edge.session)
         tool = edge.tools(token)
         expected = {"notes": [
@@ -331,6 +472,10 @@ def prove(data):
         ]}
         _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "pending"
+        operator("backup", str(stale))
+        edge.ready()
+        tool = edge.tools(token)
+        edge.queue_recovery(deployment / "profile")
         expires = time.monotonic() + max(0, due / 1000 - time.time()) + 16
         while time.monotonic() < expires:
             _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
@@ -355,28 +500,115 @@ def prove(data):
         print("PASS bounded agent code executes a scoped MCP tool through the production Linux runner", flush=True)
         print("PASS hosted login, OAuth MCP, enforced isolation, one durable scheduled run, and persisted session, grant and rows")
 
+        began = time.monotonic()
         operator("backup", str(backup))
         assert backup.stat().st_mode & 0o777 == 0o600
         edge.ready()
+        print(f"Backup to healthy HTTPS in {time.monotonic()-began:.3f}s for {backup.stat().st_size} bytes", flush=True)
         assert edge.tools(token)("ledger.list", {}) == expected
         operator("stop")
+        migration = data / "migration.tgz"
+        operator("backup", str(migration))
+        assert not compose("ps", "-aq", capture=True).strip()
+        print("PASS backup after stop leaves the migration source offline", flush=True)
+
+        deployment = data / "stale"
+        operator("restore", str(stale), bundle=release)
+        operator("start")
+        edge.ready()
+        edge.request("GET", "/ready", 503)
+        original_session = edge.session
+        edge.sign_in()
+        _, user = edge.request("GET", "/api/session", 200, headers=edge.session)
+        assert user["restoring"] is True
+        edge.request("POST", MCP, 503, data={})
+        edge.request("POST", "/api/apps/ledger/tools/record", 503, headers=edge.session, data={})
+        edge.request("POST", "/webhooks/example", 503, data={})
+        edge.request("GET", "/api/webhooks/ledger/example", 503)
+        edge.request("POST", "/api/webhooks/ledger/example", 503, data={})
+        refusal = operator("upgrade", bundle=release, capture=True, check=False)
+        assert refusal.returncode != 0 and "resume-restored" in refusal.stderr, refusal
+        operator("stop")
+        operator("start")
+        edge.ready()
+        edge.request("GET", "/ready", 503)
+        assert "resume-restored" in operator("status", capture=True).stdout
+        path = "/api/apps/ledger/jobs/" + scheduled["id"]
+        _, result = edge.request("GET", path, 200, headers=edge.session)
+        assert result["job"]["state"] == "pending"
+        edge.request("DELETE", path, 401, headers={"Origin": ORIGIN})
+        edge.request("DELETE", path, 204, headers=edge.session)
+        operator("resume-restored")
+        edge.ready()
+        edge.request("GET", "/ready", 204)
+        _, result = edge.request("GET", path, 200, headers=edge.session)
+        assert result["job"]["state"] == "cancelled"
+        assert edge.tools(token)("ledger.list", {}) == RECORD
+        print("PASS stale restored work stays pending across restart until cancelled before resume", flush=True)
+        operator("stop")
+        edge.session = original_session
+
         deployment = recovered
         assert not deployment.exists()
-        operator("restore", str(backup))
-        refusal = operator("restore", str(backup), capture=True, check=False)
+        refusal = operator("restore", str(backup), bundle=wrong, capture=True, check=False)
+        assert refusal.returncode != 0 and "release matching" in refusal.stderr
+        assert not deployment.exists()
+        damaged = data / "damaged"
+        damaged.mkdir(mode=0o700)
+        subprocess.run(["tar", "-xzf", backup, "-C", damaged], check=True)
+        broken = data / "damaged.tgz"
+        for name, message in [("jobs.sqlite", "profile format"), ("apps/ledger.sqlite3", "app database")]:
+            missing = damaged / "profile" / name
+            saved = missing.rename(data / "excluded")
+            subprocess.run(["tar", "-czf", broken, "-C", damaged, "."], check=True)
+            saved.rename(missing)
+            refusal = operator("restore", str(broken), bundle=release, capture=True, check=False)
+            assert refusal.returncode != 0 and message in refusal.stderr, refusal
+            assert not deployment.exists()
+        print("PASS missing queue or app refused before publishing a restored directory", flush=True)
+        operator("restore", str(backup), bundle=release)
+        status = operator("status", capture=True).stdout
+        assert f"Run {deployment}/runtap-host start." in status
+        refusal = operator("restore", str(backup), bundle=release, capture=True, check=False)
         assert refusal.returncode != 0 and "Data directory already exists" in refusal.stderr
+        refuse_empty_profile("start")
+        refuse_empty_profile("resume-restored")
+        assert not compose("ps", "-aq", "runtap", capture=True).strip()
+        print("PASS start refused an empty restored profile before creating a container", flush=True)
         operator("start")
         print(f"Trusted HTTPS recovered in {edge.ready():.3f}s on the restored data directory", flush=True)
         assert compose("ps", "-q", "runtap", capture=True).strip() != new_id
         _, user = edge.request("GET", "/api/session", 200, headers=edge.session)
         assert user["role"] == "operator"
+        assert user["restoring"] is True
+        operator("resume-restored")
+        edge.ready()
+        edge.request("GET", "/ready", 204)
         assert edge.tools(token)("ledger.list", {}) == expected
         _, jobs = edge.request("GET", "/api/apps/ledger/jobs", 200, headers=edge.session)
         assert next(job["state"] for job in jobs if job["id"] == scheduled["id"]) == "completed"
         edge.sign_in()
         print("PASS private backup resumes service and restores TLS trust, vault, operator sign-in and session, OAuth grant, app rows and job history to a new directory", flush=True)
+        operator("stop")
+        deployment = data / "migrated"
+        operator("restore", str(migration), bundle=release)
+        operator("resume-restored")
+        edge.ready()
+        assert edge.tools(token)("ledger.list", {}) == expected
+        print("PASS explicit cutover from a stopped source keeps the completed job and records", flush=True)
+        if PREVIOUS:
+            operator("stop")
+            deployment = data / "rollback"
+            operator("restore", str(previous_backup), bundle=baseline)
+            operator("start")
+            if "resume-restored" in operator("status", capture=True).stdout:
+                operator("resume-restored")
+            edge.ready()
+            assert "Running " + initial_version in operator("status", capture=True).stdout
+            assert edge.tools(token)("ledger.list", {}) == RECORD
+            print("PASS rollback to the previous image and backup with the original grant and exact rows", flush=True)
     except Exception:
-        if deployment.exists():
+        if (deployment / "runtap-host").is_file():
             compose("logs", "--tail", "20")
         raise
     finally:

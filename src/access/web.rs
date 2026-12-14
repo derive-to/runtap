@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, put},
 };
@@ -21,16 +21,35 @@ pub(crate) fn routes() -> Router<HostState> {
         .merge(super::provider_oauth::web::routes())
         .route("/api/accounts", get(list).post(add))
         .route("/api/accounts/{id}", put(update).delete(remove))
-        .route("/api/apps/{id}/accounts/{slot}", get(linked).put(link))
+        .route(
+            "/api/apps/{id}/accounts/{slot}",
+            get(linked).put(link).post(connect),
+        )
         .route(
             "/api/apps/{id}/accounts/{slot}/health/{account}",
             get(account_health).post(check_account),
         )
-        .route("/api/apps/{id}/members/{member}", put(share))
+        .route(
+            "/api/apps/{id}/members/{member}",
+            get(member_access).put(share),
+        )
 }
 
-async fn list(State(state): State<HostState>, actor: Principal) -> Reply<Json<Vec<Account>>> {
-    Ok(Json(state.accounts.list(&actor)?))
+#[derive(Deserialize)]
+struct AccountsQuery {
+    origin: Option<String>,
+}
+
+async fn list(
+    State(state): State<HostState>,
+    actor: Principal,
+    Query(filter): Query<AccountsQuery>,
+) -> Reply<Json<Vec<Account>>> {
+    Ok(Json(
+        state
+            .accounts
+            .list_for_origin(&actor, filter.origin.as_deref())?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -127,7 +146,61 @@ async fn remove(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Connect {
+    label: String,
+    token: String,
+    version: String,
+}
+
+async fn connect(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, slot)): Path<(String, String)>,
+    Json(input): Json<Connect>,
+) -> Reply<(StatusCode, Json<Account>)> {
+    let token = Zeroizing::new(input.token);
+    check_bearer(&token)?;
+    let _change = state.lock_app_lifecycle(&id).await;
+    let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
+    if version != input.version {
+        return Err(crate::apps::StoreError::StaleVersion.into());
+    }
+    if declaration.oauth.is_some()
+        || declaration.provider() != declaration.origin
+        || !matches!(declaration.authorization.as_deref(), None | Some("Bearer"))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Open account setup to choose a sign-in method.",
+        ));
+    }
+    let target = slot_for(&slot, &declaration);
+    let account = state.apps.pin_versions([(id.clone(), version)], || {
+        state
+            .accounts
+            .connect_token(&id, &actor, &target, &input.label, token.as_bytes())
+            .map_err(link_error)
+    })??;
+    tokio::spawn(crate::jobs::managed_hooks::web::after_link(
+        state, actor, id, slot,
+    ));
+    Ok((StatusCode::CREATED, Json(account)))
+}
+
+fn link_error(error: super::AccountError) -> ApiError {
+    match error {
+        super::AccountError::StaleApproval => ApiError(
+            StatusCode::CONFLICT,
+            "The linked account changed. Refresh the account list and review your selection.",
+        ),
+        other => other.into(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Link {
+    version: Option<String>,
     account: Option<String>,
     unlink: Option<String>,
     expected_link: Option<String>,
@@ -141,6 +214,13 @@ async fn link(
 ) -> Reply<StatusCode> {
     let _change = state.lock_app_lifecycle(&id).await;
     let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
+    if input
+        .version
+        .as_deref()
+        .is_some_and(|expected| version != expected)
+    {
+        return Err(crate::apps::StoreError::StaleVersion.into());
+    }
     let target = slot_for(&slot, &declaration);
     if target.many {
         state.apps.pin_versions([(id.clone(), version)], || {
@@ -163,28 +243,25 @@ async fn link(
     }
     let current = state.accounts.linked_accounts(&id, &actor, &target)?;
     let linked = current.first().map(|link| link.id.as_str());
-    let conflict = || {
-        ApiError(
-            StatusCode::CONFLICT,
-            "The linked account changed. Refresh the account list and review your selection.",
-        )
-    };
     if input
         .expected_link
         .as_deref()
         .is_some_and(|expected| linked.unwrap_or_default() != expected)
     {
-        return Err(conflict());
+        return Err(link_error(super::AccountError::StaleApproval));
     }
     let changing = linked != input.account.as_deref();
     let eligible = input.account.as_ref().is_none_or(|id| {
-        state.accounts.list(&actor).is_ok_and(|accounts| {
-            accounts.iter().any(|account| {
-                &account.id == id
-                    && (account.provider == target.provider
-                        || account.grants.iter().any(|grant| grant == target.provider))
+        state
+            .accounts
+            .list_for_origin(&actor, target.oauth_origin)
+            .is_ok_and(|accounts| {
+                accounts.iter().any(|account| {
+                    &account.id == id
+                        && (account.provider == target.provider
+                            || account.grants.iter().any(|grant| grant == target.provider))
+                })
             })
-        })
     });
     if changing && eligible {
         crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;
@@ -202,10 +279,7 @@ async fn link(
                     None,
                     input.expected_link.as_deref(),
                 )
-                .map_err(|error| match error {
-                    super::AccountError::StaleApproval => conflict(),
-                    other => other.into(),
-                })
+                .map_err(link_error)
         })
         .map_err(ApiError::from)
         .and_then(|result| result);
@@ -278,16 +352,19 @@ pub(super) fn slot_for<'a>(name: &'a str, declaration: &'a AccountSlot) -> Slot<
     Slot::for_account(name, declaration)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Role {
-    Editor,
-    User,
+async fn member_access(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((id, member)): Path<(String, String)>,
+) -> Reply<Json<super::groups::MemberAccess>> {
+    Ok(Json(state.accounts.member_access(&actor, &id, &member)?))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Share {
-    role: Option<Role>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    role: Option<AppRole>,
 }
 
 async fn share(
@@ -302,15 +379,7 @@ async fn share(
         .map_err(|_| ApiError::internal())?
         .map(|user| user.principal())
         .ok_or_else(ApiError::not_found)?;
-    state.accounts.set_role(
-        &id,
-        &actor,
-        &member,
-        input.role.map(|role| match role {
-            Role::Editor => AppRole::Editor,
-            Role::User => AppRole::User,
-        }),
-    )?;
+    state.accounts.set_role(&id, &actor, &member, input.role)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

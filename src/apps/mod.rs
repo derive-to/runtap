@@ -23,7 +23,7 @@ use std::{
 };
 
 pub use copy::CopyOrigin;
-pub(crate) use deployment::ReviewedUpdate;
+pub(crate) use deployment::{ReviewedUpdate, verify_store};
 pub use source::{
     GIT_UPLOAD_LIMIT, MAX_SOURCE_FILES, SourceFile, count_git_upload, git_blob_fields,
     sorted_snapshot,
@@ -43,6 +43,11 @@ pub enum StoreError {
     AlreadyExists,
     #[error("build requires a different migration history")]
     IncompatibleMigrations,
+    #[error("migration {number} failed: {source}")]
+    Migration {
+        number: usize,
+        source: rusqlite::Error,
+    },
     #[error("app's active version changed")]
     StaleVersion,
     #[error("the working source changed")]
@@ -60,17 +65,24 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    fn migration(number: usize, source: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::*;
+        match source.sqlite_error_code() {
+            None
+            | Some(
+                Unknown
+                | ConstraintViolation
+                | TypeMismatch
+                | TooBig
+                | AuthorizationForStatementDenied
+                | OperationInterrupted,
+            ) => Self::Migration { number, source },
+            _ => Self::Sql(source),
+        }
+    }
+
     pub(crate) fn busy(&self) -> bool {
-        matches!(
-            self,
-            Self::Sql(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error {
-                    code: rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
-                    ..
-                },
-                _
-            ))
-        )
+        matches!(self, Self::Sql(error) if crate::sqlite::busy(error))
     }
 }
 
@@ -131,6 +143,7 @@ pub struct AppSummary {
     pub catalog: Option<crate::catalog::Release>,
 }
 
+#[derive(Clone)]
 pub struct Build {
     pub source_revision: String,
     pub runtime: String,
@@ -310,7 +323,10 @@ impl AppStore {
     }
 
     pub fn get(&self, id: &str) -> Result<AppSummary> {
-        let db = self.app(id)?;
+        Self::read_summary(&self.app(id)?, id)
+    }
+
+    fn read_summary(db: &Connection, id: &str) -> Result<AppSummary> {
         db.query_row(
             "SELECT a.source_revision,b.digest,b.revision,b.runtime,g.commit_id,c.app,c.revision,cg.commit_id,b.catalog,
                     EXISTS(SELECT 1 FROM __runtap_files WHERE revision=b.revision AND path=?1)
@@ -530,7 +546,14 @@ impl AppStore {
         id: &str,
         page: Option<&str>,
     ) -> Result<Option<(String, T, bool)>> {
-        let row: (Option<String>, Option<String>, bool) = self.app(id)?.query_row(
+        Self::read_active_manifest(&self.app(id)?, page)
+    }
+
+    fn read_active_manifest<T: serde::de::DeserializeOwned>(
+        db: &Connection,
+        page: Option<&str>,
+    ) -> Result<Option<(String, T, bool)>> {
+        let row: (Option<String>, Option<String>, bool) = db.query_row(
             "SELECT b.digest,b.manifest,CASE WHEN ?1 IS NOT NULL THEN EXISTS(
                 SELECT 1 FROM __runtap_files WHERE revision=b.revision AND path=?1
              ) ELSE 0 END
@@ -583,29 +606,20 @@ impl AppStore {
         digest: &str,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
-        self.data_transaction(id, Some(digest), operation)
-    }
-
-    fn with_pinned_data<T>(
-        &self,
-        id: &str,
-        operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
-    ) -> Result<T> {
-        self.data_transaction(id, None, operation)
+        self.data_transaction(id, digest, TransactionBehavior::Immediate, operation)
     }
 
     fn data_transaction<T>(
         &self,
         id: &str,
-        active: Option<&str>,
+        active: &str,
+        behavior: TransactionBehavior,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
         let mut db = self.app(id)?;
         let gate = sql::Gate::install(&mut db)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(version) = active {
-            require_active(&tx, version)?;
-        }
+        let tx = db.transaction_with_behavior(behavior)?;
+        require_active(&tx, active)?;
         let result = gate.restricted(&tx, sql::Access::Data, |db| operation(AppData(db)))?;
         tx.commit()?;
         Ok(result)
@@ -613,12 +627,7 @@ impl AppStore {
 
     fn app(&self, id: &str) -> Result<Connection> {
         let db = self.connect(id, false, crate::sqlite::BUSY_TIMEOUT)?;
-        let initialized: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='__runtap_app' AND type='table')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !initialized {
+        if !db.table_exists(None, "__runtap_app")? {
             return Err(StoreError::NotFound("app"));
         }
         Ok(db)
@@ -736,7 +745,8 @@ fn stage_activation(tx: &Connection, gate: &sql::Gate, digest: &str) -> Result<V
     let (applied, hashes) = migration_progress(tx, &migrations)?;
     let protected = reserved_schema(tx)?;
     for (index, migration) in migrations.iter().enumerate().skip(applied) {
-        gate.restricted(tx, sql::Access::Migration, |db| db.execute_batch(migration))?;
+        gate.restricted(tx, sql::Access::Migration, |db| db.execute_batch(migration))
+            .map_err(|error| StoreError::migration(index + 1, error))?;
         validate_migrated_schema(tx, &protected)?;
         tx.execute(
             "INSERT INTO __runtap_migrations(position,digest) VALUES (?1,?2)",
@@ -805,7 +815,7 @@ fn validate_migrated_schema(db: &Connection, protected: &[ProtectedObject]) -> R
     Ok(())
 }
 
-fn source_digest(files: &[SourceFile], commit: Option<&str>) -> Result<String> {
+pub(crate) fn source_digest(files: &[SourceFile], commit: Option<&str>) -> Result<String> {
     let files = source::sorted_snapshot(files)?;
     let mut digest = Sha256::new();
     if let Some(commit) = commit {
@@ -939,14 +949,22 @@ impl Build {
         })
     }
 
-    pub(crate) fn catalog_digest(&self, release: &crate::catalog::Release) -> Result<String> {
-        Ok(build_digest(
+    pub(crate) fn catalog_review(
+        &self,
+        app: &str,
+        release: Option<&crate::catalog::Release>,
+    ) -> Result<String> {
+        let build = build_digest(
             &self.source_revision,
             &self.runtime,
             &self.artifact,
             &serde_json::to_string(&self.manifest)?,
-            Some(&serde_json::to_string(release)?),
-        ))
+            release.map(serde_json::to_string).transpose()?.as_deref(),
+        );
+        let mut digest = Sha256::new();
+        feed(&mut digest, app.as_bytes());
+        feed(&mut digest, build.as_bytes());
+        Ok(hex::encode(digest.finalize()))
     }
 }
 

@@ -1,10 +1,26 @@
 # Runtap SDK
 
-Default-export a plain app declaration from your TypeScript module. Import
-`defineApp` from `@runtap/sdk`. The Ledger fixture (`fixtures/ledger/app.ts`)
-shows migrations, tool schemas, skills, and provider access. In an app
-checkout, run `runtap sdk` to install the bundled editor types and `runtap check`
-to build and validate the app. [Create and deploy an app](../README.md)
+## Try your first tool
+
+```sh
+runtap init my-app
+cd my-app
+runtap check greet --input '{"name":"Ada"}'
+```
+
+Open `app.ts` and change the greeting. Run the same command to test your
+edit in a temporary database. The test can use SQL. It has no network
+access or connected accounts. Use `runtap init updates --page` for a
+working dashboard with storage.
+
+The default export calls `defineApp` from `@runtap/sdk`. Each tool has
+an input schema and a `run` function. Declare the schema `as const` and
+use `Input<typeof schema>` for the argument type. The host checks the same
+schema at runtime. Run `runtap sdk` to restore editor types after cloning.
+[Deploy your app](../docs/develop.md#deploy-a-git-commit) or read
+`runtap guide develop` offline.
+
+## Data and accounts
 
 Each tool's `run(ctx, input)` receives the authenticated caller and the app's
 SQL namespace. Use `ctx.account(slot).fetch()` for an explicitly linked
@@ -12,6 +28,22 @@ account. Declare each slot's personal or app scope and HTTPS origin. Use
 `ctx.http.fetch()` for requests to the app's declared public origins.
 Broker responses expose `ok`, `status`, `headers`, `text()`, and `json()`.
 Check and narrow JSON response data before using it.
+
+When an app uses several accounts, give each a short, distinct purpose
+such as `purpose: "Read mail"` or `purpose: "Send messages"` (up to 96
+characters). The dashboard uses this label to help people choose. The
+host checks the actual origin, scopes and tool permissions independently.
+
+The workspace administrator can save a provider setup and make it
+available to selected groups or everyone. Each person still grants their
+own consent. Use `scope: "personal"` for this pattern. Use `scope: "app"`
+only when an editor will link one identity for everyone using the app.
+
+For OAuth, set `oauth.clientAuthentication` to the method recommended by
+the provider for a manual client. Use `client_secret_basic` for HTTP Basic,
+`client_secret_post` for the request body or `none` for a public client.
+This selects the initial form value. Saved clients keep their own method.
+Keep the client secret in Runtap and out of the app source.
 
 Declare `many: true` on a personal or app slot to let the caller or app
 editor link several accounts. `await ctx.accounts(slot)` returns handles
@@ -23,10 +55,23 @@ connection check in the dashboard. Check the result of one authenticated
 GET or HEAD through the broker. Return `{ displayName }` when the provider
 identifies the signed-in account. The linked account's owner can see and
 rerun the recorded check. Connection failures leave the link available
-for the owner to reconnect.
+for the owner to reconnect or replace. Reconnection requires a stable
+provider identity.
 
 Set `readOnly: true` on tools that only read data. MCP clients receive the
-published declaration as `annotations.readOnlyHint`.
+published declaration as `annotations.readOnlyHint`. The host blocks SQL writes,
+event emission and workflow mutations from these tools. A provider decides
+what its HTTP endpoints do, so only mark an external tool read-only if its
+requests really are queries.
+
+By default a tool can use all of its app’s declared accounts and HTTPS
+origins. Narrow that access per tool when an app mixes local and remote work.
+For example, set `network: {}` on a local query, `network: { accounts: ["work"] }`
+on a publisher or `network: { publicOrigins: ["https://api.github.com"] }` on
+a public lookup. The host enforces the list. Reviews only include those
+destinations. Local scheduled writes can recover their original receipt
+after interruption. A tool with restricted network access cannot start a
+workflow with wider app access. Use an app-wide tool to start a workflow.
 
 Use `openApiTool(spec, { origin, path, method, account })` to generate a
 tool from a selected OpenAPI 3.1 operation. Omit `account` for a public
@@ -133,16 +178,28 @@ holding a worker. Use `step.sleepUntil` for an absolute timestamp or Date.
 with their receipt. Put provider calls inside `step.do`, which exposes the existing
 network and account broker. When the destination supports idempotent writes, send
 the step's `idempotencyKey` as its `Idempotency-Key` header.
+Put each independent write in its own step so it has a separate key. Keep the
+destination and payload stable on retry. If a step sends multiple writes and a
+response is lost, Runtap marks the outcome uncertain and stops automatic retries.
 
 Set `{ retries: { limit, delay, backoff }, timeout }` on a step to retry known failures.
 Throw `NonRetryableError` to stop retries. A run with an unknown provider write
 outcome needs inspection because Runtap cannot confirm delivery.
-Steps that require interactive approval fail before invocation.
+
+If a query or mutation needs approval, a personal or agent run waits. Open
+**Approvals** or choose **Review step** in **Runs** to inspect the exact input,
+accounts and destinations. Approval continues that step. Declining stops the run.
+In the SDK, a waiting run has a `review` with the step’s tool and review ID only
+when it needs a decision. App-wide runs have no named approver and stop before
+calling a tool that requires review.
 
 Use `ctx.workflows.get({ run })`, `ctx.workflows.list({ workflow, limit, cursor })` and
 `ctx.workflows.terminate({ run })` to manage authorized runs. A start key identifies the
 same workflow and input for one app and run identity. Runs keep their starting app
 version and use only accounts that were linked when the run started.
+A stop request can return `terminating` while the current step settles. A local
+write can still commit during this time. Check the run again for `terminated`
+or `uncertain` before deciding whether to start another run.
 Await each step before starting the next. Every SDK start requires a stable key
 of 1 to 128 bytes. Use the same key on retry, such as a provider delivery ID.
 A workflow starts independently of the caller's SQL commit. It can still run
@@ -176,9 +233,12 @@ and return an acknowledgement.
 ## App-authored schedules
 
 Declare a schedule with an app tool, its input, a cadence, and
-`run_as: "app"` or `run_as: "personal"`. Open **Runs → App schedules** to
-enable new schedules. Editors can enable app-wide runs. Members can enable
-personal runs and choose whether to review requests in the browser.
+`run_as: "app"` or `run_as: "personal"`. Open **Runs → App schedules → Review
+schedule** to inspect the tool, timing and proposed input before enabling.
+Editors can enable app-wide runs. A personal schedule defaults to **Browser
+approvals**. Each run waits for your decision, even **Run now**. Choose
+**Skip approvals** when enabling the schedule to let it run unattended.
+A tool can still deny an input.
 
 ```ts
 schedules: {

@@ -1,6 +1,8 @@
 <script lang="ts">
+  import DatabaseChanges from "./DatabaseChanges.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
+  import Identifier from "../ui/identifier.svelte";
   import type { Impact, Review } from "./activation";
   type Controls =
     | { readOnly: true; busy?: never; onApprove?: never; onClose?: never }
@@ -14,8 +16,15 @@
 {#snippet work(impact: Impact, consequence: string, continues = false)}
   {#each kinds as [kind, label] (kind)}
     {#if impact[kind].count}
-      <li><span>{label} {kind === "schedules" && continues ? "continuing" : consequence} ({impact[kind].count})</span>
-        <ul>{#each impact[kind].sample as item (item.id)}<li>{item.tool} · {item.id}</li>{/each}</ul>
+      <li><span class="font-medium">{label} {kind === "schedules" && continues ? "continuing" : consequence} ({impact[kind].count})</span>
+        <ul class="mt-1 divide-y">
+          {#each impact[kind].sample as item (item.id)}
+            <li class="flex flex-wrap items-baseline justify-between gap-x-3 py-2">
+              <code class="text-xs">{item.tool}</code>
+              <code class="select-all break-all text-xs text-muted-foreground">{item.id}</code>
+            </li>
+          {/each}
+        </ul>
       </li>
     {/if}
   {/each}
@@ -23,7 +32,12 @@
 
 <Card as="section" id="activation-review" class="review-panel" aria-labelledby="activation-title">
   <h3 id="activation-title" tabindex="-1" bind:this={heading}>Review activation</h3>
-  <p id="candidate-version">Build {review.version.digest}{review.version.git_commit ? `. Git commit ${review.version.git_commit} (reported by the uploader).` : ""}</p>
+  <div id="candidate-version" class="flex flex-wrap gap-x-4">
+    <Identifier label="Build" value={review.version.digest}/>
+    {#if review.version.git_commit}
+      <Identifier label="Commit from uploader" value={review.version.git_commit}/>
+    {/if}
+  </div>
   {#if review.changes.length}
     <ul id="capability-changes" aria-label="Permission changes">
       {#each review.changes as change}
@@ -39,24 +53,37 @@
       {/each}
     </ul>
   {/if}
-  {#if review.migrations}<p id="activation-migrations">Applies {review.migrations} database {review.migrations === 1 ? "migration" : "migrations"}.</p>{/if}
+  {#if review.migrations.length}
+    <p id="activation-migrations">You won’t be able to restore builds without these database changes.</p>
+    <DatabaseChanges migrations={review.migrations}/>
+  {/if}
   {#if kinds.some(([kind]) => review.affected[kind].count)}
-    <div id="activation-impact">
+    <div id="activation-impact" class="space-y-3 border-t pt-3">
       {#if review.continues_schedules}
         <p>Only the app page changes. Future runs of the listed schedules will use this build with the same tools and permissions.</p>
-        {#if review.affected.jobs.count || review.affected.webhooks.count}
-          <p>Existing jobs and webhooks stay on the previous build and may stop working.</p>
+        {#if review.affected.jobs.count}
+          <p>Waiting runs stay on the previous build. Finish them first, or skip them in Runs to let the next occurrence start.</p>
+        {/if}
+        {#if review.affected.webhooks.count}
+          <p>Existing webhooks stay on the previous build and will reject new deliveries.</p>
         {/if}
       {:else}
-        <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
+        {#if review.migrations.length && review.affected.jobs.count}
+          <p>Let workflows finish before updating. Work on earlier builds will stop at its next database operation.</p>
+        {:else}
+          <p>These items are pinned to the current build. Activating a different build can interrupt them.</p>
+        {/if}
       {/if}
-      <ul id="affected-work" aria-label="Affected work">{@render work(review.affected, "affected", review.continues_schedules)}</ul>
+      <ul id="affected-work" class="space-y-3" aria-label="Affected work">{@render work(review.affected, "affected", review.continues_schedules)}</ul>
     </div>
   {/if}
+  {#if review.affected.paused_schedules}
+    <p>Paused schedules ({review.affected.paused_schedules}) stay on the current build. After activation, restore that build to enable them or create new schedules.</p>
+  {/if}
   {#if kinds.some(([kind]) => review.resumes[kind].count)}
-    <div id="activation-resume">
+    <div id="activation-resume" class="space-y-3 border-t pt-3">
       <p>These items are pinned to the selected build and can resume after activation.</p>
-      <ul id="resuming-work" aria-label="Resuming work">{@render work(review.resumes, "resuming")}</ul>
+      <ul id="resuming-work" class="space-y-3" aria-label="Resuming work">{@render work(review.resumes, "resuming")}</ul>
     </div>
   {/if}
   {#if !readOnly}

@@ -5,6 +5,6 @@
     HTMLAttributes<HTMLElement> & { as?: "section" | "div" } = $props();
 </script>
 
-<svelte:element this={as} data-slot="card" class={["panel", className]} {...props}>
+<svelte:element this={as} data-slot="card" class={className} {...props}>
   {@render children?.()}
 </svelte:element>

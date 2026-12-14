@@ -4,8 +4,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::access::{
-    AgentPermissions, Caller, EventAccountBinding, GrantScope, Slot, SlotScope, ToolAccess,
-    Transport, VaultKey,
+    AgentPermissions, Caller, GrantScope, Slot, SlotScope, SourceAccount, ToolAccess, Transport,
+    VaultKey,
     grants::RefreshOutcome,
     oauth::{ClientRegistration, OAuth},
 };
@@ -15,12 +15,14 @@ const APP: &str = "repo";
 const PROVIDER: &str = "https://api.github.com";
 const PERSONAL: Slot<'_> = Slot {
     name: "personal",
+    oauth_origin: None,
     provider: PROVIDER,
     scope: SlotScope::Personal,
     many: false,
 };
 const SHARED: Slot<'_> = Slot {
     name: "shared",
+    oauth_origin: None,
     provider: PROVIDER,
     scope: SlotScope::App,
     many: false,
@@ -159,11 +161,14 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
             accounts: vec![allowed]
         }
     );
-    let event = std::collections::BTreeSet::from([EventAccountBinding {
-        account: selected.id.clone(),
-        slot: PERSONAL.name.into(),
-        personal: true,
-    }]);
+    let event = std::collections::BTreeMap::from([(
+        tools[0].app.clone(),
+        std::collections::BTreeSet::from([SourceAccount {
+            account: selected.id.clone(),
+            slot: PERSONAL.name.into(),
+            personal: true,
+        }]),
+    )]);
     let epoch = accounts
         .require_agent_event(&oauth_agent, &tools[0], "note.updated", false)
         .unwrap();
@@ -398,7 +403,13 @@ fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
     assert_eq!(settings().choices[0].account, linked.id);
     let tools = accounts.agent_tools(&first).unwrap();
     let enqueue = |actor: &AuthorizedAgent| {
-        accounts.with_job_access([(APP, &[PERSONAL][..])], &owner, false, Some(actor), |_| ())
+        accounts.with_job_access(
+            [(APP, &[PERSONAL][..], None)],
+            &owner,
+            false,
+            Some(actor),
+            |_| (),
+        )
     };
     assert!(matches!(
         enqueue(&first),
@@ -459,5 +470,63 @@ fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
         accounts
             .rotate_oauth_grant(&client, AUDIENCE, &next.refresh)
             .is_err()
+    );
+}
+
+#[test]
+fn reviewed_personal_selection_limits_direct_broker_calls_and_rechecks_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Accounts::open(dir.path()).unwrap();
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([2; 32])))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    accounts.register_app(APP, &owner).unwrap();
+    let inbox = Slot {
+        many: true,
+        ..PERSONAL
+    };
+    let connect = |label: &str, slot: &Slot<'_>| {
+        let saved = accounts
+            .create_account(&owner, PROVIDER, label, b"fixture")
+            .unwrap();
+        accounts.link(APP, &owner, slot, Some(&saved.id)).unwrap();
+        saved.id
+    };
+    let work = connect("Work", &inbox);
+    let home = connect("Personal", &inbox);
+    let team = connect("Team", &SHARED);
+    let key = accounts
+        .workflow_approval_key(APP, Caller::User(&owner), &inbox, &work)
+        .unwrap();
+    let pins = [(inbox.binding_key(&work), key)].into();
+    let actor = Caller::Selected(&owner, &pins);
+    let fetch =
+        |account: &str| accounts.resolve_credential(APP, actor, &inbox, Some(account), None);
+    assert!(fetch(&work).is_ok());
+    assert!(matches!(fetch(&home), Err(AccountError::MissingLink)));
+    assert_eq!(accounts.resolve(APP, actor, &SHARED).unwrap().id, team);
+    let later = connect("Other", &inbox);
+    assert!(matches!(fetch(&later), Err(AccountError::MissingLink)));
+    assert_eq!(
+        accounts.linked_account_ids(APP, actor, &inbox).unwrap(),
+        std::slice::from_ref(&work)
+    );
+    assert!(
+        accounts
+            .linked_account_ids(APP, Caller::Selected(&owner, &Default::default()), &inbox)
+            .unwrap()
+            .is_empty()
+    );
+    accounts.reconnect(&owner, &work, b"changed").unwrap();
+    assert!(matches!(fetch(&work), Err(AccountError::MissingLink)));
+    assert!(matches!(
+        accounts.linked_account_ids(APP, actor, &inbox),
+        Err(AccountError::StaleApproval)
+    ));
+    assert!(
+        accounts
+            .resolve_credential(APP, Caller::User(&owner), &inbox, Some(&work), None)
+            .is_ok()
     );
 }

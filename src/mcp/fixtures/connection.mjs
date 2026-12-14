@@ -1,7 +1,7 @@
 import { verifyWorkspaceOAuth } from "./workspace-oauth.mjs";
 import { maintainApp } from "./workspace.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -55,7 +55,10 @@ try {
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   const tokens = page.getByRole("button", { name: "Scoped tokens" });
   await tokens.click();
-  await page.getByText("Install an app from the", { exact: false }).waitFor();
+  const empty = page.locator("#token-setup").getByText("Install tools from the catalog or add a remote connector in Integrations to give a client access to its tools.", { exact: true });
+  await empty.waitFor();
+  assert.equal(await empty.getByRole("link", { name: "catalog" }).getAttribute("href"), "/catalog");
+  assert.equal(await empty.getByRole("link", { name: "Integrations" }).getAttribute("href"), "/accounts");
   assert.equal(await page.getByRole("button", { name: "Create scoped HTTP token", exact: true }).count(), 0);
   if (evidence) {
     await mkdir(evidence, { recursive: true });
@@ -75,6 +78,8 @@ try {
   assert.ok(names.includes("runtap_search"));
   assert.ok(!names.includes("__runtap.schedule"));
   const catalog = async query => (await workspace.callTool({ name: "runtap_search", arguments: { query } })).structuredContent.integrations;
+  const overview = await catalog();
+  assert.ok(overview.length && overview.every(entry => entry.description && !entry.tools && !entry.configuration));
   assert.ok((await catalog("ledger")).some(entry => entry.id === "ledger"));
   if (process.env.RUNTAP_CATALOG_DIR) {
     assert.ok((await catalog("public repository")).some(entry => entry.id === "github"));
@@ -84,10 +89,77 @@ try {
     const mail = await catalog("send email");
     assert.deepEqual(mail.find(entry => entry.id === "gmail").tools, ["send_draft"]);
     assert.deepEqual(mail.find(entry => entry.id === "microsoft-365").tools, ["send_message"]);
+
+    const search = await context.newPage();
+    await search.goto(origin + "/catalog");
+    await search.getByRole("button", {name:"Install GitHub", exact:true}).waitFor();
+    const entries = await (await search.request.get(origin + "/api/catalog?feed=local")).json();
+    const title = id => entries.find(entry => entry.id === id).title;
+    const fetches = [];
+    search.on("request", req => {
+      if (new URL(req.url()).pathname === "/api/catalog") fetches.push(req.url());
+    });
+    for (const [query, expected, tool] of [
+      ["Find pull requests", ["github"], "list_pull_requests"],
+      ["GitHub review pull requests", ["github"], "list_pull_requests"],
+      ["GitHub search issues", ["github"], "search_issues"],
+      ["GitHub stars and open issues", ["github"], "get_public_repository"],
+      ["GitHub public repository stars and open issues", ["github"], "get_public_repository"],
+      ["GitHub stars and open issues, review pull requests", ["github"], null],
+      ["GITHUB.GET_REPOSITORY", ["github"], "get_repository"],
+      ["Find GITHUB.GET_REPOSITORY", ["github"], "get_repository"],
+      ["get_repository", ["github"], "get_repository"],
+      ["google-calendar.free_busy", ["google-calendar"], "free_busy"],
+      ["find send-email", ["gmail", "microsoft-365"]],
+      ["post_message", ["discord", "slack"]],
+      ["googlecalendar", ["google-calendar"]],
+      ["google-drive export files", ["google-drive"]],
+      ["notion search page", ["notion"]],
+      ["insert a row", ["postgresql"], "insert_row"],
+      ["hetzner changes", []],
+      ["github.get_repo", []],
+      ["github releases jobs", []],
+      ["github create pull request", []],
+    ]) {
+      const cli = JSON.parse(execFileSync(binary, ["--profile", profile, "app", "catalog", query]));
+      assert.deepEqual(cli.map(app => app.id), expected, "CLI: " + query);
+      const integrations = await catalog(query);
+      assert.deepEqual(integrations.map(app => app.id), expected, "MCP: " + query);
+      await search.getByLabel("Search catalog").fill(query);
+      const headings = expected.length ? expected.map(title) : ["No apps found"];
+      assert.deepEqual(await search.locator("#catalog-list h2").allTextContents(), headings, "Dashboard: " + query);
+      assert.equal(await search.getByRole("button", {name:/^Install /}).count(), expected.length);
+      if (tool) {
+        assert.deepEqual(integrations[0].tools, [tool], "MCP tool: " + query);
+        await search.getByText(tool, {exact:true}).waitFor();
+      }
+      if (tool === null) {
+        assert.deepEqual(integrations[0].tools, [], "MCP tool: " + query);
+        assert.deepEqual(await search.locator("#catalog-list [data-slot=badge]").allTextContents(), []);
+      }
+      if (tool === "get_public_repository") {
+        assert.deepEqual(cli[0].without_account, [tool]);
+        assert.deepEqual(integrations[0].without_account, [tool]);
+      }
+    }
+    assert.deepEqual(fetches, []);
+    await search.close();
+    console.log("PASS offline catalog typing, CLI and MCP agree on qualified, ambiguous, multi-word and impossible requests.");
   }
   await assert.rejects(workspace.callTool({ name: "ledger.list" }), /outside the agent grant/);
   const call = async (name, args) => (await workspace.callTool({ name, arguments: args })).structuredContent;
   const inspect = tool => call("runtap_read", {topic: "app", app: "ledger", tool});
+  const summary = await inspect();
+  assert.deepEqual(Object.keys(summary.capabilities).sort(), [...summary.tools].sort());
+  assert.equal(summary.capabilities.list.readOnly, true);
+  assert.ok(summary.capabilities.record.description);
+  assert.ok(Object.values(summary.capabilities).every(info =>
+    Object.keys(info).every(key => ["description", "readOnly", "approval", "approvalPolicy"].includes(key))));
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    const { capabilities } = await call("runtap_read", { topic: "app", app: "github" });
+    assert.equal(capabilities.get_public_repository.readOnly, true);
+    assert.equal(capabilities.create_issue.approval, true);
+  }
   assert.deepEqual(await inspect("ledger.record"), await inspect("record"));
   await assert.rejects(inspect("other.record"), /Tool not found.*Omit tool/);
   await assert.rejects(call("runtap_query", {tool: "ledger.list"}), /outside the agent grant.*runtap_search/);
@@ -106,6 +178,28 @@ try {
   const denied = await install();
   const url = id => origin + "/api/mcp/requests/" + id;
   const decide = (id, approve) => page.request.post(url(id), { headers: { origin }, data: { approve } });
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    const ambiguous = await call("runtap_search", {query:"led.list"});
+    assert.match(ambiguous.next,/No exact app ID/);
+    const search = await call("runtap_search", {query:"github.get_repository"});
+    assert.match(search.next,/Before calling it, use runtap_request/);
+    const hinted = search.integrations.find(app => app.id === "github");
+    assert.deepEqual(hinted.without_account, ["get_public_repository"]);
+    const lookup = await call("runtap_read", {topic:"app",app:"github",tool:"get_repository"});
+    assert.equal(lookup.account,"connect");
+    assert.deepEqual(lookup.without_account, ["get_public_repository"]);
+    assert.equal(lookup.alternative.name, "get_public_repository");
+    const publicTool = await call("runtap_read", {topic:"app",app:"github",tool:hinted.without_account[0]});
+    assert.equal(publicTool.account, "no_account");
+    assert.equal(publicTool.tool.name, lookup.alternative.name);
+    const setup = await call("runtap_request", {action:"access",app:"github",tools:lookup.without_account});
+    assert.equal(setup.status, "pending");
+    const review = (await (await page.request.get(url(setup.request_id))).json()).review;
+    assert.equal(review.action,"install");
+    assert.deepEqual(review.tools, ["get_public_repository"]);
+    assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
+    assert.equal((await (await decide(setup.request_id,false)).json()).status,"denied");
+  }
   assert.equal(denied.status, "pending");
   assert.equal((await (await decide(denied.request_id, false)).json()).status, "denied");
   assert.deepEqual(await (await page.request.get(origin + "/api/apps")).json(), []);
@@ -126,6 +220,12 @@ try {
   await page.getByRole("button", { name: "Approve request" }).press("Enter");
   const accepted = await (await approval).json();
   assert.equal(accepted.status, "approved", accepted.error);
+  const reused = await call("runtap_request", {action:"access",app:"journal",tools:["list"]});
+  assert.equal(reused.tool.name,"list");
+  assert.equal(reused.account,"no_account");
+  assert.equal(reused.already_granted, true);
+  assert.equal(reused.status,"approved");
+  assert.equal(reused.approval_url, undefined);
   const user = await (await page.request.get(origin + "/api/session")).json();
   assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { subject:user.subject, tools: 0, requests: [], jobs: [] });
   assert.equal((await decide(proposed.request_id, true)).status(), 409);
@@ -158,6 +258,14 @@ try {
   assert.deepEqual(lookup.tool, (await call("runtap_read", {topic:"app", app:"journal", tool:"list"})).tool);
   assert.match(lookup.next, /runtap_query.*journal.list/);
   assert.deepEqual(await call("runtap_query", {tool:"journal." + lookup.tool.name}), {notes:[]});
+  const exact = await call("runtap_search", {query:"JOURNAL.LIST"});
+  assert.deepEqual(exact.tool, lookup.tool);
+  assert.deepEqual(exact.granted, [{app:"journal", tool:"list"}]);
+  const suggestion = await call("runtap_search", {query:"jour.list"});
+  assert.deepEqual(suggestion.installed, ["journal"]);
+  assert.match(suggestion.next, /No exact app ID/);
+  assert.equal(suggestion.tool, undefined);
+  assert.equal(suggestion.granted_tools, undefined);
   const write = await call("runtap_search", {query:"journal.record"});
   assert.deepEqual(write.granted, []);
   assert.ok(write.tool.input.required.includes("message"));
@@ -176,23 +284,35 @@ try {
   await maintainApp({ call, connect, context, evidence, workspace });
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   await page.getByRole("link", { name: "Connections", exact: true }).click();
-  await page.getByRole("link", { name: "Services", exact: true }).click();
-  await page.getByRole("list", { name: "Service access" }).getByRole("listitem")
+  await page.getByRole("link", { name: "Integrations", exact: true }).click();
+  await page.getByRole("list", { name: "App access" }).getByRole("listitem")
     .filter({ hasText: "journal" }).getByRole("link", { name: /Unlinked HTTP token/ }).click();
   await page.waitForFunction(id => document.activeElement?.id === "grant-" + id, grantId);
   const grant = page.getByRole("listitem").filter({ hasText: grantId.slice(0,12) });
+  const automation = await grant.getByRole("link", { name: "View automations" }).getAttribute("href");
+  assert.equal(automation, "/automations?connection=" + grantId);
+  await page.getByText("Apps and approved automations continue independently.", {exact:false}).waitFor();
   await grant.getByRole("button", { name: "Revoke grant" }).click();
   await grant.waitFor({ state: "detached" });
   assert.equal((await page.request.post(origin + "/mcp", { headers: { authorization: "Bearer " + token } })).status(), 401);
+  const remaining = page.getByRole("status").getByRole("link", { name: "View automations" });
+  assert.equal(await remaining.getAttribute("href"), automation);
+  await remaining.click();
+  const created = page.getByRole("link").filter({hasText:"Monday team check-in"});
+  await created.getByText("Version changed").waitFor();
+  await created.getByText("Paused", {exact:true}).waitFor();
+  await page.getByRole("link", {name:"Show all automations"}).click();
+  assert.equal(new URL(page.url()).search, "");
   console.log("PASS empty workspace discovered the catalog and started with no app access. Revocation ended access.");
+  console.log("PASS the owner could identify the disconnected agent’s paused, superseded work without restoring its grant.");
   for (const id of ["ledger", "ledger-2"]) {
     await page.goto(origin + "/catalog");
-    const builtIn = page.getByRole("button", { name: "Built-in apps", exact: true });
+    const builtIn = page.getByRole("button", { name: "Sample apps", exact: true });
     const install = page.getByRole("button", { name: "Install Ledger", exact: true });
     await builtIn.or(install).first().waitFor();
     if (await builtIn.isVisible()) await builtIn.click();
     await install.click();
-    await page.getByRole("button", { name: "Install app", exact: true }).click();
+    await page.locator("#install-catalog").getByRole("button", { name: "Install Ledger", exact: true }).click();
     await page.waitForURL(url => url.pathname === "/apps" && url.searchParams.get("app") === id);
   }
   await page.route(origin + "/api/apps/ledger-2/manifest", route => route.fulfill({ status: 503 }), { times: 1 });
@@ -222,7 +342,10 @@ try {
     assert.equal(await heading.evaluate(node => document.activeElement === node), true);
     await settings.getByText("ledger-2.list", { exact: true }).waitFor();
     assert.ok(await connection.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true }).isDisabled());
-    assert.equal(await settings.locator("details").getAttribute("open"), null);
+    for (const label of ["Show settings", "Show token"]) {
+      const disclosure = settings.locator("details").filter({ has: page.getByText(label, { exact: true }) });
+      assert.equal(await disclosure.getAttribute("open"), null);
+    }
     await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
     await settings.getByText("Client settings copied.", { exact: true }).waitFor();
     const json = await page.evaluate(() => navigator.clipboard.readText());
@@ -231,6 +354,7 @@ try {
     const token = await page.evaluate(() => navigator.clipboard.readText());
     assert.match(token, /^[a-f0-9]{64}$/);
     assert.ok(!json.includes(token), "Settings copy must omit the secret");
+    assert.equal(await settings.locator("details[open]").count(), 0, "Copy must not reveal settings or tokens");
     if (evidence) {
       await mkdir(evidence, { recursive: true });
       await settings.screenshot({path: join(evidence, transport === "Local stdio settings" ? "stdio.png" : "http.png")});

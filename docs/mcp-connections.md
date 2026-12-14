@@ -2,19 +2,24 @@
 
 ## Connect your agent
 
-1. Open **Connections → Agents** and choose **Connect Codex** or **Connect Claude Code**.
+1. Use a current version of Codex CLI or Claude Code. Open **Connections → Agents** and choose your agent.
 2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
-3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. Start a new chat and ask “Which GitHub tools can I use?”
+3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. **Active access** shows that Runtap authorized the agent. Check the connection in the agent using the same `runtap-…` name.
+   - In [Codex CLI](https://developers.openai.com/codex/mcp/), start a new chat and open `/mcp`. Check that the server is active.
+   - For [Claude Code](https://code.claude.com/docs/en/mcp#server-status), the command ends with `claude mcp get <name>`. Look for **Connected** in the final status before starting a new chat. If you see **Needs authentication**, open [`/mcp` in Claude Code](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers), select the server and sign in. Check its status again.
+4. Ask “Which GitHub tools can I use?”
 
-Use a current [Codex CLI](https://developers.openai.com/codex/config-reference/) or [Claude Code](https://code.claude.com/docs/en/mcp#use-pre-configured-oauth-credentials). If the agent is already configured, expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active MCP grants**. Revoking the registration disconnects every linked grant.
+If the agent is already configured, choose **Continue** for the same server name and expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
 
 In Codex, you can allow just `runtap_request` for the session. It submits proposals for browser review. Keep separate confirmation for tool calls that change data.
 
 ### Claude Desktop
 
-Choose **Connect Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
+For the **Code** tab on the same computer, use **Claude Code** above. [Local sessions share MCP settings with the CLI](https://code.claude.com/docs/en/desktop#shared-configuration), so you only need to set it up once.
 
-On a Mac running Runtap locally, choose **Connect agent over stdio** and select **Claude Desktop**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
+For the **Chat** tab, choose **Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
+
+On a Mac running Runtap locally, choose **Create 12-hour connection**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
 
 ### Other clients
 
@@ -29,15 +34,19 @@ The agent can discover catalog entries, visible apps and personal schedule
 metadata. It can check app code in disposable storage. It starts with no
 app tool grants. Links from the agent open a review in your signed-in
 browser. Check the app, requested tools and account destinations. Declining
-leaves the proposal unapplied. Requests expire after 15 minutes or a daemon
-restart. Check the actual app or Runs before repeating a missing request.
+leaves the proposal unapplied. Requests stay available for 15 minutes, including across restarts. If Runtap
+stops during approval, check the app or automation before asking again.
+An interrupted change is never applied a second time automatically.
 
 Tool access applies to the reviewed version. Maintenance access lets the
 agent read source and propose updates. Each update needs another decision.
 A workflow has its own approval and can run without interactive tool grants.
 It runs under the displayed identity and follows that app’s account links.
-Revoking the agent stops its access. To stop the automation too, open
-**Runs** and pause or cancel it.
+Revoking a grant stops new calls and pending one-off runs that rely on it.
+Apps and approved workflows keep their own permissions. In **Connections →
+Agents**, choose **View automations** for a grant to find and pause its
+recurring work. You can also follow this link immediately after revoking
+the grant. For runs already in progress, check **Activity**.
 
 For another renewable client, register an OAuth client below and check
 **Let this agent discover apps and request access**. Allow specific personal
@@ -62,7 +71,7 @@ the command does not approve a pending Runtap tool call.
 
 The stdio settings include the executable and the profile path. Keep the profile running and pass the token to the launched process in `RUNTAP_MCP_STDIO_TOKEN`. Use the HTTP URL shown in the settings and send the token as `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted instances use their HTTPS address.
 
-The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active MCP grants**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
+The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active access**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
 
 ### Codex example
 
@@ -99,7 +108,12 @@ Expand **Personal accounts** under a registration to limit the client to selecte
 
 ## Review a tool call
 
-When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded` and includes its result. Check that outcome before calling the tool again.
+When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded`. If its JSON result exceeds 64 KiB, the receipt returns `result_omitted: true` instead of a result. The action succeeded. Check its destination before doing anything else.
+
+Keep each MCP request, including the JSON envelope, within 64 KiB. An oversized
+stdio request can time out before it reaches the tool. Use a smaller input or a
+narrower query. The dashboard limits tool inputs to 60 KiB to leave room for
+the request fields.
 
 ## Run several tools together
 

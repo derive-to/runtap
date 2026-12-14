@@ -27,7 +27,12 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, net::UnixStream, sync::Semaphore, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    net::UnixStream,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
 
 use self::process::{Programs, Scratch};
 
@@ -77,6 +82,8 @@ pub enum RunnerError {
     WorkerStopped(String),
     #[error("The app rejected the invocation")]
     InvocationFailed,
+    #[error("The app rejected the step without retry")]
+    NonRetryable,
     #[error("The app reported a provider failure ({0})")]
     Provider(u16),
     #[error("The app capability was refused")]
@@ -199,6 +206,8 @@ pub trait Capabilities: Send + Sync {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSlot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     pub scope: AccountScope,
     pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +242,8 @@ impl AccountSlot {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolDefinition {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<ToolNetwork>,
     pub name: String,
     pub input: Value,
     pub description: Option<String>,
@@ -339,6 +350,54 @@ pub struct Manifest {
     artifact_digest: Option<[u8; 32]>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ToolNetwork {
+    accounts: Vec<String>,
+    public_origins: Vec<String>,
+}
+
+impl ToolDefinition {
+    pub(crate) fn static_approval(&self) -> bool {
+        self.approval == Some(true) && self.approval_policy.is_none()
+    }
+
+    pub(crate) fn can_change_workflows(&self, manifest: &Manifest) -> bool {
+        !self.read_only && self.network.is_none() && !manifest.workflows.is_empty()
+    }
+
+    pub(crate) fn permits_account(&self, name: &str) -> bool {
+        self.network
+            .as_ref()
+            .is_none_or(|net| net.accounts.iter().any(|slot| slot == name))
+    }
+
+    pub(crate) fn origins<'a>(&'a self, manifest: &'a Manifest) -> &'a [String] {
+        self.network
+            .as_ref()
+            .map_or(&manifest.public_origins, |net| &net.public_origins)
+    }
+}
+
+impl Manifest {
+    pub(crate) fn retain_tool_network(&mut self, names: &[&str]) {
+        let tools: Vec<_> = self
+            .tools
+            .iter()
+            .filter(|tool| names.contains(&tool.name.as_str()))
+            .collect();
+        self.accounts
+            .retain(|name, _| tools.iter().any(|tool| tool.permits_account(name)));
+        self.public_origins.retain(|origin| {
+            tools.iter().any(|tool| {
+                tool.network
+                    .as_ref()
+                    .is_none_or(|net| net.public_origins.contains(origin))
+            })
+        });
+    }
+}
+
 pub struct BuiltApp {
     pub artifact: Vec<u8>,
     pub manifest: Manifest,
@@ -346,6 +405,7 @@ pub struct BuiltApp {
 
 pub(crate) enum Invocation<'a> {
     Tool(usize, Value),
+    WorkflowTool(usize, Value),
     AccountHealth(&'a str, Option<&'a str>),
     Workflow(&'a str, Value),
     Webhook(&'a str, Value),
@@ -387,6 +447,12 @@ pub struct Runner {
     callers: Arc<Semaphore>,
 }
 
+pub(crate) struct Admission {
+    runner: Runner,
+    _caller: OwnedSemaphorePermit,
+    _sandbox: OwnedSemaphorePermit,
+}
+
 impl Runner {
     pub fn open(asset_directory: &Path, profile_directory: &Path) -> Result<Self> {
         Ok(Self {
@@ -403,8 +469,7 @@ impl Runner {
     }
 
     async fn compile(&self, files: &[SourceFile]) -> Result<Vec<u8>> {
-        let _caller = self.callers.try_acquire().map_err(|_| RunnerError::Busy)?;
-        let _slot = self.reserve(COMPILE_LIMIT).await?;
+        let _admission = self.reserve(COMPILE_LIMIT).await?;
         let stage = Scratch::new()?;
         let source = stage.dir("source")?;
         write_files(files, &source)?;
@@ -465,15 +530,31 @@ impl Runner {
         result.map_err(|_| RunnerError::Deadline)?
     }
 
-    async fn reserve(&self, deadline: Duration) -> Result<tokio::sync::SemaphorePermit<'_>> {
-        timeout(deadline, self.slots.acquire())
+    pub(crate) async fn admit(&self) -> Result<Admission> {
+        self.reserve(INVOCATION_LIMIT).await
+    }
+
+    async fn reserve(&self, deadline: Duration) -> Result<Admission> {
+        let caller = self
+            .callers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| RunnerError::Busy)?;
+        let sandbox = timeout(deadline, self.slots.clone().acquire_owned())
             .await
             .map_err(|_| RunnerError::Busy)?
-            .map_err(|_| RunnerError::Protocol)
+            .map_err(|_| RunnerError::Protocol)?;
+        Ok(Admission {
+            runner: self.clone(),
+            _caller: caller,
+            _sandbox: sandbox,
+        })
     }
 
     pub async fn inspect(&self, artifact: &[u8]) -> Result<Manifest> {
         let value = self
+            .admit()
+            .await?
             .run(artifact, json!({"operation":"inspect"}), None, None)
             .await?;
         let manifest =
@@ -510,6 +591,8 @@ impl Runner {
         input: &Value,
     ) -> Result<ApprovalDecision> {
         let value = self
+            .admit()
+            .await?
             .run(
                 &build.artifact,
                 json!({"operation":"approval", "tool":tool, "input":input}),
@@ -541,29 +624,36 @@ impl Runner {
             artifact: Cow::Borrowed(artifact),
             manifest: Arc::new(manifest.clone()),
         };
-        self.execute(
-            &build,
-            Invocation::Tool(index, input),
-            Some((caller, capabilities)),
-            None,
-        )
-        .await
+        self.admit()
+            .await?
+            .execute(
+                &build,
+                Invocation::Tool(index, input),
+                Some((caller, capabilities)),
+                None,
+            )
+            .await
     }
+}
 
+impl Admission {
     pub(crate) async fn execute(
-        &self,
+        self,
         build: &Executable<'_>,
         invocation: Invocation<'_>,
         authority: Option<(Caller, Arc<dyn Capabilities>)>,
         prompt: Option<crate::elicitation::FormClock>,
     ) -> Result<Value> {
         let manifest = &build.manifest;
-        let command = match invocation {
-            Invocation::Tool(index, input) => {
+        let mut entry = broker::Entry::Restricted;
+        let workflow_tool = matches!(invocation, Invocation::WorkflowTool(..));
+        let mut command = match invocation {
+            Invocation::Tool(index, input) | Invocation::WorkflowTool(index, input) => {
                 let tool = manifest
                     .tools
                     .get(index)
                     .ok_or(RunnerError::Invalid("tool name"))?;
+                entry = broker::Entry::Tool(index);
                 json!({"operation":"call", "tool":tool.name, "input":input})
             }
             Invocation::AccountHealth(slot, account) => {
@@ -590,41 +680,42 @@ impl Runner {
                 if !manifest.webhooks.contains_key(name) {
                     return Err(RunnerError::Invalid("webhook manifest"));
                 }
+                entry = broker::Entry::Webhook;
                 json!({"operation":"webhook","name":name,"invocation":invocation})
             }
         };
-        let access =
-            authority.map(|(caller, capabilities)| (manifest.clone(), caller, capabilities));
-        self.run(&build.artifact, command, access, prompt).await
-    }
-
-    async fn run(
-        &self,
-        artifact: &[u8],
-        mut command: Value,
-        access: Option<(Arc<Manifest>, Caller, Arc<dyn Capabilities>)>,
-        prompt: Option<crate::elicitation::FormClock>,
-    ) -> Result<Value> {
-        let authority = if let Some((manifest, caller, capabilities)) = access {
+        let authority = if let Some((caller, capabilities)) = authority {
             let lease = process::random_id()?;
             command["caller"] = json!(caller);
             command["lease"] = json!(lease);
             Some(broker::Authority::new(
                 lease,
                 caller,
-                manifest,
+                manifest.clone(),
+                entry,
                 capabilities,
             ))
         } else {
             None
         };
+        match self.run(&build.artifact, command, authority, prompt).await {
+            Err(RunnerError::NonRetryable) if !workflow_tool => Err(RunnerError::InvocationFailed),
+            result => result,
+        }
+    }
+
+    async fn run(
+        self,
+        artifact: &[u8],
+        command: Value,
+        authority: Option<broker::Authority>,
+        prompt: Option<crate::elicitation::FormClock>,
+    ) -> Result<Value> {
         let duration = if command["operation"] == "webhook" {
             WEBHOOK_LIMIT
         } else {
             INVOCATION_LIMIT
         };
-        let _caller = self.callers.try_acquire().map_err(|_| RunnerError::Busy)?;
-        let _slot = self.reserve(INVOCATION_LIMIT).await?;
         let timer = tokio::time::sleep(duration);
         let deadline = async {
             match prompt {
@@ -632,10 +723,13 @@ impl Runner {
                 None => timer.await,
             }
         };
-        self.run_worker(artifact, None, command, authority, deadline)
+        self.runner
+            .run_worker(artifact, None, command, authority, deadline)
             .await
     }
+}
 
+impl Runner {
     pub(crate) async fn run_program(
         &self,
         script: &str,
@@ -667,6 +761,7 @@ impl Runner {
             return Err(RunnerError::Invalid("bundled app size"));
         }
         let body = serde_json::to_vec(&command).map_err(|_| RunnerError::Protocol)?;
+        let tool_call = command["operation"] == "call";
         let webhook = command["operation"] == "webhook";
         let limit = if command["operation"] == "workflow" || webhook {
             REPLY_LIMIT
@@ -731,9 +826,13 @@ impl Runner {
                 .send_request(invocation)
                 .await
                 .map_err(|_| RunnerError::Protocol)?;
+            let retry = response.headers().get("runtap-retry");
             match response.status().as_u16() {
                 200 => {}
                 status @ (400 | 403 | 404 | 429) => return Err(RunnerError::Provider(status)),
+                502 if tool_call && retry.is_some_and(|value| value == "never") => {
+                    return Err(RunnerError::NonRetryable);
+                }
                 _ => return Err(RunnerError::InvocationFailed),
             }
             let bytes = Limited::new(response.into_body(), REPLY_LIMIT)
@@ -804,6 +903,16 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
         || !manifest.tools.iter().all(|tool| {
             valid_name(&tool.name)
                 && names.insert(&tool.name)
+                && tool.network.as_ref().is_none_or(|net| {
+                    let mut slots = HashSet::new();
+                    let mut origins = HashSet::new();
+                    net.accounts
+                        .iter()
+                        .all(|slot| manifest.accounts.contains_key(slot) && slots.insert(slot))
+                        && net.public_origins.iter().all(|origin| {
+                            manifest.public_origins.contains(origin) && origins.insert(origin)
+                        })
+                })
                 && (tool.input.is_object() || tool.input.is_boolean())
                 && (tool.approval_policy.is_none() || tool.approval == Some(true))
         })
@@ -859,6 +968,12 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
         || !manifest.accounts.iter().all(|(name, account)| {
             valid_name(name)
                 && broker::is_origin(&account.origin)
+                && account.purpose.as_deref().is_none_or(|purpose| {
+                    !purpose.is_empty()
+                        && purpose.trim() == purpose
+                        && purpose.chars().count() <= 96
+                        && !purpose.chars().any(char::is_control)
+                })
                 && match account.authorization.as_deref() {
                     None | Some("Bearer") => true,
                     Some("Bot") => account.oauth.is_none(),
@@ -878,10 +993,124 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+#[cfg(test)]
+mod tool_network_tests {
+    use super::*;
+    use crate::{apps::runtime::effect, jobs::Effect};
+
+    fn mixed() -> Manifest {
+        serde_json::from_value(json!({
+            "accounts":{
+                "reader":{"scope":"personal","origin":"https://read.example"},
+                "writer":{"scope":"app","origin":"https://write.example"}
+            },
+            "migrations":[], "skills":{},
+            "publicOrigins":["https://public.example","https://other.example"],
+            "tools":[
+                {"name":"cache","input":true,"network":{"accounts":[],"publicOrigins":[]}},
+                {"name":"search","input":true,"network":{"accounts":[],"publicOrigins":["https://public.example"]}},
+                {"name":"profile","input":true,"network":{"accounts":["reader"],"publicOrigins":[]}},
+                {"name":"send","input":true,"network":{"accounts":["writer"],"publicOrigins":[]}},
+                {"name":"all","input":true}
+            ]
+        })).unwrap()
+    }
+
+    #[test]
+    fn declared_schedule_inputs_must_fit_the_job_store() {
+        let mut app = mixed();
+        let declaration = |n| {
+            serde_json::from_value(json!({
+                "tool":"cache", "input":{"text":"a".repeat(n)}, "run_as":"app",
+                "cadence":{"every_seconds":3600}
+            }))
+            .unwrap()
+        };
+        app.schedules
+            .insert("daily".into(), declaration(230 * 1024));
+        validate_manifest(&app).unwrap();
+        app.schedules
+            .insert("daily".into(), declaration(250 * 1024));
+        assert!(validate_manifest(&app).is_err());
+    }
+
+    #[test]
+    fn custom_account_purpose_is_short_display_text() {
+        let mut manifest = mixed();
+        for (text, valid) in [
+            ("Read mail", true),
+            ("", false),
+            (" Read", false),
+            ("Send\nmail", false),
+            (&"中".repeat(96), true),
+            (&"a".repeat(97), false),
+        ] {
+            manifest.accounts.get_mut("reader").unwrap().purpose = Some(text.to_owned());
+            assert_eq!(validate_manifest(&manifest).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn reviews_and_recovery_follow_only_the_selected_tools_and_identity() {
+        let manifest = mixed();
+        validate_manifest(&manifest).unwrap();
+        for (index, personal, shared) in [
+            (0, Effect::Local, Effect::Local),
+            (1, Effect::External, Effect::External),
+            (2, Effect::External, Effect::Local),
+            (3, Effect::External, Effect::External),
+            (4, Effect::External, Effect::External),
+        ] {
+            assert_eq!(effect(&manifest, &manifest.tools[index], true), personal);
+            assert_eq!(effect(&manifest, &manifest.tools[index], false), shared);
+        }
+        let mut review = manifest.clone();
+        review.retain_tool_network(&["cache", "search", "send"]);
+        assert_eq!(review.accounts.keys().collect::<Vec<_>>(), ["writer"]);
+        assert_eq!(review.public_origins, ["https://public.example"]);
+    }
+
+    #[test]
+    fn workflow_control_is_an_independent_effect() {
+        let mut manifest = mixed();
+        manifest.accounts.clear();
+        manifest.public_origins.clear();
+        manifest.workflows.insert(
+            "report".into(),
+            WorkflowDefinition {
+                input: json!(true),
+                output: None,
+                description: None,
+            },
+        );
+        let mut tool = manifest.tools[4].clone();
+        assert_eq!(effect(&manifest, &tool, true), Effect::External);
+        assert!(tool.can_change_workflows(&manifest));
+        tool.read_only = true;
+        assert_eq!(effect(&manifest, &tool, true), Effect::Local);
+        assert!(!tool.can_change_workflows(&manifest));
+        let local = &manifest.tools[0];
+        assert_eq!(effect(&manifest, local, true), Effect::Local);
+        assert!(!local.can_change_workflows(&manifest));
+    }
+
+    #[test]
+    fn network_can_only_narrow_the_manifest() {
+        let mut invalid = mixed();
+        let scoped = invalid.tools[0].network.as_mut().unwrap();
+        scoped.accounts.push("unknown".into());
+        assert!(validate_manifest(&invalid).is_err());
+        let mut invalid = mixed();
+        let scoped = invalid.tools[0].network.as_mut().unwrap();
+        scoped.public_origins.push("https://private.example".into());
+        assert!(validate_manifest(&invalid).is_err());
+    }
 }

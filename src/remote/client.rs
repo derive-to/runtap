@@ -64,7 +64,7 @@ impl Peer {
         );
         let client = ClientConfig::new(
             Default::default(),
-            Implementation::new("Runtap", env!("CARGO_PKG_VERSION")),
+            Implementation::new("Runtap", env!("RUNTAP_VERSION")),
         )
         .with_protocol_version(version.clone())
         .serve(transport)

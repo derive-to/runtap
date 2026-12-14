@@ -11,30 +11,38 @@ use reqwest::{
     Method,
     header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
 };
+use rusqlite::TransactionBehavior;
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use url::Url;
 
 use crate::{
     access::{
         AccountError, Accounts, AgentPermission, AuthorizedAgent, Caller as AccountCaller,
-        DeployToken, EventAccountBinding, Principal, ReviewLink, Slot, SlotScope,
+        DeployToken, Principal, ResultSources, ReviewLink, Slot, SlotScope, SourceAccount,
     },
     activity::{Activity, TraceRecorder},
     elicitation::{AWAITING_FORM, FormClock, FormDelivery, FormError, INPUT_TIMEOUT, Prompt},
-    jobs::{ApprovalBindings, Effect, Job, JobSummary, RunIdentity, RunMode, now_millis},
+    jobs::{
+        ApprovalBindings, Effect, Job, JobSummary, RunIdentity, RunMode, authored::InvocationPhase,
+        now_millis,
+    },
     net::{NetworkError, PublicHttp, check_destination},
     runner::{
-        AccountScope, ApprovalDecision, Caller, Capabilities, CapabilityRequest, CapabilityResult,
-        Destination, EventVisibility, FetchOptions, Invocation, Manifest, Runner, RunnerError,
-        ToolDefinition, WORKERD, WorkerdBuild,
+        AccountScope, Admission, ApprovalDecision, Caller, Capabilities, CapabilityRequest,
+        CapabilityResult, Destination, EventVisibility, FetchOptions, Invocation, Manifest, Runner,
+        RunnerError, ToolDefinition, WORKERD, WorkerdBuild,
     },
 };
 
 use super::{
     AppData, AppStore, Build, StoreError, Version,
-    events::{EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents},
+    events::{
+        EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents,
+        ToolOutput,
+    },
     manifest, query,
-    transaction::InvocationTransaction,
+    transaction::{InvocationTransaction, Mode},
 };
 
 pub(crate) enum DeploymentInput {
@@ -52,7 +60,7 @@ pub(crate) enum DeploymentInput {
 }
 
 mod authored;
-pub(crate) use authored::StepAccess;
+pub(crate) use authored::{StepAccess, WriteDelivery};
 mod health;
 mod managed_hook;
 pub(crate) use managed_hook::{HookAction, managed_definition, managed_slot};
@@ -69,12 +77,22 @@ pub enum InvocationError {
     ApprovalRequired,
     #[error("The app's approval rule denied this tool call")]
     ApprovalDenied,
+    #[error("Account credentials changed while the workflow step was running")]
+    WorkflowCredentialsChanged,
+    #[error("Could not record workflow dispatch")]
+    WorkflowStorageUnavailable,
+    #[error("This step exceeds the workflow history limit")]
+    CheckpointLimit,
     #[error("App storage is unavailable")]
     Store(#[from] StoreError),
     #[error("Account access is unavailable")]
     Account(#[from] AccountError),
     #[error("{0}")]
     Runner(#[from] RunnerError),
+    #[error("The app refused a workflow step")]
+    Refused(Box<InvocationError>),
+    #[error("This run may have made changes. Check the destination before retrying.")]
+    Uncertain,
     #[error("The provider request is unavailable")]
     Network(#[from] NetworkError),
     #[error("The provider returned HTTP {status}")]
@@ -91,28 +109,51 @@ pub enum InvokeAs {
     User(Principal),
     Agent(AuthorizedAgent),
     Background,
-    ScheduledUser(Principal),
+    ScheduledUser(Principal, Option<Arc<ApprovalBindings>>),
     ScheduledAgent(AuthorizedAgent),
     ScheduledWorkflow {
         actor: Principal,
         personal: bool,
         apps: Arc<[String]>,
+        selected_by_app: Arc<crate::jobs::WorkflowSelections>,
+        selected_accounts: Option<Arc<ApprovalBindings>>,
     },
 }
 
 impl InvokeAs {
+    fn carries_result(&self) -> bool {
+        matches!(
+            self,
+            Self::ScheduledWorkflow { .. } | Self::ScheduledAgent(_)
+        )
+    }
+
+    fn selected_accounts(&self) -> Option<&ApprovalBindings> {
+        match self {
+            Self::ScheduledUser(_, selected)
+            | Self::ScheduledWorkflow {
+                selected_accounts: selected,
+                personal: true,
+                ..
+            } => selected.as_deref(),
+            _ => None,
+        }
+    }
+
     fn account_caller(&self) -> AccountCaller<'_> {
         match self {
             Self::Agent(actor) | Self::ScheduledAgent(actor) => AccountCaller::Agent(actor),
-            caller => caller
-                .principal()
-                .map_or(AccountCaller::Background, AccountCaller::User),
+            caller => match (caller.principal(), caller.selected_accounts()) {
+                (Some(actor), Some(selection)) => AccountCaller::Selected(actor, selection),
+                (Some(actor), None) => AccountCaller::User(actor),
+                (None, _) => AccountCaller::Background,
+            },
         }
     }
 
     fn principal(&self) -> Option<&Principal> {
         match self {
-            Self::User(principal) | Self::ScheduledUser(principal) => Some(principal),
+            Self::User(principal) | Self::ScheduledUser(principal, _) => Some(principal),
             Self::Agent(agent) | Self::ScheduledAgent(agent) => Some(agent.principal()),
             Self::ScheduledWorkflow {
                 actor,
@@ -145,10 +186,12 @@ impl InvokeAs {
         match self {
             Self::User(principal) if accounts.can_use(app, principal)? => Ok(()),
             Self::User(_) => Err(InvocationError::Forbidden),
-            Self::ScheduledUser(principal) if accounts.can_run_personal_job(app, principal)? => {
+            Self::ScheduledUser(principal, _)
+                if accounts.can_run_personal_job(app, principal)? =>
+            {
                 Ok(())
             }
-            Self::ScheduledUser(_) => Err(InvocationError::Forbidden),
+            Self::ScheduledUser(..) => Err(InvocationError::Forbidden),
             Self::Agent(agent) => Ok(accounts.check_agent_tool(agent, app, tool, read_only)?),
             Self::ScheduledAgent(agent) => {
                 accounts.require_agent_permission(agent, AgentPermission::Schedule)?;
@@ -158,6 +201,7 @@ impl InvokeAs {
                 actor,
                 personal,
                 apps,
+                ..
             } if accounts.can_run_workflow(apps, actor, !personal)? => Ok(()),
             Self::ScheduledWorkflow { .. } => Err(InvocationError::Forbidden),
             Self::Background if accounts.app_exists(app)? => Ok(()),
@@ -171,12 +215,17 @@ pub struct AppRuntime {
     apps: AppStore,
     accounts: Arc<Accounts>,
     runner: Runner,
+    catalog_build: Arc<Mutex<Option<Build>>>,
     http: PublicHttp,
     activity: Option<Activity>,
     jobs: Option<crate::jobs::JobStore>,
+    #[cfg(test)]
+    pub(crate) child_start_requested: Arc<tokio::sync::Notify>,
+    pub(crate) stopping: tokio::sync::watch::Sender<bool>,
 }
 
 pub(crate) struct PreparedInvocation {
+    sources: ResultSources,
     app: String,
     version: String,
     tool_index: usize,
@@ -193,10 +242,12 @@ pub(crate) struct PreparedInvocation {
 impl PreparedInvocation {
     pub(crate) fn review_destinations(&mut self, accounts: &Accounts) -> Result<Option<String>> {
         let manifest = self.build.manifest();
-        if manifest.accounts.is_empty() && manifest.public_origins.is_empty() {
+        let tool = self.definition();
+        let slots = review_slots(manifest, &self.caller, Some(tool));
+        let origins = tool.origins(manifest);
+        if slots.is_empty() && origins.is_empty() {
             return Ok(None);
         }
-        let slots = review_slots(manifest, &self.caller);
         let owner = self.caller.principal().ok_or(InvocationError::Forbidden)?;
         let (labels, bindings) = accounts.with_review_links(
             &self.app,
@@ -208,8 +259,8 @@ impl PreparedInvocation {
         use sha2::{Digest, Sha256};
         let digest =
             Sha256::digest(serde_json::to_vec(&bindings).map_err(|_| InvocationError::Input)?);
+        let display = json!({"accounts":labels, "public_origins":origins});
         self.approved_bindings = Some(bindings);
-        let display = json!({"accounts":labels, "public_origins":manifest.public_origins});
         Ok(Some(
             json!({"display":display, "fingerprint":hex::encode(digest)}).to_string(),
         ))
@@ -222,18 +273,26 @@ impl PreparedInvocation {
     fn definition(&self) -> &ToolDefinition {
         &self.build.manifest().tools[self.tool_index]
     }
-
-    fn static_approval(&self) -> bool {
-        let tool = self.definition();
-        tool.approval == Some(true) && tool.approval_policy.is_none()
-    }
 }
 
-pub(crate) struct ReviewedInvocation(PreparedInvocation);
+pub(crate) struct ReviewedInvocation {
+    invocation: PreparedInvocation,
+    admission: Option<Admission>,
+    deadline: Option<tokio::time::Instant>,
+}
 
 impl ReviewedInvocation {
-    pub(crate) fn with_forms(self, forms: Option<Arc<dyn FormDelivery>>) -> Self {
-        Self(self.0.with_forms(forms))
+    fn new(invocation: PreparedInvocation) -> Self {
+        Self {
+            invocation,
+            admission: None,
+            deadline: None,
+        }
+    }
+
+    pub(crate) fn with_forms(mut self, forms: Option<Arc<dyn FormDelivery>>) -> Self {
+        self.invocation.forms = forms;
+        self
     }
 }
 
@@ -275,14 +334,9 @@ impl InvocationReview {
     pub(crate) fn approved(self) -> ReviewedInvocation {
         match self {
             Self::Ready(reviewed) => reviewed,
-            Self::Pending(prepared) => ReviewedInvocation(prepared),
+            Self::Pending(prepared) => ReviewedInvocation::new(prepared),
         }
     }
-}
-
-pub(crate) enum ScheduledInvocation<T = PreparedInvocation> {
-    Replayed(Value),
-    Ready(Box<T>),
 }
 
 impl AppRuntime {
@@ -309,9 +363,13 @@ impl AppRuntime {
             apps,
             accounts,
             runner,
+            catalog_build: Arc::default(),
             http,
             activity: None,
             jobs: None,
+            #[cfg(test)]
+            child_start_requested: Arc::default(),
+            stopping: tokio::sync::watch::channel(false).0,
         })
     }
 
@@ -398,9 +456,9 @@ impl AppRuntime {
         let (base, source, revision, commit, release) = tokio::task::spawn_blocking(prepare)
             .await
             .map_err(|_| StoreError::Invalid("deployment task"))??;
-        let build = self.build_source(&source, revision).await?;
+        let build = Build::compile(&self.runner, &source, revision).await?;
         if let Some((release, reviewed)) = &release
-            && &build.catalog_digest(release)? != reviewed
+            && &build.catalog_review(&app, Some(release))? != reviewed
         {
             return Err(StoreError::StaleVersion.into());
         }
@@ -428,25 +486,26 @@ impl AppRuntime {
         .map_err(|_| StoreError::Invalid("deployment task"))?
     }
 
-    async fn build_source(&self, source: &[super::SourceFile], revision: String) -> Result<Build> {
-        let build = self.runner.build(source).await?;
-        tokio::task::spawn_blocking(move || {
-            validate_manifest_input_schemas(&build.manifest)?;
-            Ok(Build {
-                source_revision: revision,
-                runtime: WORKERD.to_owned(),
-                artifact: build.artifact,
-                manifest: serde_json::to_value(&build.manifest)
-                    .map_err(|_| RunnerError::Protocol)?,
-            })
-        })
-        .await
-        .map_err(|_| StoreError::Invalid("deployment task"))?
+    pub(crate) async fn catalog_build(&self, source: &[super::SourceFile]) -> Result<Build> {
+        let revision = super::source_digest(source, None)?;
+        if let Ok(cache) = self.catalog_build.lock()
+            && let Some(build) = cache.as_ref()
+            && build.source_revision == revision
+        {
+            return Ok(build.clone());
+        }
+        let build = Build::compile(&self.runner, source, revision).await?;
+        if build.artifact.len() <= 2 * 1024 * 1024
+            && let Ok(mut cache) = self.catalog_build.lock()
+        {
+            *cache = Some(build.clone());
+        }
+        Ok(build)
     }
 
     pub(crate) async fn build_new_source(&self, source: &[super::SourceFile]) -> Result<Build> {
         let revision = super::source_digest(source, None)?;
-        self.build_source(source, revision).await
+        Build::compile(&self.runner, source, revision).await
     }
 
     #[cfg(test)]
@@ -552,7 +611,7 @@ impl AppRuntime {
         if matches!(
             caller,
             InvokeAs::Background
-                | InvokeAs::ScheduledUser(_)
+                | InvokeAs::ScheduledUser(..)
                 | InvokeAs::ScheduledAgent(_)
                 | InvokeAs::ScheduledWorkflow { .. }
         ) {
@@ -578,7 +637,11 @@ impl AppRuntime {
         let review = self.review_policy(&call).await? || require_review;
         let target = crate::jobs::Schedule {
             tool: call.definition().name.clone(),
-            effect: effect(call.build.manifest(), run_as != RunMode::App),
+            effect: effect(
+                call.build.manifest(),
+                call.definition(),
+                run_as != RunMode::App,
+            ),
             app_id: call.app,
             version: call.version,
             input: call.input,
@@ -588,24 +651,13 @@ impl AppRuntime {
     }
 
     async fn review_policy(&self, prepared: &PreparedInvocation) -> Result<bool> {
-        self.requires_approval(&prepared.build, prepared.definition(), &prepared.input)
-            .await
-    }
-
-    async fn requires_approval(
-        &self,
-        build: &WorkerdBuild,
-        tool: &ToolDefinition,
-        input: &Value,
-    ) -> Result<bool> {
-        if tool.approval_policy.is_none() {
-            return Ok(tool.approval == Some(true));
-        }
-        match self.runner.check_approval(build, &tool.name, input).await? {
-            ApprovalDecision::Approved => Ok(false),
-            ApprovalDecision::Denied => Err(InvocationError::ApprovalDenied),
-            ApprovalDecision::UserApproval => Ok(true),
-        }
+        requires_approval(
+            &self.runner,
+            &prepared.build,
+            prepared.definition(),
+            &prepared.input,
+        )
+        .await
     }
 
     pub(crate) async fn review_invocation(
@@ -615,7 +667,7 @@ impl AppRuntime {
         Ok(if self.review_policy(&prepared).await? {
             InvocationReview::Pending(prepared)
         } else {
-            InvocationReview::Ready(ReviewedInvocation(prepared))
+            InvocationReview::Ready(ReviewedInvocation::new(prepared))
         })
     }
 
@@ -637,42 +689,98 @@ impl AppRuntime {
     ) -> super::Result<impl Sized + use<>> {
         let db = self.apps.connect(app, false, std::time::Duration::ZERO)?;
         db.execute_batch("BEGIN IMMEDIATE")?;
-        super::require_active(&db, version)?;
+        AppStore::require_active_manifest(&db, version)?;
         Ok(db)
     }
 
-    pub fn scheduled_effect(&self, app: &str, version: &str) -> Result<Effect> {
-        self.scheduled_effect_for(app, version, RunMode::App)
+    pub fn scheduled_effect(&self, app: &str, version: &str, tool: &str) -> Result<Effect> {
+        self.scheduled_effect_for(app, version, tool, RunMode::App)
     }
 
     pub fn scheduled_effect_for(
         &self,
         app: &str,
         version: &str,
+        tool: &str,
         run_as: RunMode,
     ) -> Result<Effect> {
         let (active, manifest) = self
             .apps
-            .active_manifest(app)?
+            .active_manifest::<Manifest>(app)?
             .ok_or(InvocationError::Undeployed)?;
         if active != version {
             return Err(StoreError::StaleVersion.into());
         }
-        Ok(effect(&manifest, run_as != RunMode::App))
+        let tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .ok_or(InvocationError::Forbidden)?;
+        Ok(effect(&manifest, tool, run_as != RunMode::App))
     }
 
-    pub(crate) fn prepare_job(&self, job: &Job) -> Result<ScheduledInvocation> {
-        let summary = &job.summary;
-        if summary.effect == Effect::Local
-            && let Some(result) = InvocationTransaction::receipt(
-                &self.apps,
-                &summary.app_id,
-                &summary.version,
-                &summary.id,
-            )?
+    pub(crate) fn validate_workflow_input(
+        &self,
+        app: &str,
+        version: &str,
+        tool: &str,
+        input: &Value,
+    ) -> Result<()> {
+        let manifest: Manifest = self.apps.manifest_at(app, version)?;
+        let target = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .ok_or(InvocationError::Forbidden)?;
+        validate_tool_input(&target.input, input)
+    }
+
+    pub(crate) async fn admit_job(
+        &self,
+        prepared: PreparedInvocation,
+        approved: bool,
+    ) -> Result<ReviewedInvocation> {
+        let review = self.review_invocation(prepared).await?;
+        let mut reviewed = if approved {
+            review.approved()
+        } else {
+            review.without_approval()?
+        };
+        reviewed.admission = Some(self.runner.admit().await?);
+        Ok(reviewed)
+    }
+
+    pub(crate) async fn job_receipt(&self, job: &Job, key: String) -> Result<Option<ToolOutput>> {
+        let app = job.summary.app_id.clone();
+        let version = job.summary.version.clone();
+        let store = self.apps.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            InvocationTransaction::receipt(&store, &app, &version, &key)
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("job receipt"))??)
+    }
+
+    pub(crate) fn release_receipt(&self, job: &JobSummary, key: &str) {
+        let deleted = self
+            .apps
+            .connect(&job.app_id, false, std::time::Duration::ZERO)
+            .and_then(|db| {
+                db.execute(
+                    "DELETE FROM __runtap_job_receipts WHERE job=?1 AND version=?2",
+                    [key, &job.version],
+                )
+                .map_err(Into::into)
+            });
+        if let Err(error) = deleted
+            && !error.busy()
         {
-            return Ok(ScheduledInvocation::Replayed(result));
+            eprintln!("runtap: could not reclaim committed job receipt");
         }
+    }
+
+    pub(crate) fn prepare_job(&self, job: &Job) -> Result<PreparedInvocation> {
+        let summary = &job.summary;
         let caller = self.scheduled_caller(job)?;
         let mut prepared = self.prepare(
             summary.app_id.clone(),
@@ -682,38 +790,62 @@ impl AppRuntime {
             Some(summary),
             Some(&summary.version),
         )?;
-        if prepared.static_approval() && !job.approved() {
+        if prepared.definition().static_approval() && !job.approved() {
             return Err(InvocationError::ApprovalRequired);
         }
-        if let Some(bindings) = &job.approval_bindings
-            && !self.accounts.approved_links_current(
+        if let Some(bindings) = job
+            .approval_bindings
+            .as_ref()
+            .or(job.selected_accounts.as_ref())
+        {
+            let mut slots = review_slots(
+                prepared.build.manifest(),
+                &prepared.caller,
+                Some(prepared.definition()),
+            );
+            if job.approval_bindings.is_none() {
+                slots.retain(|slot| slot.scope == SlotScope::Personal);
+            }
+            match self.accounts.approved_links_current(
                 &summary.app_id,
                 prepared.caller.account_caller(),
-                &review_slots(prepared.build.manifest(), &prepared.caller),
+                &slots,
                 bindings,
-            )?
-        {
-            return Err(InvocationError::ApprovalRequired);
+            ) {
+                Ok(true) => {}
+                Ok(false) if job.approval_bindings.is_some() => {
+                    return Err(InvocationError::ApprovalRequired);
+                }
+                Ok(false) | Err(AccountError::StaleApproval) => {
+                    return Err(InvocationError::Forbidden);
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         prepared.approved_bindings = job.approval_bindings.clone();
-        Ok(ScheduledInvocation::Ready(Box::new(prepared)))
+        prepared.sources = job.sources.clone();
+        Ok(prepared)
     }
 
     fn scheduled_caller(&self, job: &Job) -> Result<InvokeAs> {
         let summary = &job.summary;
         Ok(match &job.identity {
             RunIdentity::App => InvokeAs::Background,
-            RunIdentity::Personal { subject } => {
-                InvokeAs::ScheduledUser(Principal::new(subject.clone()))
-            }
+            RunIdentity::Personal { subject } => InvokeAs::ScheduledUser(
+                Principal::new(subject.clone()),
+                job.selected_accounts.clone().map(Arc::new),
+            ),
             RunIdentity::Workflow {
                 subject,
                 personal,
                 apps,
+                selected_by_app,
             } => InvokeAs::ScheduledWorkflow {
                 actor: Principal::new(subject.clone()),
                 personal: *personal,
                 apps: Arc::from(apps.clone()),
+                selected_by_app: Arc::new(selected_by_app.clone()),
+                selected_accounts: job.selected_accounts.clone().map(Arc::new),
             },
             RunIdentity::Agent { subject, grant } => {
                 InvokeAs::ScheduledAgent(self.accounts.resume_agent(
@@ -731,29 +863,32 @@ impl AppRuntime {
         job: &Job,
         approver: &Principal,
         manifest: &Manifest,
-        review: impl FnOnce(&[Slot<'_>], Vec<Vec<ReviewLink>>) -> T,
+        workflow: Option<&crate::jobs::authored::WorkflowAccess>,
+        review: impl FnOnce(&[Slot<'_>], Vec<Vec<ReviewLink>>, &[String]) -> T,
     ) -> Result<T> {
         let summary = &job.summary;
-        let caller = self.scheduled_caller(job)?;
-        let read_only = manifest
+        let caller = match workflow {
+            Some(access) => self.authored_caller(job, manifest, access)?.caller,
+            None => self.scheduled_caller(job)?,
+        };
+        let tool = manifest
             .tools
             .iter()
             .find(|tool| tool.name == summary.tool)
-            .ok_or(InvocationError::Forbidden)?
-            .read_only;
+            .ok_or(InvocationError::Forbidden)?;
         caller.confirm(
             &self.accounts,
             &summary.app_id,
             &summary.tool,
-            Some(read_only),
+            Some(tool.read_only),
         )?;
-        let slots = review_slots(manifest, &caller);
+        let slots = review_slots(manifest, &caller, Some(tool));
         Ok(self.accounts.with_review_links(
             &summary.app_id,
             approver,
             caller.account_caller(),
             &slots,
-            |links| review(&slots, links),
+            |links| review(&slots, links, tool.origins(manifest)),
         )?)
     }
 
@@ -777,19 +912,21 @@ impl AppRuntime {
         }
         let build = Arc::new(WorkerdBuild::restore(build)?);
         let manifest = build.manifest();
-        if scheduled.is_some_and(|job| job.effect != effect(manifest, caller.principal().is_some()))
-        {
-            return Err(StoreError::StaleVersion.into());
-        }
         let tool_index = manifest
             .tools
             .iter()
             .position(|definition| definition.name == tool)
             .ok_or(InvocationError::Forbidden)?;
         let tool_definition = &manifest.tools[tool_index];
+        if scheduled.is_some_and(|job| {
+            job.effect != effect(manifest, tool_definition, caller.principal().is_some())
+        }) {
+            return Err(StoreError::StaleVersion.into());
+        }
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
         validate_tool_input(&tool_definition.input, &input)?;
         Ok(PreparedInvocation {
+            sources: ResultSources::new(),
             app,
             version,
             tool_index,
@@ -806,15 +943,30 @@ impl AppRuntime {
         })
     }
 
-    pub(crate) async fn invoke_prepared(
+    pub(crate) async fn invoke_prepared(&self, reviewed: ReviewedInvocation) -> Result<Value> {
+        Ok(self.invoke_with_sources(reviewed).await?.value)
+    }
+
+    pub(crate) async fn invoke_with_sources(
         &self,
-        ReviewedInvocation(invocation): ReviewedInvocation,
-    ) -> Result<Value> {
+        reviewed: ReviewedInvocation,
+    ) -> Result<ToolOutput> {
+        let invocation = &reviewed.invocation;
+        if let Some(lease) = &invocation.workflow {
+            let tool = invocation.definition();
+            invocation.caller.confirm(
+                &self.accounts,
+                &invocation.app,
+                &tool.name,
+                Some(tool.read_only),
+            )?;
+            lease.dispatch_tool(self, &invocation.caller)?;
+        }
         let source = match invocation.caller {
             InvokeAs::User(_) => "user",
             InvokeAs::Agent(_) => "mcp",
             InvokeAs::Background
-            | InvokeAs::ScheduledUser(_)
+            | InvokeAs::ScheduledUser(..)
             | InvokeAs::ScheduledAgent(_)
             | InvokeAs::ScheduledWorkflow { .. } => "job",
         };
@@ -829,7 +981,7 @@ impl AppRuntime {
             )
         });
         let recorder = span.as_ref().map(crate::activity::Span::recorder);
-        let result = self.execute(invocation, recorder).await;
+        let result = self.execute(reviewed, recorder).await;
         if let Some(span) = span {
             span.finish(result.is_ok()).await;
         }
@@ -838,10 +990,15 @@ impl AppRuntime {
 
     async fn execute(
         &self,
-        invocation: PreparedInvocation,
+        ReviewedInvocation {
+            invocation,
+            admission,
+            deadline,
+        }: ReviewedInvocation,
         trace: Option<TraceRecorder>,
-    ) -> Result<Value> {
+    ) -> Result<ToolOutput> {
         let PreparedInvocation {
+            sources,
             app,
             version,
             tool_index,
@@ -849,40 +1006,37 @@ impl AppRuntime {
             caller,
             build,
             receipt_key,
+            job_id,
             approved_bindings,
             workflow,
             forms,
-            ..
         } = invocation;
+        let admitted_workflow = workflow.is_some() && admission.is_some();
+        let external_job = job_id.is_some() && receipt_key.is_none() && workflow.is_none();
         let manifest = build.manifest();
         let tool = &manifest.tools[tool_index];
-        let local_job = receipt_key.is_some();
         let form_input = forms.map(FormInput::new);
         let input_clock = form_input.as_ref().map(|input| input.clock.clone());
-        let transaction = if local_job || !manifest.events.is_empty() {
-            let (store, app, version) = (self.apps.clone(), app.clone(), version.clone());
-            let pinned = workflow.is_some();
-            let opened = tokio::task::spawn_blocking(move || {
-                if pinned {
-                    InvocationTransaction::begin_pinned(
-                        &store,
-                        &app,
-                        &version,
-                        receipt_key.as_deref(),
-                    )
-                } else {
-                    InvocationTransaction::begin(&store, &app, &version, receipt_key.as_deref())
-                }
-            })
-            .await
-            .map_err(|_| StoreError::Invalid("event transaction"))??;
-            Some(Arc::new(opened))
+        let transaction =
+            (workflow.is_some() || receipt_key.is_some() || !manifest.events.is_empty())
+                .then(OnceCell::new);
+        let transaction_mode = if workflow.is_some() {
+            Mode::Workflow {
+                receipt: receipt_key,
+                migrations: manifest.migrations.len(),
+            }
+        } else if transaction.is_some() && receipt_key.is_none() && tool.read_only {
+            Mode::Snapshot
         } else {
-            None
+            Mode::Active(receipt_key)
         };
         let context = Arc::new(ApplicationContext {
-            transaction: transaction.clone(),
-            local_job,
+            events: Mutex::new(PendingEvents {
+                accounts: sources,
+                ..Default::default()
+            }),
+            transaction,
+            transaction_mode,
             approved_bindings,
             authority: workflow.map_or(ExecutionAuthority::Active, ExecutionAuthority::Workflow),
             trace,
@@ -897,48 +1051,104 @@ impl AppRuntime {
                 caller.clone(),
             )
         });
-        context.confirm()?;
-        let result = self
-            .runner
-            .execute(
-                &build,
-                Invocation::Tool(tool_index, input),
-                Some((caller.runner_caller(&app), context.clone())),
-                input_clock,
-            )
-            .await
-            .map_err(|error| {
-                invocation_failure(
-                    error,
-                    context.failure.lock().ok().and_then(|mut slot| slot.take()),
+        let run = async {
+            let sandbox = match admission {
+                Some(sandbox) => sandbox,
+                None => self.runner.admit().await?,
+            };
+            if !admitted_workflow {
+                context.confirm()?;
+            }
+            let reply = sandbox
+                .execute(
+                    &build,
+                    if matches!(context.authority, ExecutionAuthority::Workflow(_)) {
+                        Invocation::WorkflowTool(tool_index, input)
+                    } else {
+                        Invocation::Tool(tool_index, input)
+                    },
+                    Some((caller.runner_caller(&app), context.clone())),
+                    input_clock,
                 )
-            });
-        if let Some(transaction) = transaction {
-            return tokio::task::spawn_blocking(move || {
-                let value = result?;
-                context.commit(&transaction, &value)?;
-                Ok(value)
-            })
-            .await
-            .map_err(|_| StoreError::Invalid("app commit"))?;
+                .await;
+            let failure = context.failure.lock().ok().and_then(|mut slot| slot.take());
+            match failure {
+                Some(error @ InvocationError::Store(StoreError::IncompatibleMigrations)) => {
+                    Err(error)
+                }
+                _ => reply.map_err(|error| invocation_failure(error, failure)),
+            }
+        };
+        let result = match deadline {
+            Some(at) => tokio::time::timeout_at(at, run)
+                .await
+                .unwrap_or(Err(RunnerError::Deadline.into())),
+            None => run.await,
+        };
+        let outcome = match result {
+            Ok(value)
+                if context.transaction.is_some()
+                    || context.caller.carries_result()
+                    || matches!(context.authority, ExecutionAuthority::Workflow(_)) =>
+            {
+                context.clone().commit(value).await
+            }
+            Ok(value) => context.confirm().map(|()| value.into()),
+            Err(error) => Err(error),
+        };
+        if external_job && outcome.is_err() && context.possible_writes.load(Ordering::Acquire) > 0 {
+            return Err(InvocationError::Uncertain);
         }
-        let value = result?;
-        if matches!(caller, InvokeAs::User(_) | InvokeAs::Agent(_)) {
-            context.confirm()?;
-        }
-        Ok(value)
+        outcome
     }
 }
 
-pub(crate) fn effect(manifest: &Manifest, personal: bool) -> Effect {
-    let has_account = manifest
-        .accounts
-        .values()
-        .any(|slot| personal || slot.scope == AccountScope::App);
-    if !has_account && manifest.public_origins.is_empty() {
+pub(crate) fn effect(manifest: &Manifest, tool: &ToolDefinition, personal: bool) -> Effect {
+    let has_account = manifest.accounts.iter().any(|(name, slot)| {
+        tool.permits_account(name) && (personal || slot.scope == AccountScope::App)
+    });
+    if !has_account && tool.origins(manifest).is_empty() && !tool.can_change_workflows(manifest) {
         Effect::Local
     } else {
         Effect::External
+    }
+}
+
+impl Build {
+    pub(super) async fn compile(
+        runner: &Runner,
+        source: &[super::SourceFile],
+        revision: String,
+    ) -> Result<Build> {
+        let build = runner.build(source).await?;
+        tokio::task::spawn_blocking(move || {
+            validate_manifest_input_schemas(&build.manifest)?;
+            Ok(Build {
+                source_revision: revision,
+                runtime: WORKERD.to_owned(),
+                artifact: build.artifact,
+                manifest: serde_json::to_value(&build.manifest)
+                    .map_err(|_| RunnerError::Protocol)?,
+            })
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("deployment task"))?
+    }
+}
+
+async fn requires_approval(
+    runner: &Runner,
+    build: &WorkerdBuild,
+    tool: &ToolDefinition,
+    input: &Value,
+) -> Result<bool> {
+    if tool.approval_policy.is_none() {
+        return Ok(tool.approval == Some(true));
+    }
+    match runner.check_approval(build, &tool.name, input).await? {
+        ApprovalDecision::Approved => Ok(false),
+        ApprovalDecision::Denied => Err(InvocationError::ApprovalDenied),
+        ApprovalDecision::UserApproval => Ok(true),
     }
 }
 
@@ -952,7 +1162,8 @@ pub fn validate_manifest_input_schemas(manifest: &Manifest) -> crate::runner::Re
     Ok(())
 }
 
-pub(crate) struct OfflineApp {
+pub struct OfflineApp {
+    runner: Runner,
     build: WorkerdBuild,
     storage: Arc<OfflineSql>,
 }
@@ -966,7 +1177,13 @@ fn offline_connection(file: &tempfile::NamedTempFile) -> super::Result<rusqlite:
 }
 
 impl OfflineApp {
-    pub(crate) fn new(build: Build, files: &[super::SourceFile]) -> Result<Self> {
+    pub async fn check(runner: Runner, files: &[super::SourceFile]) -> Result<Self> {
+        let revision = super::source_digest(files, None)?;
+        let build = Build::compile(&runner, files, revision).await?;
+        Self::new(runner, build, files)
+    }
+
+    pub(crate) fn new(runner: Runner, build: Build, files: &[super::SourceFile]) -> Result<Self> {
         let create = || -> super::Result<_> {
             let file = tempfile::NamedTempFile::new_in(std::env::temp_dir().canonicalize()?)?;
             let mut db = offline_connection(&file)?;
@@ -986,17 +1203,17 @@ impl OfflineApp {
         };
         let (verified, sql) = create()?;
         Ok(Self {
+            runner,
             build: WorkerdBuild::restore(verified)?,
             storage: Arc::new(sql),
         })
     }
 
-    pub(crate) async fn call(
-        &self,
-        runtime: &AppRuntime,
-        name: &str,
-        input: Value,
-    ) -> Result<Value> {
+    pub fn manifest(&self) -> &Manifest {
+        self.build.manifest()
+    }
+
+    pub async fn call(&self, name: &str, input: Value) -> Result<Value> {
         let (index, tool) = self
             .build
             .manifest()
@@ -1006,12 +1223,14 @@ impl OfflineApp {
             .find(|(_, tool)| tool.name == name)
             .ok_or(RunnerError::Invalid("tool name"))?;
         validate_tool_input(&tool.input, &input)?;
-        if runtime.requires_approval(&self.build, tool, &input).await? {
+        if requires_approval(&self.runner, &self.build, tool, &input).await? {
             return Err(InvocationError::ApprovalRequired);
         }
         let caller = Caller::User { id: "test".into() };
-        Ok(runtime
+        Ok(self
             .runner
+            .admit()
+            .await?
             .execute(
                 &self.build,
                 Invocation::Tool(index, input),
@@ -1135,24 +1354,46 @@ pub(crate) fn review_accounts(
     Ok((accounts, bindings))
 }
 
-fn review_slots<'a>(manifest: &'a Manifest, caller: &InvokeAs) -> Vec<Slot<'a>> {
+fn review_slots<'a>(
+    manifest: &'a Manifest,
+    caller: &InvokeAs,
+    tool: Option<&ToolDefinition>,
+) -> Vec<Slot<'a>> {
     manifest
         .accounts
         .iter()
-        .filter_map(|(name, account)| {
-            let scope = match account.scope {
-                AccountScope::App => SlotScope::App,
-                AccountScope::Personal if caller.principal().is_some() => SlotScope::Personal,
-                AccountScope::Personal => return None,
-            };
-            Some(Slot {
-                name,
-                provider: account.provider(),
-                scope,
-                many: account.many,
-            })
-        })
+        .filter(|(name, _)| tool.is_none_or(|t| t.permits_account(name)))
+        .map(|(name, account)| Slot::for_account(name, account))
+        .filter(|slot| caller.principal().is_some() || slot.scope == SlotScope::App)
         .collect()
+}
+
+fn binding_slot(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(slot, _)| slot)
+}
+
+fn bind_sources(
+    sources: &mut ResultSources,
+    app: &str,
+    manifest: &Manifest,
+    bindings: &ApprovalBindings,
+) -> Result<()> {
+    for (key, account) in bindings {
+        let slot = binding_slot(key);
+        let declaration = manifest
+            .accounts
+            .get(slot)
+            .ok_or(InvocationError::Forbidden)?;
+        sources
+            .entry(app.into())
+            .or_default()
+            .insert(SourceAccount {
+                slot: slot.into(),
+                account: account.clone(),
+                personal: declaration.scope == AccountScope::Personal,
+            });
+    }
+    Ok(())
 }
 
 struct ApplicationContext {
@@ -1163,10 +1404,11 @@ struct ApplicationContext {
     read_only: bool,
     manifest: Arc<Manifest>,
     caller: InvokeAs,
-    transaction: Option<Arc<InvocationTransaction>>,
-    local_job: bool,
+    transaction: Option<OnceCell<Arc<InvocationTransaction>>>,
+    transaction_mode: Mode,
     approved_bindings: Option<ApprovalBindings>,
     failure: Mutex<Option<InvocationError>>,
+    possible_writes: AtomicUsize,
     events: Mutex<PendingEvents>,
     trace: Option<TraceRecorder>,
     authority: ExecutionAuthority,
@@ -1176,7 +1418,7 @@ struct ApplicationContext {
 enum ExecutionAuthority {
     Active,
     Workflow(authored::WorkflowLease),
-    ManagedWebhook(managed_hook::HookLease),
+    ManagedWebhook(Box<managed_hook::HookLease>),
 }
 
 impl ExecutionAuthority {
@@ -1192,7 +1434,7 @@ impl ExecutionAuthority {
 struct FormInput {
     delivery: Arc<dyn FormDelivery>,
     clock: FormClock,
-    count: AtomicUsize,
+    remaining: tokio::sync::Mutex<u8>,
 }
 
 impl FormInput {
@@ -1200,7 +1442,7 @@ impl FormInput {
         Self {
             delivery,
             clock: FormClock::default(),
-            count: AtomicUsize::new(0),
+            remaining: tokio::sync::Mutex::new(4),
         }
     }
 }
@@ -1232,9 +1474,10 @@ impl ApplicationContext {
             manifest,
             caller,
             transaction: None,
-            local_job: false,
+            transaction_mode: Mode::Active(None),
             approved_bindings: None,
             failure: Mutex::new(None),
+            possible_writes: AtomicUsize::new(0),
             events: Mutex::new(PendingEvents::default()),
             trace: None,
             authority: ExecutionAuthority::Active,
@@ -1242,37 +1485,85 @@ impl ApplicationContext {
         }
     }
 
-    fn commit(&self, transaction: &InvocationTransaction, value: &Value) -> Result<()> {
-        self.confirm()?;
-        let source: EventSource<&str> =
-            if matches!(self.authority, ExecutionAuthority::ManagedWebhook(_)) {
-                EventSource::ManagedWebhook(&self.tool)
-            } else {
-                EventSource::Tool(&self.tool)
+    async fn commit(self: Arc<Self>, value: Value) -> Result<ToolOutput> {
+        if let ExecutionAuthority::Workflow(lease) = &self.authority {
+            lease.check_output(&value)?;
+        }
+        let mut events = std::mem::take(
+            &mut *self
+                .events
+                .lock()
+                .map_err(|_| StoreError::Invalid("event buffer"))?,
+        );
+        if !self.transaction_mode.has_receipt()
+            && self.transaction.as_ref().is_none_or(|tx| !tx.initialized())
+            && events.records.is_empty()
+        {
+            self.confirm()?;
+            return Ok(ToolOutput {
+                value,
+                sources: events.accounts,
+            });
+        }
+        let transaction = self
+            .data_transaction()
+            .await?
+            .ok_or(StoreError::Invalid("app commit"))?;
+        tokio::task::spawn_blocking(move || {
+            self.confirm()?;
+            if !events.records.is_empty()
+                && matches!(self.authority, ExecutionAuthority::ManagedWebhook(_))
+            {
+                let origin = self
+                    .approved_bindings
+                    .as_ref()
+                    .ok_or(InvocationError::Forbidden)?;
+                bind_sources(&mut events.accounts, &self.app, &self.manifest, origin)?;
+            }
+            let source: EventSource<&str> =
+                if matches!(self.authority, ExecutionAuthority::ManagedWebhook(_)) {
+                    EventSource::ManagedWebhook(&self.tool)
+                } else {
+                    EventSource::Tool(&self.tool)
+                };
+            let output = ToolOutput {
+                value,
+                sources: events.accounts,
             };
-        let events = self
-            .events
-            .lock()
-            .map_err(|_| StoreError::Invalid("event buffer"))?;
-        let occurrences = Occurrences {
-            source,
-            version: &self.version,
-            subject: self.caller.principal().map(Principal::subject),
-            accounts: &events.accounts,
-            events: &events.records,
-        };
-        Ok(transaction.finish(Some(value), Some(occurrences))?)
+            let occurrences = Occurrences {
+                source,
+                version: &self.version,
+                subject: self.caller.principal().map(Principal::subject),
+                accounts: &output.sources,
+                events: &events.records,
+            };
+            if !self.read_only {
+                self.possible_writes.fetch_add(1, Ordering::Release);
+            }
+            transaction.finish(Some(&output), Some(occurrences))?;
+            Ok(output)
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("app commit"))?
     }
 
     fn remember_failure(&self, error: InvocationError) {
         if let Ok(mut failure) = self.failure.lock()
-            && failure.is_none()
+            && (failure.is_none()
+                || matches!(
+                    error,
+                    InvocationError::Store(StoreError::IncompatibleMigrations)
+                ))
         {
             *failure = Some(error);
         }
     }
 
     fn confirm(&self) -> Result<()> {
+        self.confirm_phase(InvocationPhase::Running)
+    }
+
+    fn confirm_phase(&self, phase: InvocationPhase) -> Result<()> {
         self.caller.confirm(
             &self.runtime.accounts,
             &self.app,
@@ -1284,7 +1575,7 @@ impl ApplicationContext {
                 Ok(self.runtime.apps.require_active(&self.app, &self.version)?)
             }
             ExecutionAuthority::Workflow(lease) => {
-                lease.confirm(&self.runtime, &self.caller, &self.app)
+                lease.confirm(&self.runtime, &self.caller, &self.app, phase)
             }
             ExecutionAuthority::ManagedWebhook(lease) => {
                 lease.confirm(&self.runtime, &self.caller, &self.manifest)
@@ -1300,6 +1591,18 @@ impl ApplicationContext {
             return Ok(result);
         }
         match &self.authority {
+            ExecutionAuthority::Active
+                if self.transaction.is_some()
+                    && matches!(
+                        request,
+                        CapabilityRequest::Workflow {
+                            action: crate::runner::WorkflowAction::Terminate { .. }
+                        }
+                    ) =>
+            {
+                self.data_transaction().await?;
+                self.confirm()?;
+            }
             ExecutionAuthority::Active => {}
             ExecutionAuthority::Workflow(lease) => lease.check_capability(&request)?,
             ExecutionAuthority::ManagedWebhook(lease) => lease.check(&request)?,
@@ -1311,15 +1614,22 @@ impl ApplicationContext {
                 filters,
             } => self.emit(name, payload, filters),
             CapabilityRequest::SqlExecute { statement, params } => {
-                self.sql(move |data| query::execute(data, &statement, &params))
-                    .await
+                if self.transaction.is_none() {
+                    self.possible_writes.fetch_add(1, Ordering::Release);
+                }
+                self.sql(TransactionBehavior::Immediate, move |data| {
+                    query::execute(data, &statement, &params)
+                })
+                .await
             }
             CapabilityRequest::SqlQuery { statement, params } => {
-                self.sql(move |data| query::query(data, &statement, &params))
-                    .await
+                self.sql(TransactionBehavior::Deferred, move |data| {
+                    query::query(data, &statement, &params)
+                })
+                .await
             }
             CapabilityRequest::Accounts { .. } | CapabilityRequest::Fetch { .. }
-                if self.local_job =>
+                if self.transaction_mode.has_receipt() =>
             {
                 Err(InvocationError::Forbidden)
             }
@@ -1336,10 +1646,30 @@ impl ApplicationContext {
                 if let Some(bindings) = &self.approved_bindings {
                     ids.retain(|id| bindings.contains_key(&requirement.binding_key(id)));
                 }
+                self.track_accounts(&requirement, &ids)?;
                 Ok(json!(ids))
             }
             CapabilityRequest::Fetch { via, url, init } => self.fetch(via, &url, init).await,
-            CapabilityRequest::Workflow { action } => self.workflow_control(action).await,
+            CapabilityRequest::Workflow { action } => {
+                use crate::runner::WorkflowAction;
+                if !matches!(
+                    action,
+                    WorkflowAction::Start { .. } | WorkflowAction::Terminate { .. }
+                ) {
+                    return self.workflow_control(action).await;
+                }
+                self.possible_writes.fetch_add(1, Ordering::Release);
+                let result = self.workflow_control(action).await;
+                if matches!(
+                    result,
+                    Err(InvocationError::Forbidden
+                        | InvocationError::Input
+                        | InvocationError::Account(_))
+                ) {
+                    self.possible_writes.fetch_sub(1, Ordering::Release);
+                }
+                result
+            }
             CapabilityRequest::Elicit { .. } => unreachable!(),
             _ => Err(InvocationError::Forbidden),
         }
@@ -1349,9 +1679,13 @@ impl ApplicationContext {
         let Some(input) = &self.input else {
             return FormError::Unavailable.reply();
         };
-        if self.transaction.is_some() || input.count.fetch_add(1, Ordering::Relaxed) >= 4 {
+        let Ok(mut remaining) = input.remaining.try_lock() else {
+            return FormError::Unavailable.reply();
+        };
+        if *remaining == 0 {
             return FormError::Unavailable.reply();
         }
+        *remaining -= 1;
         let prompt = match Prompt::parse(form) {
             Ok(prompt) => prompt,
             Err(error) => return error.reply(),
@@ -1360,13 +1694,18 @@ impl ApplicationContext {
             return FormError::Unavailable.reply();
         };
         let _paused = input.clock.pause();
-        match tokio::time::timeout(INPUT_TIMEOUT, input.delivery.ask(prompt.clone())).await {
-            Ok(Ok(answer)) => match prompt.check(&answer) {
-                Ok(()) => json!(answer),
+        let mut stopping = self.runtime.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stop| *stop) => FormError::Interrupted.reply(),
+            _ = tokio::time::sleep(INPUT_TIMEOUT) => FormError::Interrupted.reply(),
+            response = input.delivery.ask(prompt.clone()) => match response {
+                Ok(answer) => match prompt.check(&answer) {
+                    Ok(()) => json!(answer),
+                    Err(error) => error.reply(),
+                },
                 Err(error) => error.reply(),
             },
-            Ok(Err(error)) => error.reply(),
-            Err(_) => FormError::Interrupted.reply(),
         }
     }
 
@@ -1430,15 +1769,56 @@ impl ApplicationContext {
         Ok(Value::Null)
     }
 
-    async fn data_transaction(&self) -> Result<Option<Arc<InvocationTransaction>>> {
-        if let ExecutionAuthority::ManagedWebhook(lease) = &self.authority {
-            return lease.transaction(&self.runtime).await.map(Some);
+    fn track_accounts(&self, slot: &Slot<'_>, ids: &[String]) -> Result<()> {
+        if ids.is_empty()
+            || !matches!(self.authority, ExecutionAuthority::Active)
+            || (self.manifest.events.is_empty() && !self.caller.carries_result())
+        {
+            return Ok(());
         }
-        Ok(self.transaction.clone())
+        let mut events = self
+            .events
+            .lock()
+            .map_err(|_| StoreError::Invalid("event buffer"))?;
+        events
+            .accounts
+            .entry(self.app.clone())
+            .or_default()
+            .extend(ids.iter().map(|account| SourceAccount {
+                slot: slot.name.to_owned(),
+                account: account.clone(),
+                personal: slot.scope == SlotScope::Personal,
+            }));
+        Ok(())
+    }
+
+    async fn data_transaction(&self) -> Result<Option<Arc<InvocationTransaction>>> {
+        let Some(cell) = &self.transaction else {
+            return Ok(None);
+        };
+        let opened = cell
+            .get_or_try_init(|| async {
+                if let Some(input) = &self.input {
+                    *input.remaining.lock().await = 0;
+                }
+                let store = self.runtime.apps.clone();
+                let app = self.app.clone();
+                let version = self.version.clone();
+                let mode = self.transaction_mode.clone();
+                let transaction = tokio::task::spawn_blocking(move || {
+                    InvocationTransaction::begin(&store, &app, &version, mode)
+                })
+                .await
+                .map_err(|_| StoreError::Invalid("app transaction"))??;
+                Ok::<_, InvocationError>(Arc::new(transaction))
+            })
+            .await?;
+        Ok(Some(opened.clone()))
     }
 
     async fn sql(
         &self,
+        behavior: TransactionBehavior,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<Value> + Send + 'static,
     ) -> Result<Value> {
         let store = self.runtime.apps.clone();
@@ -1449,7 +1829,6 @@ impl ApplicationContext {
         let caller = self.caller.clone();
         let tool = self.tool.clone();
         let read_only = self.read_only;
-        let pinned = matches!(self.authority, ExecutionAuthority::Workflow(_));
         let lease = Arc::new(AtomicBool::new(true));
         let _expiry = SqlLease(Arc::clone(&lease));
         Ok(tokio::task::spawn_blocking(move || {
@@ -1465,8 +1844,7 @@ impl ApplicationContext {
             };
             match transaction {
                 Some(transaction) => transaction.sql(checked),
-                None if pinned => store.with_pinned_data(&app, checked),
-                None => store.with_data(&app, &version, checked),
+                None => store.data_transaction(&app, &version, behavior, checked),
             }
         })
         .await
@@ -1495,7 +1873,21 @@ impl ApplicationContext {
         init: Option<FetchOptions>,
     ) -> Result<Value> {
         let mut url = Url::parse(url).map_err(|_| NetworkError::Destination)?;
-        let (origin, scheme, account) = match via {
+        let init = init.unwrap_or(FetchOptions {
+            method: None,
+            headers: None,
+            body: None,
+        });
+        let method = Method::from_bytes(init.method.as_deref().unwrap_or("GET").as_bytes())
+            .map_err(|_| NetworkError::Destination)?;
+        if !method.is_safe()
+            && self.transaction.is_some()
+            && matches!(self.authority, ExecutionAuthority::Active)
+        {
+            self.data_transaction().await?;
+            self.confirm()?;
+        }
+        let (origin, scheme, account) = match &via {
             Destination::Public => {
                 let origin = self
                     .manifest
@@ -1510,7 +1902,7 @@ impl ApplicationContext {
                 scope,
                 account: id,
             } => {
-                let (account, slot_requirement) = self.account_requirement(&slot, scope)?;
+                let (account, slot_requirement) = self.account_requirement(slot, *scope)?;
                 if slot_requirement.many != id.is_some() {
                     return Err(InvocationError::Forbidden);
                 }
@@ -1518,26 +1910,28 @@ impl ApplicationContext {
                     Url::parse(&account.origin).map_err(|_| NetworkError::Destination)?;
                 check_destination(&approved, &url)?;
                 let binding_key = slot_requirement.binding_key(id.as_deref().unwrap_or_default());
-                let approved_binding = self
+                let mut approved_binding = self
                     .approved_bindings
                     .as_ref()
                     .map(|bindings| {
                         bindings
                             .get(&binding_key)
-                            .map(String::as_str)
+                            .cloned()
                             .ok_or(AccountError::StaleApproval)
                     })
                     .transpose()?;
-                let workflow_key = if !matches!(self.authority, ExecutionAuthority::Active) {
-                    Some(self.runtime.accounts.workflow_approval_key(
-                        &self.app,
-                        self.caller.account_caller(),
-                        &slot_requirement,
-                        approved_binding.ok_or(AccountError::StaleApproval)?,
-                    )?)
-                } else {
-                    None
-                };
+                if !matches!(self.authority, ExecutionAuthority::Active) {
+                    approved_binding = Some(
+                        self.runtime.accounts.workflow_approval_key(
+                            &self.app,
+                            self.caller.account_caller(),
+                            &slot_requirement,
+                            approved_binding
+                                .as_deref()
+                                .ok_or(AccountError::StaleApproval)?,
+                        )?,
+                    );
+                }
                 let selected = self
                     .runtime
                     .accounts
@@ -1547,35 +1941,18 @@ impl ApplicationContext {
                         self.caller.account_caller(),
                         &slot_requirement,
                         id.as_deref(),
-                        workflow_key.as_deref().or(approved_binding),
+                        approved_binding.as_deref(),
                     )
                     .await?;
-                if !self.manifest.events.is_empty() {
-                    let mut events = self
-                        .events
-                        .lock()
-                        .map_err(|_| StoreError::Invalid("event buffer"))?;
-                    events.accounts.insert(EventAccountBinding {
-                        account: selected.id.clone(),
-                        slot: slot.clone(),
-                        personal: slot_requirement.scope == SlotScope::Personal,
-                    });
-                }
+                self.track_accounts(&slot_requirement, std::slice::from_ref(&selected.id))?;
                 (
                     &account.origin,
                     account.authorization.as_deref(),
-                    Some((selected, slot_requirement.scope)),
+                    Some((selected, slot_requirement, approved_binding)),
                 )
             }
         };
         let approved = Url::parse(origin).map_err(|_| NetworkError::Destination)?;
-        let init = init.unwrap_or(FetchOptions {
-            method: None,
-            headers: None,
-            body: None,
-        });
-        let method = Method::from_bytes(init.method.as_deref().unwrap_or("GET").as_bytes())
-            .map_err(|_| NetworkError::Destination)?;
         let mut headers = HeaderMap::new();
         for (name, value) in init.headers.unwrap_or_default() {
             let name =
@@ -1596,8 +1973,24 @@ impl ApplicationContext {
                 HeaderValue::from_str(&value).map_err(|_| NetworkError::Destination)?,
             );
         }
+        let keyed = if matches!(self.authority, ExecutionAuthority::Workflow(_))
+            && headers.contains_key("idempotency-key")
+        {
+            Some(authored::write_digest(
+                &method,
+                &via,
+                &url,
+                account
+                    .as_ref()
+                    .and_then(|(.., approved)| approved.as_deref()),
+                &headers,
+                init.body.as_deref().unwrap_or_default(),
+            )?)
+        } else {
+            None
+        };
         let mut redaction = None;
-        if let Some((account, _)) = &account {
+        if let Some((account, ..)) = &account {
             if let Some(trace) = &self.trace {
                 trace.account(&account.id);
             }
@@ -1606,22 +1999,43 @@ impl ApplicationContext {
             redaction = Some(secret);
         }
         self.confirm()?;
-        if let ExecutionAuthority::Workflow(workflow) = &self.authority {
-            workflow.before_fetch(&method, headers.contains_key("idempotency-key"))?;
-        }
+        let write = match &self.authority {
+            ExecutionAuthority::Workflow(workflow) => {
+                let binding = match &account {
+                    Some((selected, slot, approved)) => Some((
+                        slot.binding_key(&selected.id),
+                        approved.as_ref().ok_or(AccountError::StaleApproval)?,
+                    )),
+                    None => None,
+                };
+                workflow.before_fetch(self, binding, &method, keyed)?
+            }
+            _ => None,
+        };
         let body = init.body.unwrap_or_default().into_bytes();
+        if !method.is_safe() {
+            self.possible_writes.fetch_add(1, Ordering::Release);
+        }
         let reply = self
             .runtime
             .http
             .request(&approved, url, method, headers, body, 1024 * 1024)
             .await?;
-        self.confirm()?;
-        if let (Some((account, SlotScope::Personal)), AccountCaller::Agent(actor)) =
-            (&account, self.caller.account_caller())
-        {
-            self.runtime
-                .accounts
-                .require_agent_account(actor, &self.app, &account.id)?;
+        self.confirm_phase(if write.is_some() {
+            InvocationPhase::SettlingWrite
+        } else {
+            InvocationPhase::Running
+        })?;
+        if let Some((account, slot, approved)) = &account {
+            let current = self.runtime.accounts.workflow_approval_key(
+                &self.app,
+                self.caller.account_caller(),
+                slot,
+                &account.id,
+            )?;
+            if approved.as_ref().is_some_and(|key| *key != current) {
+                return Err(AccountError::StaleApproval.into());
+            }
         }
         let status = provider_status(&reply);
         let retry_after_seconds = match status {
@@ -1629,8 +2043,11 @@ impl ApplicationContext {
             _ => None,
         };
         let reply = provider_reply(reply, redaction)?;
+        if let Some(write) = write {
+            write.acknowledge(status)?;
+        }
         match status {
-            401 if account.as_ref().is_some_and(|(account, _)| account.oauth) => {
+            401 if account.as_ref().is_some_and(|(account, ..)| account.oauth) => {
                 self.remember_failure(AccountError::Reconnect.into());
             }
             400..=599 => self.remember_failure(InvocationError::ProviderStatus {
@@ -1684,6 +2101,9 @@ fn invocation_failure(error: RunnerError, previous: Option<InvocationError>) -> 
                 retry_after_seconds,
             }
         }
+        RunnerError::NonRetryable => {
+            InvocationError::Refused(Box::new(previous.unwrap_or_else(|| error.into())))
+        }
         RunnerError::InvocationFailed => previous.unwrap_or_else(|| error.into()),
         _ => error.into(),
     }
@@ -1715,6 +2135,10 @@ fn provider_retry_after(headers: &HeaderMap) -> Option<u32> {
         .filter(|seconds| *seconds <= 86_400)
 }
 
+pub(crate) const RUNNER_BUSY_GUIDANCE: &str =
+    "Runtap is busy. This run didn’t start. Try again shortly.";
+pub(crate) const RUNNER_DEADLINE_GUIDANCE: &str =
+    "The app timed out. Check Activity before trying again.";
 pub(crate) const PROVIDER_GONE_GUIDANCE: &str = "The provider resource or cursor is gone. For incremental sync, start a full sync without the previous cursor.";
 
 pub(crate) fn provider_retry_guidance(status: u16, seconds: u32) -> String {

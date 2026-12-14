@@ -4,6 +4,13 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub(crate) fn busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
 pub(crate) fn connect(path: &Path, create: bool) -> rusqlite::Result<Connection> {
     connect_with_timeout(path, create, BUSY_TIMEOUT)
 }
@@ -19,6 +26,11 @@ pub(crate) fn connect_with_timeout(
     }
     let db = Connection::open_with_flags(path, flags)?;
     db.busy_timeout(timeout)?;
+    db.file_control(
+        rusqlite::DEFAULT_NAME,
+        rusqlite::FileControl::PersistWal(&mut 1),
+    )?;
+    db.pragma_update(None, "journal_size_limit", 0)?;
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)?;
     Ok(db)

@@ -1,17 +1,5 @@
-<script module lang="ts">
-  export function displayName(name: string) {
-    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .replace(/[_-]+/g, " ").trim()
-      .replace(/\b(id|url|api)\b/gi, word => word.toUpperCase())
-      .replace(/^./, c => c.toUpperCase()) || name;
-  }
-
-  export function labelsFor(names: string[], labels = names.map(displayName)) {
-    return new Set(labels).size === names.length ? labels : names;
-  }
-</script>
-
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
@@ -19,7 +7,7 @@
   import Textarea from "../ui/textarea.svelte";
   import { tick, untrack } from "svelte";
   import FieldControl from "./Field.svelte";
-  import { isRecord } from "./model";
+  import { displayName, isRecord, labelsFor } from "./model";
   import { readJson, type Field } from "./schema";
 
   let { field, name, required, initial, label }: { label?: string; field: Field; name: string; required: boolean; initial?: unknown } = $props();
@@ -73,24 +61,29 @@
     return value;
   }
 
+  function editArray(next: typeof entries) {
+    entries = next;
+    arrayList?.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
   async function append() {
-    entries.push({ key: sequence++, value: undefined });
+    editArray([...entries, { key: sequence++, value: undefined }]);
     await tick();
     arrayList?.lastElementChild?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
   }
 
   function remove(key: number) {
-    entries = entries.filter(row => row.key !== key);
+    editArray(entries.filter(row => row.key !== key));
     add?.focus();
   }
 </script>
 
 {#if field.kind === "object" || showArray}
-  <fieldset class="tool-group" class:tool-optional={!required} disabled={!required && !include}>
+  <fieldset class="tool-group py-2" class:tool-optional={!required} disabled={!required && !include}>
     <legend>
-      {#if required}{title}{:else}<label><Checkbox bind:checked={include} /> Include {title}</label>{/if}
+      {#if required}{title}{:else}<Label><Checkbox bind:checked={include} /> Include {title}</Label>{/if}
     </legend>
-    <div class="field-stack" hidden={!required && !include}>
+    <div class="field-stack grid gap-3.5" hidden={!required && !include}>
     {#if field.description}<p>{field.description}</p>{/if}
     {#if field.kind === "object"}
       {#each field.fields as child, i (child.name)}
@@ -103,7 +96,7 @@
         />
       {/each}
     {:else if field.kind === "array"}
-      <ol bind:this={arrayList}>
+      <ol class="grid gap-3.5 [&_li>button]:mt-2" bind:this={arrayList}>
         {#each entries as entry, index (entry.key)}
           <li>
             <FieldControl
@@ -124,9 +117,9 @@
 {:else}
   {@const hint = field.description ? id + "-hint" : undefined}
   <div class="tool-field">
-    <div class="field-heading">
-      <label for={id}>{title}</label>
-      {#if !required}<span>Optional</span>{/if}
+    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+      <Label for={id} class="first-letter:uppercase">{title}</Label>
+      {#if !required}<span class="ml-auto text-xs text-muted-foreground">Optional</span>{/if}
     </div>
     {#if field.kind === "choices"}
       <NativeSelect {id} {required} bind:value={choice} aria-describedby={hint}>
@@ -141,19 +134,6 @@
       <Textarea {id} rows={field.kind === "string" ? 1 : 4} class={field.kind === "string" ? "max-h-48" : "font-mono field-sizing-fixed"} spellcheck={field.kind === "string"}
         required={required && (field.kind !== "string" || field.minLength > 0)} bind:value={text} aria-describedby={hint}></Textarea>
     {/if}
-    {#if field.description}<span id={hint} class="tool-field-hint">{field.description}</span>{/if}
+    {#if field.description}<span id={hint} class="text-[13px] text-muted-foreground">{field.description}</span>{/if}
   </div>
 {/if}
-
-<style>
-  .field-heading {display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap}
-  .field-heading label::first-letter {text-transform:uppercase}
-  .field-heading span {font-size:12px; font-weight:400; color:var(--color-subtle)}
-  .field-heading span {margin-left:auto}
-  .field-stack { display:grid; gap:14px; }
-  .field-stack[hidden] { display:none; }
-  .tool-field-hint { color:var(--color-subtle); font-size:13px; }
-  .tool-group { padding:8px 0; }
-  ol { display:grid; gap:14px; }
-  ol li > :global(button) { margin-top:8px; }
-</style>

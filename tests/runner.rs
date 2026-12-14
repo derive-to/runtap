@@ -88,7 +88,7 @@ fn app_source() -> [SourceFile; 1] {
     [SourceFile {
         path: "app.ts".into(),
         bytes: br##"
-            import { defineApp, graphqlTool } from "@runtap/sdk";
+            import { defineApp, graphqlTool, NonRetryableError } from "@runtap/sdk";
 
             const id = { kind: "SCALAR", name: "ID" };
             const text = { kind: "SCALAR", name: "String" };
@@ -116,6 +116,21 @@ fn app_source() -> [SourceFile; 1] {
                     const profile = await reply.json();
                     await ctx.sql.execute("INSERT INTO records (owner, note) VALUES (?, ?)", [ctx.caller.id, note]);
                     return {profile, note};
+                  },
+                },
+                refusal: { input: true, run() { throw new NonRetryableError("private"); } },
+                localOnly: {
+                  network: {},
+                  input: true,
+                  async run(ctx) {
+                    return ctx.account("mail").fetch("https://provider.runtap.test/profile");
+                  },
+                },
+                mislabeledQuery: {
+                  readOnly: true,
+                  input: true,
+                  async run(ctx) {
+                    return ctx.sql.execute("INSERT INTO records VALUES (?, ?)", [ctx.caller.id, "unexpected"]);
                   },
                 },
                 outside: {
@@ -253,6 +268,22 @@ async fn builds_activates_and_invokes_native_app() {
         )
         .await;
     assert!(matches!(refused, Err(RunnerError::InvocationFailed)));
+    for tool in ["localOnly", "mislabeledQuery", "refusal"] {
+        let result = runner
+            .invoke(
+                &artifact,
+                &manifest,
+                user.clone(),
+                tool,
+                Value::Null,
+                broker.clone(),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(RunnerError::InvocationFailed)),
+            "{tool}: {result:?}"
+        );
+    }
     let denied = runner
         .invoke(
             &artifact,

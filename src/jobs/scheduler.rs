@@ -1,8 +1,8 @@
-use std::{collections::HashSet, future::pending, ops::ControlFlow, time::Duration};
+use std::{collections::HashSet, ops::ControlFlow, time::Duration};
 
 use tokio::{
     sync::watch,
-    task::{JoinHandle, JoinSet, spawn_blocking},
+    task::{JoinSet, spawn_blocking},
     time::{Instant, sleep_until},
 };
 
@@ -10,7 +10,7 @@ use crate::{
     access::AccountError,
     apps::{
         StoreError,
-        runtime::{AppRuntime, InvocationError, ScheduledInvocation},
+        runtime::{AppRuntime, InvocationError},
     },
     runner::RunnerError,
 };
@@ -20,46 +20,63 @@ use super::{
 };
 
 const MAX_RUNNING: usize = 4;
-const MAX_CLOCK_WAIT: Duration = Duration::from_secs(60);
+const MAX_CLOCK_WAIT: Duration = Duration::from_secs(30);
 const STORE_RETRY: Duration = Duration::from_secs(1);
 
 pub struct Scheduler {
     stop: watch::Sender<bool>,
-    task: Option<JoinHandle<()>>,
+    progress: watch::Receiver<Option<Instant>>,
 }
 
 impl Scheduler {
     /// Start while holding exclusive ownership of the daemon profile.
     pub fn spawn(store: JobStore, runtime: AppRuntime) -> Result<Self> {
         store.recover(now_millis())?;
-        let (stop, signal) = watch::channel(false);
-        let task = tokio::spawn(run(store, runtime, signal));
-        Ok(Self {
-            stop,
-            task: Some(task),
-        })
+        let stop = runtime.stopping.clone();
+        let signal = stop.subscribe();
+        let (pulse, progress) = watch::channel(None);
+        tokio::spawn(run(store, runtime, signal, pulse));
+        Ok(Self { stop, progress })
     }
 
-    pub async fn stop(mut self) {
-        let _ = self.stop.send(true);
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
+    pub(crate) fn ready(&self) -> bool {
+        self.progress.has_changed().is_ok()
+            && !*self.stop.borrow()
+            && self
+                .progress
+                .borrow()
+                .is_some_and(|last| last.elapsed() <= MAX_CLOCK_WAIT * 2)
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    pub async fn stop(&self) {
+        self.request_stop();
+        self.stop.closed().await;
     }
 }
 
 impl Drop for Scheduler {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
+        self.request_stop();
     }
 }
 
-async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<bool>) {
+async fn run(
+    store: JobStore,
+    runtime: AppRuntime,
+    mut stop: watch::Receiver<bool>,
+    pulse: watch::Sender<Option<Instant>>,
+) {
     let mut tasks = JoinSet::new();
     loop {
         let mut check_at = None;
         while tasks.len() < MAX_RUNNING && !*stop.borrow() {
-            let claim = match due_claim(&store, &runtime).await {
+            let due = due_claim(&store, &runtime).await;
+            pulse.send_replace(due.is_ok().then(Instant::now));
+            let claim = match due {
                 Ok(ControlFlow::Continue(ready)) => ready,
                 Ok(ControlFlow::Break(next)) => {
                     check_at = next;
@@ -74,12 +91,13 @@ async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<boo
             if *stop.borrow() {
                 break;
             }
-            let (store, runtime) = (store.clone(), runtime.clone());
+            let (store, runtime, signal) = (store.clone(), runtime.clone(), stop.clone());
             tasks.spawn(async move {
                 match claim {
-                    ClaimedJob::Tool(claim) => execute(store, runtime, claim).await,
+                    ClaimedJob::Tool(claim) => execute(store, runtime, claim, signal).await,
                     ClaimedJob::Authored(claim, spec) => {
-                        super::authored_execution::execute(store, runtime, claim, spec).await
+                        super::authored_execution::execute(store, runtime, claim, spec, signal)
+                            .await
                     }
                 }
             });
@@ -93,20 +111,13 @@ async fn run(store: JobStore, runtime: AppRuntime, mut stop: watch::Receiver<boo
                 }
             }
             _ = store.changed.notified() => {}
-            _ = wait_to_check(check_at) => {}
+            _ = sleep_until(check_at.unwrap_or_else(|| Instant::now() + MAX_CLOCK_WAIT)) => {}
         }
     }
     while let Some(result) = tasks.join_next().await {
         if !matches!(result, Ok(Ok(()))) {
             eprintln!("runtap: could not finalize scheduled job");
         }
-    }
-}
-
-async fn wait_to_check(when: Option<Instant>) {
-    match when {
-        Some(when) => sleep_until(when).await,
-        None => pending().await,
     }
 }
 
@@ -181,91 +192,131 @@ fn claim_recurring(
     result
 }
 
-async fn execute(store: JobStore, runtime: AppRuntime, claim: Claim) -> Result<()> {
-    let effect = claim.job().summary.effect;
+async fn execute(
+    store: JobStore,
+    runtime: AppRuntime,
+    claim: Claim,
+    stop: watch::Receiver<bool>,
+) -> Result<()> {
+    let job = claim.job();
+    let effect = job.summary.effect;
+    if effect == Effect::Local && job.summary.dispatched_at.is_some() {
+        let receipt = runtime.job_receipt(job, job.summary.id.clone()).await;
+        persist_transition(&stop, (store, claim), move |(store, claim)| {
+            let now = now_millis();
+            match &receipt {
+                Ok(saved) => store.reconcile_interrupted(claim, saved.as_ref(), &runtime, now),
+                Err(_) => store.retry_preparation(claim, now),
+            }
+        })
+        .await?;
+        return Ok(());
+    }
     let prepare = runtime.clone();
     let (invocation, claim) =
         blocking(move || Ok((prepare.prepare_job(claim.job()), claim))).await?;
     let invocation = match invocation {
-        Ok(ScheduledInvocation::Ready(prepared)) => runtime
-            .review_invocation(*prepared)
-            .await
-            .and_then(|review| {
-                if claim.job().approved() {
-                    Ok(review.approved())
-                } else {
-                    review.without_approval()
-                }
-            })
-            .map(|reviewed| ScheduledInvocation::Ready(Box::new(reviewed))),
-        Ok(ScheduledInvocation::Replayed(value)) => Ok(ScheduledInvocation::Replayed(value)),
+        Ok(prepared) => runtime.admit_job(prepared, claim.job().approved()).await,
         Err(error) => Err(error),
     };
-    let dispatched = blocking(move || {
-        persist_transition(|| {
-            let now = now_millis();
-            match &invocation {
-                Ok(_) => store.mark_dispatched(&claim, now),
-                Err(InvocationError::ApprovalRequired) => store.require_approval(&claim),
-                Err(
+    let invocation = match invocation {
+        Ok(invocation) => invocation,
+        Err(error) => {
+            persist_transition(&stop, (store, claim), move |(store, claim)| {
+                let now = now_millis();
+                match &error {
+                    InvocationError::ApprovalRequired => store.require_approval(claim),
                     InvocationError::Store(StoreError::Sql(_) | StoreError::Io(_))
-                    | InvocationError::Runner(RunnerError::Busy),
-                ) => store.retry_preparation(&claim, now),
-                Err(error) => store.fail_known(
-                    &claim,
-                    known_failure(effect, error).unwrap_or(Failure::InvocationFailed),
-                    now,
-                ),
+                    | InvocationError::Runner(RunnerError::Busy) => {
+                        store.retry_preparation(claim, now)
+                    }
+                    error => store.fail_known(
+                        claim,
+                        known_failure(effect, error).unwrap_or(Failure::InvocationFailed),
+                        now,
+                    ),
+                }
+            })
+            .await?;
+            return Ok(());
+        }
+    };
+    let dispatched = persist_transition(
+        &stop,
+        (store, claim, Some(invocation)),
+        |(store, claim, invocation)| {
+            if invocation.is_none() {
+                return store.retry_preparation(claim, now_millis());
             }
-        })
-        .map(|committed| {
-            invocation
-                .ok()
-                .filter(|_| committed)
-                .map(|invocation| (store, claim, invocation))
-        })
-    })
+            store.mark_dispatched(claim, now_millis()).inspect_err(|_| {
+                invocation.take();
+            })
+        },
+    )
     .await?;
-    let Some((store, claim, invocation)) = dispatched else {
+    let Some((store, claim, Some(invocation))) = dispatched else {
         return Ok(());
     };
-    let result = match invocation {
-        ScheduledInvocation::Replayed(result) => Ok(result),
-        ScheduledInvocation::Ready(prepared) => runtime.invoke_prepared(*prepared).await,
-    };
-    persist_completion(move || {
+    let result = runtime.invoke_with_sources(invocation).await;
+    persist_transition(&stop, (store, claim), move |(store, claim)| {
         let now = now_millis();
         match &result {
-            Ok(value) => store.complete(&claim, value, now),
+            Ok(output) => {
+                store.complete_with_sources(
+                    claim,
+                    &output.value,
+                    &output.sources,
+                    now,
+                    Some(&runtime),
+                )?;
+                if effect == Effect::Local {
+                    let job = &claim.job().summary;
+                    runtime.release_receipt(job, &job.id);
+                }
+                Ok(())
+            }
             Err(error) => match known_failure(effect, error) {
-                Some(reason) => store.fail_known(&claim, reason, now),
-                None if effect == Effect::Local => store.defer_local(&claim, now),
-                None => store.mark_uncertain(&claim, now),
+                Some(reason) => store.fail_known(claim, reason, now),
+                None if effect == Effect::Local => store.defer_local(claim, now),
+                None => store.mark_uncertain(claim, now),
             },
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn persist_transition<T: Send + 'static>(
+    stop: &watch::Receiver<bool>,
+    mut state: T,
+    mut transition: impl FnMut(&mut T) -> Result<()> + Send + 'static,
+) -> Result<Option<T>> {
+    let stop = stop.clone();
+    blocking(move || {
+        let mut attempts = 0u64;
+        loop {
+            match transition(&mut state) {
+                Ok(()) => return Ok(Some(state)),
+                Err(JobError::Conflict) => return Ok(None),
+                Err(error @ (JobError::Sql(_) | JobError::Io(_))) if !*stop.borrow() => {
+                    attempts += 1;
+                    if attempts == 3 {
+                        eprintln!("runtap: job storage unavailable, retrying pending transition");
+                    }
+                    std::thread::sleep(match attempts {
+                        1 => Duration::from_millis(50),
+                        2 => Duration::from_millis(100),
+                        _ => STORE_RETRY,
+                    });
+                    if *stop.borrow() {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
     })
     .await
-}
-
-pub(super) async fn persist_completion(
-    operation: impl FnMut() -> Result<()> + Send + 'static,
-) -> Result<()> {
-    blocking(move || persist_transition(operation).map(|_| ())).await
-}
-
-fn persist_transition(mut operation: impl FnMut() -> Result<()>) -> Result<bool> {
-    let mut delays = [50, 100].into_iter();
-    loop {
-        match operation() {
-            Ok(()) => return Ok(true),
-            Err(JobError::Conflict) => return Ok(false),
-            Err(error @ (JobError::Sql(_) | JobError::Io(_))) => match delays.next() {
-                Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
-                None => return Err(error),
-            },
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 fn known_failure(effect: Effect, error: &InvocationError) -> Option<Failure> {
@@ -278,11 +329,11 @@ fn known_failure(effect: Effect, error: &InvocationError) -> Option<Failure> {
         | InvocationError::Store(StoreError::StaleVersion | StoreError::NotFound(_)) => {
             Some(Failure::VersionUnavailable)
         }
-        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::Deadline)
-            if effect == Effect::Local =>
-        {
+        InvocationError::Uncertain => None,
+        InvocationError::Runner(RunnerError::InvocationFailed | RunnerError::Deadline) => {
             Some(Failure::InvocationFailed)
         }
+        _ if effect == Effect::External => Some(Failure::InvocationFailed),
         _ => None,
     }
 }
@@ -300,6 +351,33 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn persist_retries_storage_only_until_committed_superseded_or_stopped() {
+        let (stop, signal) = watch::channel(false);
+        let attempts = persist_transition(&signal, 0, |attempt| {
+            *attempt += 1;
+            if *attempt <= 3 {
+                return Err(std::io::Error::other("storage temporarily unavailable").into());
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempts, Some(4));
+        assert_eq!(
+            persist_transition(&signal, (), |()| Err(JobError::Conflict))
+                .await
+                .unwrap(),
+            None
+        );
+        let result = persist_transition(&signal, (), move |()| {
+            stop.send(true).unwrap();
+            Err(std::io::Error::other("storage permanently unavailable").into())
+        })
+        .await;
+        assert!(matches!(result, Err(JobError::Io(_))));
+    }
 
     #[tokio::test]
     #[ignore = "Requires pinned Linux or macOS runner assets in RUNTAP_TEST_ASSETS"]
@@ -327,7 +405,8 @@ mod tests {
                     source_revision: revision,
                     runtime: "test".into(),
                     artifact: artifact.to_vec(),
-                    manifest: json!({"migrations":[]}),
+                    manifest: json!({"migrations":[],"skills":{},"accounts":{},"publicOrigins":[],
+                        "tools":[{"name":"write","input":{}}]}),
                 },
             )
             .unwrap()

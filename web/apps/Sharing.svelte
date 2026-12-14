@@ -1,99 +1,192 @@
 <script lang="ts">
-  import Checkbox from "../ui/checkbox.svelte";
-  import Button from "../ui/button.svelte";
-  import Input from "../ui/input.svelte";
-  import NativeSelect from "../ui/native-select.svelte";
   import { onMount } from "svelte";
   import { api, errorMessage } from "../api";
   import { session } from "../session.svelte";
+  import { listMembers, type Member } from "../access/members";
+  import Button from "../ui/button.svelte";
+  import Card from "../ui/card.svelte";
+  import Checkbox from "../ui/checkbox.svelte";
+  import Input from "../ui/input.svelte";
+  import Label from "../ui/label.svelte";
+  import NativeSelect from "../ui/native-select.svelte";
   import type { Failure } from "./model";
 
-  type Group = { id: string; name: string; role?: string | null };
+  type Role = "editor" | "user";
+  type Group = { id: string; name: string; role: Role | null };
+  type Access = { direct: Role | null; effective: Role | null; everyone: boolean; groups: { name: string | null; role: Role }[] };
   let { path, onError }: { path: string; onError: Failure } = $props();
-  let groups = $state<Group[]>();
+  let groups = $state<Group[]>([]);
   let everyone = $state<boolean>();
+  let savedEveryone = $state(false);
+  let members = $state<Member[]>([]);
   let group = $state("");
   let groupRole = $state("");
   let user = $state("");
-  let userRole = $state("user");
+  let userRole = $state("");
+  let access = $state<Access>();
   let pending = $state("");
+  let loadError = $state("");
   let groupNote = $state("");
   let everyoneNote = $state("");
+  let memberNote = $state("");
   const lifetime = new AbortController();
   const { signal } = lifetime;
+  const memberPath = $derived(path + "/members/" + encodeURIComponent(user.trim()));
+  const savedGroupRole = $derived(groups.find(item => item.id === group)?.role ?? "");
 
   async function loadGroups() {
     const current = await api<Group[]>(path + "/groups", "GET", undefined, signal);
     if (signal.aborted) return;
     groups = current;
     group = current.some(item => item.id === group) ? group : current[0]?.id ?? "";
-    groupRole = current.find(item => item.id === group)?.role ?? "";
+    groupRole = savedGroupRole;
+  }
+
+  function load() {
+    loadError = "";
+    void Promise.all([
+      loadGroups(),
+      api<{ enabled: boolean }>(path + "/everyone", "GET", undefined, signal),
+      session.operator ? listMembers(signal) : [],
+    ]).then(([, instance, directory]) => {
+      if (signal.aborted) return;
+      everyone = savedEveryone = instance.enabled;
+      members = directory.filter(item => item.active && item.id !== session.user?.subject);
+    }).catch(error => {
+      if (signal.aborted) return;
+      loadError = errorMessage(error);
+      onError(error);
+    });
   }
 
   onMount(() => {
-    void Promise.all([loadGroups(), api<{ enabled: boolean }>(path + "/everyone", "GET", undefined, signal).then(result => {
-      if (!signal.aborted) everyone = result.enabled;
-    })]).catch(error => { if (!signal.aborted) onError(error); });
+    load();
     return () => lifetime.abort();
   });
 
-  function select(event: Event & { currentTarget: HTMLSelectElement }) {
-    group = event.currentTarget.value;
-    groupRole = groups?.find(item => item.id === group)?.role ?? "";
-  }
-
-  async function save(event: SubmitEvent, section: "group" | "everyone" | "member") {
-    event.preventDefault();
+  async function update(section: "group" | "everyone" | "member" | "inspect") {
     if (pending) return;
     pending = section;
+    const inspect = section === "inspect" || !!access;
+    memberNote = groupNote = everyoneNote = "";
     try {
       if (section === "group") {
         await api(path + "/groups/" + encodeURIComponent(group), "PUT", { role: groupRole || null }, signal);
-        if (signal.aborted) return;
         await loadGroups();
         groupNote = "Group access updated.";
       } else if (section === "everyone") {
         await api(path + "/everyone", "PUT", { enabled: everyone }, signal);
-        if (!signal.aborted) everyoneNote = "Instance access updated.";
-      } else {
-        await api(path + "/members/" + encodeURIComponent(user), "PUT", { role: userRole || null }, signal);
-        if (!signal.aborted) session.message = "App access updated.";
+        savedEveryone = !!everyone;
+        everyoneNote = "Instance access updated.";
+      } else if (section === "member") {
+        await api(memberPath, "PUT", { role: userRole || null }, signal);
+        memberNote = userRole ? "Direct access updated." : "Direct access removed.";
+      }
+      if (inspect && !signal.aborted) {
+        access = undefined;
+        const current = await api<Access>(memberPath, "GET", undefined, signal);
+        if (signal.aborted) return;
+        access = current;
+        userRole = current.direct ?? "";
       }
     } catch (error) {
       if (signal.aborted) return;
       if (section === "group") groupNote = errorMessage(error);
       if (section === "everyone") everyoneNote = errorMessage(error);
+      if (!access) memberNote = errorMessage(error);
       onError(error);
     } finally { pending = ""; }
   }
+
+  function effective(current: Access) {
+    if (!current.effective) return "No access to this app.";
+    const grants = [...current.groups];
+    if (current.direct) grants.unshift({ name: "direct access", role: current.direct });
+    const describe = (role: Role) => {
+      const via = grants.filter(item => item.role === role).map(item => item.name ?? "a group");
+      if (!via.length) return "";
+      const action = role === "editor" ? "Can edit and deploy" : "Can run tools";
+      return action + " via " + new Intl.ListFormat("en").format(via) + ".";
+    };
+    return [describe("editor"), describe("user"), current.everyone ? "Everyone on this instance can run tools." : ""].filter(Boolean).join(" ");
+  }
 </script>
 
-<form id="share-app" class="panel" method="post" onsubmit={event => save(event, "member")}>
-  <h3>Share app access</h3>
-  <label for="share-user">User ID</label>
-  <Input id="share-user" required bind:value={user} />
-  <label for="share-role">Access</label>
-  <NativeSelect id="share-role" bind:value={userRole}><option value="user">Run tools</option><option value="editor">Edit and deploy</option><option value="">Remove access</option></NativeSelect>
-  <Button variant="outline" type="submit" disabled={!!pending}>Update access</Button>
-</form>
-{#if everyone !== undefined}
-  <form id="everyone-share" class="panel" method="post" onsubmit={event => save(event, "everyone")}>
-    <h3>Instance access</h3>
-    <label><Checkbox id="everyone-access" bind:checked={everyone} /> Everyone on this instance can run tools</label>
-    <Button variant="outline" type="submit" disabled={!!pending}>Save instance access</Button>
-    <p id="everyone-status" role="status">{everyoneNote}</p>
-  </form>
-{/if}
-{#if groups?.length}
-    <form id="group-share" class="panel" method="post" onsubmit={event => save(event, "group")}>
-      <h3>Group access</h3>
-      <label for="share-group-choice">Group</label>
-      <NativeSelect id="share-group-choice" required value={group} onchange={select}>
-        {#each groups as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
-      </NativeSelect>
-      <label for="share-group-role">Group role</label>
-      <NativeSelect id="share-group-role" bind:value={groupRole}><option value="">No access</option><option value="user">Run tools</option><option value="editor">Edit and deploy</option></NativeSelect>
-      <Button variant="outline" type="submit" disabled={!!pending}>Update group access</Button>
-      <p id="group-share-status" role="status">{groupNote}</p>
+<Card as="section" class="stack">
+  <h3>App access</h3>
+  {#if loadError}
+    <p role="alert">{loadError}</p>
+    <Button class="justify-self-start" variant="outline" onclick={load}>Try again</Button>
+  {:else if everyone === undefined}
+    <p class="muted" role="status">Loading access…</p>
+  {:else}
+    {#if session.operator && !members.length}
+      <p class="muted"><a href="/connection?view=members">Invite a member</a> to share this app.</p>
+    {:else}
+      <form class="max-w-none md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_11rem] md:items-end" id="share-app" method="post" onsubmit={event => {
+        event.preventDefault();
+        void update(access ? "member" : "inspect");
+      }}>
+        {#if session.operator}
+          <div>
+            <Label for="share-member">Member</Label>
+            <NativeSelect id="share-member" required value={user} disabled={!!pending} onchange={event => {
+              user = event.currentTarget.value;
+              userRole = "";
+              access = undefined;
+              if (user) void update("inspect");
+            }}>
+              <option value="" disabled>Choose a member</option>
+              {#each members as item (item.id)}
+                <option value={item.id}>{item.label}</option>
+              {/each}
+            </NativeSelect>
+          </div>
+        {:else}
+          <Label>User ID
+            <Input required bind:value={user} disabled={!!pending} placeholder="From their profile" oninput={() => { access = undefined; memberNote = ""; }} />
+          </Label>
+        {/if}
+        <div>
+          <Label for="share-role">Direct access</Label>
+          <NativeSelect id="share-role" bind:value={userRole} disabled={!access || !!pending}>
+            <option value="">{access?.direct ? "Remove direct access" : "No direct access"}</option>
+            <option value="user">Run tools</option>
+            <option value="editor">Edit and deploy</option>
+          </NativeSelect>
+        </div>
+        <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || !user.trim() || (!!access && userRole === (access.direct ?? ""))}>
+          {!access && user.trim() ? "Check access" : "Update access"}
+        </Button>
+        <p id="member-access" class="max-w-none md:col-span-full text-sm" role="status">{memberNote}{#if access}<span class="muted">{memberNote ? " " : ""}{effective(access)}</span>{/if}</p>
+      </form>
+    {/if}
+    {#if groups.length}
+      <form id="group-share" class="max-w-none border-t pt-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_11rem] md:items-end" method="post" onsubmit={event => {event.preventDefault(); void update("group");}}>
+        <div>
+          <Label for="share-group-choice">Group</Label>
+          <NativeSelect id="share-group-choice" required value={group} disabled={!!pending} onchange={event => {
+            group = event.currentTarget.value;
+            groupRole = savedGroupRole;
+            groupNote = "";
+          }}>
+            {#each groups as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+          </NativeSelect>
+        </div>
+        <div>
+          <Label for="share-group-role">Group role</Label>
+          <NativeSelect id="share-group-role" bind:value={groupRole} disabled={!!pending}>
+            <option value="">No access</option><option value="user">Run tools</option><option value="editor">Edit and deploy</option>
+          </NativeSelect>
+        </div>
+        <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || savedGroupRole === groupRole}>Update group access</Button>
+        <p id="group-share-status" class="md:col-span-full text-sm muted" role="status">{groupNote}</p>
+      </form>
+    {/if}
+    <form id="everyone-share" class="max-w-none border-t pt-4 md:grid-cols-[1fr_11rem] md:items-center" method="post" onsubmit={event => {event.preventDefault(); void update("everyone");}}>
+      <Label><Checkbox id="everyone-access" bind:checked={everyone} disabled={!!pending}/> Everyone on this instance can run tools</Label>
+      <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || savedEveryone === everyone}>Save instance access</Button>
+      <p id="everyone-status" class="md:col-span-full text-sm muted" role="status">{everyoneNote}</p>
     </form>
-{/if}
+  {/if}
+</Card>

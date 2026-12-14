@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
+    access::accounts::provider_clients::Authentication,
     net::{PublicHttp, check_destination},
     runner::RunnerError,
 };
@@ -19,6 +20,8 @@ use super::{AccountError, Error, Result, digest};
 pub(crate) struct OAuthAccount {
     #[serde(default, skip_serializing_if = "GrantKind::is_code")]
     pub(super) grant: GrantKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) client_authentication: Option<Authentication>,
     pub(super) issuer: Option<String>,
     pub(super) authorization_endpoint: Option<String>,
     pub(super) token_endpoint: Option<String>,
@@ -71,6 +74,12 @@ impl OAuthAccount {
             .map_err(invalid)?
             .map(Into::into);
         self.server().validate(self.grant).map_err(invalid)?;
+        if !self.grant.is_code() && matches!(self.client_authentication, Some(Authentication::None))
+        {
+            return Err(RunnerError::Invalid(
+                "OAuth service account requires a client secret",
+            ));
+        }
         normalize_scopes(&mut self.scopes)
             .map_err(|_| RunnerError::Invalid("OAuth account scopes"))?;
         normalize_scopes(&mut self.optional_scopes)
@@ -95,6 +104,9 @@ impl OAuthAccount {
         let origin = resource(origin).map_err(invalid)?;
         if !self.allowed_origins.is_empty() && !self.allowed_origins.contains(&origin) {
             return Err(RunnerError::Invalid("OAuth slot outside allowed origins"));
+        }
+        if self.allowed_origins.len() == 1 {
+            self.allowed_origins.clear();
         }
         if self.authorization_parameters.len() > 16
             || self.authorization_parameters.iter().any(|(key, value)| {
@@ -170,12 +182,20 @@ impl OAuthAccount {
             return Err(RunnerError::Invalid("OAuth token identity field"));
         }
         let origin = self.allowed_origins.is_empty().then_some(origin);
-        let identity = serde_json::to_vec(&(origin, self)).map_err(|_| RunnerError::Protocol)?;
+        let identity = serde_json::to_vec(&(origin, self.credential_contract()))
+            .map_err(|_| RunnerError::Protocol)?;
         Ok(format!("oauth:v1:{}", hex::encode(digest(&identity))))
     }
 
+    fn credential_contract(&self) -> Self {
+        Self {
+            client_authentication: None,
+            ..self.clone()
+        }
+    }
+
     pub(super) fn family(&self, origin: &str) -> Result<String> {
-        let mut contract = self.clone();
+        let mut contract = self.credential_contract();
         contract.scopes.clear();
         contract.optional_scopes.clear();
         let origin = self.allowed_origins.is_empty().then_some(origin);

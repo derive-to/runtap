@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
@@ -18,7 +19,7 @@
     remove_failed:"Removal failed", removal_required:"Confirm provider removal",
   };
   const definitions = $derived(Object.entries(manifest.webhooks ?? {}).filter(([,h]) => shared || manifest.accounts[h.account]?.scope==="personal"));
-  const hooks = panel(() => api<Hook[]>(path), list => list.some(h => ["registering","removing"].includes(h.status)) ? 1000 : undefined);
+  const hooks = panel(get => get<Hook[]>(path), list => list.some(h => ["registering","removing"].includes(h.status)) ? 1000 : undefined);
   const endpoint = (id:string) => path+"/"+encodeURIComponent(id);
   let name = $state("");
   const choice = $derived(definitions.find(([id]) => id === name) ?? definitions[0]);
@@ -63,7 +64,7 @@
     <h3>Provider webhooks</h3>
     {#if choice}
       <form onsubmit={save}>
-        <div><label for="managed-webhook-definition">Webhook</label><NativeSelect id="managed-webhook-definition" value={choice[0]} onchange={e => name=e.currentTarget.value}>
+        <div><Label for="managed-webhook-definition">Webhook</Label><NativeSelect id="managed-webhook-definition" value={choice[0]} onchange={e => name=e.currentTarget.value}>
           {#each definitions as [id]}<option>{id}</option>{/each}
         </NativeSelect></div>
         <p>Account slot: {choice[1].account}</p>
@@ -98,14 +99,14 @@
           <p>Callback URL</p><code>{data.callback}</code>
           {#if !removing}
             {#if data.setup.signingSecret === "provider"}
-              <label>Provider signing secret<Input name="secret" type="password" autocomplete="off" required /></label>
+              <Label>Provider signing secret<Input name="secret" type="password" autocomplete="off" required /></Label>
             {:else}
-              <label>Signing secret<Input readonly type={show ? "text" : "password"} value={data.secret} autocomplete="off" /></label>
+              <Label>Signing secret<Input readonly type={show ? "text" : "password"} value={data.secret} autocomplete="off" /></Label>
               <Button variant="outline" type="button" onclick={() => show=!show}>Show or hide signing secret</Button>
             {/if}
             <ToolInput schema={data.state_schema} bind:this={fields}/>
           {/if}
-          <label><Checkbox name="confirmed" required />{removing ? "I removed this webhook in the provider." : "I added this webhook in the provider."}</label>
+          <Label><Checkbox name="confirmed" required />{removing ? "I removed this webhook in the provider." : "I added this webhook in the provider."}</Label>
           <Button variant="outline" type="submit" disabled={hooks.busy}>{removing ? "Confirm removal" : "Finish setup"}</Button>
           <Button variant="outline" type="button" onclick={() => detail=undefined}>Close setup</Button>
         </form>

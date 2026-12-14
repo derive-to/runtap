@@ -1,9 +1,12 @@
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
 
-use super::{AppData, AppStore, Result, StoreError, events::Occurrences, require_active, sql};
+use super::{
+    AppData, AppStore, Result, StoreError,
+    events::{Occurrences, ToolOutput},
+    require_active, sql,
+};
 
 struct Transaction {
     db: Connection,
@@ -14,42 +17,64 @@ struct Transaction {
 
 pub(super) struct InvocationTransaction(Mutex<Option<Transaction>>);
 
+#[derive(Clone)]
+pub(super) enum Mode {
+    Active(Option<String>),
+    Workflow {
+        receipt: Option<String>,
+        migrations: usize,
+    },
+    Snapshot,
+}
+
+impl Mode {
+    pub(super) fn has_receipt(&self) -> bool {
+        matches!(
+            self,
+            Self::Active(Some(_))
+                | Self::Workflow {
+                    receipt: Some(_),
+                    ..
+                }
+        )
+    }
+}
+
 impl InvocationTransaction {
-    pub(super) fn begin(
-        store: &AppStore,
-        app: &str,
-        version: &str,
-        job: Option<&str>,
-    ) -> Result<Self> {
-        Self::open(store, app, version, job, false)
-    }
-
-    pub(super) fn begin_pinned(
-        store: &AppStore,
-        app: &str,
-        version: &str,
-        job: Option<&str>,
-    ) -> Result<Self> {
-        Self::open(store, app, version, job, true)
-    }
-
-    fn open(
-        store: &AppStore,
-        app: &str,
-        version: &str,
-        job: Option<&str>,
-        pinned: bool,
-    ) -> Result<Self> {
+    pub(super) fn begin(store: &AppStore, app: &str, version: &str, mode: Mode) -> Result<Self> {
         let mut db = store.app(app)?;
         let gate = sql::Gate::install(&mut db)?;
-        db.execute_batch("BEGIN IMMEDIATE")?;
-        if !pinned {
-            require_active(&db, version)?;
-        }
+        db.execute_batch(match mode {
+            Mode::Snapshot | Mode::Workflow { receipt: None, .. } => "PRAGMA query_only=ON; BEGIN",
+            _ => "BEGIN IMMEDIATE",
+        })?;
+        let job = match mode {
+            Mode::Workflow {
+                receipt,
+                migrations,
+            } => {
+                let applied: i64 =
+                    db.query_row("SELECT count(*) FROM __runtap_migrations", [], |row| {
+                        row.get(0)
+                    })?;
+                if applied != migrations as i64 {
+                    return Err(StoreError::IncompatibleMigrations);
+                }
+                receipt
+            }
+            Mode::Active(job) => {
+                require_active(&db, version)?;
+                job
+            }
+            Mode::Snapshot => {
+                require_active(&db, version)?;
+                None
+            }
+        };
         Ok(Self(Mutex::new(Some(Transaction {
             db,
             gate,
-            job: job.map(str::to_owned),
+            job,
             version: version.to_owned(),
         }))))
     }
@@ -59,7 +84,7 @@ impl InvocationTransaction {
         app: &str,
         version: &str,
         job: &str,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<ToolOutput>> {
         let db = store.app(app)?;
         let result: Option<String> = db
             .query_row(
@@ -117,7 +142,7 @@ impl InvocationTransaction {
 
     pub(super) fn finish(
         &self,
-        result: Option<&Value>,
+        result: Option<&ToolOutput>,
         events: Option<Occurrences<'_>>,
     ) -> Result<()> {
         let transaction = self.lock()?.take();
@@ -143,7 +168,7 @@ impl InvocationTransaction {
 mod tests {
     use super::*;
     use crate::apps::{Build, SourceFile};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn stage(store: &AppStore, artifact: u8) -> String {
         let revision = store
@@ -170,6 +195,46 @@ mod tests {
     }
 
     #[test]
+    fn read_snapshot_is_consistent_across_concurrent_writes_and_cannot_mutate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::open(dir.path()).unwrap();
+        store.create("notes").unwrap();
+        let version = stage(&store, 1);
+        store.activate("notes", &version).unwrap();
+        let snapshot =
+            InvocationTransaction::begin(&store, "notes", &version, Mode::Snapshot).unwrap();
+        let count = || {
+            snapshot
+                .sql(|db| {
+                    db.prepare("SELECT count(*) FROM notes")?
+                        .query_row([], |row| row.get::<_, i64>(0))
+                })
+                .unwrap()
+        };
+        assert_eq!(count(), 0);
+        store
+            .with_data("notes", &version, |db| {
+                db.execute("INSERT INTO notes VALUES(1)", [])
+            })
+            .unwrap();
+        assert!(
+            snapshot
+                .sql(|db| db.execute("INSERT INTO notes VALUES(2)", []))
+                .is_err()
+        );
+        assert_eq!(count(), 0);
+        snapshot.finish(Some(&Value::Null.into()), None).unwrap();
+        assert_eq!(
+            store
+                .with_data("notes", &version, |db| db
+                    .prepare("SELECT id FROM notes")?
+                    .query_row([], |row| row.get::<_, i64>(0)))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
     fn app_effect_and_receipt_recover_together_after_redeploy() {
         let dir = tempfile::tempdir().unwrap();
         let store = AppStore::open(dir.path()).unwrap();
@@ -177,8 +242,13 @@ mod tests {
         store.create("other").unwrap();
         let first = stage(&store, 1);
         store.activate("notes", &first).unwrap();
-        let aborted =
-            InvocationTransaction::begin(&store, "notes", &first, Some("aborted")).unwrap();
+        let aborted = InvocationTransaction::begin(
+            &store,
+            "notes",
+            &first,
+            Mode::Active(Some("aborted".into())),
+        )
+        .unwrap();
         aborted
             .sql(|db| db.execute("INSERT INTO notes VALUES (1)", []))
             .unwrap();
@@ -188,8 +258,13 @@ mod tests {
             None
         );
 
-        let completed =
-            InvocationTransaction::begin(&store, "notes", &first, Some("completed")).unwrap();
+        let completed = InvocationTransaction::begin(
+            &store,
+            "notes",
+            &first,
+            Mode::Active(Some("completed".into())),
+        )
+        .unwrap();
         completed
             .sql(|db| db.execute("INSERT INTO notes VALUES (1)", []))
             .unwrap();
@@ -203,7 +278,9 @@ mod tests {
                 .sql(|db| db.execute("DELETE FROM __runtap_job_receipts", []))
                 .is_err()
         );
-        completed.finish(Some(&json!({"id": 1})), None).unwrap();
+        completed
+            .finish(Some(&json!({"id": 1}).into()), None)
+            .unwrap();
         let second = stage(&store, 2);
         store.activate("notes", &second).unwrap();
         drop(store);
@@ -211,14 +288,19 @@ mod tests {
         let reopened = AppStore::open(dir.path()).unwrap();
         assert_eq!(
             InvocationTransaction::receipt(&reopened, "notes", &first, "completed").unwrap(),
-            Some(json!({"id": 1}))
+            Some(json!({"id": 1}).into())
         );
         assert_eq!(
             InvocationTransaction::receipt(&reopened, "other", &first, "completed").unwrap(),
             None
         );
         assert!(matches!(
-            InvocationTransaction::begin(&reopened, "notes", &first, Some("stale")),
+            InvocationTransaction::begin(
+                &reopened,
+                "notes",
+                &first,
+                Mode::Active(Some("stale".into()))
+            ),
             Err(StoreError::StaleVersion)
         ));
         let records = reopened
@@ -238,8 +320,13 @@ mod tests {
         let version = stage(&store, 1);
         store.activate("notes", &version).unwrap();
 
-        let transaction =
-            InvocationTransaction::begin(&store, "notes", &version, Some("job")).unwrap();
+        let transaction = InvocationTransaction::begin(
+            &store,
+            "notes",
+            &version,
+            Mode::Active(Some("job".into())),
+        )
+        .unwrap();
         transaction
             .sql(|db| db.execute("INSERT INTO notes VALUES (1)", []))
             .unwrap();
@@ -255,7 +342,7 @@ mod tests {
         );
         assert!(
             transaction
-                .finish(Some(&json!("must not commit")), None)
+                .finish(Some(&json!("must not commit").into()), None)
                 .is_err()
         );
         assert_eq!(

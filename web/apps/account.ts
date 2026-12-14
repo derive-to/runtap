@@ -3,10 +3,10 @@ import type { App } from "./model";
 export type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
 
 export function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
-  if (reconnect) return reconnect === 1 ? "Reconnect account" : "Reconnect " + reconnect + " accounts";
-  if (!linked) return total === 1 ? "Connect account" : "Connect accounts";
+  if (reconnect) return "Fix account access";
+  if (!linked) return "Connect account";
   if (linked < total) return linked + " of " + total + " linked";
-  return linked === 1 ? "Account linked" : linked + " accounts linked";
+  return "Connected";
 }
 
 export type AccountLink = { id: string; label: string };
@@ -14,6 +14,7 @@ export type Account = AccountLink & { provider: string; oauth: boolean; grants?:
 export type OAuth = {
   version: string;
   configuration: string;
+  client_authentication?: "none" | "client_secret_basic" | "client_secret_post";
   registration_endpoint: string | null;
   origin: string;
   provider: string;
@@ -22,10 +23,11 @@ export type OAuth = {
   scopes: string[];
   accounts: Account[];
   token_endpoint?: string;
-  server?: { authorizationEndpoint: string; tokenEndpoint: string };
+  server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
+  discovered?: boolean;
   redirect_uri?: string;
   automatic?: boolean;
-  clients?: { id: string; label: string }[];
+  clients?: { id: string; label: string; revision: number; personal: boolean; also_shared?: "everyone" | "groups" }[];
 };
 
 export function accountNames(accounts: AccountLink[]) {

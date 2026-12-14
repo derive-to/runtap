@@ -86,20 +86,24 @@ impl AppRuntime {
             binding,
             provider_status: AtomicU16::new(0),
         });
-        let result = self
-            .runner
-            .execute(
-                &build,
-                Invocation::AccountHealth(slot, declaration.many.then_some(account)),
-                Some((
-                    Caller::User {
-                        id: actor.subject().into(),
-                    },
-                    capabilities.clone(),
-                )),
-                None,
-            )
-            .await;
+        let result = match self.runner.admit().await {
+            Ok(sandbox) => {
+                sandbox
+                    .execute(
+                        &build,
+                        Invocation::AccountHealth(slot, declaration.many.then_some(account)),
+                        Some((
+                            Caller::User {
+                                id: actor.subject().into(),
+                            },
+                            capabilities.clone(),
+                        )),
+                        None,
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         let status = capabilities.provider_status.load(Ordering::Acquire);
         let state = match status {
             200..=299 if result.is_ok() => HealthState::Healthy,

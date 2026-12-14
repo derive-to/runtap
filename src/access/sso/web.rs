@@ -30,14 +30,53 @@ async fn configured(State(state): State<HostState>) -> Json<Value> {
     Json(json!({"configured": state.is_hosted() && state.users().company_sso.configured()}))
 }
 
-async fn start(State(state): State<HostState>, headers: HeaderMap) -> Reply<Response> {
+#[derive(Deserialize)]
+struct Dashboard {
+    page: String,
+    selection: Vec<(String, String)>,
+}
+
+impl Dashboard {
+    fn destination(self) -> String {
+        let keys: &[&str] = match self.page.as_str() {
+            "/connection" => &["request", "approval", "grant", "app", "view"],
+            "/apps" => &["app", "view", "purpose", "tool", "run", "schedule"],
+            "/catalog" => &["review", "install", "tool"],
+            "/activity" => &["view"],
+            "/automations" => &["connection"],
+            "/accounts" | "/device" => &[],
+            _ => return "/apps".into(),
+        };
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for &key in keys {
+            if let Some((_, value)) = self.selection.iter().find(|(name, _)| name == key)
+                && crate::runner::valid_name(value)
+            {
+                query.append_pair(key, value);
+            }
+        }
+        let query = query.finish();
+        if query.is_empty() {
+            self.page
+        } else {
+            format!("{}?{query}", self.page)
+        }
+    }
+}
+
+async fn start(
+    State(state): State<HostState>,
+    headers: HeaderMap,
+    dashboard: Option<Json<Dashboard>>,
+) -> Reply<Response> {
     if !state.is_hosted() {
         return Err(Error::Disabled.into());
     }
     let users = hosted::check_origin(&state, &headers).map_err(request_error)?;
+    let page = dashboard.map_or_else(|| "/apps".into(), |Json(view)| view.destination());
     let (destination, browser) = users
         .company_sso
-        .start(&state.public_http, state.origin())
+        .start(&state.public_http, state.origin(), page)
         .await?;
     Ok((
         [(
@@ -67,7 +106,7 @@ async fn finish(
     }
     let users = hosted::check_origin(&state, &headers).map_err(request_error)?;
     let browser = cookie_value(&headers, COOKIE).ok_or(Error::Invalid)?;
-    let identity = users
+    let (identity, page) = users
         .company_sso
         .finish(
             &state.public_http,
@@ -90,7 +129,7 @@ async fn finish(
             HeaderValue::from_str(&value).map_err(|_| ApiError::internal())?,
         );
     }
-    Ok((StatusCode::NO_CONTENT, headers).into_response())
+    Ok((headers, Json(json!({"page": page}))).into_response())
 }
 
 fn browser_cookie(browser: &str, seconds: u64) -> String {

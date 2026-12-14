@@ -114,20 +114,6 @@ impl ConnectionAccountsView {
 }
 
 impl Accounts {
-    pub(crate) fn require_agent_account(
-        &self,
-        agent: &AuthorizedAgent,
-        app: &str,
-        account: &str,
-    ) -> Result<()> {
-        let db = self.db()?;
-        if agent_can_use(&db, agent, app, account)? {
-            Ok(())
-        } else {
-            Err(AccountError::OutsideConnection)
-        }
-    }
-
     pub(crate) fn oauth_account_settings(
         &self,
         actor: &Principal,
@@ -289,6 +275,29 @@ fn require_owner(db: &Connection, actor: &Principal, client: &str) -> Result<()>
     } else {
         Err(AccountError::Forbidden)
     }
+}
+
+pub(super) fn agent_selection(
+    db: &Connection,
+    actor: &AuthorizedAgent,
+) -> Result<Option<Vec<ConnectionAccount>>> {
+    let client = db
+        .query_row(
+            "SELECT client_id FROM oauth_grant_sessions WHERE grant_id=?1",
+            [actor.grant_id()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(
+        match client
+            .as_deref()
+            .map(|id| read_policy(db, id))
+            .transpose()?
+        {
+            Some(PersonalAccountPolicy::Selected { accounts }) => Some(accounts),
+            _ => None,
+        },
+    )
 }
 
 pub(super) fn agent_can_use(

@@ -37,10 +37,13 @@ use crate::{
 
 pub(super) const STATUS_TOOL: &str = "__runtap.approval";
 const MAX_PAYLOAD: usize = 64 * 1024;
+const INPUT_TOO_LARGE: &str = "approval_input_too_large";
+const INPUT_LIMIT_MESSAGE: &str =
+    "The request exceeds the 64 KiB JSON limit. Shorten the text or include fewer items.";
 type Reply<T> = Result<T, StatusCode>;
 
 pub struct Approvals {
-    db: Mutex<Connection>,
+    pub(super) db: Mutex<Connection>,
     live_programs: Mutex<BTreeSet<String>>,
     accounts: Arc<Accounts>,
     runtime: Option<AppRuntime>,
@@ -123,11 +126,21 @@ impl Entry {
 
     fn receipt(&self) -> Result<Value, ErrorData> {
         let mut receipt = json!({"approval_id":self.id, "status":self.state});
-        if let Some(result) = &self.result {
-            receipt["result"] = serde_json::from_str(result)
-                .map_err(|_| ErrorData::internal_error("Approval result unavailable", None))?;
-        }
+        self.include_result(&mut receipt)
+            .map_err(|_| ErrorData::internal_error("Approval result unavailable", None))?;
         Ok(receipt)
+    }
+
+    fn include_result(&self, receipt: &mut Value) -> serde_json::Result<()> {
+        if let Some(result) = &self.result {
+            receipt["result"] = serde_json::from_str(result)?;
+        } else if self.state == "succeeded" {
+            receipt["result_omitted"] = json!(true);
+            receipt["message"] = json!(
+                "The tool ran successfully. The result exceeded 64 KiB, so Runtap did not save it. Check the destination instead of running the tool again."
+            );
+        }
+        Ok(())
     }
 }
 
@@ -144,8 +157,18 @@ impl Approvals {
     ) -> rusqlite::Result<Self> {
         let db = Connection::open(profile.join("host.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
+        db.pragma_update(None, "foreign_keys", true)?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS mcp_approvals (
+            "CREATE TABLE IF NOT EXISTS workspace_requests (
+                id TEXT PRIMARY KEY NOT NULL,
+                grant_id TEXT NOT NULL REFERENCES workspace_grants(grant_id) ON DELETE CASCADE,
+                expires_at INTEGER, review TEXT NOT NULL,
+                pending TEXT, receipt TEXT NOT NULL
+             ) WITHOUT ROWID;
+             DELETE FROM workspace_requests WHERE expires_at<=unixepoch('subsec')*1000;
+             UPDATE workspace_requests SET expires_at=unixepoch('subsec')*1000+86400000, receipt=json_object('status','uncertain','error','Runtap stopped during approval. Check the app or automation before requesting this change again.')
+               WHERE receipt->>'status'='applying';
+             CREATE TABLE IF NOT EXISTS mcp_approvals (
                  id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, grant_id TEXT NOT NULL,
                  app TEXT NOT NULL, tool TEXT NOT NULL, version TEXT NOT NULL, input TEXT NOT NULL,
                  state TEXT NOT NULL CHECK(state IN ('waiting','running','succeeded','denied','uncertain')),
@@ -233,8 +256,8 @@ impl Approvals {
             .map_err(|_| ErrorData::invalid_params("Invalid approval input", None))?;
         if input.len() > MAX_PAYLOAD {
             return Err(ErrorData::invalid_params(
-                "Approval input is too large",
-                None,
+                INPUT_LIMIT_MESSAGE,
+                Some(json!({"reason": INPUT_TOO_LARGE})),
             ));
         }
         let mut conn = self
@@ -451,17 +474,32 @@ pub(super) fn waiting(store: &Approvals, owner: &Principal) -> Reply<i64> {
 }
 
 pub(super) fn routes(approvals: Arc<Approvals>) -> Router<HostState> {
+    let report_limit = axum::middleware::map_response(input_limit_response);
     Router::new()
         .route("/api/mcp/approvals", get(list))
         .route("/api/mcp/approvals/{id}", get(browser_receipt))
-        .route("/api/mcp/approvals/{id}/approve", post(approve))
+        .route(
+            "/api/mcp/approvals/{id}/approve",
+            post(approve).layer(report_limit.clone()),
+        )
         .route("/api/mcp/approvals/{id}/deny", post(deny))
         .route("/api/mcp/forms/{id}", get(form_prompt).post(form_answer))
         .route(
             "/api/apps/{id}/tools/{tool}/dashboard-run",
-            post(dashboard_run),
+            post(dashboard_run).layer(report_limit),
         )
         .layer(Extension(approvals))
+}
+
+async fn input_limit_response(response: Response) -> Response {
+    if response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"reason": INPUT_TOO_LARGE, "error": INPUT_LIMIT_MESSAGE})),
+        )
+            .into_response();
+    }
+    response
 }
 
 async fn dashboard_run(
@@ -502,6 +540,11 @@ async fn dashboard_run(
         }
         Err(SubmitError::Invocation(error)) => {
             Ok(crate::apps::web::invocation_error_response(error))
+        }
+        Err(SubmitError::Approval(ErrorData {
+            data: Some(data), ..
+        })) if data["reason"] == INPUT_TOO_LARGE => {
+            Ok(StatusCode::PAYLOAD_TOO_LARGE.into_response())
         }
         Err(SubmitError::Approval(_)) => Err(crate::service::api::ApiError(
             StatusCode::CONFLICT,
@@ -546,10 +589,8 @@ async fn browser_receipt(
         return Err(StatusCode::NOT_FOUND);
     }
     let mut result = entry.browser_view()?;
-    if (entry.grant.is_empty() || entry.grant.starts_with("cli:"))
-        && let Some(value) = &entry.result
-    {
-        result["result"] = serde_json::from_str(value).map_err(internal)?;
+    if entry.grant.is_empty() || entry.grant.starts_with("cli:") {
+        entry.include_result(&mut result).map_err(internal)?;
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }

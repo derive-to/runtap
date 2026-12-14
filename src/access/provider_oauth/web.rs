@@ -16,7 +16,7 @@ use crate::{
 
 use crate::access::{
     AccountError,
-    accounts::provider_clients::{ClientSummary, CreateClient, EditClient},
+    accounts::provider_clients::{ClientAccess, ClientSummary, CreateClient, EditClient},
 };
 
 use super::{
@@ -44,6 +44,9 @@ async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json
         .provider_clients(&actor, None)?
         .into_iter()
         .map(|client| {
+            if !client.can_manage {
+                return json!({"id":client.id,"label":client.label,"can_manage":false});
+            }
             let callback = client.server.callback(state.origin());
             let mut client = json!(client);
             client["redirect_uri"] = json!(callback);
@@ -58,6 +61,17 @@ async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json
 struct Registration {
     server: ServerDeclaration,
     client: CreateClient,
+    reviewed_callback: Option<String>,
+}
+
+fn normalize_access(access: &mut [ClientAccess]) -> Reply<()> {
+    for entry in access {
+        entry.resource = resource(&entry.resource)?;
+        if let Some(origin) = &entry.profile_origin {
+            entry.profile_origin = Some(resource(origin)?);
+        }
+    }
+    Ok(())
 }
 
 async fn register(
@@ -68,17 +82,7 @@ async fn register(
     if actor.browser_session.is_none() {
         return Err(AccountError::Forbidden.into());
     }
-    input.client.resource = resource(&input.client.resource)?;
-    if input.client.additional_origins.len() > 16 {
-        return Err(AccountError::Invalid.into());
-    }
-    for origin in &mut input.client.additional_origins {
-        *origin = resource(origin)?;
-    }
-    input
-        .client
-        .additional_origins
-        .retain(|origin| origin != &input.client.resource);
+    normalize_access(&mut input.client.access)?;
     let server = state
         .accounts
         .provider_oauth
@@ -90,6 +94,12 @@ async fn register(
         )
         .await?
         .server;
+    if input
+        .reviewed_callback
+        .is_some_and(|url| url != server.callback(state.origin()))
+    {
+        return Err(Error::EndpointsChanged.into());
+    }
     let client = state
         .accounts
         .register_provider_client(&actor, server, input.client, false)?;
@@ -100,8 +110,11 @@ async fn edit(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
-    Json(input): Json<EditClient>,
+    Json(mut input): Json<EditClient>,
 ) -> Reply<Json<ClientSummary>> {
+    if let Some(access) = &mut input.access {
+        normalize_access(access)?;
+    }
     let client = state
         .accounts
         .edit_provider_client(&actor, &id, input)
@@ -156,8 +169,8 @@ async fn complete_custom(
     actor: Principal,
     Path(authority): Path<String>,
     Json(response): Json<AuthorizationResponse>,
-) -> Reply<Json<Value>> {
-    let (account, app) = state
+) -> Reply<Json<custom::Connected>> {
+    let connected = state
         .accounts
         .provider_oauth
         .complete_custom(
@@ -169,7 +182,7 @@ async fn complete_custom(
             response.iss.as_deref(),
         )
         .await?;
-    Ok(Json(json!({ "account": account, "app": app })))
+    Ok(Json(connected))
 }
 
 async fn callback() -> Html<&'static str> {
@@ -183,17 +196,25 @@ impl From<Error> for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "This provider has not been configured on this HTTPS instance.",
             ),
+            Error::EndpointsChanged => Self(
+                StatusCode::CONFLICT,
+                "The provider setup changed. Reopen the integration and review the current endpoints before connecting.",
+            ),
             Error::ConfigurationChanged => Self(
                 StatusCode::CONFLICT,
-                "The provider configuration or linked account changed. Reopen the app’s Access tab and review the current endpoints and account.",
+                "The connection changed while you were signing in. Reopen the integration to review your account and try again.",
             ),
             Error::Version => Self(
                 StatusCode::CONFLICT,
-                "The app version changed. Reopen its Access tab and review the current permissions.",
+                "The app version changed. Reopen it and review the current permissions.",
             ),
             Error::State => Self(
                 StatusCode::BAD_REQUEST,
-                "Start a new connection from Accounts and finish it in the same browser session.",
+                "Start a new connection from Connections → Integrations and finish it in the same browser session.",
+            ),
+            Error::UnexpectedPermissions => Self(
+                StatusCode::BAD_REQUEST,
+                "The provider returned additional permissions. No account was saved. Ask your administrator to check the integration’s requested permissions.",
             ),
             Error::Rejected => Self(
                 StatusCode::BAD_REQUEST,
@@ -201,19 +222,31 @@ impl From<Error> for ApiError {
             ),
             Error::Unavailable => Self(
                 StatusCode::BAD_GATEWAY,
-                "The provider is unavailable. Try again from Accounts.",
+                "The provider is unavailable. Try again from Connections → Integrations.",
             ),
             Error::Busy => Self(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many connections are in progress. Try again in a moment.",
             ),
-            Error::Identity | Error::Account(AccountError::IdentityMismatch) => Self(
+            Error::Identity => Self(
+                StatusCode::CONFLICT,
+                "This app can’t verify that a new sign-in matches this account. Connect a new account.",
+            ),
+            Error::Account(AccountError::IdentityMismatch) => Self(
                 StatusCode::CONFLICT,
                 "Authorize the same provider account or connect a new account.",
             ),
+            Error::Account(AccountError::IncompleteGrant) => Self(
+                StatusCode::CONFLICT,
+                "This setup doesn’t cover all services using this account. Choose a setup that covers them or connect a separate account.",
+            ),
+            Error::Account(AccountError::MissingRenewal) => Self(
+                StatusCode::CONFLICT,
+                "This sign-in would stop automatic renewal. We kept your existing connection. Choose a setup with offline access or connect a separate account.",
+            ),
             Error::Account(AccountError::PolicyChanged) => Self(
                 StatusCode::CONFLICT,
-                "The provider client or account changed. Start again with the current settings.",
+                "The connection changed. Reopen the integration and try again.",
             ),
             Error::Account(error) => error.into(),
         }

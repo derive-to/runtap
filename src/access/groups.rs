@@ -51,6 +51,28 @@ pub(super) struct AppGroup {
     role: Option<AppRole>,
 }
 
+#[derive(Debug, Serialize)]
+pub(super) struct MemberAccess {
+    direct: Option<AppRole>,
+    effective: Option<AppRole>,
+    everyone: bool,
+    groups: Vec<GroupRole>,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupRole {
+    name: Option<String>,
+    role: AppRole,
+}
+
+fn role(editor: bool) -> AppRole {
+    if editor {
+        AppRole::Editor
+    } else {
+        AppRole::User
+    }
+}
+
 impl Accounts {
     pub(super) fn everyone_access(&self, actor: &Principal, app: &str) -> Result<bool> {
         let db = self.db()?;
@@ -150,7 +172,20 @@ impl Accounts {
     pub(super) fn remove_group(&self, actor: &Principal, id: &str) -> Result<()> {
         self.write(|tx| {
             require_group_manager(tx, actor, id)?;
+            tx.execute(
+                "UPDATE provider_oauth_clients SET revision=revision+1 WHERE id IN (
+                    SELECT client FROM provider_oauth_client_access a
+                    JOIN provider_oauth_client_groups g ON a.id=g.access WHERE g.group_id=?1
+                )",
+                [id],
+            )?;
             if tx.execute("DELETE FROM access_groups WHERE id=?1", [id])? != 0 {
+                tx.execute(
+                    "UPDATE provider_oauth_client_access SET audience='private'
+                     WHERE audience='groups' AND NOT EXISTS (
+                         SELECT 1 FROM provider_oauth_client_groups WHERE access=provider_oauth_client_access.id
+                     )", [],
+                )?;
                 prune_access(tx, None, None)?;
             }
             Ok(())
@@ -183,6 +218,55 @@ impl Accounts {
         })
     }
 
+    pub(super) fn member_access(
+        &self,
+        actor: &Principal,
+        app: &str,
+        subject: &str,
+    ) -> Result<MemberAccess> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        require_current_browser_session(&tx, actor)?;
+        require_owner(&tx, app, actor.subject())?;
+        if actor.subject() == subject || !users::user_active(&tx, subject)? {
+            return Err(AccountError::Forbidden);
+        }
+        let (direct, effective, everyone) = tx.query_row(
+            "SELECT (SELECT editor FROM app_access WHERE app=?1 AND subject=?2),
+                    (SELECT max(editor) FROM app_permissions WHERE app=?1 AND subject=?2),
+                    everyone FROM apps WHERE app=?1",
+            params![app, subject],
+            |row| {
+                Ok((
+                    row.get::<_, Option<bool>>(0)?.map(role),
+                    row.get::<_, Option<bool>>(1)?.map(role),
+                    row.get(2)?,
+                ))
+            },
+        )?;
+        let show_names = users::admin_role(&tx, actor.subject())?.is_some();
+        let mut query = tx.prepare(
+            "SELECT CASE WHEN ?3 THEN g.name END, max(a.editor)
+             FROM app_group_access a JOIN group_members m USING(group_id)
+             JOIN access_groups g ON g.id=a.group_id
+             WHERE a.app=?1 AND m.subject=?2 GROUP BY 1 ORDER BY 1 COLLATE NOCASE",
+        )?;
+        let groups = query
+            .query_map(params![app, subject, show_names], |row| {
+                Ok(GroupRole {
+                    name: row.get(0)?,
+                    role: role(row.get(1)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(MemberAccess {
+            direct,
+            effective,
+            everyone,
+            groups,
+        })
+    }
+
     pub(super) fn app_groups(&self, actor: &Principal, app: &str) -> Result<Vec<AppGroup>> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
@@ -197,13 +281,7 @@ impl Accounts {
                 Ok(AppGroup {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    role: row.get::<_, Option<bool>>(2)?.map(|editor| {
-                        if editor {
-                            AppRole::Editor
-                        } else {
-                            AppRole::User
-                        }
-                    }),
+                    role: row.get::<_, Option<bool>>(2)?.map(role),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -354,6 +432,75 @@ mod tests {
     }
 
     #[test]
+    fn member_access_explains_direct_group_and_everyone_without_disclosing_a_directory() {
+        let profile = tempfile::tempdir().unwrap();
+        let users = users::Users::open(profile.path()).unwrap();
+        let accounts = Accounts::open(profile.path()).unwrap();
+        let now = users::now_secs();
+        let (operator, _) = browser(
+            &users,
+            users.provision_operator("Operator", now).unwrap(),
+            now,
+        );
+        let (member, _) = browser(
+            &users,
+            users.invite_member(&operator, "Reader", now).unwrap(),
+            now,
+        );
+        let (owner, _) = browser(
+            &users,
+            users.invite_member(&operator, "Editor", now).unwrap(),
+            now,
+        );
+        let group = accounts.create_group(&operator, "Design").unwrap();
+        accounts
+            .set_group_member(&operator, &group.id, member.subject(), true)
+            .unwrap();
+        for (app, actor) in [("notes", &operator), ("private", &owner)] {
+            accounts.register_app(app, actor).unwrap();
+            let inspect = || {
+                accounts
+                    .member_access(actor, app, member.subject())
+                    .unwrap()
+            };
+            assert!(
+                accounts
+                    .member_access(&member, app, member.subject())
+                    .is_err()
+            );
+            assert!(accounts.member_access(actor, app, "unknown").is_err());
+            assert!(inspect().effective.is_none());
+            accounts
+                .set_role(app, actor, &member, Some(AppRole::User))
+                .unwrap();
+            accounts
+                .set_group_role(actor, app, &group.id, Some(AppRole::Editor))
+                .unwrap();
+            accounts.share_with_everyone(actor, app, true).unwrap();
+            let access = inspect();
+            assert_eq!(access.direct, Some(AppRole::User));
+            assert_eq!(access.effective, Some(AppRole::Editor));
+            assert_eq!(
+                access.groups[0].name.as_deref(),
+                (app == "notes").then_some("Design")
+            );
+            accounts.set_role(app, actor, &member, None).unwrap();
+            assert!(inspect().direct.is_none());
+            assert_eq!(inspect().effective, Some(AppRole::Editor));
+            assert!(accounts.can_edit(app, &member).unwrap());
+            accounts
+                .set_group_role(actor, app, &group.id, None)
+                .unwrap();
+            assert!(inspect().everyone);
+            assert_eq!(inspect().effective, Some(AppRole::User));
+            assert!(!accounts.can_edit(app, &member).unwrap());
+            accounts.share_with_everyone(actor, app, false).unwrap();
+            assert!(inspect().effective.is_none());
+            assert!(!accounts.can_use(app, &member).unwrap());
+        }
+    }
+
+    #[test]
     fn effective_group_roles_recheck_provider_links_and_old_exact_grants() {
         let dir = tempfile::tempdir().unwrap();
         let users = users::Users::open(dir.path()).unwrap();
@@ -433,6 +580,7 @@ mod tests {
 
         let slot = Slot {
             name: "reports",
+            oauth_origin: None,
             provider: "https://provider.test",
             scope: SlotScope::App,
             many: false,

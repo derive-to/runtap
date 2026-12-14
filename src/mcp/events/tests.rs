@@ -51,11 +51,7 @@ fn rejects_unsafe_event_receivers() {
     assert!(callback_url("https://example.test/events").is_ok());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "Requires pinned runner assets and the local HTTPS receiver in tests/journeys/provider-oauth"]
-async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
-    let root = tempfile::tempdir().unwrap();
-    let assets = std::env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+async fn event_receiver() -> (PublicHttp, String, String) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
         .parse()
@@ -82,25 +78,64 @@ async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
             .status()
             .is_success()
     );
+    (http, callback, key)
+}
+
+fn event_grant(
+    accounts: &Accounts,
+    owner: &Principal,
+    tools: &[ToolAccess],
+    subscribe: bool,
+) -> AuthorizedAgent {
+    let grant = accounts
+        .issue_agent_grant(
+            owner,
+            "runtap:stdio:local",
+            Transport::Stdio,
+            GrantScope {
+                tools,
+                permissions: AgentPermissions {
+                    subscribe,
+                    ..AgentPermissions::default()
+                },
+                ..GrantScope::default()
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    accounts
+        .authenticate_agent(grant.token(), "runtap:stdio:local", Transport::Stdio)
+        .unwrap()
+}
+
+async fn received_events(client: &reqwest::Client, callback: &str) -> Vec<Value> {
+    client
+        .get(callback)
+        .send()
+        .await
+        .unwrap()
+        .json::<Vec<Value>>()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|message| message["kind"] == "event")
+        .collect::<Vec<_>>()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned runner assets and the local HTTPS receiver in tests/journeys/provider-oauth"]
+async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
+    let root = tempfile::tempdir().unwrap();
+    let assets = std::env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let (http, callback, key) = event_receiver().await;
+    let client = http.client();
     let selector = || {
         json!({
             "name":"sender.note.recorded",
             "delivery":{"mode":"webhook","url":callback,"secret":key}
         })
     };
-    let deliveries = || async {
-        client
-            .get(&callback)
-            .send()
-            .await
-            .unwrap()
-            .json::<Vec<Value>>()
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|message| message["kind"] == "event")
-            .collect::<Vec<_>>()
-    };
+    let deliveries = || received_events(&client, &callback);
     let accounts = Arc::new(Accounts::open(root.path()).unwrap());
     accounts
         .unlock(VaultKey::new(Zeroizing::new([9; 32])))
@@ -125,27 +160,8 @@ async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
         )
         .unwrap();
     let version = runtime.deploy_new(app, &revision, &owner).await.unwrap();
-    let grants = |subscribe| {
-        let grant = accounts
-            .issue_agent_grant(
-                &owner,
-                "runtap:stdio:local",
-                Transport::Stdio,
-                GrantScope {
-                    tools: std::slice::from_ref(&access),
-                    permissions: AgentPermissions {
-                        subscribe,
-                        ..AgentPermissions::default()
-                    },
-                    ..GrantScope::default()
-                },
-                Duration::from_secs(60),
-            )
-            .unwrap();
-        accounts
-            .authenticate_agent(grant.token(), "runtap:stdio:local", Transport::Stdio)
-            .unwrap()
-    };
+    let grants =
+        |subscribe| event_grant(&accounts, &owner, std::slice::from_ref(&access), subscribe);
     let allowed = grants(true);
     let denied = grants(false);
     let events =
@@ -175,7 +191,9 @@ async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
                 tool: "write".into(),
                 input: json!({"note":note,"fail":fail}),
                 due_at: now,
-                effect: runtime.scheduled_effect(app, &version.digest).unwrap(),
+                effect: runtime
+                    .scheduled_effect(app, &version.digest, "write")
+                    .unwrap(),
             },
             now,
         )
@@ -423,6 +441,183 @@ async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
     assert!(reopened.pending().unwrap().is_empty());
     assert_eq!(reopened.next_check().unwrap(), None);
     assert_eq!(deliveries().await, delivered);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Requires pinned runner assets and the local HTTPS receiver in tests/journeys/provider-oauth"]
+async fn shared_sql_handoff_rechecks_source_access_after_restart() {
+    use crate::{
+        access::{AppRole, users::fixture_principal},
+        jobs::{WorkflowOwner, WorkflowRequest, WorkflowStep},
+    };
+
+    let (http, callback, key) = event_receiver().await;
+    let root = tempfile::tempdir().unwrap();
+    let assets = std::env::var_os("RUNTAP_TEST_ASSETS").unwrap();
+    let owner = fixture_principal(root.path(), "owner");
+    let member = fixture_principal(root.path(), "member");
+    let accounts = Arc::new(Accounts::open(root.path()).unwrap());
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([9; 32])))
+        .unwrap();
+    let apps = AppStore::open(root.path()).unwrap();
+    let runtime = AppRuntime::open(Path::new(&assets), apps.clone(), accounts.clone()).unwrap();
+    let now = now_millis();
+    let mut steps = Vec::new();
+    let mut tools = Vec::new();
+    for (app, tool, source) in [
+        (
+            "records",
+            "read",
+            r#"
+          import { defineApp } from "@runtap/sdk";
+          export default defineApp({
+            migrations:["CREATE TABLE records (note TEXT)", "INSERT INTO records VALUES ('from records')"],
+            tools:{read:{input:{type:"object"},readOnly:true,run:async ctx=>
+              (await ctx.sql.query("SELECT note FROM records"))[0]}}
+          });
+        "#,
+        ),
+        (
+            "reports",
+            "publish",
+            r#"
+          import { defineApp } from "@runtap/sdk";
+          const input = {type:"object",properties:{note:{type:"string"}},required:["note"]};
+          export default defineApp({
+            events:{posted:{visibility:"app",payload:input}},
+            tools:{publish:{input,run:async (ctx,data)=>{await ctx.emit("posted",data); return data}}}
+          });
+        "#,
+        ),
+    ] {
+        apps.create(app).unwrap();
+        accounts.register_app(app, &owner).unwrap();
+        accounts
+            .set_role(app, &owner, &member, Some(AppRole::User))
+            .unwrap();
+        let revision = apps
+            .save_source(
+                app,
+                &[SourceFile {
+                    path: "app.ts".into(),
+                    bytes: source.as_bytes().to_vec(),
+                }],
+            )
+            .unwrap();
+        let version = runtime
+            .deploy_new(app, &revision, &owner)
+            .await
+            .unwrap()
+            .digest;
+        let effect = runtime.scheduled_effect(app, &version, tool).unwrap();
+        steps.push(WorkflowStep {
+            target: Schedule {
+                app_id: app.into(),
+                tool: tool.into(),
+                input: json!({}),
+                due_at: now,
+                effect,
+                version,
+            },
+            selected_accounts: None,
+            approval_required: false,
+            from_previous: Default::default(),
+        });
+        tools.push(ToolAccess {
+            app: app.into(),
+            tool: tool.into(),
+        });
+    }
+    let open = || {
+        Arc::new(
+            Subscriptions::open(root.path(), apps.clone(), accounts.clone(), http.clone()).unwrap(),
+        )
+    };
+    let events = open();
+    let mut ids = Vec::new();
+    for (who, scope) in [
+        (&owner, &tools[..]),
+        (&owner, &tools[1..]),
+        (&member, &tools[..]),
+    ] {
+        let actor = event_grant(&accounts, who, scope, true);
+        let selector = json!({"name":"reports.posted","delivery":{"mode":"webhook","url":callback,"secret":key}});
+        let subscribed = events
+            .call(&actor, "events/subscribe", Some(selector))
+            .await
+            .unwrap();
+        ids.push(subscribed["id"].as_str().unwrap().to_owned());
+    }
+    drop(events);
+
+    steps[1].from_previous.insert("note".into(), "/note".into());
+    let jobs = JobStore::open(root.path().join("jobs.sqlite")).unwrap();
+    let plan = jobs
+        .create_workflow(
+            WorkflowRequest::new(
+                "records".into(),
+                steps,
+                Some(WorkflowOwner {
+                    subject: owner.subject().into(),
+                    personal: true,
+                }),
+            ),
+            now,
+        )
+        .unwrap();
+    let scheduler = Scheduler::spawn(jobs.clone(), runtime.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while jobs.get(&plan.steps[1].id).unwrap().summary.state != State::Completed {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    scheduler.stop().await;
+    accounts.set_role("records", &owner, &member, None).unwrap();
+    runtime
+        .invoke(
+            "reports",
+            "publish",
+            json!({"note":"local"}),
+            InvokeAs::User(owner),
+        )
+        .await
+        .unwrap();
+
+    let restarted = open();
+    let _worker = restarted.start();
+    let client = http.client();
+    let messages = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let messages = received_events(&client, &callback).await;
+            if ids.iter().all(|id| {
+                messages.iter().any(|message| {
+                    message["subscription"] == *id && message["body"]["data"]["note"] == "local"
+                })
+            }) {
+                break messages;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let origins = ids
+        .iter()
+        .map(|id| {
+            messages
+                .iter()
+                .filter(|message| message["subscription"] == *id)
+                .map(|message| message["body"]["data"]["note"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        [vec!["from records", "local"], vec!["local"], vec!["local"]]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

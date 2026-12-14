@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -54,20 +55,20 @@
   }
 </script>
 
-<details id="deploy-token-panel" class="panel" bind:open>
+<details id="deploy-token-panel" data-slot="card" bind:open>
   <summary>App tokens</summary>
   <form id="issue-deploy-token" method="post" onsubmit={create}>
-    <label for="deploy-token-scope">Use token for</label>
+    <Label for="deploy-token-scope">Use token for</Label>
     <NativeSelect id="deploy-token-scope" bind:value={use}><option value="deploy">CI deployment</option><option value="stage">Stage source only</option></NativeSelect>
-    <label for="deploy-token-label">Token name</label>
+    <Label for="deploy-token-label">Token name</Label>
     <Input id="deploy-token-label" required maxlength={80} bind:value={label} />
-    <label for="deploy-token-days">Expires in days</label>
+    <Label for="deploy-token-days">Expires in days</Label>
     <Input id="deploy-token-days" type="number" min="1" max="90" required bind:value={days} />
     <Button variant="outline" type="submit" disabled={change.busy}>Create token</Button>
   </form>
   {#if token}
     <div id="issued-deploy-token">
-      <label for="deploy-token-value">Copy this token now. It is shown once.</label>
+      <Label for="deploy-token-value">Copy this token now. It is shown once.</Label>
       <Input id="deploy-token-value" readonly autocomplete="off" spellcheck={false} value={token} bind:ref={issued} />
     </div>
   {/if}

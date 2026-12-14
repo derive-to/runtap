@@ -24,15 +24,19 @@ pub(in crate::access) const SCHEMA: &str = "CREATE VIEW IF NOT EXISTS hosted_act
 
 pub(super) fn retire_shared_clients(db: &Connection, subject: &str) -> Result<()> {
     db.execute(
-        "DELETE FROM provider_oauth_client_groups WHERE client IN (
-            SELECT id FROM provider_oauth_clients WHERE owner=?1 AND audience<>'private'
+        "DELETE FROM provider_oauth_client_groups WHERE access IN (
+            SELECT a.id FROM provider_oauth_client_access a JOIN provider_oauth_clients c ON a.client=c.id WHERE c.owner=?1
         )",
         [subject],
     )?;
     db.execute(
-        "UPDATE provider_oauth_clients SET audience='private',
-            revision=CASE WHEN revision<9223372036854775807 THEN revision+1 ELSE revision END
-        WHERE owner=?1 AND audience<>'private'",
+        "UPDATE provider_oauth_clients SET revision=CASE WHEN revision<9223372036854775807 THEN revision+1 ELSE revision END
+         WHERE owner=?1 AND id IN (SELECT client FROM provider_oauth_client_access WHERE audience<>'private')",
+        [subject],
+    )?;
+    db.execute(
+        "UPDATE provider_oauth_client_access SET audience='private'
+         WHERE client IN (SELECT id FROM provider_oauth_clients WHERE owner=?1) AND audience<>'private'",
         [subject],
     )?;
     Ok(())

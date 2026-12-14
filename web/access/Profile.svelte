@@ -1,7 +1,9 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
+  import Identifier from "../ui/identifier.svelte";
   import { onMount, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { report, session } from "../session.svelte";
@@ -69,12 +71,13 @@
 </script>
 
 <div id="account-settings" class="stack">
-  <form id="personal-name" class="panel" method="post" onsubmit={event => { event.preventDefault(); void save("name", saveName); }}>
+  <form id="personal-name" data-slot="card" method="post" onsubmit={event => { event.preventDefault(); void save("name", saveName); }}>
     <h2>Personal details</h2>
-    <label for="personal-label">Display name</label>
+    <Label for="personal-label">Display name</Label>
     <Input id="personal-label" required maxlength={96} autocomplete="name" bind:value={label} />
     <Button variant="outline" type="submit" disabled={!profile || pending.name}>Save name</Button>
     <p id="personal-name-status" role="status">{notices.name ?? ""}</p>
+    {#if session.user}<Identifier label="User ID" value={session.user.subject}/>{/if}
   </form>
   <Card as="section">
     <h2>Active sessions</h2>
@@ -98,14 +101,14 @@
     <p id="personal-session-status" role="status">{notices.sessions ?? ""}</p>
   </Card>
   {#if profile?.can_rotate_key}
-    <form id="rotate-sign-in" class="panel" method="post" onsubmit={event => { event.preventDefault(); void save("key", rotate); }}>
+    <form id="rotate-sign-in" data-slot="card" method="post" onsubmit={event => { event.preventDefault(); void save("key", rotate); }}>
       <h2>Change your sign-in key</h2>
-      <label for="current-sign-in-key">Current sign-in key</label>
+      <Label for="current-sign-in-key">Current sign-in key</Label>
       <Input id="current-sign-in-key" type="password" autocomplete="current-password" required bind:value={current} />
       <Button variant="outline" type="submit" disabled={pending.key}>Create new sign-in key</Button>
       {#if key}
         <div id="new-sign-in">
-          <label for="new-sign-in-key">New sign-in key. Save it before leaving this page.</label>
+          <Label for="new-sign-in-key">New sign-in key. Save it before leaving this page.</Label>
           <Input id="new-sign-in-key" readonly autocomplete="off" spellcheck={false} value={key} bind:ref={keyInput} />
         </div>
       {/if}

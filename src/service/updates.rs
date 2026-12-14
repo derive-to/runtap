@@ -89,7 +89,7 @@ impl Releases {
         .into_iter()
         .flatten()
         .filter_map(|release| Some((release.version()?, release)))
-        .filter(|(version, _)| version > current)
+        .filter(|(version, _)| version.cmp_precedence(current).is_gt())
         .max_by(|(left, _), (right, _)| left.cmp(right))?;
         Some(Notice {
             current: current.to_string(),
@@ -234,7 +234,7 @@ pub(super) fn start(
         );
         return None;
     };
-    let current = Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    let current = Version::parse(env!("RUNTAP_VERSION")).ok()?;
     Some(start_for_feed(profile, http, feed, current))
 }
 

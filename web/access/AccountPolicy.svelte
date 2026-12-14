@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -24,6 +25,7 @@
   const key = ({ app, account }: Account) => JSON.stringify([app, account]);
 
   async function toggle(event: ToggleEvent & { currentTarget: HTMLDetailsElement }) {
+    if (pending) return;
     const current = ++generation;
     if (!event.currentTarget.open) return;
     settings = undefined;
@@ -44,21 +46,19 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!settings || pending) return;
-    const current = generation;
     pending = true;
-    status = "";
+    status = "Saving account access…";
     const policy = mode === "linked" ? { mode } : {
       mode,
       accounts: settings.choices.filter(choice => selected.includes(key(choice))).map(({ app, account }) => ({ app, account })),
     };
     try {
       const { revision } = await api<{ revision: string }>(path, "PUT", { revision: settings.revision, policy });
-      if (current !== generation) return;
       settings.revision = revision;
       missing = false;
       status = "Personal account access saved.";
     } catch (error) {
-      if (current === generation) status = errorMessage(error);
+      status = errorMessage(error);
     } finally {
       pending = false;
     }
@@ -68,18 +68,18 @@
 <details class="connection-account-policy" ontoggle={toggle}>
   <summary aria-label={`Personal accounts for ${name}`}>Personal accounts</summary>
   {#if settings}
-    <form method="post" onsubmit={save}>
-      <label>
+    <form method="post" onsubmit={save} onchange={() => status = ""}>
+      <Label>
         Personal account access
-        <NativeSelect aria-label="Personal account access" bind:value={mode}>
+        <NativeSelect aria-label="Personal account access" bind:value={mode} disabled={pending}>
           <option value="linked">Use linked personal accounts</option><option value="selected">Choose personal accounts</option>
         </NativeSelect>
-      </label>
-      <fieldset hidden={mode === "linked"}>
+      </Label>
+      <fieldset hidden={mode === "linked"} disabled={pending}>
         <legend>Linked personal accounts</legend>
         <p>Save with all accounts unchecked to block personal account access.</p>
         {#each settings.choices as choice (key(choice))}
-          <label><Checkbox value={key(choice)} bind:group={selected} />{choice.app} · {display({ label: choice.label, id: choice.account })} · {choice.slots}</label>
+          <Label><Checkbox value={key(choice)} bind:group={selected} />{choice.app} · {display({ label: choice.label, id: choice.account })} · {choice.slots}</Label>
         {/each}
         {#if missing}<p>Some saved accounts are unavailable. Saving uses the checked accounts.</p>{/if}
         {#if !settings.choices.length}<p>Link a personal account in an app to add it here.</p>{/if}

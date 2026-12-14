@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::{
-    access::{EventAccountBinding, random_secret},
+    access::{ResultSources, random_secret},
     jobs::now_millis,
 };
 
@@ -14,6 +12,22 @@ const RETENTION: i64 = 3 * 24 * 60 * 60 * 1000;
 const MAX_RECORDS: i64 = 2_000;
 pub(super) const MAX_EVENTS: usize = 16;
 pub(super) const MAX_EVENT_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ToolOutput {
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "ResultSources::is_empty")]
+    pub sources: ResultSources,
+}
+
+impl From<Value> for ToolOutput {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            sources: ResultSources::new(),
+        }
+    }
+}
 
 pub(super) struct PendingEvent {
     pub name: String,
@@ -36,7 +50,7 @@ pub(crate) struct EventRecord {
     pub name: String,
     pub source: EventSource<String>,
     pub time: i64,
-    pub accounts: BTreeSet<EventAccountBinding>,
+    pub accounts: ResultSources,
     pub payload: Value,
     pub filters: Value,
 }
@@ -44,14 +58,14 @@ pub(crate) struct EventRecord {
 #[derive(Default)]
 pub(super) struct PendingEvents {
     pub records: Vec<PendingEvent>,
-    pub accounts: BTreeSet<EventAccountBinding>,
+    pub accounts: ResultSources,
 }
 
 pub(super) struct Occurrences<'a> {
     pub source: EventSource<&'a str>,
     pub version: &'a str,
     pub subject: Option<&'a str>,
-    pub accounts: &'a BTreeSet<EventAccountBinding>,
+    pub accounts: &'a ResultSources,
     pub events: &'a [PendingEvent],
 }
 
@@ -62,6 +76,11 @@ impl Occurrences<'_> {
         }
         let time = now_millis();
         let accounts = serde_json::to_string(self.accounts)?;
+        let personal = self
+            .accounts
+            .values()
+            .flatten()
+            .any(|source| source.personal);
         let origin = match self.source {
             EventSource::Tool(name) => std::borrow::Cow::Borrowed(name),
             EventSource::ManagedWebhook(name) => {
@@ -74,7 +93,7 @@ impl Occurrences<'_> {
                 "INSERT INTO __runtap_app_events(id,tool,version,name,subject,accounts,time,payload,filters)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
-                    id, origin.as_ref(), self.version, event.name, self.subject.filter(|_| !event.shared),
+                    id, origin.as_ref(), self.version, event.name, self.subject.filter(|_| personal || !event.shared),
                     accounts, time, event.payload, event.filters.as_deref().unwrap_or("{}"),
                 ],
             )?;
@@ -159,7 +178,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::apps::{Build, SourceFile, transaction::InvocationTransaction};
+    use crate::apps::{
+        Build, SourceFile,
+        transaction::{InvocationTransaction, Mode},
+    };
 
     #[test]
     fn only_events_from_the_active_build_are_deliverable() {
@@ -174,14 +196,20 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let install = |source: u8| {
+        let install = |source: u8, page: &str| {
             let revision = store
                 .save_source(
                     app,
-                    &[SourceFile {
-                        path: "app.ts".into(),
-                        bytes: vec![source],
-                    }],
+                    &[
+                        SourceFile {
+                            path: "app.ts".into(),
+                            bytes: vec![source],
+                        },
+                        SourceFile {
+                            path: "page.html".into(),
+                            bytes: page.as_bytes().to_vec(),
+                        },
+                    ],
                 )
                 .unwrap();
             let version = store
@@ -198,15 +226,16 @@ mod tests {
             store.activate(app, &version.digest).unwrap()
         };
         let emit = |version: &str, data: &str, filters: Option<Value>| {
-            let transaction = InvocationTransaction::begin(&store, app, version, None).unwrap();
+            let transaction =
+                InvocationTransaction::begin(&store, app, version, Mode::Active(None)).unwrap();
             transaction
                 .finish(
-                    Some(&Value::Null),
+                    Some(&Value::Null.into()),
                     Some(Occurrences {
                         source: EventSource::Tool("write"),
                         version,
                         subject: Some("author"),
-                        accounts: &BTreeSet::new(),
+                        accounts: &ResultSources::new(),
                         events: &[PendingEvent {
                             name: "note.saved".into(),
                             payload: serde_json::to_string(data).unwrap(),
@@ -217,14 +246,14 @@ mod tests {
                 )
                 .unwrap();
         };
-        let before = install(1);
+        let before = install(1, "Notes");
         emit(&before.digest, "retired payload", None);
         let retired = store
             .next_event(app, Some("note.saved"), "member", 0)
             .unwrap()
             .unwrap();
         assert_eq!(retired.filters, json!({}));
-        let after = install(2);
+        let after = install(2, "Notes");
         assert!(
             store
                 .next_event(app, Some("note.saved"), "member", 0)
@@ -241,5 +270,20 @@ mod tests {
         assert_eq!(event.version, after.digest);
         assert_eq!(event.payload, "current payload");
         assert_eq!(event.filters, filters);
+
+        let page = install(2, "Updated notes");
+        emit(&page.digest, "after page update", None);
+        let next = reopened
+            .next_event(app, Some("note.saved"), "member", retired.seq)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.payload, "after page update");
+        store.activate(app, &after.digest).unwrap();
+        assert!(
+            reopened
+                .next_event(app, Some("note.saved"), "member", next.seq)
+                .unwrap()
+                .is_none()
+        );
     }
 }

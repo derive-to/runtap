@@ -19,6 +19,58 @@ impl VaultKey {
         Self(bytes)
     }
 
+    pub(crate) fn configured(db: &Connection) -> Result<bool> {
+        Self::binding(db).map(|seal| seal.is_some())
+    }
+
+    fn binding(db: &Connection) -> Result<Option<Sealed>> {
+        let sealed = db
+            .query_row(
+                "SELECT nonce,ciphertext FROM vault_check WHERE singleton=1 AND nonce IS NOT NULL",
+                [],
+                |row| {
+                    Ok(Sealed {
+                        nonce: row.get(0)?,
+                        ciphertext: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(sealed) = sealed {
+            if sealed.nonce.len() != NONCE_BYTES || sealed.ciphertext.len() != KEY_CHECK.len() + 16
+            {
+                return Err(AccountError::Cipher);
+            }
+            return Ok(Some(sealed));
+        }
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vault_check WHERE singleton=1 AND nonce IS NULL AND ciphertext IS NULL)
+                AND NOT EXISTS(SELECT 1 FROM provider_accounts)
+                AND NOT EXISTS(SELECT 1 FROM provider_oauth_clients WHERE ciphertext IS NOT NULL)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        Err(AccountError::Cipher)
+    }
+
+    pub(crate) fn verify(db: &Connection, key: Option<&Self>) -> Result<bool> {
+        let Some(sealed) = Self::binding(db)? else {
+            return Ok(false);
+        };
+        let opened = Sealed::decrypt(
+            key.ok_or(AccountError::Cipher)?,
+            KEY_CHECK,
+            &sealed.nonce,
+            &sealed.ciphertext,
+        )?;
+        if opened.as_slice() != KEY_CHECK {
+            return Err(AccountError::Cipher);
+        }
+        Ok(true)
+    }
+
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new((&*self.0).into())
     }
@@ -68,36 +120,15 @@ pub(super) struct Vault(Mutex<Option<VaultKey>>);
 
 impl Vault {
     pub(super) fn unlock(&self, db: &Connection, key: VaultKey) -> Result<()> {
-        let sealed = db
-            .query_row(
-                "SELECT nonce,ciphertext FROM vault_check WHERE singleton=1",
-                [],
-                |row| {
-                    Ok(Sealed {
-                        nonce: row.get(0)?,
-                        ciphertext: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?;
-        if let Some(sealed) = sealed {
-            let opened = Sealed::decrypt(&key, KEY_CHECK, &sealed.nonce, &sealed.ciphertext)?;
-            if opened.as_slice() != KEY_CHECK {
-                return Err(AccountError::Cipher);
-            }
-        } else {
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_accounts)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )? {
-                return Err(AccountError::Cipher);
-            }
+        if !VaultKey::verify(db, Some(&key))? {
             let sealed = Sealed::encrypt(&key, KEY_CHECK, KEY_CHECK)?;
-            db.execute(
-                "INSERT INTO vault_check VALUES (1,?1,?2)",
+            if db.execute(
+                "UPDATE vault_check SET nonce=?1,ciphertext=?2 WHERE singleton=1 AND nonce IS NULL",
                 params![sealed.nonce, sealed.ciphertext],
-            )?;
+            )? != 1
+            {
+                return Err(AccountError::Cipher);
+            }
         }
         *self.0.lock().map_err(|_| AccountError::Store)? = Some(key);
         Ok(())

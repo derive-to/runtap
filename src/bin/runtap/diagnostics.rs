@@ -6,7 +6,7 @@ use runtap::{
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Check that the profile's Activity store can be read
+    /// Check the Activity store and installed app databases
     Health,
     /// List recent traces, newest first
     Traces {
@@ -42,7 +42,10 @@ pub struct RetainedFilters {
 pub fn run(profile: &Profile, command: Command) -> Result<()> {
     let mut diagnostics = Diagnostics::open(profile)?;
     let output = match command {
-        Command::Health => serde_json::to_string_pretty(&diagnostics.health()?)?,
+        Command::Health => {
+            profile.check_app_stores()?;
+            serde_json::to_string_pretty(&diagnostics.health()?)?
+        }
         Command::Traces {
             app,
             reference,

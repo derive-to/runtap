@@ -1,4 +1,4 @@
-import { ProviderError } from "@runtap/sdk";
+import { NonRetryableError, ProviderError } from "@runtap/sdk";
 import app from "./app.ts";
 import { createAppRuntime, inspectApp } from "./node_modules/@runtap/sdk/runtime.ts";
 
@@ -67,6 +67,9 @@ export default {
       const value = await runtime.call(command.tool, call, command.input);
       return Response.json({ value: value ?? null });
     } catch (error) {
+      if (error instanceof NonRetryableError) {
+        return new Response(null, { status: 502, headers: { "Runtap-Retry": "never" } });
+      }
       const status = error instanceof ProviderError ? error.status : 502;
       return new Response(null, { status });
     }

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Identifier from "../ui/identifier.svelte";
+  import CopyButton from "../ui/copy-button.svelte";
+  import Label from "../ui/label.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -19,6 +22,12 @@
     onRefresh: () => Promise<boolean>; onError: Failure;
   } = $props();
 
+  const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const command = $derived.by(() => {
+    const { origin, local_profile } = session.user!;
+    if (session.instance!.hosted) return `runtap --host ${shellQuote(origin)} deploy ${app.id}`;
+    if (local_profile) return `runtap --host local --profile ${shellQuote(local_profile)} deploy ${app.id}`;
+  });
   let copyId = $state("");
   let review = $state<{ proposal: Review; trigger: HTMLElement | null }>();
   let reviewHeading = $state<HTMLHeadingElement>();
@@ -103,49 +112,62 @@
       onClose={() => closeReview(true)} />
   {/if}
   <Card as="section" class="stack">
-    <h3>{app.active ? "Active deployment" : "Undeployed"}</h3>
+    <h3 class="flex items-center gap-2"><Box size={16} aria-hidden="true"/>{app.active ? "Active deployment" : "Undeployed"}</h3>
     {#if app.active}
-      <p class="row"><Box size={17}/><code id="app-version">{app.active.digest}</code></p>
-      {#if app.active.git_commit}<p id="app-commit" class="row"><GitCommitHorizontal size={17}/>Git commit {app.active.git_commit} (reported by uploader)</p>{/if}
+      <Identifier id="app-version" label="Build ID" value={app.active.digest}/>
+      {#if app.active.git_commit}<p id="app-commit" class="flex items-start gap-2 text-[13px] text-muted-foreground"><GitCommitHorizontal size={16} aria-hidden="true"/><span>Git commit {app.active.git_commit} (reported by uploader)</span></p>{/if}
     {/if}
     {#if app.copied_from}
       <p class="muted">Copied from {app.copied_from.app}{app.copied_from.git_commit ? ` · Git commit ${app.copied_from.git_commit.slice(0, 12)}` : ""}</p>
     {/if}
     {#if staged}
-      <div class="row justify-between">
+      <div class="row justify-between border-t pt-3">
         <p>Staged revision <code>{app.source_revision?.slice(0,12)}</code></p>
         <Button type="submit" disabled={change.busy} onclick={event => activation("/deploy", {revision:app.source_revision}, "App deployed.", event.currentTarget)}>Deploy revision</Button>
       </div>
     {/if}
     {#if versions.length > 1}
-      <form method="post" onsubmit={activateRetained}>
-        <label for="retained-version">Retained build</label>
-        <NativeSelect id="retained-version" bind:value={retained}>
-          {#each versions as version (version.digest)}
-            <option value={version.digest}>{version.digest}{version.digest === active ? " (active)" : ""}</option>
-          {/each}
-        </NativeSelect>
+      <form method="post" class="max-w-none border-t pt-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end" onsubmit={activateRetained}>
+        <div>
+          <Label for="retained-version">Retained build</Label>
+          <NativeSelect id="retained-version" class="font-mono text-xs" bind:value={retained}>
+            {#each versions as version (version.digest)}
+              <option value={version.digest}>{version.digest}{version.digest === active ? " (active)" : ""}</option>
+            {/each}
+          </NativeSelect>
+        </div>
         <Button variant="outline" type="submit" disabled={change.busy || retained === active}>Activate build</Button>
       </form>
     {/if}
   </Card>
-  <Card as="section" class="stack">
-    <h3>Deploy from your repository</h3>
-    <p class="muted">Run this in a clean Git checkout containing <code>app.ts</code>.</p>
-    <pre>runtap deploy {app.id}</pre>
+  <Card as="section" class="stack [&_#deploy-token-panel]:rounded-none [&_#deploy-token-panel]:border-0 [&_#deploy-token-panel]:border-t [&_#deploy-token-panel]:p-0 [&_#deploy-token-panel]:pt-2 [&_#deploy-token-panel]:shadow-none">
+    <div class="space-y-1">
+      <h3>Deploy from your repository</h3>
+      {#if command}
+        <p class="muted">Run this in a clean Git checkout containing <code>app.ts</code>.</p>
+      {:else}
+        <p class="muted">Use an app token for CI deployment. Run <code>runtap guide develop</code> for instructions.</p>
+      {/if}
+    </div>
+    {#if command}
+      <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/50 py-1 pr-1 pl-3">
+        <code class="min-w-0 select-all wrap-anywhere whitespace-pre-wrap">{command}</code>
+        <CopyButton variant="icon" label="Copy deploy command" value={command}/>
+      </div>
+    {/if}
     <DeployTokens {path} {onError}/>
   </Card>
-  <form class="panel" method="post" onsubmit={copy}>
-    <h3>Make a private copy</h3>
-    <p class="muted">The copy starts with empty tables, no linked accounts and no scheduled runs.</p>
-    <label for="copy-app-id">New app ID</label>
-    <Input id="copy-app-id" required autocomplete="off" maxlength={64} bind:value={copyId} />
-    <Button variant="outline" type="submit" disabled={change.busy || !app.source_revision}>Make a copy</Button>
+  <form data-slot="card" method="post" onsubmit={copy}>
+    <div class="space-y-1">
+      <h3>Make a private copy</h3>
+      <p class="muted">The copy starts with empty tables, no linked accounts and no scheduled runs.</p>
+    </div>
+    <div class="grid max-w-xl items-end gap-2 sm:grid-cols-[1fr_auto]">
+      <div>
+        <Label for="copy-app-id">New app ID</Label>
+        <Input id="copy-app-id" required autocomplete="off" maxlength={64} bind:value={copyId} />
+      </div>
+      <Button variant="outline" type="submit" disabled={change.busy || !app.source_revision}>Make a copy</Button>
+    </div>
   </form>
 </div>
-
-<style>
-  #app-version,#app-commit {font:13px/1.6 var(--font-mono); overflow-wrap:anywhere}
-  #deployments :global(#deploy-token-panel) {box-shadow:none; border-radius:0; border-top:1px solid var(--color-line); padding:12px 0 0}
-  #deployments form {max-width:100%}
-</style>

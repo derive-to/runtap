@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     access::{Accounts, Principal},
-    jobs::{DeploymentImpact, JobStore},
+    jobs::{DeploymentImpact, DeploymentKind, JobStore},
 };
 
 use super::{
@@ -83,7 +83,7 @@ pub(crate) struct ActivationReview {
     changes: Vec<CapabilityChange>,
     affected: DeploymentImpact,
     resumes: DeploymentImpact,
-    migrations: usize,
+    migrations: Vec<String>,
     continues_schedules: bool,
 }
 
@@ -104,7 +104,13 @@ struct StoredReview {
     digest: String,
     affected: String,
     resumes: String,
-    continues_schedules: bool,
+    kind: DeploymentKind,
+}
+
+fn pending_migrations(db: &Connection, manifest: &Value) -> Result<Vec<String>> {
+    let mut plan = MigrationPlan::deserialize(manifest)?;
+    let (applied, _) = migration_progress(db, &plan.migrations)?;
+    Ok(plan.migrations.split_off(applied))
 }
 
 impl AppStore {
@@ -137,6 +143,23 @@ impl AppStore {
         targets: impl IntoIterator<Item = (String, String)>,
         enqueue: impl FnOnce() -> T,
     ) -> Result<T> {
+        self.with_version_locks(targets, require_active, enqueue)
+    }
+
+    pub(crate) fn pin_recurring_versions<T>(
+        &self,
+        targets: impl IntoIterator<Item = (String, String)>,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T> {
+        self.with_version_locks(targets, Self::require_active_manifest, enqueue)
+    }
+
+    fn with_version_locks<T>(
+        &self,
+        targets: impl IntoIterator<Item = (String, String)>,
+        check: fn(&Connection, &str) -> Result<()>,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T> {
         let mut ordered = BTreeMap::new();
         for (app, version) in targets {
             if ordered
@@ -155,11 +178,19 @@ impl AppStore {
             .zip(ordered.values())
             .map(|(db, version)| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                require_active(&tx, version)?;
+                check(&tx, version)?;
                 Ok(tx)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(enqueue())
+    }
+
+    pub(super) fn require_active_manifest(db: &Connection, version: &str) -> Result<()> {
+        let current = Self::read_active_manifest::<crate::runner::Manifest>(db, None)?;
+        if current.is_none_or(|(active, _, _)| active != version) {
+            return Err(StoreError::StaleVersion);
+        }
+        Ok(())
     }
 
     pub(crate) fn with_active_version<T>(
@@ -204,13 +235,12 @@ impl AppStore {
         let automated = editor.as_ref().is_some_and(|e| e.publication.is_some());
         let (_, before) = candidate(&tx, &active)?;
         let changes = capability_changes(&before, &manifest);
-        let plan = MigrationPlan::deserialize(&manifest)?;
-        let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
-        let migrations = hashes.len() - applied;
+        let migrations = pending_migrations(&tx, &manifest)?;
+        let kind = DeploymentKind::for_review(migrations.len(), false);
         publish(editor, id, || {
-            with_impact(jobs, id, &active, digest, false, |affected, resumes| {
+            with_impact(jobs, id, &active, digest, kind, |affected, resumes| {
                 let outcome = if changes.is_empty()
-                    && migrations == 0
+                    && migrations.is_empty()
                     && !affected.has_work()
                     && !resumes.has_work()
                 {
@@ -227,14 +257,14 @@ impl AppStore {
                         let record = StoredReview {
                             base,
                             digest: digest.to_owned(),
-                            continues_schedules,
+                            kind: DeploymentKind::for_review(migrations.len(), continues_schedules),
                             affected: affected.fingerprint.clone(),
                             resumes: resumes.fingerprint.clone(),
                         };
                         tx.execute(
                             "INSERT INTO __runtap_activation_review(id,token,actor,review)
-                     VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
-                     token=excluded.token,actor=excluded.actor,review=excluded.review",
+                             VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
+                             token=excluded.token,actor=excluded.actor,review=excluded.review",
                             params![token, actor, serde_json::to_string(&record)?],
                         )?;
                         Some(token)
@@ -283,7 +313,7 @@ impl AppStore {
         if review.base.active.is_none() {
             return Err(StoreError::StaleReview);
         }
-        let continuing = review.continues_schedules;
+        let continuing = review.kind == DeploymentKind::PageUpdate;
         let version = review.commit(id, tx, &gate, jobs, editor)?;
         if continuing {
             clear_predecessor(&db, &version.digest);
@@ -312,8 +342,7 @@ impl AppStore {
             None => Value::Null,
         };
         let changes = capability_changes(&before, &build.manifest);
-        let plan = MigrationPlan::deserialize(&build.manifest)?;
-        let (applied, hashes) = migration_progress(&tx, &plan.migrations)?;
+        let migrations = pending_migrations(&tx, &build.manifest)?;
         let mut removed = tx
             .prepare("SELECT DISTINCT path FROM __runtap_files WHERE revision=?1 OR revision=(SELECT revision FROM __runtap_builds WHERE digest=?2) ORDER BY path")?
             .query_map([revision,active], |row| row.get::<_, String>(0))?
@@ -322,9 +351,14 @@ impl AppStore {
         let (affected, resumes) = if active == version.digest {
             Default::default()
         } else {
-            with_impact(Some(jobs), id, active, &version.digest, false, |a, b| {
-                Ok((a, b))
-            })?
+            with_impact(
+                Some(jobs),
+                id,
+                active,
+                &version.digest,
+                DeploymentKind::for_review(migrations.len(), false),
+                |a, b| Ok((a, b)),
+            )?
         };
         let continues_schedules = affected.schedules.count > 0
             && page_update(
@@ -344,7 +378,7 @@ impl AppStore {
                 changes,
                 affected,
                 resumes,
-                migrations: hashes.len() - applied,
+                migrations,
                 continues_schedules,
             },
         })
@@ -375,7 +409,7 @@ impl Build {
             affected: DeploymentImpact::default(),
             resumes: DeploymentImpact::default(),
             continues_schedules: false,
-            migrations: MigrationPlan::deserialize(&self.manifest)?.migrations.len(),
+            migrations: MigrationPlan::deserialize(&self.manifest)?.migrations,
         })
     }
 }
@@ -413,11 +447,14 @@ impl ReviewedUpdate {
         let review = StoredReview {
             base: self.base,
             digest: version.digest,
-            continues_schedules: self.activation.continues_schedules,
+            kind: DeploymentKind::for_review(
+                self.activation.migrations.len(),
+                self.activation.continues_schedules,
+            ),
             affected: self.activation.affected.fingerprint,
             resumes: self.activation.resumes.fingerprint,
         };
-        let continuing = review.continues_schedules;
+        let continuing = review.kind == DeploymentKind::PageUpdate;
         let version = review.commit(
             id,
             tx,
@@ -457,21 +494,45 @@ impl AppStore {
 
     fn recover_page_update(&self, id: &str, jobs: &JobStore) -> Result<()> {
         let db = self.app(id)?;
-        let pending = db.query_row(
-            "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        ).optional()?;
-        if let Some((old, active)) = pending {
-            if !stored_page_update(&db, &old, &active)? {
-                return Err(StoreError::StaleReview);
-            }
+        if let Some((old, active)) = pending_page_update(&db)? {
             jobs.recover_page_schedules(id, &old, &active)
                 .map_err(|error| StoreError::Io(std::io::Error::other(error)))?;
             clear_predecessor(&db, &active);
         }
         Ok(())
     }
+}
+
+pub(crate) fn verify_store(db: &Connection, id: &str) -> Result<Option<String>> {
+    let tx = db.unchecked_transaction()?;
+    if !tx.table_exists(None, "__runtap_app")? {
+        return Err(StoreError::NotFound("app"));
+    }
+    let summary = AppStore::read_summary(&tx, id)?;
+    if let Some(revision) = summary.source_revision {
+        super::require_source(&tx, &revision)?;
+    }
+    if let Some((old, _)) = pending_page_update(&tx)? {
+        return Ok(Some(old));
+    }
+    if let Some(active) = DeploymentBase::read(&tx)?.active {
+        super::read_verified_build(&tx, &active)?;
+    }
+    Ok(None)
+}
+
+fn pending_page_update(db: &Connection) -> Result<Option<(String, String)>> {
+    let pending = db.query_row(
+        "SELECT schedule_predecessor,active_digest FROM __runtap_app WHERE schedule_predecessor IS NOT NULL",
+        [],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ).optional()?;
+    if let Some((old, active)) = &pending
+        && (old == active || !stored_page_update(db, old, active)?)
+    {
+        return Err(StoreError::StaleReview);
+    }
+    Ok(pending)
 }
 
 impl StoredReview {
@@ -495,11 +556,13 @@ impl StoredReview {
                 Ok(version)
             });
         }
-        if self.continues_schedules && !stored_page_update(&tx, active, &self.digest)? {
+        if self.kind == DeploymentKind::PageUpdate
+            && !stored_page_update(&tx, active, &self.digest)?
+        {
             return Err(StoreError::StaleReview);
         }
         let version = activate(&tx, gate, &self.digest)?;
-        if self.continues_schedules {
+        if self.kind == DeploymentKind::PageUpdate {
             tx.execute(
                 "UPDATE __runtap_app SET schedule_predecessor=?1 WHERE id=1",
                 [active],
@@ -511,7 +574,7 @@ impl StoredReview {
                 id,
                 active,
                 &self.digest,
-                self.continues_schedules,
+                self.kind,
                 |affected, resumes| {
                     if affected.fingerprint != self.affected || resumes.fingerprint != self.resumes
                     {
@@ -600,12 +663,12 @@ fn with_impact<T>(
     app: &str,
     active: &str,
     candidate: &str,
-    continues_schedules: bool,
+    kind: DeploymentKind,
     decide: impl FnOnce(DeploymentImpact, DeploymentImpact) -> Result<T>,
 ) -> Result<T> {
     if let Some(jobs) = jobs {
         return jobs
-            .with_deployment_impact(app, active, candidate, continues_schedules, decide)
+            .with_deployment_impact(app, active, candidate, kind, decide)
             .map_err(|e| match e {
                 crate::jobs::JobError::ScheduleConflict(reason) => {
                     StoreError::ScheduleConflict(reason)
@@ -648,6 +711,9 @@ fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Valu
                 "approval": input["approval"].as_bool().unwrap_or(false),
                 "approvalPolicy": input["approvalPolicy"],
                 "readOnly": tool.read_only(),
+                "network": input["network"],
+                "workflowControl": !tool.read_only() && input["network"].is_null()
+                    && manifest["workflows"].as_object().is_some_and(|w| !w.is_empty()),
             })),
         );
     }
@@ -655,6 +721,8 @@ fn capabilities(manifest: &Value) -> BTreeMap<(&'static str, &str), Cow<'_, Valu
 }
 
 fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
+    let old_manifest = before;
+    let new_manifest = after;
     let before = capabilities(before);
     let after = capabilities(after);
     let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
@@ -670,7 +738,7 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                 (_, None) => "removed",
                 _ => "changed",
             };
-            let details = |value: &Value| match *kind {
+            let details = |value: &Value, manifest: &Value| match *kind {
                 "Account slot" => {
                     let mut description = format!(
                         "{} access at {}",
@@ -704,11 +772,48 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                     } else {
                         "direct call"
                     };
-                    Some(if value["readOnly"] == true {
+                    let mut details = if value["readOnly"] == true {
                         format!("read-only, {call}")
                     } else {
                         call.to_owned()
-                    })
+                    };
+                    if let Some(network) = value["network"].as_object() {
+                        let access = ["accounts", "publicOrigins"]
+                            .iter()
+                            .filter_map(|field| network.get(*field)?.as_array())
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>();
+                        details.push_str(", ");
+                        if access.is_empty() {
+                            details.push_str("local only");
+                        } else {
+                            details.push_str(&format!("access to {}", access.join(", ")));
+                        }
+                    } else if old.is_some()
+                        && new.is_some()
+                        && old.map(|v| &v["network"]) != new.map(|v| &v["network"])
+                    {
+                        let accounts = manifest["accounts"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|accounts| accounts.keys().map(String::as_str));
+                        let origins = manifest["publicOrigins"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str);
+                        let all = accounts.chain(origins).collect::<Vec<_>>();
+                        if !all.is_empty() {
+                            details.push_str(&format!(", full app access to {}", all.join(", ")));
+                        } else {
+                            details.push_str(", no network access");
+                        }
+                    }
+                    if value["workflowControl"] == true {
+                        details.push_str(", can start or stop workflows");
+                    }
+                    Some(details)
                 }
                 "Managed webhook" => Some(format!(
                     "{} registration with account slot {}",
@@ -725,8 +830,8 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
                 kind,
                 name: (*name).to_owned(),
                 action,
-                before: old.and_then(|value| details(value)),
-                after: new.and_then(|value| details(value)),
+                before: old.and_then(|value| details(value, old_manifest)),
+                after: new.and_then(|value| details(value, new_manifest)),
                 previous: old.map(|v| v.as_ref().clone()),
                 proposed: new.map(|v| v.as_ref().clone()),
             })
@@ -738,6 +843,37 @@ fn capability_changes(before: &Value, after: &Value) -> Vec<CapabilityChange> {
 mod tests {
     use super::*;
     use crate::apps::{Build, SourceFile};
+
+    #[test]
+    fn review_exposes_wider_network_access_even_when_app_permissions_are_unchanged() {
+        let before = json!({"tools":[{"name":"lookup","input":true,"network":{"accounts":[],"publicOrigins":[]}}]});
+        let mut after = before.clone();
+        after["tools"][0]["network"]["accounts"] = json!(["work"]);
+        let changes = capability_changes(&before, &after);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].before.as_deref(),
+            Some("direct call, local only")
+        );
+        assert_eq!(
+            changes[0].after.as_deref(),
+            Some("direct call, access to work")
+        );
+        let mut scoped = after.clone();
+        scoped["accounts"] = json!({"work":{},"private":{}});
+        scoped["publicOrigins"] = json!(["https://status.example"]);
+        let mut inherited = scoped.clone();
+        inherited["tools"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("network");
+        let delta = capability_changes(&scoped, &inherited);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(
+            delta[0].after.as_deref(),
+            Some("direct call, full app access to private, work, https://status.example")
+        );
+    }
 
     fn stage(apps: &AppStore, input: Value) -> Version {
         let bytes = serde_json::to_vec(&input).unwrap();
@@ -760,6 +896,33 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn preflight_rejects_broken_builds_and_impossible_schedule_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = AppStore::open(dir.path()).unwrap();
+        apps.create("notes").unwrap();
+        let first = stage(&apps, json!({"migrations":[]}));
+        apps.activate_initial("notes", &first.digest).unwrap();
+        let db = apps.app("notes").unwrap();
+        verify_store(&db, "notes").unwrap();
+        db.execute(
+            "UPDATE __runtap_app SET schedule_predecessor=active_digest",
+            [],
+        )
+        .unwrap();
+        let invalid_transition = verify_store(&db, "notes");
+        db.execute_batch(
+            "UPDATE __runtap_app SET schedule_predecessor=NULL;
+            UPDATE __runtap_builds SET artifact=x'ffff';",
+        )
+        .unwrap();
+        let invalid_artifact = verify_store(&db, "notes");
+        assert!(
+            invalid_transition.is_err() && invalid_artifact.is_err(),
+            "self predecessor {invalid_transition:?}, corrupt build {invalid_artifact:?}"
+        );
     }
 
     #[test]
@@ -891,6 +1054,16 @@ mod tests {
                 .iter()
                 .all(|rule| rule.version == next.digest)
         );
+        let db = apps.app("notes").unwrap();
+        assert_eq!(
+            verify_store(&db, "notes").unwrap(),
+            Some(next.digest.clone())
+        );
+        assert_eq!(
+            pending_page_update(&db).unwrap(),
+            Some((next.digest.clone(), change.digest.clone()))
+        );
+        drop(db);
         let newer = page("v4", "one", json!({"migrations":[]}));
         let base = apps.deployment_base("notes").unwrap();
         assert!(matches!(
@@ -1098,7 +1271,10 @@ mod tests {
         else {
             panic!("expected event and migration review");
         };
-        assert_eq!(review.migrations, 1);
+        assert_eq!(
+            review.migrations,
+            ["CREATE TABLE notes (id INTEGER PRIMARY KEY)"]
+        );
         assert_eq!(review.changes[0].kind, "App event");
         assert_eq!(review.changes[0].name, "saved");
         assert_eq!(review.changes[0].action, "changed");

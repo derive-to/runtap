@@ -36,6 +36,7 @@ EVENT_MESSAGES = []
 
 
 DISCOVERY_DRIFT = None
+SHARED_SECRET = "original"
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -54,9 +55,13 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        global DISCOVERY_DRIFT
+        global DISCOVERY_DRIFT, SHARED_SECRET
         url = urlsplit(self.path)
         with LOCK:
+            if url.path in {"/test-retire-shared-secret", "/test-restore-shared-secret"}:
+                SHARED_SECRET = "replacement" if url.path == "/test-retire-shared-secret" else "original"
+                self.reply({})
+                return
             if url.path.startswith("/test-oauth-discovery/"):
                 mode = url.path.rsplit("/", 1)[-1]
                 assert mode in {"original", "token", "registration"}
@@ -73,6 +78,11 @@ class Provider(BaseHTTPRequestHandler):
                     "code_challenge_methods_supported": ["S256"],
                     "authorization_response_iss_parameter_supported": True,
                 })
+                return
+            if url.path == "/weekly":
+                attempt = REQUESTS.get("weekly", 0) + 1
+                REQUESTS["weekly"] = attempt
+                self.reply({"attempt": attempt}, 429 if attempt == 1 else 200)
                 return
             if url.path == "/account-health":
                 authorization = self.headers.get("Authorization", "")
@@ -110,6 +120,10 @@ class Provider(BaseHTTPRequestHandler):
                     "deletes": MANAGED_DELETES.get(identity, 0),
                 })
                 return
+            if url.path == "/workflow-received":
+                received = LOCK.wait_for(lambda: REQUESTS.get("/workflow-slow", 0) > 0, timeout=4)
+                self.reply({}, 200 if received else 503)
+                return
             if url.path == "/requests":
                 self.reply(REQUESTS)
                 return
@@ -121,13 +135,16 @@ class Provider(BaseHTTPRequestHandler):
                 assert url.path == "/authorize/custom"
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 client = query["client_id"]
-                assert client in {"custom-client", "public-custom"} or client in REGISTERED_CUSTOM_CLIENTS
+                assert client in {"custom-client", "public-custom", "shared-client"} or client in REGISTERED_CUSTOM_CLIENTS
                 assert re.fullmatch(r"https://runtap\.test/api/provider-oauth/custom/callback/[a-f0-9]{64}", query["redirect_uri"])
                 if client in REGISTERED_CUSTOM_CLIENTS:
                     assert query["redirect_uri"] == REGISTERED_CUSTOM_CLIENTS[client]
                     assert query["resource"] == f"https://{self.headers['Host']}"
                 assert query["response_type"] == "code"
-                assert query["scope"] in {READ_SCOPE, WRITE_SCOPE, OFFLINE_WRITE_SCOPE}
+                if query.get("scenario") in {"implicit", "implicit_named"}:
+                    assert "scope" not in query
+                else:
+                    assert query["scope"] in {READ_SCOPE, WRITE_SCOPE, OFFLINE_WRITE_SCOPE}
                 assert query["code_challenge_method"] == "S256"
                 assert len(query["code_challenge"]) == 43
                 code = secrets.token_urlsafe(27)
@@ -223,6 +240,36 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({}, 200)
             return
         with LOCK:
+            if self.path in {"/workflow-retry", "/workflow-exhaust", "/workflow-refuse",
+                             "/workflow-first", "/workflow-second", "/workflow-laterRefusal"}:
+                writes = REQUESTS.setdefault(self.path, [])
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                writes.append([self.headers.get("Idempotency-Key"), body])
+                if self.path == "/workflow-laterRefusal" and len(writes) > 1:
+                    self.reply({}, 412)
+                elif self.path in {"/workflow-retry", "/workflow-first"} and len(writes) > 1:
+                    self.reply({}, 201)
+                else:
+                    self.close_connection = True
+                return
+            if self.path in {"/workflow-lost", "/workflow-ack", "/workflow-slow"}:
+                REQUESTS[self.path] = REQUESTS.get(self.path, 0) + 1
+                if self.path == "/workflow-ack":
+                    self.reply({}, 201)
+                else:
+                    if self.path == "/workflow-slow":
+                        generation = RELEASED
+                        LOCK.notify_all()
+                        LOCK.wait_for(lambda: RELEASED > generation, timeout=6)
+                    self.close_connection = True
+                return
+            if self.path == "/test-publish":
+                assert self.headers["Authorization"] == "Bearer fixture-token"
+                generation = RELEASED
+                REQUESTS["published"] = REQUESTS.get("published", 0) + 1
+                released = LOCK.wait_for(lambda: RELEASED > generation, timeout=6)
+                self.reply({}, 201 if released else 503)
+                return
             if self.path == "/register/custom":
                 try:
                     assert self.headers["Content-Type"] == "application/json"
@@ -259,10 +306,15 @@ class Provider(BaseHTTPRequestHandler):
                     form = {key: values[0] for key, values in parse_qs(body.decode()).items()}
                 authorization = self.headers.get("Authorization", "")
                 if authorization:
-                    expected = "Basic " + base64.b64encode(b"custom-client:custom-fixture-secret").decode()
-                    assert authorization == expected
                     assert "client_id" not in form and "client_secret" not in form
-                    client = "custom-client"
+                    assert authorization.startswith("Basic ")
+                    client, secret = base64.b64decode(authorization[6:], validate=True).decode().split(":", 1)
+                    if client == "shared-client":
+                        if secret != SHARED_SECRET:
+                            self.reply({"error":"invalid_client"}, 401)
+                            return
+                    else:
+                        assert (client, secret) == ("custom-client", "custom-fixture-secret")
                 else:
                     client = form["client_id"]
                     if client == "machine-custom":
@@ -309,7 +361,7 @@ class Provider(BaseHTTPRequestHandler):
                         if not resumed:
                             self.reply({"error":"fixture_timeout"}, 503)
                             return
-                    self.issue(scenario, "connected", 1, client, auth["scope"])
+                    self.issue(scenario, "connected", 1, client, auth.get("scope", READ_SCOPE))
                     return
                 assert grant == "refresh_token" and "code_verifier" not in form
                 assert "redirect_uri" not in form
@@ -338,15 +390,17 @@ class Provider(BaseHTTPRequestHandler):
         tokens = {"access_token": access, "scope": scope, "token_type": "Bearer"}
         if scenario == "wrong_type":
             tokens["token_type"] = "user"
-        if scenario == "missing_scope":
+        if scenario in {"missing_scope", "implicit"}:
             del tokens["scope"]
         CUSTOM_USERS[f"Bearer {access}"] = "second-fixture-user" if scenario == "different_identity" else "first-fixture-user"
         CUSTOM_SCOPES[f"Bearer {access}"] = scope
-        if scenario != "permanent":
+        if scenario == "short_lived":
+            tokens["expires_in"] = 1
+        elif scenario != "permanent":
             refresh = "fixture-refresh-" + secrets.token_urlsafe(27)
             REFRESH_TOKENS[refresh] = (scenario, access)
             CUSTOM_CREDENTIALS[refresh] = client
-            tokens.update(expires_in=expire, refresh_token=refresh)
+            tokens.update(expires_in=20 if client == "shared-client" else expire, refresh_token=refresh)
         self.reply(tokens)
 
 

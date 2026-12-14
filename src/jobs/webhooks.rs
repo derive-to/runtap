@@ -156,7 +156,7 @@ impl JobStore {
                  WHERE webhook_deliveries.webhook=?1 AND webhook_deliveries.delivery=?2"
                 ),
                 params![id, delivery],
-                |row| Ok((JobSummary::from_row(row)?, row.get(11)?)),
+                |row| Ok((JobSummary::from_row(row)?, row.get("input")?)),
             )
             .optional()?;
         if let Some((job, first_input)) = prior {
@@ -183,7 +183,8 @@ impl JobStore {
             },
             now,
             target.approval_required,
-            super::Origin::Direct(&super::RunIdentity::App),
+            super::Origin::Direct(&super::RunIdentity::App, None),
+            None,
         )?;
         tx.execute(
             "INSERT INTO webhook_deliveries (webhook,delivery,job) VALUES (?1,?2,?3)",

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    access::{Accounts, AgentPermission, AuthorizedAgent, ToolAccess},
+    access::{AgentPermission, AuthorizedAgent, ToolAccess},
     apps::runtime::{AppRuntime, InvokeAs},
     jobs::{JobError, JobStore, RunIdentity, State, now_millis},
 };
@@ -37,7 +37,7 @@ pub(super) fn schedule_tool() -> Tool {
 pub(super) fn status_tool() -> Tool {
     tool(
         STATUS_TOOL,
-        "Read the status and result of a run scheduled by this grant.",
+        "Read a scheduled tool result using run.id from __runtap.schedule on this connection.",
         json!({
             "type":"object", "required":["id"], "additionalProperties":false,
             "properties":{"id":{"type":"string","maxLength":64}}
@@ -83,7 +83,7 @@ pub(super) async fn schedule(
     access: ToolAccess,
     input: ScheduleArgs,
 ) -> Result<Value, ErrorData> {
-    let report = |error| invocation_error(error, &mcp.origin, &access.app);
+    let report = |error| invocation_error(error, &mcp.origin, actor, &access);
     let expires_at = mcp
         .accounts
         .require_agent_permission(actor, AgentPermission::Schedule)
@@ -129,7 +129,7 @@ pub(super) async fn schedule(
         }
         _ => unavailable(),
     })?;
-    Ok(receipt(&summary))
+    Ok(receipt(&summary, &mcp.origin))
 }
 
 #[derive(Deserialize)]
@@ -139,7 +139,7 @@ struct StatusArgs {
 }
 
 pub(super) async fn status(
-    accounts: &Arc<Accounts>,
+    mcp: &super::Mcp,
     actor: &AuthorizedAgent,
     runtime: &AppRuntime,
     store: &JobStore,
@@ -152,7 +152,7 @@ pub(super) async fn status(
         return Err(run_not_found());
     }
     let (accounts, actor, runtime, store) = (
-        accounts.clone(),
+        mcp.accounts.clone(),
         actor.clone(),
         runtime.clone(),
         store.clone(),
@@ -170,17 +170,20 @@ pub(super) async fn status(
         JobError::NotFound => run_not_found(),
         _ => unavailable(),
     })?;
-    let mut result = receipt(&job.summary);
+    let mut result = receipt(&job.summary, &mcp.origin);
     result["result"] = json!(job.result);
     result["failure"] = json!(job.failure);
     result["result_omitted"] = json!(job.result_omitted);
     Ok(result)
 }
 
-fn receipt(summary: &crate::jobs::JobSummary) -> Value {
+fn receipt(summary: &crate::jobs::JobSummary, origin: &str) -> Value {
     let mut result = json!({"run": summary});
     if summary.state == State::AwaitingApproval {
-        result["approval_page"] = json!(format!("/apps?app={}&run={}", summary.app_id, summary.id));
+        result["approval_url"] = json!(format!(
+            "{origin}/apps?app={}&view=runs&run={}",
+            summary.app_id, summary.id
+        ));
     }
     result
 }
@@ -190,5 +193,8 @@ fn unavailable() -> ErrorData {
 }
 
 fn run_not_found() -> ErrorData {
-    ErrorData::invalid_params("Run unavailable for this grant.", None)
+    ErrorData::invalid_params(
+        "Run unavailable for this grant. Use run.id from __runtap.schedule on this connection.",
+        None,
+    )
 }

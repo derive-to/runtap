@@ -5,11 +5,14 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   const page = await context.newPage();
   const app = "teamlog";
   const request = (action, data) => call("runtap_request", { action, app, ...data });
-  async function approve(client, proposal, name) {
+  async function approve(client, proposal, name, expectedApp = app) {
     await page.goto(proposal.approval_url);
     const button = page.getByRole("button", { name: "Approve request" });
     await button.waitFor();
-    assert.ok((await page.locator("body").innerText()).includes(app));
+    if (["workflow", "workflow-only", "pause", "cancel"].includes(name)) {
+      await page.getByRole("heading", { name: /Monday team check-in/ }).waitFor();
+    }
+    assert.ok((await page.locator("body").innerText()).includes(expectedApp));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (evidence) await page.screenshot({path:join(evidence, name + ".png"), fullPage:true});
     await button.press("Enter");
@@ -31,7 +34,9 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   ] });
   assert.equal(checked.valid, true);
   assert.equal(checked.results[1].output.notes[0].message, "test only");
-  await approve(call, await request("deploy", { files, tools }), "new-app");
+  const initial = await request("deploy", { files, tools });
+  const published = await approve(call, initial, "new-app");
+  assert.ok(published.version);
   const prompts = async () => (await workspace.listPrompts()).prompts.map(p => p.name);
   assert.ok((await prompts()).includes("teamlog.recent"));
   const invoke = (client, tool, input = {}) => client("runtap_call", { tool: app + "." + tool, input });
@@ -44,17 +49,20 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual(write.granted, [{app, tool:"record"}]);
   await invoke(call, "record", { message: "preserve this" });
   const plan = {
-    run_as:"personal", cron:{expression:"0 9 * * MON", timezone:"UTC"},
+    name:"Monday team check-in", run_as:"personal", cron:{expression:"0 9 * * MON", timezone:"UTC"},
     steps:[{tool:"record",input:{message:"weekly"}}],
   };
   const proposal = await request("workflow", { plan });
   const flow = await approve(call, proposal, "workflow");
   assert.ok(flow.id);
+  assert.equal(flow.name, plan.name);
   const next = await connect();
   const ownSchedules = () => next("runtap_read", { topic:"schedules", app });
-  assert.equal((await ownSchedules()).schedules[0].id, flow.id);
+  const [discovered] = (await ownSchedules()).schedules;
+  assert.equal(discovered.id, flow.id);
+  assert.equal(discovered.name, plan.name);
   await page.getByRole("link", { name: "Automations", exact: true }).click();
-  const pause = page.getByRole("button", { name: /^Pause / });
+  const pause = page.getByRole("button", { name: /^Pause Monday team check-in/ });
   await pause.click();
   const resume = page.getByRole("button", { name: /^Resume / });
   await resume.waitFor();
@@ -76,7 +84,10 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   const source = () => next("runtap_read", { topic:"source", app });
   await assert.rejects(source(), /Request access with edit=true from an app editor to maintain this app/);
   await assert.rejects(next("runtap_status", { request_id:proposal.request_id }), /Request unavailable/);
-  await approve(next, await next("runtap_request", { action:"access",app,tools:["list"],edit:true }), "maintenance");
+  const maintenance=await next("runtap_request", { action:"access",app,tools:["list"],edit:true });
+  const permission=await approve(next, maintenance, "maintenance");
+  assert.equal(permission.tool.name,"list");
+  assert.equal(permission.version,published.version);
   const previous = await source();
   assert.deepEqual(previous.files, files);
   const { schedules } = await next("runtap_read", { topic:"schedules", app });
@@ -88,6 +99,17 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await approve(next, await next("runtap_request", update), "update");
   assert.deepEqual((await invoke(next,"list")).notes.map(note=>note.message),["preserve this"]);
   await assert.rejects(invoke(call,"list"));
+  const old=await next("runtap_status",{request_id:maintenance.request_id});
+  const first=await call("runtap_status",{request_id:initial.request_id});
+  for (const receipt of [old,first]){
+    assert.equal(receipt.status,"approved");
+    assert.equal(receipt.version,published.version);
+    assert.equal(receipt.tool,undefined);
+    assert.equal(receipt.use_runtap_query_for,undefined);
+    assert.match(receipt.next,/past approval/);
+  }
+  assert.ok((await request("access",{edit:true})).already_granted);
+  assert.deepEqual((await call("runtap_read",{topic:"source",app})).files,update.files);
   assert.ok(!(await prompts()).includes("teamlog.recent"));
   await assert.rejects(workspace.getPrompt({name:"teamlog.recent"}));
   const stale = await call("runtap_search", {query:app});
@@ -95,14 +117,91 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.deepEqual(stale.granted, []);
   assert.deepEqual(stale.needs_review, [app]);
   assert.match((await call("runtap_search", {query:app+".list"})).next, /runtap_request.*access/);
+  const outdated = await call("runtap_search", {query:"TEAMLOG.LIST"});
+  assert.deepEqual(outdated.needs_review, [app]);
+  assert.deepEqual(outdated.granted, []);
+  assert.match(outdated.next, /runtap_request.*access/);
+  const updated = await next("runtap_search", {query:"TEAMLOG.LIST"});
+  assert.deepEqual(updated.granted, [{app, tool:"list"}]);
+  assert.match(updated.next, /runtap_query.*teamlog.list/);
   const current = await next("runtap_search", {query:app});
   assert.deepEqual(current.granted, [{app, tool:"list"}]);
   assert.deepEqual((await next("runtap_search", {query:app, after:app})).installed, []);
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   await page.getByText(/Version changed for teamlog/).waitFor();
-  await page.getByRole("link", { name: "Services", exact: true }).click();
+  await page.getByRole("link", { name: "Integrations", exact: true }).click();
   await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
+  await accountHints(page, call, next, approve);
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");
+}
+
+async function accountHints(page, owner, other, approve) {
+  const app = "weekly";
+  const origin = new URL(page.url()).origin;
+  const provider = "https://runtap-account-fixture.invalid";
+  const files = {"app.ts":`
+    import { defineApp } from "@runtap/sdk";
+    const read = {
+      readOnly: true, input: {type:"object"},
+      async run({sql}) { return (await sql.query("SELECT 17 AS total"))[0]; }
+    };
+    export default defineApp({
+      name:"Weekly summary",
+      accounts: {
+        work: {scope:"personal", origin:"${provider}"},
+        second: {scope:"personal", origin:"${provider}"},
+        team: {scope:"app", origin:"${provider}"}
+      },
+      tools: {
+        stats: read,
+        privateStats: {...read, network:{accounts:["work"]}},
+        sharedStats: {...read, network:{accounts:["team"]}},
+        optionalStats: {...read, network:{accounts:["work","second"]}}
+      }
+    });
+  `};
+  const tools = ["stats","privateStats","sharedStats","optionalStats"];
+  const setup = await owner("runtap_request",{action:"deploy",app,files,tools});
+  const deployed = await approve(owner,setup,"mixed-authority",app);
+  const inspect = (call,tool) => call("runtap_read",{topic:"app",app,tool});
+  const before = await inspect(other, "privateStats");
+  assert.equal(before.account, "may_use");
+  assert.equal(before.setup_url, undefined);
+  const absent = await inspect(owner, "privateStats");
+  assert.equal(absent.account, "unavailable");
+  assert.equal(absent.connection_url, undefined);
+  assert.equal(new URL(absent.setup_url).origin,origin);
+  await page.goto(absent.setup_url);
+  assert.equal(await page.getByLabel("Account purpose", {exact:true}).inputValue(), "work");
+  assert.equal(new URL(page.url()).searchParams.get("tool"), "privateStats");
+  const shared = await inspect(owner, "sharedStats");
+  assert.equal(shared.account, "shared");
+  assert.equal(shared.setup_url,undefined);
+  const request = async (path, data, method="POST") => {
+    const response = await page.request.fetch(origin + "/api/" + path, {method,headers:{origin},data});
+    assert.ok(response.ok(), path + " returned " + response.status());
+    if (response.status() !== 204) return response.json();
+  };
+  const secretName = "Budget planning";
+  const account = await request("accounts",{origin:provider,label:secretName,token:"fixture"});
+  for(const name of ["work","team"]) {
+    await request("apps/" + app + "/accounts/" + name, {account:account.id, version:deployed.version, expected_link:""}, "PUT");
+  }
+  assert.deepEqual(await inspect(other, "privateStats"), before);
+  assert.deepEqual(await inspect(owner, "sharedStats"), shared);
+  const linked = await inspect(owner, "privateStats");
+  assert.equal(linked.account, "connected");
+  for (const response of [before,absent,shared,linked]) {
+    const data = JSON.stringify(response);
+    assert.ok(!data.includes(account.id) && !data.includes(secretName));
+  }
+  for(const tool of ["stats","optionalStats"]) {
+    const hint = await inspect(owner,tool);
+    assert.equal(hint.account,"may_use");
+    assert.equal(hint.setup_url,undefined);
+    assert.deepEqual(await owner("runtap_query",{tool:app+"."+tool}),{total:17});
+  }
+  console.log("PASS mixed apps can read local data without all accounts. Unauthorized discovery and shared account responses are identical before and after linking.");
 }

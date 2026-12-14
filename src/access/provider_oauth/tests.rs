@@ -22,8 +22,38 @@ use crate::{
 
 use super::*;
 
+mod recovery;
+mod renewal;
+
 const ORIGIN: &str = "https://runtap.test";
 const KEY: [u8; 32] = [1; 32];
+
+#[test]
+fn client_authentication_defaults_do_not_split_an_oauth_identity() {
+    let contract = |method: Option<&str>| {
+        let mut declaration = json!({
+            "authorizationEndpoint": "https://provider.test/authorize",
+            "tokenEndpoint": "https://provider.test/token",
+            "scopes": ["read"]
+        });
+        if let Some(method) = method {
+            declaration["clientAuthentication"] = json!(method);
+        }
+        let mut oauth: server::OAuthAccount = serde_json::from_value(declaration).unwrap();
+        let provider = oauth.prepare(ORIGIN).unwrap();
+        let family = oauth.family(ORIGIN).unwrap();
+        if let Some(method) = method {
+            assert_eq!(json!(oauth)["clientAuthentication"], method);
+        }
+        (provider, family)
+    };
+    assert_eq!(contract(None), contract(Some("client_secret_basic")));
+    assert_eq!(contract(None), contract(Some("client_secret_post")));
+    assert!(
+        serde_json::from_value::<server::OAuthAccount>(json!({"clientAuthentication":"invalid"}))
+            .is_err()
+    );
+}
 
 struct HostFixture {
     host: crate::service::HostState,
@@ -215,6 +245,7 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
     host.accounts.register_app("receiver", actor).unwrap();
     let mut slot = Slot {
         name: "target",
+        oauth_origin: None,
         provider: "https://provider.test#path:bot",
         scope: SlotScope::Personal,
         many: false,
@@ -421,9 +452,183 @@ async fn connection_owner_can_narrow_scope_with_an_unavailable_tool() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+#[test]
+fn same_origin_uses_one_identity_even_when_the_origin_is_explicit() {
+    let ids = |allowed: Value| {
+        let origin = "https://api.example.com";
+        let mut declaration: super::server::OAuthAccount = serde_json::from_value(json!({
+            "issuer": "https://id.example.com", "allowedOrigins":allowed, "scopes":["read"],
+            "profileEndpoint": "https://api.example.com/user",
+        }))
+        .unwrap();
+        let grant = declaration.prepare(origin).unwrap();
+        (grant, declaration.family(origin).unwrap())
+    };
+    let default = ids(json!([]));
+    let single = ids(json!(["https://api.example.com/"]));
+    let multiple = ids(json!([
+        "https://api.example.com",
+        "https://external.example.com"
+    ]));
+    assert_ne!(default.0, multiple.0);
+    assert_ne!(default.1, multiple.1);
+    assert_eq!(default, single);
+}
+
 #[tokio::test]
-#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
-async fn custom_https_fixture() {
+async fn administrators_can_share_their_setup_but_only_the_operator_manages_protected_membership() {
+    let host = HostFixture::open(PublicHttp::new().unwrap(), None);
+    let users = Users::open(host.path.path()).unwrap();
+    let operator = &host.owner;
+    let admin = |name| {
+        Login::enroll(
+            &users,
+            users
+                .invite_member_with_role(&operator.principal, name, true, now_secs())
+                .unwrap(),
+        )
+    };
+    let owner = admin("Provider administrator");
+    let other = admin("Second administrator");
+    let (status, group) = host
+        .post("/api/groups", &owner, json!({"name":"Reporting"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let id = group["id"].as_str().unwrap();
+    let membership = format!(
+        "/api/groups/{id}/members/{}",
+        host.member.principal.subject()
+    );
+    let path = "/api/provider-oauth/clients";
+    let setup = json!({
+        "server":{"authorizationEndpoint":"https://accounts.example.com/authorize","tokenEndpoint":"https://accounts.example.com/token"},
+        "client":{"label":"Reports","client_id":"test-admin",
+            "access":[
+                {"resource":"https://reports.example.com","audience":{"type":"groups","groups":[id]}},
+                {"resource":"https://private.example.com"}
+            ]}
+    });
+    let (status, created) = host.post(path, &owner, setup).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let key = created["id"].as_str().unwrap();
+    let endpoint = format!("{path}/{key}");
+    let list = |actor| host.request(Method::GET, path, Some(actor), ORIGIN, Value::Null);
+    let add = |actor| host.request(Method::PUT, &membership, Some(actor), ORIGIN, Value::Null);
+    let patch = |actor| {
+        host.request(
+            Method::PATCH,
+            &endpoint,
+            Some(actor),
+            ORIGIN,
+            json!({"revision":1,"label":"Reports team"}),
+        )
+    };
+    assert_eq!(list(&host.member).await.1["clients"], json!([]));
+    for actor in [&owner, &other] {
+        assert_eq!(add(actor).await.0, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(add(operator).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        list(&host.member).await.1["clients"],
+        json!([{"id":key,"label":"Reports","can_manage":false}])
+    );
+    for actor in [operator, &other, &host.member] {
+        assert_eq!(patch(actor).await.0, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(patch(&owner).await.0, StatusCode::OK);
+    let role = format!("/api/members/{}", owner.principal.subject());
+    assert_eq!(
+        host.request(
+            Method::PATCH,
+            &role,
+            Some(operator),
+            ORIGIN,
+            json!({"role":"member"})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(list(&host.member).await.1["clients"], json!([]));
+    let entry = &list(&owner).await.1["clients"][0];
+    assert_eq!(entry["revision"], 3);
+    let access = entry["access"].as_array().unwrap();
+    assert_eq!(access.len(), 2);
+    assert!(
+        access
+            .iter()
+            .all(|item| item["audience"] == json!({"type":"private"}))
+    );
+    assert_eq!(
+        host.request(
+            Method::DELETE,
+            &membership,
+            Some(&other),
+            ORIGIN,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn removing_a_group_retires_only_its_last_permission_and_invalidates_open_forms() {
+    let host = HostFixture::open(PublicHttp::new().unwrap(), None);
+    let owner = &host.owner;
+    let group = |name| host.post("/api/groups", owner, json!({"name": name}));
+    let a = group("Research").await.1["id"].as_str().unwrap().to_owned();
+    let b = group("Reporting").await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = "/api/provider-oauth/clients";
+    let setup = json!({
+        "server":{"authorizationEndpoint":"https://accounts.example.com/authorize","tokenEndpoint":"https://accounts.example.com/token"},
+        "client":{"label":"Work","client_id":"test-admin","access":[
+            {"resource":"https://a.example.com","audience":{"type":"groups","groups":[a]}},
+            {"resource":"https://b.example.com","audience":{"type":"groups","groups":[a,b]}},
+            {"resource":"https://c.example.com","audience":{"type":"everyone"}}
+        ]}
+    });
+    let (status, created) = host.post(path, owner, setup).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let endpoint = format!("{path}/{}", created["id"].as_str().unwrap());
+    let patch = |body| host.request(Method::PATCH, &endpoint, Some(owner), ORIGIN, body);
+    let remove = host
+        .request(
+            Method::DELETE,
+            &format!("/api/groups/{a}"),
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(remove.0, StatusCode::NO_CONTENT, "{remove:?}");
+    let listed = host
+        .request(Method::GET, path, Some(owner), ORIGIN, Value::Null)
+        .await
+        .1;
+    let updated = &listed["clients"][0];
+    assert_eq!(updated["revision"], 2, "{updated}");
+    let access = &updated["access"];
+    assert_eq!(access[0]["audience"], json!({"type":"private"}));
+    assert_eq!(access[1]["audience"], json!({"type":"groups","groups":[b]}));
+    assert_eq!(access[2]["audience"], json!({"type":"everyone"}));
+    assert_eq!(
+        patch(json!({"revision":1,"access":created["access"]}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        patch(json!({"revision":2,"access":access})).await.0,
+        StatusCode::OK
+    );
+}
+
+fn provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
         .parse()
@@ -436,6 +641,257 @@ async fn custom_https_fixture() {
     let assets = std::env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
     let host = HostFixture::open(http, Some(Path::new(&assets)));
     let base = Url::parse(&format!("https://remote.runtap.test:{port}/")).unwrap();
+    (host, base)
+}
+
+#[tokio::test]
+#[ignore = "requires the HTTPS provider fixture and runner assets"]
+async fn reviewed_registration_https_fixture() {
+    let (host, base) = provider_host();
+    let origin = base.origin().ascii_serialization();
+    let related = format!("https://related.runtap.test:{}", base.port().unwrap());
+    let issuer = base.join("tenant").unwrap();
+    let owner = &host.owner;
+    let member = &host.member;
+    let path = "/api/provider-oauth/clients";
+    let access = "/api/apps/reports/accounts/work/authorize";
+    let extra = "/api/apps/archive/accounts/work/authorize";
+    for (app, resource, scopes) in [
+        ("reports", &origin, vec!["work:read"]),
+        ("archive", &related, vec!["work:read", "work:write"]),
+        ("crossed", &origin, vec!["work:write"]),
+        ("defaults", &related, vec![]),
+    ] {
+        deploy_custom_app(
+            &host,
+            app,
+            json!({
+                "origin": resource, "scope":"personal",
+                "oauth": {
+                    "issuer": issuer.as_str(), "scopes": scopes,
+                    "allowedOrigins":[origin, related],
+                    "profileEndpoint": format!("{origin}/custom/profile"),
+                }
+            }),
+        )
+        .await;
+    }
+    let options = |url| host.request(Method::GET, url, Some(member), ORIGIN, Value::Null);
+    let callback = options(access).await.1["redirect_uri"].clone();
+    let reports = json!({"resource":origin,"scopes":["work:read"],"audience":{"type":"everyone"}});
+    let archive = json!({"resource":related,"profile_origin":origin,"scopes":["work:read","work:write"],"audience":{"type":"everyone"}});
+    let mut registration = json!({
+        "server": {"issuer": issuer.as_str()},
+        "reviewed_callback": "https://runtap.test/wrong",
+        "client": {
+            "label":"Team", "client_id":"custom-client", "client_secret":"custom-fixture-secret",
+            "authentication":"client_secret_basic","access":[reports]
+        },
+    });
+    assert_eq!(
+        host.post(path, owner, registration.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    registration["reviewed_callback"] = callback;
+    let (status, saved) = host.post(path, owner, registration).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let id = saved["id"].as_str().unwrap();
+    let item = format!("{path}/{id}");
+    let directory = options(access).await.1;
+    let offered = &directory["clients"][0];
+    assert_eq!(offered["label"], "Team");
+    assert_eq!(offered["revision"], 1);
+    for field in [
+        "client_id",
+        "client_secret",
+        "audience",
+        "scopes",
+        "access",
+        "profile_origin",
+        "resource",
+    ] {
+        assert!(offered.get(field).is_none());
+    }
+    assert_eq!(options(extra).await.1["clients"], json!([]));
+    let edit = |login, patch| host.request(Method::PATCH, &item, Some(login), ORIGIN, patch);
+    let extend = json!({"revision":1,"access":[reports,archive]});
+    assert_eq!(edit(member, extend.clone()).await.0, StatusCode::NOT_FOUND);
+    for invalid in [
+        json!({"revision":1,"access":[]}),
+        json!({"revision":1,"access":[{"resource":"http://other.test"}]}),
+        json!({"revision":1,"access":[{"resource":origin,"profile_origin":"http://other.test"}]}),
+        json!({"revision":1,"access":[{"resource":origin,"scopes":["not a scope"]}]}),
+        json!({"revision":1,"access":vec![&reports;17]}),
+    ] {
+        assert_eq!(edit(owner, invalid).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(options(extra).await.1["clients"], json!([]));
+    let (status, revised) = edit(owner, extend.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{revised}");
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(edit(owner, extend).await.0, StatusCode::CONFLICT);
+    let stale = json!({"label":"Work","client":{"id":id,"revision":1}});
+    assert_eq!(
+        host.authorize(access, member, stale).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(options(extra).await.1["clients"][0]["id"], id);
+    let fresh = json!({"label":"Work","client":{"id":id,"revision":2}});
+    assert_eq!(host.authorize(extra, member, fresh).await.0, StatusCode::OK);
+    for denied in ["crossed", "defaults"] {
+        let path = format!("/api/apps/{denied}/accounts/work/authorize");
+        let body = json!({"label":"Work","client":{"id":id,"revision":2}});
+        let visible = host
+            .request(Method::GET, &path, Some(member), ORIGIN, Value::Null)
+            .await
+            .1["clients"]
+            .as_array()
+            .unwrap()
+            .len();
+        let status = host.authorize(&path, member, body).await.0;
+        assert_eq!((visible, status), (0, StatusCode::NOT_FOUND), "{denied}");
+    }
+    let contract = json!({"revision":2,"access":[reports,
+        {"resource":related,"profile_origin":origin,"audience":{"type":"everyone"}}
+    ]});
+    assert_eq!(edit(owner, contract).await.0, StatusCode::OK);
+    assert_eq!(options(extra).await.1["clients"], json!([]));
+    assert_eq!(options(access).await.1["clients"][0]["revision"], 3);
+    assert_eq!(
+        options("/api/apps/defaults/accounts/work/authorize")
+            .await
+            .1["clients"][0]["revision"],
+        3
+    );
+    let service = "/api/apps/defaults/accounts/work";
+    let defaults = json!({"label":"Default grant","client":{"id":id,"revision":3}});
+    let (callback, response) =
+        consent_for(&host, member, service, defaults.clone(), "implicit_named").await;
+    let (status, error) = host.post(&callback, member, response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("additional permissions"),
+        "{error}"
+    );
+    assert!(host.accounts.list(&member.principal).unwrap().is_empty());
+    let (callback, response) = consent_for(&host, member, service, defaults, "implicit").await;
+    let (status, account) = host.post(&callback, member, response).await;
+    assert_eq!(status, StatusCode::OK, "{account}");
+    let target = format!(
+        "/api/accounts/{}",
+        account["account"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.request(Method::DELETE, &target, Some(member), ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let narrow = json!({"revision":3,"access":[
+        {"resource":related,"scopes":["work:read","work:write"],"audience":{"type":"everyone"}},
+        {"resource":related,"profile_origin":origin,"scopes":["work:read"],"audience":{"type":"everyone"}},
+        {"resource":related,"profile_origin":origin,"scopes":["work:write"],"audience":{"type":"everyone"}},
+        {"resource":related,"profile_origin":origin,"scopes":["work:read","work:write"]}
+    ]});
+    assert_eq!(edit(owner, narrow).await.0, StatusCode::OK);
+    let body = json!({"label":"Work","client":{"id":id,"revision":4}});
+    for path in [access, extra] {
+        assert_eq!(options(path).await.1["clients"], json!([]));
+        assert_eq!(
+            host.authorize(path, member, body.clone()).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(host.authorize(extra, owner, body).await.0, StatusCode::OK);
+    assert!(host.accounts.list(&member.principal).unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires the HTTPS provider fixture, runner assets and Chromium"]
+async fn team_consent_https_fixture() {
+    let node = std::env::var_os("RUNTAP_PROVIDER_BROWSER_NODE").expect("Chromium driver");
+    let (host, base) = provider_host();
+    let resource = base.origin().ascii_serialization();
+    let (automatic, automatic_base) = provider_host();
+    let declaration = json!({
+        "origin": resource, "scope":"personal",
+        "oauth":{"issuer":automatic_base.join("tenant").unwrap().as_str(),
+                 "scopes":["work:read"],"profileEndpoint":format!("{resource}/custom/profile")}
+    });
+    let source =
+        custom_app_source(declaration).replacen("accounts:", "name: \"Auto Inbox\", accounts:", 1);
+    deploy_source(&automatic, "auto-inbox", &source).await;
+    run_provider_browser(
+        &automatic,
+        &automatic_base,
+        &node,
+        json!({"automatic":true}),
+    )
+    .await;
+    assert_eq!(
+        automatic
+            .accounts
+            .list(&automatic.owner.principal)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        automatic
+            .accounts
+            .list(&automatic.member.principal)
+            .unwrap()
+            .is_empty()
+    );
+    let users = Users::open(host.path.path()).unwrap();
+    let invite = users
+        .invite_member(&host.owner.principal, "Morgan", now_secs())
+        .unwrap();
+    let second = Login::enroll(&users, invite);
+    let account = json!({
+        "origin": resource, "scope":"personal",
+        "oauth": {
+            "issuer": base.join("tenant").unwrap().as_str(),
+            "allowedOrigins": [resource, format!("https://related.runtap.test:{}", base.port().unwrap())],
+            "scopes": ["work:read"],
+            "profileEndpoint": format!("{resource}/custom/profile"),
+            "clientAuthentication": "client_secret_basic"
+        }
+    });
+    for (app, name) in [("team-inbox", "Team Inbox"), ("team-report", "Report")] {
+        let source = custom_app_source(account.clone()).replacen(
+            "accounts:",
+            &format!("name: {name:?}, accounts:"),
+            1,
+        );
+        deploy_source(&host, app, &source).await;
+        host.accounts
+            .set_role(
+                app,
+                &host.owner.principal,
+                &second.principal,
+                Some(AppRole::User),
+            )
+            .unwrap();
+    }
+    run_provider_browser(
+        &host,
+        &base,
+        &node,
+        json!({
+            "members": [&*host.member.cookie, &*second.cookie],
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
+async fn custom_https_fixture() {
+    let (host, base) = provider_host();
     let resource = base.origin().ascii_serialization();
     let issuer = base.join("tenant").unwrap();
     let owner = &host.owner;
@@ -451,8 +907,10 @@ async fn custom_https_fixture() {
         "client": {
             "label": "Fixture OAuth", "client_id": "custom-client",
             "client_secret": "custom-fixture-secret", "authentication": "client_secret_basic",
-            "resource": resource, "scopes": ["work:read"],
-            "audience": {"type":"groups", "groups":[group]},
+            "access":[
+                {"resource":resource,"scopes":["work:read"],"audience":{"type":"groups","groups":[group]}},
+                {"resource":"https://other.example.com","scopes":["work:read"],"audience":{"type":"everyone"}}
+            ],
         }
     });
     let clients = "/api/provider-oauth/clients";
@@ -522,14 +980,14 @@ async fn custom_https_fixture() {
             host.authorize(
                 &options(app),
                 owner,
-                json!({"label":"Test","client":{"id":id}})
+                json!({"label":"Test","client":{"id":id,"revision":1}})
             )
             .await
             .0,
             StatusCode::NOT_FOUND,
         );
     }
-    let saved = json!({"label":"Test", "client":{"id":id}});
+    let saved = json!({"label":"Test", "client":{"id":id,"revision":1}});
     let entered = json!({"label":"Member", "client":{"client_id":"public-custom"}});
     let (_, directory) = host
         .request(Method::GET, authorize, Some(member), ORIGIN, Value::Null)
@@ -670,7 +1128,7 @@ async fn custom_https_fixture() {
     assert_eq!(verified["state"], "healthy");
     assert_eq!(verified["display_name"], "first-fixture-user");
     assert!(requests().await["refresh_token"].as_u64().unwrap() > refresh_before_health);
-    let reconnect = json!({"account_id":account,"client":{"id":id}});
+    let reconnect = json!({"account_id":account,"client":{"id":id,"revision":1}});
     let (path, response) =
         custom_consent(&host, owner, reconnect.clone(), "different_identity").await;
     assert_eq!(
@@ -1082,6 +1540,7 @@ async fn account_slots_and_health_https_fixture() {
 
     let slot = Slot {
         name: "personal",
+        oauth_origin: None,
         provider: &origin,
         scope: SlotScope::Personal,
         many: true,
@@ -1125,6 +1584,77 @@ async fn account_slots_and_health_https_fixture() {
         host.post(&path, owner, json!({})).await.1["shared"],
         json!(["Owner A", "Owner B"])
     );
+    let digest = host.host.apps.active_digest(app).unwrap().unwrap();
+    let shifted = source.replace(r#"unsafe: {scope:"personal""#, r#"unsafe: {scope:"app""#);
+    assert_ne!(shifted, source);
+    replace_source(&host, app, &shifted).await;
+    assert_eq!(
+        link(
+            owner,
+            "unsafe",
+            json!({"account":ids[0], "expected_link":"", "version":digest})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, current) = host
+        .request(
+            Method::GET,
+            &format!("/api/apps/{app}/accounts/unsafe"),
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!((status, current), (StatusCode::OK, Value::Null));
+    let collapsed = shifted.replace("many:true", "many:false");
+    assert_ne!(collapsed, shifted);
+    replace_source(&host, app, &collapsed).await;
+    let version = host.host.apps.active_digest(app).unwrap().unwrap();
+    let destination = format!("/api/apps/{app}/accounts/shared");
+    let (status, current) = host
+        .request(Method::GET, &destination, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current, Value::Null);
+    let (status, manifest) = host
+        .request(
+            Method::GET,
+            &format!("/api/apps/{app}/manifest"),
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(manifest["replacements"], json!(["shared"]));
+    let (status, member_manifest) = host
+        .request(
+            Method::GET,
+            &format!("/api/apps/{app}/manifest"),
+            Some(member),
+            ORIGIN,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(member_manifest.get("replacements").is_none());
+    assert_eq!(
+        link(
+            owner,
+            "shared",
+            json!({"account":ids[1], "expected_link":"", "version":version})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, selected) = host
+        .request(Method::GET, &destination, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected["id"], ids[1]);
     println!(
         "Verified personal and shared multi-account links, agent grant and approval pin enforcement, authenticated health metadata, rejected credentials, and blocked health writes through hosted routes and the isolated worker."
     );
@@ -1186,6 +1716,15 @@ async fn verify_provider_dashboard(
     node: &std::ffi::OsStr,
     slots_app: Option<&str>,
 ) {
+    run_provider_browser(host, base, node, json!({"slotsApp": slots_app})).await;
+}
+
+async fn run_provider_browser(
+    host: &HostFixture,
+    base: &Url,
+    node: &std::ffi::OsStr,
+    mut payload: Value,
+) {
     use std::process::Stdio;
     use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command};
 
@@ -1201,13 +1740,10 @@ async fn verify_provider_dashboard(
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let payload = json!({
-        "cookie": &*host.owner.cookie,
-        "origin": ORIGIN,
-        "local": format!("http://{local}"),
-        "provider": base.origin().ascii_serialization(),
-        "slotsApp": slots_app,
-    });
+    payload["cookie"] = json!(&*host.owner.cookie);
+    payload["origin"] = json!(ORIGIN);
+    payload["local"] = json!(format!("http://{local}"));
+    payload["provider"] = json!(base.origin().ascii_serialization());
     let payload = Zeroizing::new(payload.to_string());
     browser
         .stdin
@@ -1301,7 +1837,8 @@ async fn verify_automatic_and_machine(host: &HostFixture, base: &Url) {
         panic!("one private automatic client per user");
     };
     assert_eq!(client["automatic"], true);
-    assert_eq!(client["audience"]["type"], "private");
+    assert_eq!(client["access"].as_array().unwrap().len(), 1);
+    assert_eq!(client["access"][0]["audience"]["type"], "private");
     let id = client["id"].as_str().unwrap();
     assert_eq!(
         host.request(
@@ -1332,9 +1869,13 @@ async fn verify_automatic_and_machine(host: &HostFixture, base: &Url) {
     assert_eq!(options["grant"], "client_credentials");
     assert!(options.get("redirect_uri").is_none());
     assert_eq!(
-        host.authorize(path, member, json!({"label":"Machine","client":{"id":id}}))
-            .await
-            .0,
+        host.authorize(
+            path,
+            member,
+            json!({"label":"Machine","client":{"id":id,"revision":1}})
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
@@ -1460,6 +2001,18 @@ async fn deploy_custom_app(host: &HostFixture, app: &str, declaration: Value) {
 fn custom_app_source(declaration: Value) -> String {
     let origin = declaration["origin"].as_str().unwrap();
     let endpoint = format!("{origin}/custom/profile");
+    let run = if declaration["many"] == true {
+        r#"const users = await Promise.all((await ctx.accounts("work")).map(async account => {
+            const reply = await account.fetch(endpoint);
+            if (!reply.ok) throw new Error("Unusable account");
+            return (await reply.json()).sub;
+        }));
+        return users.sort();"#
+    } else {
+        r#"const reply = await ctx.account("work").fetch(endpoint);
+        if (!reply.ok) throw new Error("Unusable account");
+        return reply.json();"#
+    };
     format!(
         r#"
         import {{ defineApp }} from '@runtap/sdk';
@@ -1476,9 +2029,8 @@ fn custom_app_source(declaration: Value) -> String {
                 whoami: {{
                     input: {{type:"object"}},
                     async run(ctx) {{
-                        const reply = await ctx.account("work").fetch("{endpoint}");
-                        if (!reply.ok) throw new Error("Unusable account");
-                        return reply.json();
+                        const endpoint = "{endpoint}";
+                        {run}
                     }},
                 }},
             }},
@@ -1549,7 +2101,151 @@ async fn replace_source(host: &HostFixture, app: &str, source: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "requires the independent HTTPS provider fixture and runner assets"]
-async fn scoped_identity_https_fixture() {
+async fn changing_a_shared_api_preserves_each_editors_independent_links() {
+    let (host, base) = related_provider_host();
+    let owner = &host.owner;
+    let member = &host.member;
+    let first = base.origin().ascii_serialization();
+    let next = format!("https://related.runtap.test:{}", base.port().unwrap());
+    let issuer = base.join("tenant").unwrap();
+    let app = "team-accounts";
+    let link = "/api/apps/team-accounts/accounts/work";
+    let read = || host.request(Method::GET, link, Some(owner), ORIGIN, Value::Null);
+    let declaration = |origin: &str, scope: &str| {
+        json!({
+            "origin":origin, "scope":scope, "many":true,
+            "oauth":{"issuer":issuer.as_str(),"allowedOrigins":[first,next],"scopes":["work:read"],
+                "profileEndpoint":format!("{first}/custom/profile")}
+        })
+    };
+    let source = |origin: &str| custom_app_source(declaration(origin, "app"));
+    let who = || host.post("/api/apps/team-accounts/tools/whoami", member, json!({}));
+    deploy_source(&host, app, &source(&first)).await;
+    host.accounts
+        .set_role(
+            app,
+            &owner.principal,
+            &member.principal,
+            Some(AppRole::Editor),
+        )
+        .unwrap();
+    let access = |origin: &str| json!({"resource":origin,"profile_origin":first,"scopes":["work:read"],"audience":{"type":"everyone"}});
+    let clients = "/api/provider-oauth/clients";
+    let (status, saved) = host
+        .post(
+            clients,
+            owner,
+            json!({
+                "server":{"issuer":issuer.as_str()},
+                "client":{"label":"Reports","client_id":"public-custom","access":[access(&first)]},
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    let setup = |revision| json!({"id":saved["id"], "revision":revision});
+    let mut ids = Vec::new();
+    for (actor, name, scenario) in [
+        (owner, "First", "ok"),
+        (member, "Second", "different_identity"),
+    ] {
+        let input = json!({"label":name,"client":setup(1)});
+        let (callback, response) = consent_for(&host, actor, link, input, scenario).await;
+        let (status, result) = host.post(&callback, actor, response).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        ids.push(result["account"]["id"].clone());
+    }
+    assert_eq!(read().await.1.as_array().unwrap().len(), 2);
+    assert_eq!(
+        who().await.1,
+        json!(["first-fixture-user", "second-fixture-user"])
+    );
+    let private = "/api/apps/private/accounts/work";
+    deploy_custom_app(&host, "private", declaration(&first, "personal")).await;
+    let (callback, response) = consent_for(
+        &host,
+        owner,
+        private,
+        json!({"label":"Old","client":setup(1)}),
+        "ok",
+    )
+    .await;
+    let (status, former) = host.post(&callback, owner, response).await;
+    assert_eq!(status, StatusCode::OK, "{former}");
+    replace_source(&host, app, &source(&next)).await;
+    assert_eq!(read().await.1, json!([]));
+    let path = format!("{clients}/{}", saved["id"].as_str().unwrap());
+    let restricted = json!({"revision":1,"access":[access(&next)]});
+    assert_eq!(
+        host.request(Method::PATCH, &path, Some(owner), ORIGIN, restricted)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let renew = json!({"client":setup(2),"account_id":ids[0]});
+    let (callback, response) =
+        consent_for(&host, owner, link, renew.clone(), "missing_scope").await;
+    let omitted = host.post(&callback, owner, response).await.0;
+    assert_eq!(who().await.1, json!(["first-fixture-user"]));
+    let mut single = declaration(&next, "app");
+    single["many"] = json!(false);
+    replace_source(&host, app, &custom_app_source(single)).await;
+    let (callback, response) = consent_for(&host, owner, link, renew, "ok").await;
+    let explicit = host.post(&callback, owner, response).await.0;
+    assert_eq!(who().await.1["sub"], "first-fixture-user");
+    replace_source(&host, app, &source(&next)).await;
+    let visible = read().await.1;
+    let (callback, response) = consent_for(
+        &host,
+        owner,
+        link,
+        json!({"label":"Third","client":setup(2)}),
+        "ok",
+    )
+    .await;
+    let (status, result) = host.post(&callback, owner, response).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    replace_source(&host, app, &source(&first)).await;
+    let restored = read().await.1;
+    let kept = restored
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["id"] == ids[1]);
+    let personal = declaration(&next, "personal");
+    replace_source(&host, "private", &custom_app_source(personal.clone())).await;
+    let (callback, response) = consent_for(
+        &host,
+        owner,
+        private,
+        json!({"label":"New","client":setup(2)}),
+        "different_identity",
+    )
+    .await;
+    assert_eq!(
+        host.post(&callback, owner, response).await.0,
+        StatusCode::OK
+    );
+    deploy_custom_app(&host, "notes", personal).await;
+    let (reuse, _) = host
+        .authorize(
+            "/api/apps/notes/accounts/work/authorize",
+            owner,
+            json!({"account_id":former["account"]["id"],"client":setup(2)}),
+        )
+        .await;
+    assert_eq!((reuse, kept), (StatusCode::OK, true));
+    assert_eq!(
+        (omitted, explicit, kept),
+        (StatusCode::OK, StatusCode::OK, true)
+    );
+    assert_eq!(visible, json!([{"id":ids[0],"label":"First"}]));
+    assert_eq!(restored, json!([{"id":ids[1],"label":"Second"}]));
+    assert_eq!(who().await.1, json!(["second-fixture-user"]));
+    replace_source(&host, app, &source(&next)).await;
+    assert_eq!(read().await.1.as_array().unwrap().len(), 2);
+}
+
+fn related_provider_host() -> (HostFixture, Url) {
     let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
         .unwrap()
         .parse()
@@ -1563,6 +2259,14 @@ async fn scoped_identity_https_fixture() {
     let assets = std::env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
     let host = HostFixture::open(http, Some(Path::new(&assets)));
     let base = Url::parse(&format!("https://remote.runtap.test:{port}/")).unwrap();
+    (host, base)
+}
+
+#[tokio::test]
+#[ignore = "requires the independent HTTPS provider fixture and runner assets"]
+async fn scoped_identity_https_fixture() {
+    let (host, base) = related_provider_host();
+    let port = base.port().unwrap();
     let origin = base.origin().ascii_serialization();
     let related = format!("https://related.runtap.test:{port}");
     for (app, api, scopes) in [
@@ -1634,15 +2338,17 @@ async fn scoped_identity_https_fixture() {
             json!({
                 "server": {"issuer": base.join("tenant").unwrap().as_str()},
                 "client": {
-                    "label": "Reports client", "client_id": "public-custom", "resource": origin,
-                    "additional_origins": [related],
-                    "scopes": ["work:read", "work:write", "offline"],
+                    "label": "Reports client", "client_id": "public-custom",
+                    "access": [
+                      {"resource":origin,"scopes":["work:read","work:write","offline"]},
+                      {"resource":related,"profile_origin":origin,"scopes":["work:read","work:write","offline"]}
+                    ],
                 }
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{registration}");
-    let client = json!({"id":registration["id"]});
+    let client = json!({"id":registration["id"], "revision":registration["revision"]});
     let new_account = json!({"label": "Reports", "client": client});
     assert_eq!(
         host.request(
@@ -1739,6 +2445,7 @@ async fn scoped_identity_https_fixture() {
 
     let read_scope = Slot {
         name: "work",
+        oauth_origin: Some(&origin),
         provider: connected["account"]["grants"][0].as_str().unwrap(),
         scope: SlotScope::Personal,
         many: false,
@@ -1815,6 +2522,100 @@ async fn scoped_identity_https_fixture() {
         assert_eq!(result["sub"], "first-fixture-user");
     }
 
+    let narrow = json!({"revision":1,"access":[{"resource":origin,"scopes":["work:read"]}]});
+    let path = format!(
+        "/api/provider-oauth/clients/{}",
+        registration["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.request(Method::PATCH, &path, Some(actor), ORIGIN, narrow)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let limited = json!({"id":registration["id"], "revision":2});
+    let connect = |body| consent_for(&host, actor, reports, body, "ok");
+    let refresh = json!({"account_id":account,"client":limited});
+    let (status, error) = host
+        .authorize(&authorize(reports), actor, refresh.clone())
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a known conflict should stop before sign-in"
+    );
+    assert!(error.get("authorization_url").is_none());
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("separate account")
+    );
+    let change = |id| {
+        host.request(
+            Method::PUT,
+            archive,
+            Some(actor),
+            ORIGIN,
+            json!({"account":id}),
+        )
+    };
+    assert_eq!(change(None).await.0, StatusCode::NO_CONTENT);
+    let (callback, response) = connect(refresh).await;
+    assert_eq!(change(Some(account)).await.0, StatusCode::NO_CONTENT);
+    let reconnect = host.post(&callback, actor, response).await;
+    let (status, result) = host
+        .post("/api/apps/archive/tools/whoami", actor, json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["scope"], "work:read");
+    let (callback, response) = connect(json!({"label":"Reports only","client":limited})).await;
+    let (status, issued) = host.post(&callback, actor, response).await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let other = json!({"account":issued["account"]["id"]});
+    let link = host
+        .request(Method::PUT, archive, Some(actor), ORIGIN, other)
+        .await;
+    assert_eq!(
+        (reconnect.0, link.0),
+        (StatusCode::CONFLICT, StatusCode::NOT_FOUND)
+    );
+    let restricted = host
+        .request(
+            Method::GET,
+            &authorize(archive),
+            Some(actor),
+            ORIGIN,
+            Value::Null,
+        )
+        .await
+        .1;
+    let candidate = restricted["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == issued["account"]["id"])
+        .unwrap();
+    assert!(candidate.get("grants").is_none());
+    let delete = format!(
+        "/api/accounts/{}",
+        issued["account"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.request(Method::DELETE, &delete, Some(actor), ORIGIN, Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let restore = json!({"revision":2,"access":registration["access"]});
+    assert_eq!(
+        host.request(Method::PATCH, &path, Some(actor), ORIGIN, restore)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let client = json!({"id":registration["id"], "revision":3});
     let archive_declaration = json!({
         "origin": related, "scope":"personal",
         "oauth": {

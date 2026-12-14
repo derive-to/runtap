@@ -565,21 +565,41 @@ impl ProgramCalls {
     }
 
     fn search(&self, query: &str) -> Result<Value, ErrorData> {
-        let query = query.to_lowercase();
-        let matched = self
+        let mut tools = self
             .mcp
             .tools(&self.actor, None, ToolListing::Complete)?
-            .tools
+            .tools;
+        tools.retain(|(_, tool)| self.allows(&tool.definition.name));
+        let search = crate::catalog::search::Query::new(
+            query,
+            tools.iter().map(|(access, _)| access.app.as_str()),
+        );
+        if let Some((app, key)) = search.qualified {
+            tools.retain(|(access, _)| access.app.eq_ignore_ascii_case(app));
+            let exact = crate::catalog::search::exact_tool(
+                key,
+                tools.iter().map(|(access, _)| access.tool.as_str()),
+            )
+            .map(str::to_owned);
+            tools.retain(|(access, _)| Some(&access.tool) == exact.as_ref());
+        } else if search.unknown_app {
+            return Ok(json!([]));
+        } else if !search.browse() {
+            tools.retain(|(_, tool)| {
+                let name = &tool.definition.name;
+                let description = tool.definition.description.as_deref().unwrap_or_default();
+                search.matches(&format!("{name} {description}"))
+            });
+            tools.sort_by_key(|(access, _)| {
+                (
+                    access.tool != query.trim(),
+                    !access.tool.eq_ignore_ascii_case(query.trim()),
+                )
+            });
+        }
+        let matched = tools
             .into_iter()
             .map(|(_, tool)| tool.definition)
-            .filter(|tool| {
-                self.allows(&tool.name)
-                    && (tool.name.to_lowercase().contains(&query)
-                        || tool
-                            .description
-                            .as_ref()
-                            .is_some_and(|text| text.to_lowercase().contains(&query)))
-            })
             .take(32)
             .map(|tool| json!({"name":tool.name,"description":tool.description}))
             .collect::<Vec<_>>();

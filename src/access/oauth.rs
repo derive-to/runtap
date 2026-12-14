@@ -37,6 +37,7 @@ pub(crate) const SCOPE: &str = "mcp";
 const ISSUER_METADATA: &str = "/.well-known/oauth-authorization-server";
 const AUTHORIZE: &str = "/oauth/authorize";
 const TOKEN: &str = "/oauth/token";
+const LOOPBACK_CALLBACK: &str = "http://127.0.0.1/callback";
 const CONSENT_TTL: Duration = Duration::from_secs(5 * 60);
 const CODE_TTL: Duration = Duration::from_secs(60);
 const MAX_PENDING: usize = 128;
@@ -298,7 +299,7 @@ impl OAuth {
 }
 
 fn valid_redirect(value: &str) -> bool {
-    if value == "http://localhost:36297/callback" {
+    if matches!(value, LOOPBACK_CALLBACK | "http://localhost:36297/callback") {
         return true;
     }
     if value.len() > 512 || value.contains(['#', '\\']) {
@@ -339,6 +340,17 @@ fn valid_redirect(value: &str) -> bool {
         }
         _ => false,
     }
+}
+
+fn redirect_matches(registered: &str, requested: &str) -> bool {
+    if registered != LOOPBACK_CALLBACK {
+        return registered == requested;
+    }
+    requested
+        .parse::<Uri>()
+        .ok()
+        .and_then(|uri| uri.port_u16())
+        .is_some_and(|port| port != 0 && requested == format!("http://127.0.0.1:{port}/callback"))
 }
 
 fn secret_syntax(value: &str) -> bool {
@@ -566,10 +578,13 @@ async fn authorize(
     {
         return Err(OAuthError::BadRequest);
     }
-    let client = oauth.client(&request.client_id)?;
-    if client.redirect_uri != request.redirect_uri || client.owner != principal.subject() {
+    let mut client = oauth.client(&request.client_id)?;
+    if client.owner != principal.subject()
+        || !redirect_matches(&client.redirect_uri, &request.redirect_uri)
+    {
         return Err(OAuthError::Blocked);
     }
+    client.redirect_uri.clone_from(&request.redirect_uri);
     if !client.scope.workspace && client.scope.tools.is_empty() && client.scope.app_tools.is_empty()
     {
         return Err(OAuthError::Blocked);
@@ -735,14 +750,7 @@ async fn token(
                 .rotate_oauth_grant(&client_id, &expected_resource, &refresh_token)
                 .map_err(|error| match error {
                     AccountError::Forbidden => OAuthError::Grant,
-                    AccountError::Sql(rusqlite::Error::SqliteFailure(code, _))
-                        if matches!(
-                            code.code,
-                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                        ) =>
-                    {
-                        OAuthError::Busy
-                    }
+                    AccountError::Sql(error) if crate::sqlite::busy(&error) => OAuthError::Busy,
                     _ => OAuthError::Store,
                 })?;
             return match tokens {
@@ -975,6 +983,32 @@ mod tests {
             "https://client.example.test\\@something.invalid/",
         ] {
             assert!(!valid_redirect(callback), "{callback}");
+        }
+    }
+
+    #[test]
+    fn only_a_portless_loopback_registration_accepts_an_ephemeral_listener() {
+        assert!(valid_redirect(LOOPBACK_CALLBACK));
+        let local = "http://127.0.0.1:53101/callback";
+        assert!(redirect_matches(LOOPBACK_CALLBACK, local));
+        assert!(redirect_matches(local, local));
+        assert!(!redirect_matches(local, "http://127.0.0.1:53102/callback"));
+        assert!(!redirect_matches(
+            "https://example.test/callback",
+            "https://example.test:53101/callback"
+        ));
+        for other in [
+            LOOPBACK_CALLBACK,
+            "http://127.0.0.1:0/callback",
+            "http://127.0.0.1:65536/callback",
+            "http://localhost:53101/callback",
+            "http://127.0.0.1:53101/other",
+            "http://127.0.0.1:53101/callback?next=/",
+            "http://127.0.0.1:53101/callback#fragment",
+            "http://127.0.0.1:53101@example.test:53101/callback",
+            "https://127.0.0.1:53101/callback",
+        ] {
+            assert!(!redirect_matches(LOOPBACK_CALLBACK, other), "{other}");
         }
     }
 

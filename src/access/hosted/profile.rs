@@ -95,6 +95,7 @@ async fn instance(State(state): State<HostState>) -> Reply<Json<Value>> {
     let identity = blocking(move || users.instance_identity()).await?;
     Ok(Json(json!({
         "hosted": state.is_hosted(),
+        "version": env!("RUNTAP_VERSION"),
         "name": identity.name, "slug": identity.slug, "icon_version": identity.icon_version,
     })))
 }

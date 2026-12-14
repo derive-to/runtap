@@ -7,13 +7,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{
-    apps::runtime::effect, runner::ToolDefinition, service::HostState, service::api::ApiError,
-};
+use crate::{runner::ToolDefinition, service::HostState, service::api::ApiError};
 
 use super::{
     Cadence, JobError, RecurringSchedule, Result, RunMode, Schedule, now_millis,
-    web::{JobRequest, JobScope, active_target, job_error, job_scope, validate_tool},
+    web::{JobRequest, JobScope, active_target, job_error, job_scope, schedule_target},
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -37,18 +35,12 @@ impl DeclaredSchedule {
                 RunMode::Agent => false,
             }
             && self.cadence.clone().initial_due(0, now_millis()).is_ok()
-            && super::payload(&self.input).is_ok()
+            && super::scheduled_payload(&self.input).is_ok()
             && jsonschema::options()
                 .offline()
                 .build(&tool.input)
                 .is_ok_and(|schema| schema.is_valid(&self.input))
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Registration<'a> {
-    pub name: &'a str,
-    pub automatic: bool,
 }
 
 pub(super) fn automatic(db: &Connection, job: &str) -> Result<bool> {
@@ -92,6 +84,7 @@ pub(super) fn reserve(
 #[derive(Serialize)]
 struct View {
     name: String,
+    version: String,
     #[serde(flatten)]
     definition: DeclaredSchedule,
     pub can_control: bool,
@@ -102,8 +95,8 @@ struct View {
 #[serde(deny_unknown_fields)]
 struct Enable {
     name: String,
-    #[serde(default)]
-    browser_approval: bool,
+    version: String,
+    browser_approval: Option<bool>,
 }
 
 pub(super) fn routes() -> Router<HostState> {
@@ -133,6 +126,7 @@ async fn list(request: JobRequest) -> std::result::Result<Json<Vec<View>>, ApiEr
                     .map(|(name, definition)| {
                         let schedule = records.remove(&name);
                         View {
+                            version: version.clone(),
                             can_control: definition.run_as == RunMode::Personal || shared,
                             name,
                             definition,
@@ -150,44 +144,52 @@ async fn enable(
     scope: JobRequest,
     Json(request): Json<Enable>,
 ) -> std::result::Result<(StatusCode, Json<RecurringSchedule>), ApiError> {
-    job_scope(scope, move |scope| {
-        let JobScope {
-            state, store, app, ..
-        } = scope;
-        let (version, mut manifest) = active_target(state, app)?;
+    let (declaration, request) = job_scope(scope.clone(), move |scope| {
+        let (version, mut manifest) = active_target(scope.state, scope.app)?;
+        if version != request.version {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The app changed. Review the current schedule and inputs before enabling it.",
+            ));
+        }
         let declaration = manifest
             .schedules
             .remove(&request.name)
             .ok_or_else(ApiError::not_found)?;
-        let identity = scope.run_identity(declaration.run_as)?;
-        let effect = effect(&manifest, declaration.run_as != RunMode::App);
-        super::web::check_input_numbers(&declaration.input)?;
-        validate_tool(&manifest, &declaration.tool, Some(&declaration.input))?;
-        let registration = Registration {
+        Ok((declaration, request))
+    })
+    .await?;
+    let personal = declaration.run_as == RunMode::Personal;
+    let automatic = personal && request.browser_approval == Some(false);
+    let now = now_millis();
+    let due_at = match &declaration.cadence {
+        Cadence::Interval { every_seconds } => now + i64::from(*every_seconds) * 1000,
+        Cadence::Calendar { .. } => now,
+    };
+    let (target, review, identity) = schedule_target(
+        &scope,
+        &declaration.tool,
+        declaration.input,
+        declaration.run_as,
+        due_at,
+        personal && !automatic,
+        Some(request.version),
+    )
+    .await?;
+    job_scope(scope, move |scope| {
+        let registration = super::recurring::ScheduleName::Declared {
             name: &request.name,
-            automatic: declaration.run_as == RunMode::Personal && !request.browser_approval,
-        };
-        let now = now_millis();
-        let due_at = match &declaration.cadence {
-            Cadence::Interval { every_seconds } => now + i64::from(*every_seconds) * 1000,
-            Cadence::Calendar { .. } => now,
+            automatic,
         };
         let safe = scope.enqueue(
-            [(app.to_owned(), version.clone())],
+            [(scope.app.to_owned(), target.version.clone())],
             declaration.run_as == RunMode::App,
             || {
-                store.add_recurring(
-                    Schedule {
-                        app_id: app.to_owned(),
-                        version,
-                        tool: declaration.tool,
-                        input: declaration.input,
-                        due_at,
-                        effect,
-                    },
+                scope.store.create_recurring_as(
+                    target,
                     declaration.cadence,
-                    false,
-                    now,
+                    review && !automatic,
+                    now_millis(),
                     identity,
                     Some(registration),
                 )

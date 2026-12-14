@@ -55,6 +55,191 @@ async function api(page, origin, path, method, data, status = 200) {
   return response;
 }
 
+async function deployMessaging(page, origin, id) {
+  await api(page, origin, "/api/apps", "POST", { id }, 201);
+  const delivery = `import {defineApp} from "@runtap/sdk";
+    export default defineApp({
+      accounts:{workspace:{scope:"app",origin:"https://messages.example.com"}},
+      tools:{post:{approval:true,input:{type:"object",properties:{channel:{type:"string"},message:{type:"string"}},required:["channel","message"],additionalProperties:false},
+        async run(ctx,input){return (await ctx.account("workspace").fetch("https://messages.example.com/post",{method:"POST",body:JSON.stringify(input)})).json()}
+      }}
+    });`;
+  const staged = await api(page, origin, `/api/apps/${id}/source`, "PUT",
+    {files:[{path:"app.ts",base64:Buffer.from(delivery).toString("base64")}]});
+  await api(page, origin, `/api/apps/${id}/deploy`, "POST", await staged.json());
+}
+
+async function verifyRestoredAccess(operator, member, origin, subject) {
+  const app = "/api/apps/newsroom";
+  const slot = app + "/accounts/inbox";
+  const source = `import {defineApp} from "@runtap/sdk";
+    export default defineApp({
+      accounts:{inbox:{scope:"personal",origin:"https://messages.example.com"}},
+      tools:{draft:{network:{accounts:["inbox"]},input:{type:"object",properties:{message:{type:"string"}}},
+        run(){return {ok:true}}
+      }}
+    });`;
+  await api(operator, origin, "/api/apps", "POST", { id: "newsroom" }, 201);
+  const staged = await api(operator, origin, app + "/source", "PUT",
+    {files:[{path:"app.ts",base64:Buffer.from(source).toString("base64")}]});
+  await api(operator, origin, app + "/deploy", "POST", await staged.json());
+  const group = await (await api(operator, origin, "/api/groups", "POST", {name:"Readers"}, 201)).json();
+  const membership = `/api/groups/${group.id}/members/${subject}`;
+  await api(operator, origin, app + "/groups/" + group.id, "PUT", {role:"user"}, 204);
+  await api(operator, origin, membership, "PUT", undefined, 204);
+  const savedAccount = async label => (await api(member, origin, "/api/accounts", "POST", {
+    origin:"https://messages.example.com",label,token:"fixture-only",
+  }, 201)).json();
+  const account = await savedAccount("Newsroom reader");
+  const alternate = await savedAccount("Newsroom editor");
+  await api(member, origin, slot, "PUT", {account:account.id}, 204);
+  const page = await member.context().newPage();
+  await page.goto(origin + "/apps?app=newsroom&view=tools&tool=draft");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("Keep the unsent draft");
+  await page.getByRole("button", { name: "Access", exact: true }).press("Enter");
+  const linked = page.getByText("Currently linked · Newsroom reader", { exact: true });
+  await linked.waitFor();
+  const picker = page.getByLabel("Connected account", { exact: true });
+  await picker.selectOption({label:"Newsroom editor"});
+  await page.getByText("Connect another account").click();
+  const label = page.getByLabel("Account name", { exact: true });
+  await label.fill("Second account");
+  await page.getByLabel("Provider access token").fill("fixture-only");
+  const save = page.getByRole("button", { name: "Save token account" });
+  await save.waitFor();
+  await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+  await api(operator, origin, membership, "DELETE", undefined, 204);
+  await api(member, origin, slot, "GET", undefined, 404);
+  await savedAccount("New while away");
+  await api(operator, origin, membership, "PUT", undefined, 204);
+  assert.equal(await (await api(member, origin, slot, "GET")).json(), null);
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await linked.waitFor({state:"detached", timeout:8000});
+  assert.equal(await label.inputValue(), "Second account");
+  assert.equal(await picker.inputValue(), alternate.id);
+  assert.equal(await picker.getByRole("option", {name:"New while away"}).count(), 1);
+  assert.ok(await save.isVisible());
+  await screenshot(page, "member-rejoined");
+  await save.press("Enter");
+  await page.getByText("Account saved. Use the link button to connect it to this app.").waitFor();
+  assert.equal(await (await api(member, origin, slot, "GET")).json(), null);
+  await page.getByRole("button", { name: "Tools", exact: true }).press("Enter");
+  assert.equal(await message.inputValue(), "Keep the unsent draft");
+  await page.getByRole("button", { name: "Connect account", exact: true }).press("Enter");
+  await picker.selectOption({label:"Newsroom reader"});
+  await page.getByRole("button", { name: "Save account link" }).press("Enter");
+  await linked.waitFor();
+  assert.equal((await (await api(member, origin, slot, "GET")).json()).id, account.id);
+  await page.close();
+  console.log("PASS a rejoined member keeps drafts, sees the removed link and deliberately relinks the saved account");
+}
+
+async function verifyDeparture(operator, member, editor, origin, memberId, editorId, operatorId, sharedJob) {
+  const subject = "/api/members/" + memberId;
+  const copy = "/api/apps/member-ledger";
+  await api(member, origin, copy + "/members/" + editorId, "PUT", { role: "editor" }, 204);
+  const duplicate = await (await api(operator, origin, "/api/members", "POST", {label:"Expired fixture member"},201)).json();
+  const extra = await signUp(duplicate.link);
+  await api(member, origin, copy + "/members/" + duplicate.id, "PUT", {role:"editor"},204);
+  await api(member, origin, copy + "/tools/record", "POST", { message: "Retain the team's history" });
+  const task = { tool: "record", input: { message: "Stop this work" }, due_at: Date.now() + 3_600_000, run_as: "personal" };
+  const personal = await (await api(member, origin, copy + "/jobs", "POST", task, 201)).json();
+  const series = await (await api(member, origin, copy + "/schedules", "POST", { ...task, every_seconds: 3600 }, 201)).json();
+  const jobPath = copy + "/jobs/" + personal.id;
+  const details = await (await api(member, origin, jobPath, "GET")).json();
+  assert.deepEqual(JSON.parse(details.input_json), task.input);
+  await api(editor, origin, jobPath, "GET", undefined, 404);
+  await api(operator, origin, jobPath, "GET", undefined, 404);
+  const planPath = copy + "/schedules/" + series.id;
+  const saved = await (await api(member, origin, planPath, "GET")).json();
+  assert.deepEqual(saved.plan.steps[0].input, task.input);
+  await api(editor, origin, planPath, "GET", undefined, 404);
+  await api(operator, origin, planPath, "GET", undefined, 404);
+  await deployMessaging(member, origin, "announcements");
+  const link = "/api/apps/announcements/accounts/workspace";
+  const old = await (await api(member, origin, "/api/accounts", "POST", {
+    origin:"https://messages.example.com",label:"Owner’s account",token:"fixture-only",
+  }, 201)).json();
+  await api(member, origin, link, "PUT", {account:old.id}, 204);
+  await api(editor, origin, subject, "GET", undefined, 403);
+  const impact = await (await api(operator, origin, subject, "GET")).json();
+  assert.equal(impact.access.apps, 2);
+  assert.equal(impact.access.shared_accounts, 1);
+  assert.equal(impact.access.groups, 1);
+  assert.equal(impact.access.agents, 1);
+  assert.deepEqual(impact.work, { schedules:1, queued:1, in_flight:0, subscriptions:0 });
+  assert.ok(!JSON.stringify(impact).includes(old.id));
+  assert.doesNotMatch(JSON.stringify(impact), /announcements|Owner’s account/);
+  const transfer = subject + "/apps/member-ledger";
+  await api(operator, origin, transfer, "PUT", { owner:editorId }, 403);
+  await operator.getByRole("link", { name: "Members & groups" }).click();
+  let consequence;
+  operator.once("dialog", dialog => { consequence = dialog.message(); return dialog.accept(); });
+  await operator.getByRole("button", { name: "Revoke Fixture member", exact: true }).click();
+  await operator.getByText("Fixture member · Revoked").waitFor();
+  assert.match(consequence, /1 shared account/);
+  assert.match(consequence, /1 agent connection/);
+  assert.match(consequence, /1 schedule and 1 queued run/);
+  assert.match(consequence, /2 apps and all app data/);
+  await api(member, origin, "/api/session", "GET", undefined, 401);
+  const challenge = await fetch(origin + "/mcp", { method:"POST" });
+  assert.equal(challenge.status, 401);
+  assert.equal(challenge.headers.get("www-authenticate"), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="mcp"`);
+  assert.equal(challenge.headers.get("cache-control"), "no-store");
+  const hint = await challenge.text();
+  assert.equal(hint, "Authorize this agent in Runtap. If it was already connected, reconnect it or ask your operator to check access.");
+  await assert.rejects(client.listTools(), error => error.code === 401 && error.message.endsWith(hint));
+  console.log("PASS missing and revoked MCP grants receive the same private 401 guidance and OAuth challenge.");
+  const jobs = new DatabaseSync(join(profile, "jobs.sqlite"), {readOnly:true});
+  const state = jobs.prepare("SELECT state FROM scheduled_jobs WHERE id=?");
+  assert.equal(state.get(personal.id).state, "cancelled");
+  assert.equal(state.get(sharedJob).state, "pending");
+  assert.ok(jobs.prepare("SELECT cancelled_at FROM recurring_schedules WHERE id=?").get(series.id).cancelled_at);
+  jobs.close();
+  await api(editor, origin, transfer, "PUT", { owner:editorId }, 403);
+  await api(operator, origin, transfer, "PUT", { owner:operatorId }, 403);
+  await screenshot(operator, "operator-handover");
+  const desktop = operator.viewportSize();
+  await operator.setViewportSize({width:390,height:844});
+  assert.equal(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await screenshot(operator, "operator-handover-mobile");
+  await operator.setViewportSize(desktop);
+  const chooser = operator.getByLabel("New owner for member-ledger");
+  assert.equal(await chooser.inputValue(), "");
+  const names = await chooser.locator("option").allTextContents();
+  assert.ok(names.includes("Expired fixture member · "+editorId.slice(0,8)));
+  assert.ok(names.includes("Expired fixture member · "+duplicate.id.slice(0,8)));
+  assert.equal(await operator.getByRole("button",{name:"Assign member-ledger to an editor"}).isEnabled(),false);
+  await chooser.selectOption(editorId);
+  await screenshot(operator,"handover-selected");
+  for (const name of [/^Assign .* to Expired fixture member · /, /^Assign announcements to /]) {
+    const button = operator.getByRole("button", { name });
+    operator.once("dialog", dialog => dialog.accept());
+    await button.click({timeout:3000});
+    await button.waitFor({state:"detached",timeout:3000});
+  }
+  await api(operator, origin, transfer, "PUT", { owner:editorId }, 403);
+  await api(editor, origin, copy + "/groups", "GET");
+  await editor.goto(origin + "/apps?app=member-ledger");
+  await editor.getByRole("button", { name: "Access", exact: true }).click();
+  await editor.getByLabel("User ID", { exact: true }).fill(operatorId);
+  await editor.getByRole("button", { name: "Check access" }).click();
+  await editor.getByText("Can run tools via direct access.", { exact: true }).waitFor();
+  await screenshot(editor, "successor-sharing");
+  await api(extra,origin,copy+"/groups","GET",undefined,404);
+  console.log("PASS operator chooses the right owner despite duplicate names. Other editor remains an editor.");
+  const records = await (await api(editor, origin, copy + "/tools/list", "POST", {})).json();
+  assert.deepEqual(records.notes.map(row => row.message), ["Retain the team's history"]);
+  assert.equal(await (await api(operator, origin, link, "GET")).json(), null);
+  const accounts = await (await api(operator, origin, "/api/accounts", "GET")).json();
+  assert.ok(accounts.every(account => account.id !== old.id));
+  console.log("PASS revocation shows impact, stops member work and preserves app work. Explicit handover keeps data without transferring accounts.");
+}
+
 async function verifyMemberActivity(operator, member, origin, argument) {
   const personal = "/api/activity";
   const instance = "/api/instance/activity";
@@ -260,6 +445,41 @@ try {
   await record("Member note");
   await verifyMemberActivity(operator, member, origin, "Member note");
 
+  const memberId = (await (await api(member, origin, "/api/session", "GET")).json()).subject;
+  const sharing = "/api/apps/ledger/members/" + memberId;
+  await api(member, origin, sharing, "GET", undefined, 404);
+  const checkAccess = async (label, expected) => {
+    const next = operator.waitForResponse(response => response.url().endsWith(sharing) && response.request().method() === "GET");
+    await operator.getByRole("button", { name: label, exact: true }).click();
+    assert.equal((await next).status(), 200);
+    await operator.locator("#member-access").filter({hasText:expected}).waitFor();
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === "ledger.record"));
+  };
+  await operator.getByLabel("Member", {exact:true}).selectOption({label:"Fixture member"});
+  await operator.getByText("Can run tools via Reviewers.", { exact: true }).waitFor();
+  await operator.getByLabel("Direct access", {exact:true}).selectOption("user");
+  await checkAccess("Update access","Direct access updated.");
+  await operator.getByLabel("Group role").selectOption("editor");
+  await checkAccess("Update group access","Can edit and deploy via Reviewers.");
+  await operator.getByLabel("Everyone on this instance can run tools").check();
+  await checkAccess("Save instance access","Everyone on this instance can run tools.");
+  await operator.getByLabel("Direct access", {exact:true}).selectOption({label:"Remove direct access"});
+  await checkAccess("Update access", "Direct access removed. Can edit and deploy via Reviewers. Everyone on this instance can run tools.");
+  await api(member, origin, "/api/apps/ledger/source", "GET");
+  await screenshot(operator, "operator-sharing");
+  await operator.setViewportSize({width:390,height:844});
+  await screenshot(operator, "operator-sharing-mobile");
+  assert.equal(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await operator.setViewportSize({width:1280,height:720});
+  await operator.getByLabel("Group role").selectOption("");
+  await checkAccess("Update group access","Everyone on this instance can run tools.");
+  await api(member, origin, "/api/apps/ledger/source", "GET", undefined,404);
+  await operator.getByLabel("Group role").selectOption("user");
+  await checkAccess("Update group access","Can run tools via Reviewers. Everyone on this instance can run tools.");
+  await operator.getByLabel("Everyone on this instance can run tools").uncheck();
+  await checkAccess("Save instance access","Can run tools via Reviewers.");
+  console.log("PASS direct, editor group and everyone grants agree with browser and live MCP access after each change");
+
   await operator.getByRole("link", { name: "Members & groups" }).click();
   await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).click();
   await operator.getByLabel("Add a member to Reviewers").waitFor();
@@ -270,6 +490,13 @@ try {
   assert.equal(await member.getByRole("button", { name: "ledger", exact: true }).count(), 0);
   assert.equal(await member.getByRole("button", { name: "Run tool", exact: true }).isVisible(), false);
   await screenshot(member, "member-access-removed");
+  assert.equal(await member.getByRole("region", { name: "Sample app" }).count(), 0);
+  assert.equal(await member.getByRole("button", { name: "Install Ledger" }).count(), 0);
+  assert.equal(await member.locator("#create-app-options").count(), 0);
+  await member.reload();
+  await member.getByRole("heading", { name: "App unavailable" }).waitFor();
+  assert.equal(await member.getByRole("button", { name: "Install Ledger" }).count(), 0);
+  await member.getByRole("link", { name: "Back to apps" }).waitFor();
   console.log("PASS open member view removes Ledger and its tool after operator removes group access");
   assert.ok(!(await client.listTools()).tools.some(tool => tool.name === "ledger.record"));
   await assert.rejects(record("Denied after group removal"));
@@ -311,24 +538,10 @@ try {
     .find(app => app.id === "member-ledger");
   assert.equal(visibleCopy.editable, false);
   assert.equal(visibleCopy.copied_from, undefined);
-  await operator.getByRole("link", { name: "Members & groups" }).click();
-  operator.once("dialog", dialog => dialog.accept());
-  await operator.getByRole("button", { name: "Revoke Fixture member", exact: true }).click();
-  await operator.getByText("Fixture member · Revoked").waitFor();
-  await api(member, origin, "/api/session", "GET", undefined, 401);
+  await verifyDeparture(operator, member, editor, origin, memberId, subject, operatorId, sourceJobs[0].id);
   const result = await (await api(operator, origin, "/api/apps/ledger/tools/list", "POST", {})).json();
   assert.deepEqual(result.notes.map(note => note.message), ["Member note", "Operator note"]);
-  await api(operator, origin, "/api/apps", "POST", {id:"team-handoff"}, 201);
-  const delivery = `import {defineApp} from "@runtap/sdk";
-    export default defineApp({
-      accounts:{workspace:{scope:"app",origin:"https://messages.example.com"}},
-      tools:{post:{approval:true,input:{type:"object",properties:{channel:{type:"string"},message:{type:"string"}},required:["channel","message"],additionalProperties:false},
-        async run(ctx,input){return (await ctx.account("workspace").fetch("https://messages.example.com/post",{method:"POST",body:JSON.stringify(input)})).json()}
-      }}
-    });`;
-  const staged = await api(operator, origin, "/api/apps/team-handoff/source", "PUT",
-    {files:[{path:"app.ts",base64:Buffer.from(delivery).toString("base64")}]});
-  await api(operator, origin, "/api/apps/team-handoff/deploy", "POST", await staged.json());
+  await deployMessaging(operator, origin, "team-handoff");
   await api(operator, origin, "/api/accounts", "POST", {
     origin: "https://messages.example.com", label: "Team Messaging fixture", token: "disposable-fixture-only",
   }, 201);
@@ -404,6 +617,7 @@ try {
     assert.equal(created.steps[0].tool, step.tool);
     assert.equal(created.steps[0].state, "awaiting_approval");
     await workflow.getByRole("button", { name: "Refresh runs" }).click();
+    return created;
   }
   await submitWorkflow("team-handoff", {tool:"post",input:handoff});
   const inbox = "/api/mcp/pending";
@@ -415,10 +629,18 @@ try {
   await reviews.getByRole("link", { name: /team-handoff.post/ }).click();
   await reviews.locator("#jobs").getByRole("button", { name: "Review run input", exact: true }).click();
   await reviews.locator("#jobs").getByText(handoff.message, { exact: false }).waitFor();
+  const reviewButton = /^Review (?:run )?input$/;
+  assert.equal(await reviews.getByRole("button", { name: reviewButton }).count(), 0, "One review per workflow, including inbox links");
   await reviews.close();
   const review = workflow.getByRole("button", { name: "Review input", exact: true });
   const approve = workflow.getByRole("button", { name: "Approve", exact: true });
   await review.waitFor();
+  assert.equal(await operator.getByRole("button", { name: reviewButton }).count(), 1, "One review across scheduled and workflow runs");
+  const createWebhook = workflow.getByRole("button", { name: "Create webhook" });
+  assert.equal(await createWebhook.isVisible(), false);
+  await workflow.locator("summary").filter({hasText: "Webhooks"}).click();
+  assert.equal(await createWebhook.isVisible(), true);
+  await workflow.locator("summary").filter({hasText: "Webhooks"}).click();
   assert.equal(await approve.isEnabled(), false);
   await review.click();
   await workflow.getByText(handoff.message, { exact: false }).waitFor();
@@ -427,6 +649,12 @@ try {
   await workflow.getByText("https://messages.example.com", { exact: false }).waitFor();
   assert.equal(await approve.isEnabled(), true);
   await screenshot(operator, "handoff-proposal-reviewed");
+  const prepared = workflow.locator(".approval-proposal");
+  assert.deepEqual(await prepared.locator("dt").allTextContents(), ["Channel", "Message"]);
+  assert.deepEqual(await prepared.locator("dd").allTextContents(), [handoff.channel, handoff.message]);
+  await prepared.getByText("Exact JSON", { exact: true }).click();
+  assert.deepEqual(JSON.parse(await prepared.locator("pre").innerText()), handoff);
+  await prepared.getByText("Exact JSON", { exact: true }).click();
 
   const replacement = await (await api(operator, origin, "/api/accounts", "POST", {
     origin: "https://messages.example.com", label: "Replacement Messaging fixture", token: "disposable-fixture-only",
@@ -446,18 +674,27 @@ try {
   await operator.getByLabel("Switch app", { exact: true }).selectOption("ledger");
   await operator.getByRole("button", { name: "Runs", exact: true }).click();
   const localMessage = "Operator approved this exact Ledger entry";
-  await submitWorkflow("ledger", {tool:"record",input:{message:localMessage},approval_required:true});
+  const reviewedRun = await submitWorkflow("ledger", {tool:"record",input:{message:localMessage},approval_required:true});
   await review.waitFor();
   assert.equal(await approve.isEnabled(), false);
   await review.click();
   await workflow.getByText(localMessage, { exact: false }).waitFor();
   await approve.click();
-  await operator.waitForFunction(async () => {
-    const response = await fetch("/api/apps/ledger/workflows");
-    return response.ok && (await response.json()).some(run => run.state === "completed");
-  });
+  const deadline = Date.now() + 14_000;
+  for (;;) {
+    const runs = await (await api(operator, origin, "/api/apps/ledger/workflows", "GET")).json();
+    const reviewed = runs.find(run => run.id === reviewedRun.id);
+    assert.ok(reviewed, "Reviewed workflow must be visible to its approver");
+    if (reviewed.state === "completed") {
+      assert.equal(reviewed.steps[0].state, "completed");
+      break;
+    }
+    assert.ok(["waiting", "running"].includes(reviewed.state) && Date.now() < deadline, reviewed.state);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
   const savedRecords = await (await api(operator, origin, "/api/apps/ledger/tools/list", "POST", {})).json();
   assert.equal(savedRecords.notes[0].message, localMessage);
+  assert.equal(savedRecords.notes.filter(note => note.message === localMessage).length, 1);
   console.log("PASS reviewed Ledger workflow completed and persisted the exact approved entry");
   const reviewMessage = "Keep this reviewed input visible";
   const jobs = "/api/apps/ledger/jobs";
@@ -481,6 +718,7 @@ try {
   console.log("PASS an unrelated scheduled run can finish while approval input and keyboard focus stay intact");
   console.log("PASS clean HTTPS Chromium sessions, operator group and member UI, group-only Ledger access and writes by two identities, official HTTP MCP exact-grant revocation after removal and rejoin, and hosted member session revocation.");
   console.log("PASS hosted app copy: private source and run-only members denied, cross-owner destination denied, shared editor owns a private copy with empty data and group grants.");
+  await verifyRestoredAccess(operator, editor, origin, subject);
   await verifyProfileAdministration({ browser, operator, origin, api, signUp, profile });
 } finally {
   await client?.close();

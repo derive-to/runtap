@@ -43,9 +43,12 @@ try {
   assert.equal(paired.status, 204);
   cookie = paired.headers.get("set-cookie").split(";")[0];
   assert.equal((await api("/api/apps", "POST", { id: "ledger" })).status, 201);
+  const similar = [...Array.from({length:32}, (_, i) => "a" + i + "_user_get"), "Get_User", "get_user"];
+  const definitions = similar.map(name => name + ': {readOnly:true, input:{type:"object"}, async run() { return true; }},').join("\n");
   const source = (await readFile(new URL("./ledger.ts", import.meta.url), "utf8"))
     .replace("record: {", "record: { approval: true,")
     .replace("  tools: {", `  tools: {
+    ${definitions}
     seed: { input: {type:"object"}, async run(ctx) {
       await ctx.sql.execute("INSERT INTO notes(message) VALUES ('seed')");
       return { prefix:"note" };
@@ -97,13 +100,25 @@ const {name} = await tools.describe("ledger.list");
 let describeError;
 try { await tools.describe("ledger.seed"); }
 catch (error) { describeError = error.message; }
-return { names: toolsFound.map(tool => tool.name), name, describeError };
+const names = async query => (await tools.search(query)).map(tool => tool.name);
+return { names: toolsFound.map(tool => tool.name), name, describeError,
+  phrase: await names("find ledger-list"), qualified: await names("LEDGER.LIST"),
+  unknown: await names("led.list"), outOfScope: await names("LEDGER.SEED") };
 `, ["ledger.list"])).structuredContent;
   assert.deepEqual(scoped.result, {
     names: ["ledger.list"],
+    phrase: ["ledger.list"], qualified: ["ledger.list"], unknown: [], outOfScope: [],
     name: "ledger.list",
     describeError: "Tool is outside the program's declared tools.",
   });
+  const large = await connect(...similar);
+  const discovered = (await execute(large, `
+const names = async query => (await tools.search(query)).map(tool => tool.name);
+const users = await names("get_user");
+return {first:users[0], count:users.length, exact:await names("LEDGER.get_user"), ambiguous:await names("LEDGER.GET_USER")};
+`)).structuredContent;
+  assert.deepEqual(discovered.result, {first:"ledger.get_user", count:32, exact:["ledger.get_user"], ambiguous:[]});
+  console.log("PASS a complete tool name takes priority over 32 partial matches and app casing preserves exact tool identity.");
   const omitted = await execute(builder, 'return await tools.call("ledger.seed");', ["ledger.list"]);
   assert.equal(omitted.isError, true);
   assert.match(omitted.structuredContent.error, /outside the program's declared tools/);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Textarea from "../ui/textarea.svelte";
   import Field from "./Field.svelte";
@@ -44,22 +45,17 @@
       initial={model.kind === "json" && model.initial === undefined ? {} : undefined} />
   </fieldset>
   {#if model.kind !== "json"}
-    <label class="tool-mode"><Checkbox checked={raw} onchange={toggle} {disabled} /> Use JSON input</label>
+    <Label class="w-fit text-[13px] text-muted-foreground"><Checkbox checked={raw} onchange={toggle} {disabled} /> Use JSON input</Label>
     {#if raw && !lastGenerated && !text}
-      <p class="muted">Couldn’t copy the incomplete form. Enter JSON here or switch back to finish the form.</p>
+      <p class="mb-2 text-[13px] text-muted-foreground">Couldn’t copy the incomplete form. Enter JSON here or switch back to finish the form.</p>
     {:else if text && text !== lastGenerated}
-      <p class="muted">{raw ? "Only this JSON will be sent. It won’t change the form." : "Only the form values will be sent. Your JSON edits are separate."}</p>
+      <p class="mb-2 text-[13px] text-muted-foreground">{raw ? "Only this JSON will be sent. It won’t change the form." : "Only the form values will be sent. Your JSON edits are separate."}</p>
     {/if}
     {#if raw}
-      <div class="tool-field">
-        <label class="tool-field-name" for={id}>Input JSON</label>
+      <div class="tool-field gap-1.5">
+        <Label class="tool-field-name" for={id}>Input JSON</Label>
         <Textarea class="font-mono field-sizing-fixed" {id} rows={4} spellcheck={false} bind:value={text} {disabled} required />
       </div>
     {/if}
   {/if}
 </div>
-
-<style>
-  p {font-size:13px; margin-bottom:8px}
-  .tool-field {gap:6px}
-</style>

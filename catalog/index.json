@@ -4,8 +4,17 @@
     {
       "id": "ledger",
       "title": "Ledger",
-      "description": "Record and list notes in one app.",
-      "onboarding": "Save a note, then read it back with a tool call. This app runs without a connected account.",
+      "description": "A shared notebook to save and read notes with your agent.",
+      "icon": {
+        "width": 32,
+        "height": 32,
+        "paths": [
+          {"fill": "#262626", "d": "M7 2H25Q28 2 28 5V27Q28 30 25 30H7Q4 30 4 27V5Q4 2 7 2Z"},
+          {"fill": "#a3a3a3", "d": "M9 2H10.5V30H9Z"},
+          {"fill": "#ffffff", "d": "M14 8H24V10H14ZM14 13H21V15H14Z"}
+        ]
+      },
+      "onboarding": "Save a note and read it back with your agent or in the app. No external account needed.",
       "capabilities": ["record", "list"],
       "native_format": 1,
       "files": [

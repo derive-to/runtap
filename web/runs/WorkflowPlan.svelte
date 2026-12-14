@@ -1,18 +1,20 @@
 <script lang="ts">
+  import RunState from "./RunState.svelte";
   import Button from "../ui/button.svelte";
-  import { api, appPath, errorMessage } from "../api";
+  import { api, appPath, errorMessage, runsUrl } from "../api";
   import Approval from "./Approval.svelte";
-  import type { PlanStep, Workflow, workflowRuns } from "./workflows";
+  import { displayName } from "../apps/model";
+  import { accountUrl, recovery, type PlanStep, type Workflow, type workflowRuns } from "./workflows";
 
-  let { base, steps, last, runs, refresh }: {
-    base: string; steps: PlanStep[]; last?: string;
+  let { base, steps, last, occurrence, standalone, runs, refresh }: {
+    base: string; steps?: PlanStep[]; last?: string; occurrence?: Workflow; standalone: Set<string>;
     runs: ReturnType<typeof workflowRuns>; refresh: () => Promise<void>;
   } = $props();
 
   let older = $state.raw<Workflow>();
   let error = $state("");
   let loading = $state(false);
-  const run = $derived(runs.data?.find(item => item.id === last) ?? (older?.id === last ? older : undefined));
+  const run = $derived(occurrence ?? runs.data?.find(item => item.id === last) ?? (older?.id === last ? older : undefined));
   async function loadOlder() {
     if (!last || loading) return;
     loading = true;
@@ -35,6 +37,8 @@
   const active = $derived(run && ["waiting", "running"].includes(run.state));
   const current = $derived(run?.steps.findIndex(step => step.state !== "completed") ?? -1);
 
+  const reviewing = $derived(run && active && run.steps[current]?.state === "awaiting_approval");
+
   function skip(id: string) {
     void runs.change(async () => {
       await api(base + "/workflows/" + encodeURIComponent(id), "DELETE");
@@ -43,10 +47,17 @@
   }
 </script>
 
-<div class="workflow-plan">
+{#snippet skipButton(id: string)}
+  <Button variant={steps ? "outline" : "ghost"} type="button" disabled={runs.pending.has(id)} onclick={() => skip(id)}>
+    {steps ? "Skip this run" : "Cancel workflow"}
+  </Button>
+{/snippet}
+
+<div class={steps ? "workflow-plan mt-3 rounded-lg bg-secondary/60 px-4 py-3" : ""}>
   <p class="muted">
     {#if run}
-      {active ? "Current run" : "Last run"} · {new Date(run.created_at).toLocaleString()}
+      {#if steps}{active ? "Current run" : "Last run"} · {/if}
+      <time datetime={new Date(run.created_at).toISOString()}>{new Date(run.created_at).toLocaleString()}</time>
     {:else if last}
       {#if runs.loading || loading}
         Loading latest run…
@@ -58,43 +69,71 @@
       Waiting for the first run
     {/if}
   </p>
-  <ol aria-label="Workflow steps">
-    {#each steps as step, index}
+  <ol class="mt-2 space-y-2 marker:text-muted-foreground" aria-label="Workflow steps">
+    {#each steps ?? run?.steps ?? [] as item, index}
+      {@const step = steps?.[index]}
       {@const job = run?.steps[index]}
       {@const waiting = active && index > current}
-      <li>
-        <div class="step">
-          <span><strong>{step.app_id}</strong> · {step.tool}</span>
-          {#if step.retired}
-            <span class="problem">Retired version</span>
+      {@const changed = job?.version_unavailable || job?.account_change || step?.accounts?.some(account => account.change)}
+      <li id={job?.state === "awaiting_approval" && !standalone.has(job.id) ? "run-" + job.id : undefined}>
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <span title={item.app_id + "." + item.tool}><strong>{step?.app_name || displayName(item.app_id)}</strong> · {displayName(item.tool)}</span>
+          {#if step?.retired}
+            <RunState state="Retired version"/>
           {/if}
           {#if job && !waiting}
-            <span class="step-state" class:problem={["failed","uncertain"].includes(job.state)}>{job.state.replaceAll("_", " ")}</span>
-          {:else if step.approval_required}
-            <span>Approval required</span>
+            {#if ["completed","failed","uncertain"].includes(job.state)}
+              <a class="text-sm" href={runsUrl(job.app_id, job.id)}>{job.state === "completed" ? "View result" : "View details"}</a>
+            {/if}
+            <RunState state={changed && job.state === "awaiting_approval" ? "Blocked" : job.state}/>
+          {:else if changed}
+            <RunState state="Blocked"/>
+          {:else if step?.approval_required || job?.state === "awaiting_approval"}
+            <RunState state="Approval required"/>
           {/if}
         </div>
-        {#if run && active && !step.retired && index === current && job?.state === "awaiting_approval"}
-          {#key job.id}
-            <Approval job path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
-              <Button variant="outline" type="button" disabled={runs.pending.has(run.id)} onclick={() => skip(run.id)}>Skip this run</Button>
-            </Approval>
-          {/key}
+        {#each step?.accounts ?? [] as account}
+          {@const label = account.label ?? account.current_label ?? "Account changed"}
+          <small class="block">
+            {#if account.change === "relink" && !step?.retired}
+              <a class="inline-flex min-h-9 items-center underline underline-offset-4" href={accountUrl(item.app_id, account.slot)}><span>Relink <bdi>{label}</bdi></span></a>
+            {:else}
+              {#if account.current_label}Now labeled {/if}<bdi>{label}</bdi>
+            {/if}
+            {#if (step?.accounts?.length ?? 0) > 1 || account.change}
+              {#if label !== displayName(account.slot)} · <bdi>{displayName(account.slot)}</bdi>{/if} · {account.hint}
+            {/if}
+            {#if account.change === "replace"}<span class="text-destructive"> · Needs new approval</span>{/if}
+          </small>
+        {/each}
+        {#if job?.account_change === "relink" && job.account_purpose && !steps && !standalone.has(job.id)}
+          <a href={accountUrl(job.app_id, job.account_purpose)}>Relink <bdi>{job.current_label}</bdi></a>
+        {/if}
+        {#if job?.version_unavailable}
+          <p class="muted">App unavailable. Check the deployment before reviewing.</p>
+        {/if}
+        {#if job?.account_change && !steps && waiting}
+          <p class="muted">{recovery(job.account_change)}</p>
+        {/if}
+        {#if run && reviewing && !step?.retired && index === current && job}
+          {#if standalone.has(job.id)}
+            <a href={"#run-" + job.id}>View scheduled run</a>
+          {:else if step && step.version !== job.version}
+            <p class="muted">Restore build {job.version.slice(0, 8)} to review this step, or skip this run without cancelling the schedule.</p>
+            {@render skipButton(run.id)}
+          {:else if changed}
+            {#if job.account_change && !steps}<p class="muted">{recovery(job.account_change)}</p>{/if}
+            {@render skipButton(run.id)}
+          {:else}
+            {#key job.id}
+              <Approval multiple={run.steps.length > 1} kind={steps ? "run" : "plan"} path={appPath(job.app_id) + "/jobs/" + encodeURIComponent(job.id)} {reload}>
+                {@render skipButton(run.id)}
+              </Approval>
+            {/key}
+          {/if}
         {/if}
       </li>
     {/each}
   </ol>
+  {#if occurrence && active && !reviewing}{@render skipButton(occurrence.id)}{/if}
 </div>
-
-<style>
-  .workflow-plan { background:var(--color-paper); border-radius:10px; padding:14px 16px; margin-top:12px; }
-  .workflow-plan p, .step { font-size:14px; }
-  .workflow-plan p { font-variant-numeric:tabular-nums; }
-  ol { margin-top:8px; }
-  li { padding-block:4px; }
-  li::marker { color:var(--color-subtle); }
-  .step { display:flex; flex-wrap:wrap; gap:4px 14px; justify-content:space-between; }
-  .step > :nth-child(2) { color:var(--color-subtle); }
-  .step-state::first-letter { text-transform:uppercase; }
-  .step > .problem:nth-child(2) { color:oklch(43% .12 24); }
-</style>

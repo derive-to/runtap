@@ -115,13 +115,16 @@ impl PreparedApp {
         if path_is_occupied(&self.destination)? {
             return Err(StoreError::AlreadyExists);
         }
-        fs::hard_link(self.database(), &self.destination).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                StoreError::AlreadyExists
-            } else {
-                error.into()
-            }
-        })
+        for (src, dst) in publication_files(&self.database(), &self.destination) {
+            fs::hard_link(src, dst).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    StoreError::AlreadyExists
+                } else {
+                    error.into()
+                }
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn discard(&self) -> io::Result<()> {
@@ -260,7 +263,23 @@ impl AppStore {
     }
 }
 
+fn publication_files(staged: &Path, destination: &Path) -> [(PathBuf, PathBuf); 3] {
+    ["sqlite3", "sqlite3-wal", "sqlite3-shm"].map(|extension| {
+        (
+            staged.with_extension(extension),
+            destination.with_extension(extension),
+        )
+    })
+}
+
 fn discard_link(staged: &Path, destination: &Path) -> io::Result<()> {
+    for (src, dst) in publication_files(staged, destination) {
+        remove_matching_link(&src, &dst)?;
+    }
+    sync_directory(destination.parent().unwrap())
+}
+
+fn remove_matching_link(staged: &Path, destination: &Path) -> io::Result<()> {
     let original = match fs::symlink_metadata(staged) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => return Ok(()),
@@ -269,13 +288,10 @@ fn discard_link(staged: &Path, destination: &Path) -> io::Result<()> {
     };
     match fs::symlink_metadata(destination) {
         Ok(metadata) if metadata.dev() == original.dev() && metadata.ino() == original.ino() => {
-            fs::remove_file(destination)?;
-            sync_directory(destination.parent().unwrap())
+            fs::remove_file(destination)
         }
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            sync_directory(destination.parent().unwrap())
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }

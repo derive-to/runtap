@@ -32,16 +32,41 @@ export default defineApp({
 });
 ```
 
-Events from a user invocation are visible to that caller by default. An event declaration can use `visibility: "app"` to share an event with other authorized users of the emitting tool. Apps with personal provider slots keep user events private. Deliveries also require every account binding used by the invocation to remain accessible.
+By default, events from a user’s tool call are visible only to that user.
+Set `visibility: "app"` to share with other users authorized for the emitting
+tool. Events stay private if the app declares personal accounts or if a
+workflow passes in a result from a personal account.
+
+A receiving connection needs current access to every account involved.
+Listing accounts with `ctx.accounts` includes every account returned.
+When a workflow passes results between apps, the connection also needs
+access to a tool in each app that supplied account data. Child workflows
+inherit those requirements and the accounts linked to the child run.
+Reading a workflow result carries its requirements into subsequent events.
+
+For example, a connection limited to Personal can’t receive a report that
+used Work, even if a different app publishes it. Your app still decides
+which shared SQL rows users may read and what it puts in an event.
 
 The app's SQL writes and emitted events commit together when a tool succeeds. A scheduled local invocation commits its replay receipt in the same transaction. An external provider's side effects depend on that provider. Keep a tool's external operations small and support retries where its provider offers an idempotency key.
 
 New subscriptions start after receiver verification and skip older events.
-Each app keeps up to 2,000 events for up to three days. Runtap delivers queued
-events from the active build while the connection has access. A receiver may
-already have accepted a request that was in flight at revocation.
+Each app keeps up to 2,000 events for up to three days. Runtap delivers and
+retries events only from the active build while the connection has access.
+Even a page or CSS change can activate a new build. Once a subscription
+advances past an older event from that app, restoring the previous build
+won’t replay the skipped event. Check that your receiver has processed
+important events before activating a new build.
 
-When a registration loses tool, event, or personal account access, existing subscriptions on that connection expire. Register and verify a new subscription to receive later events.
+When a registration loses tool, event, or personal account access, existing
+subscriptions on that connection expire. A receiver may already have accepted
+a request that was in flight at revocation. Register and verify a new
+subscription to receive later events.
+
+An incoming tool webhook at `/webhooks/{id}` stays pinned to its original
+build. While another build is active, new deliveries return HTTP 409.
+Retrying an accepted delivery with the same `Idempotency-Key` and payload
+returns the original job.
 
 ## MCP Events draft
 
@@ -87,5 +112,11 @@ connection's expiry.
 To renew or rotate a key, send the same selector, arguments, callback URL, and bearer connection. To rotate, supply the new secret. A successful rotation sends signatures from both secrets for up to five minutes. To unsubscribe, send the same selector, arguments and callback URL without the secret. Unsubscribing again returns success.
 
 Each delivery has `eventId`, `name`, `timestamp`, `data`, and a null `cursor`. The signed `webhook-id` matches the payload’s `eventId` and remains stable across retries. A `410` or `413` ends retries for that delivery. Use the same HTTPS receiver policy for Local and Self-host.
+
+A provider can send the same notification more than once. Each accepted
+notification can produce a new Runtap event. Before acting on it, deduplicate
+by the source and the provider’s delivery ID as well. The GitHub
+`repository_event` and Slack `channel_message` payloads include that ID in
+`id`.
 
 A successful managed webhook handler can emit app events through the same outbox. The receiving connection needs current event access to the app. Delivery also checks that the account used to authorize the inbound hook is still linked, including when the handler did not make a provider API call.

@@ -1,41 +1,67 @@
 <script lang="ts">
+  import Mark from "../catalog/Mark.svelte";
+  import type { CatalogEntry } from "../Catalog.svelte";
+  import LoadingRows from "../ui/LoadingRows.svelte";
   import NativeSelect from "../ui/native-select.svelte";
+  import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
-  import { api, appPath, RequestError } from "../api";
+  import { api, appPath, RequestError, workflowTarget } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
-  import { report } from "../session.svelte";
+  import { report, session } from "../session.svelte";
   import type { App, Manifest } from "./model";
 
   let {
-    app, apps, requestedPane, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
+    app, entry, apps, resumed, requestedPane, requestedTool, purpose, expandSchedule, onPane, onRefresh, onSchedule, onScheduled, onOpen, onRemove,
   }: {
-    app: App; apps: App[]; requestedPane: string; expandSchedule: boolean; onPane: (pane: string) => void; onRefresh: () => Promise<boolean>;
-    onSchedule: () => void; onScheduled: (reviewId?: string) => void; onOpen: (id: string, pane?: string) => Promise<void>;
+    app: App; entry?: CatalogEntry; apps: App[]; resumed: number; requestedPane: string; requestedTool: string; expandSchedule: boolean;
+    purpose: string; onPane: (pane: string, detail?: {purpose?: string; tool?: string}) => void; onRefresh: () => Promise<boolean>;
+    onSchedule: () => void; onScheduled: (runId: string | undefined, review: boolean) => void; onOpen: (id: string, pane?: string) => Promise<void>;
     onRemove: (app: App, cleanup: number) => Promise<void>;
   } = $props();
 
   let manifest = $state<Manifest>();
   let loadError = $state(false);
+  const switchLabel = $derived(app.integration ? "Switch integration" : "Switch app");
   const title = $derived(app.name ?? manifest?.name ?? app.id);
+  const handoff = $derived(requestedPane === "access" && !!(purpose || requestedTool));
   const version = $derived(app.active?.digest);
-  let toolVersion = $state<{digest:string; tools:Manifest["tools"]}>();
+  let toolVersion = $state<{manifest: Manifest; initial: string}>();
   let touched = $state(false);
-  const stale = $derived(toolVersion && toolVersion.digest !== version);
+  const stale = $derived(toolVersion && toolVersion.manifest.digest !== version);
   let load: AbortController | undefined;
   const scope = new AbortController();
   const { signal } = scope;
+  const access = $derived(app.owned || handoff
+    || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
+  const overview = $derived(app.integration && app.active && access);
   const sections = $derived([
+    ...(overview ? [["access", "Overview"]] as const : []),
     ...(app.active ? [["tools", "Tools"], ["runs", "Runs"]] as const : []),
-    ...(app.owned || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable))
-      ? [["access", "Access"]] as const : []),
+    ...(access && !overview ? [["access", "Access"]] as const : []),
     ...(app.editable ? [["deployments", "Deployments"], ["settings", "Settings"]] as const : []),
   ]);
-  const pane = $derived(sections.some(([id]) => id === requestedPane) ? requestedPane : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
+  const pane = $derived(sections.some(([id]) => id === requestedPane) ? requestedPane :
+    overview ? "access" : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
+  const preferred = $derived(app.integration && manifest?.tools.find(tool =>
+    tool.readOnly && manifest?.connections?.[tool.name] === "no_account"));
+
+  function connect(purpose: string, tool?: string) {
+    onPane("access", {purpose, tool});
+  }
+
+  function browseAccounts() {
+    if (touched && toolVersion && requestedTool) toolVersion.initial = requestedTool;
+    onPane("access", {purpose: "", tool: ""});
+  }
+
+  function explore(tool: string) {
+    onPane("tools", {tool, purpose: tool === requestedTool ? purpose : ""});
+  }
 
   async function loadManifest(digest = version) {
     load?.abort();
-    manifest = undefined;
+    if (manifest?.digest !== digest) manifest = undefined;
     if (!digest) return;
     const request = new AbortController();
     load = request;
@@ -61,13 +87,20 @@
   function failure(error: unknown) {
     if (signal.aborted) return;
     report(error);
-    if (error instanceof RequestError && [401, 403, 404].includes(error.status)) refreshPermissions();
+    if (error instanceof RequestError && [401, 403, 404, 409].includes(error.status)) refreshPermissions();
   }
 
-  $effect(() => { const digest = version; untrack(() => void loadManifest(digest)); });
+  $effect(() => {
+    const digest = version;
+    const wake = resumed;
+    untrack(() => {
+      if (manifest?.digest !== digest || (wake && manifest && Object.keys(manifest.accounts).length)) void loadManifest(digest);
+    });
+  });
   $effect(() => {
     if (pane === "tools" && version && manifest && !touched) {
-      toolVersion = {digest:version, tools:manifest.tools};
+      const initial = (preferred && preferred.name) || manifest.tools[0]?.name || "";
+      toolVersion = {manifest, initial};
     }
   });
   onDestroy(() => scope.abort());
@@ -75,54 +108,79 @@
 
 <div id="app-workspace" class="app-workspace">
   <div class="app-heading">
-    <div class="switcher">
-      <h2 id="app-detail-title" tabindex="-1">{title}</h2>
-      {#if title.toLowerCase() !== app.id}<small>{app.id}</small>{/if}
+    <div class="switcher relative flex min-h-(--control) min-w-0 items-center gap-2 rounded-md focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 [&_[data-slot=native-select-wrapper]]:absolute [&_[data-slot=native-select-wrapper]]:inset-0 [&_[data-slot=native-select-wrapper]]:opacity-0 [&_select]:h-full">
+      {#if entry?.icon}<Mark {entry} compact/>{/if}
+      <h2 id="app-detail-title" class="text-xl font-semibold tracking-tight" tabindex="-1">{title}</h2>
+      {#if title.toLowerCase().replace(/ +/g, "-") !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}
-        <ChevronsUpDown size={17}/>
-        <NativeSelect aria-label="Switch app" title="Switch app" value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
+        <ChevronsUpDown class="text-muted-foreground" size={16}/>
+        <NativeSelect aria-label={switchLabel} title={switchLabel} value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
           {#each apps as item (item.id)}
             <option value={item.id}>{item.name && item.name !== item.id ? item.name + " · " : ""}{item.id}</option>
           {/each}
         </NativeSelect>
       {/if}
     </div>
-    <span class="app-state" class:live={app.active}>{app.active ? "Active" : "Draft"}</span>
-    {#if app.active}
-      <div class="app-actions">
-        <a class="agent-link" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</a>
+    {#if !app.integration || !app.active}<Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
+    {#if app.active && !session.user?.restoring && (!handoff || manifest?.page)}
+      <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
+        {#if !handoff}<Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
         {#if manifest?.page}
-          <Button id="open-app-page" variant="ghost" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></Button>
+          <Button id="open-app-page" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></Button>
         {/if}
       </div>
     {/if}
   </div>
-  <div id="app-views" class="view-picker" aria-label="App sections" role="group">
+  {#if app.integration && entry?.description && pane === "access"}
+    <p class="max-w-prose text-sm text-muted-foreground">{entry.description}</p>
+  {/if}
+  <div id="app-views" class="tabs max-sm:w-full" aria-label="App sections" role="group">
     {#each sections as [id, label] (id)}
-      <Button variant="ghost" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
+      <Button variant="tab" size="compact" class="max-sm:px-1 max-[380px]:px-0.5 max-[380px]:text-xs" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
     {/each}
   </div>
   {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
+  {#if !loadError && app.active && !manifest && (pane === "access" || pane === "runs" || (pane === "tools" && !toolVersion))}
+    <LoadingRows label={pane === "access" ? "Loading accounts…" : pane === "runs" ? "Loading runs…" : "Loading tools…"}/>
+  {/if}
   {#if toolVersion}
     <div hidden={pane !== "tools"}>
       {#if stale}
-        <p role="status">A new version is active. Reload tools to use it. This clears your current input and result.</p>
+        <p role="status">A new version is active. Reload tools to use it. This clears all tool drafts and the current result.</p>
         <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
       {/if}
-      {#key toolVersion.digest}
-      {#await import("./Tools.svelte") then { default: Tools }}
-        <Tools {app} digest={toolVersion.digest} tools={toolVersion.tools} stale={!!stale} onTouch={() => touched = true} {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
-      {/await}
-      {/key}
+      {#if requestedTool && !toolVersion.manifest.tools.some(tool => tool.name === requestedTool)}
+        <p role="status">This tool is unavailable in the installed version.</p>
+        {#if toolVersion.manifest.tools.length}
+          <Button variant="outline" onclick={() => explore("")}>Browse tools</Button>
+        {/if}
+      {:else}
+        {#key toolVersion.manifest.digest}
+          {#await import("./Tools.svelte") then { default: Tools }}
+            <Tools {app} selected={requestedTool || toolVersion.initial} onSelect={explore}
+              connections={stale ? undefined : manifest?.connections} onAccess={access ? connect : undefined}
+              manifest={toolVersion.manifest} stale={!!stale} onTouch={() => touched = true}
+              {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
+          {/await}
+        {/key}
+      {/if}
     </div>
   {/if}
   {#if pane === "runs" && manifest}
-    {#await import("../runs/Runs.svelte") then { default: Runs }}
-      <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
-    {/await}
-  {:else if pane === "access"}
+    {@const target = workflowTarget()}
+    {#if target}
+      {#await import("../runs/Authored.svelte") then { default: Authored }}
+        <Authored {app} {target} onPermissionError={refreshPermissions}/>
+      {/await}
+    {:else}
+      {#await import("../runs/Runs.svelte") then { default: Runs }}
+        <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
+      {/await}
+    {/if}
+  {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
-      <Access {app} accounts={manifest?.accounts ?? {}} onError={failure} />
+      <Access {app} {manifest} {resumed} {requestedTool} selected={purpose} onSelect={connect}
+        onReset={browseAccounts} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}
@@ -134,17 +192,3 @@
     {/await}
   {/if}
 </div>
-
-<style>
-  .switcher {display:flex;position:relative;align-items:center;gap:6px;min-height:var(--control)}
-  .switcher :global([data-slot="native-select-wrapper"]) {position:absolute;inset:0;height:100%;opacity:0}
-  .switcher :global(select) {height:100%}
-  .switcher:focus-within {outline:2px solid var(--color-ring);outline-offset:3px;border-radius:4px}
-  .app-actions {display:flex; align-items:center; gap:12px; margin-left:auto}
-  .agent-link {display:inline-flex; gap:7px; align-items:center; min-height:var(--control); font-size:14px}
-  @media(max-width:600px) {
-    .app-heading {row-gap:0}
-    .app-actions:has(:global(#open-app-page)) {width:100%; justify-content:space-between}
-    .app-actions :global(#open-app-page) {padding-inline:0}
-  }
-</style>

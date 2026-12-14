@@ -2,12 +2,15 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::access::{Accounts, Principal};
+use crate::{
+    access::{Accounts, Principal},
+    apps::runtime::{AppRuntime, InvocationError},
+};
 
 use super::{
-    JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
+    Failure, JobError, JobStore, JobSummary, MAX_SCHEDULED_INPUT, Result, RunIdentity, RunMode,
     SUMMARY_FIELDS, Schedule, State, insert_job, payload, random_id,
 };
 
@@ -34,6 +37,7 @@ pub(super) const SCHEMA: &str = "
 pub(super) const MAX_STEPS: usize = 16;
 
 pub struct WorkflowRequest {
+    pub(super) approved_id: Option<String>,
     pub app_id: String,
     pub steps: Vec<WorkflowStep>,
     pub owner: Option<WorkflowOwner>,
@@ -45,6 +49,8 @@ pub struct WorkflowStep {
     pub target: Schedule,
     pub approval_required: bool,
     pub from_previous: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_accounts: Option<super::ApprovalBindings>,
 }
 
 pub struct WorkflowOwner {
@@ -78,6 +84,15 @@ pub struct Workflow {
 }
 
 impl WorkflowRequest {
+    pub fn new(app_id: String, steps: Vec<WorkflowStep>, owner: Option<WorkflowOwner>) -> Self {
+        Self {
+            app_id,
+            steps,
+            owner,
+            approved_id: None,
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if !(1..=MAX_STEPS).contains(&self.steps.len()) {
             return Err(JobError::Invalid("workflow step count"));
@@ -98,7 +113,7 @@ impl WorkflowRequest {
 
     pub(super) fn insert(self, tx: &Connection, now: i64) -> Result<Workflow> {
         self.validate()?;
-        let id = random_id::<16>()?;
+        let id = self.approved_id.map_or_else(random_id::<16>, Ok)?;
         let owner = self.owner.as_ref();
         tx.execute(
             "INSERT INTO workflows (id,app_id,created_at,subject,personal) VALUES (?1,?2,?3,?4,?5)",
@@ -124,6 +139,7 @@ impl WorkflowRequest {
                     ordinal,
                     bindings,
                 },
+                step.selected_accounts.as_ref(),
             )?;
         }
         read_workflow(tx, &self.app_id, &id)
@@ -131,6 +147,38 @@ impl WorkflowRequest {
 }
 
 impl JobStore {
+    pub(crate) fn saved_plan(&self, app: &str, id: &str) -> rusqlite::Result<Option<Value>> {
+        let db = crate::sqlite::connect(&self.database, false)?;
+        if let Some(schedule) = db
+            .query_row(
+                "SELECT name,next_due FROM recurring_schedules WHERE id=?1 AND app_id=?2",
+                [id, app],
+                |row| {
+                    Ok(json!({
+                        "id": id, "name": row.get::<_, Option<String>>(0)?,
+                        "next_due": row.get::<_, Option<i64>>(1)?
+                    }))
+                },
+            )
+            .optional()?
+        {
+            return Ok(Some(schedule));
+        }
+        let mut jobs = db.prepare(
+            "SELECT j.id,j.app_id,j.ordinal FROM workflows AS w JOIN scheduled_jobs AS j ON j.workflow=w.id
+             WHERE w.id=?1 AND w.app_id=?2
+             UNION ALL
+             SELECT id,app_id,0 FROM scheduled_jobs WHERE id=?1 AND app_id=?2 AND workflow IS NULL
+             ORDER BY ordinal",
+        )?;
+        let steps = jobs
+            .query_map([id, app], |row| {
+                Ok(json!({ "id":row.get::<_, String>(0)?, "app_id":row.get::<_, String>(1)? }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((!steps.is_empty()).then(|| json!({"id":id,"steps":steps})))
+    }
+
     pub fn create_workflow(&self, request: WorkflowRequest, now: i64) -> Result<Workflow> {
         self.write(|tx| request.insert(tx, now))
             .inspect(|_| self.notify())
@@ -256,48 +304,94 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 
+pub(super) struct NextInput {
+    id: String,
+    app: String,
+    input: std::result::Result<String, Failure>,
+}
+
 pub(super) fn resolve_next_input(
     db: &Connection,
-    predecessor: &str,
+    predecessor: &JobSummary,
     result: Option<&Value>,
-    now: i64,
-) -> Result<()> {
-    let next: Option<(String, Value, String)> = db
+    runtime: Option<&AppRuntime>,
+) -> Result<Option<NextInput>> {
+    let next = db
         .query_row(
-            "SELECT successor.id,successor.input,successor.pending_inputs
+            "SELECT successor.id,successor.input,successor.pending_inputs,successor.app_id,
+                    successor.version,successor.tool
              FROM scheduled_jobs AS step JOIN scheduled_jobs AS successor
                ON successor.workflow=step.workflow AND successor.ordinal=step.ordinal+1
-             WHERE step.id=?1 AND successor.pending_inputs IS NOT NULL AND successor.state IN ('pending','awaiting_approval')",
-            [predecessor],
+             WHERE step.id=?1 AND successor.pending_inputs IS NOT NULL
+               AND successor.state IN ('pending','awaiting_approval')",
+            [&predecessor.id],
             |row| {
-                Ok((row.get(0)?, crate::sqlite::json(row, 1)?, row.get(2)?))
+                Ok((
+                    row.get(0)?,
+                    crate::sqlite::json(row, 1)?,
+                    crate::sqlite::json(row, 2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
             },
         )
         .optional()?;
-    let Some((id, input, encoded_bindings)) = next else {
-        return Ok(());
+    let Some((id, input, bindings, app, version, tool)) = next else {
+        return Ok(None);
     };
-    let bindings: BTreeMap<String, String> = serde_json::from_str(&encoded_bindings)?;
     let resolved = result.and_then(|result| bind_previous(input, result, bindings));
-    if let Some(input) = resolved {
-        db.execute(
-            "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL WHERE id=?1",
-            params![id, input],
-        )?;
-    } else {
-        db.execute(
-            "UPDATE scheduled_jobs SET state='failed',finished_at=?2,failure='invalid_input' WHERE id=?1",
-            params![id, now],
-        )?;
+    let input = match (resolved, runtime) {
+        (None, _) => Err(Failure::InvalidInput),
+        (Some((_, encoded)), None) => Ok(encoded),
+        (Some((value, encoded)), Some(runtime)) => {
+            match runtime.validate_workflow_input(&app, &version, &tool, &value) {
+                Ok(()) => Ok(encoded),
+                Err(InvocationError::Input) => Err(Failure::InvalidInput),
+                Err(_) => Err(Failure::VersionUnavailable),
+            }
+        }
+    };
+    Ok(Some(NextInput { id, app, input }))
+}
+
+impl NextInput {
+    pub(super) fn apply(
+        self,
+        db: &Connection,
+        predecessor: &JobSummary,
+        sources: &super::ResultSources,
+        now: i64,
+    ) -> Result<()> {
+        match self.input {
+            Ok(input) => {
+                let mut inherited = sources.clone();
+                if self.app != predecessor.app_id {
+                    inherited.entry(predecessor.app_id.clone()).or_default();
+                }
+                db.execute(
+                    "UPDATE scheduled_jobs SET input=?2,pending_inputs=NULL,source_accounts=?3
+                     WHERE id=?1 AND pending_inputs IS NOT NULL AND state IN ('pending','awaiting_approval')",
+                    params![self.id, input, super::encode_sources(&inherited)?],
+                )?;
+            }
+            Err(reason) => {
+                db.execute(
+                    "UPDATE scheduled_jobs SET state='failed',finished_at=?2,failure=?3
+                     WHERE id=?1 AND pending_inputs IS NOT NULL AND state IN ('pending','awaiting_approval')",
+                    params![self.id, now, reason.database()],
+                )?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn bind_previous(
     mut input: Value,
     result: &Value,
     bindings: BTreeMap<String, String>,
-) -> Option<String> {
+) -> Option<(Value, String)> {
     let properties = input.as_object_mut()?;
     let mut remaining = MAX_SCHEDULED_INPUT;
     for (key, pointer) in bindings {
@@ -305,9 +399,8 @@ fn bind_previous(
         remaining = remaining.checked_sub(payload(value).ok()?.len())?;
         properties.insert(key, value.clone());
     }
-    payload(&input)
-        .ok()
-        .filter(|input| input.len() <= MAX_SCHEDULED_INPUT)
+    let encoded = super::scheduled_payload(&input).ok()?;
+    Some((input, encoded))
 }
 
 fn read_workflow(db: &Connection, app: &str, id: &str) -> Result<Workflow> {

@@ -577,7 +577,7 @@ impl Invocation {
 fn resource() -> Value {
     json!({"attributes": [
         attribute("service.name", "runtap"),
-        attribute("service.version", env!("CARGO_PKG_VERSION")),
+        attribute("service.version", env!("RUNTAP_VERSION")),
     ]})
 }
 

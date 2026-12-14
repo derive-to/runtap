@@ -11,23 +11,26 @@ in chat.
 
 ## Work through MCP alone
 
-When `runtap_search` is listed, use it with a short service or task query.
+When `runtap_search` is listed, use it with a short integration or task query.
 An exact name like `github.get_public_repository` also works. Omit the query
-to browse. If the result includes `tool`, use its input schema and follow
+to browse integration descriptions, installed apps and current grants. If the result includes `tool`, use its input schema and follow
 `next` without a second lookup. When `granted_tools` is present, choose the matching definition there and use its input schema directly. For other matches inspect the installed tool from
 `matches` with `runtap_read`. Catalog tools can differ from the installed
 version. A targeted search lists only matching grants in `granted`. Continue with `after` if the result
 includes `next_after`. Use `runtap_read` with topic `app`, the app ID and
 an optional tool name to inspect its schema. For example, use
 `{"topic":"app","app":"ledger","tool":"ledger.record"}`. Omit `tool` to
-list valid names. If configuration is
+list valid names. When the overview fits in 8 KiB, `capabilities` describes
+each tool and its declared read-only and approval flags. Use it to compare
+tools without fetching each schema. Check `granted` before using a tool.
+If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.
 
-- For a new integration request `install` through `runtap_request`. For an
-  installed app or an entry in `needs_review`, request `access`. Include
-  only the bare tool names you need to call interactively. Send the user
-  the returned link, wait for their decision and check `runtap_status` by
+- Use `runtap_request` with `action: "access"`, the app ID and the bare names
+  of the tools you need. This includes installation when needed. Use `install`
+  to choose a custom ID or API origin. For a pending review, end your turn
+  with the approval link. Once the user replies, check `runtap_status` by
   request ID. Respect a denial. Use `runtap_query` for declared reads
   and `runtap_call` for writes, with `tool: "app.tool"` and an input object. Access approval does not approve an individual write.
 - To build, read topic `starter` for files or `sdk` for examples by section.
@@ -40,12 +43,15 @@ and installing.
 - To reuse integrations, request `workflow` with a participating app ID and
   the plan format below. Map outputs to the next tool. Leave credentials
   and account selection to each app. The plan does not grant interactive
-  access. Check `schedules` after deployment and use `control` to propose
-  a pause, resume, immediate run or cancellation.
+  access. After deployment, call `runtap_read` with topic `schedules` and
+  the app ID. If the result includes `next_after`, pass it as `after` with
+  the same app to see more schedules. Use `control` to propose a pause,
+  resume, immediate run or cancellation.
 
 ## Find a tool or integration with the CLI
 
 With permission to use the CLI, run `runtap whoami` to check the destination.
+Use `--host local` for this computer or `--host https://runtap.example` for a server.
 The CLI and MCP can have different permissions. Do not use the CLI to get
 around a denied MCP request.
 
@@ -73,14 +79,16 @@ in the client's private environment. A separate local file is not a Runtap app.
 
 ## Leave work running
 
-For one future tool call, use `__runtap.schedule` if available. Save `run.id`
-and check with `__runtap.run` if granted on the same connection. For a scheduled
-approval, direct the user to `approval_page` on this instance. If run access
-is absent, ask the user to check Runs. For recurring work,
-declare a schedule in an app and have a person enable it in Runs. Use a
-durable workflow for steps that must resume after restart. A running agent
-program ends when the daemon exits. Report what is enabled, what still needs
-review and where the user can pause it.
+For one future tool call, use `__runtap.schedule` if available. Save `run.id`.
+If the run needs approval, end your turn with the returned `approval_url`.
+Check that ID with `__runtap.run` on the same connection. If you lack read
+access, ask the person who scheduled it to check **Runs**. For workflows
+started by an app, use its own status tool or ask the user to check **Runs**.
+
+For recurring work, declare a schedule in an app and have a person enable
+it in **Runs**. Use a durable workflow for steps that must resume after a
+restart. A running agent program ends when the daemon exits. Report what
+is enabled, what still needs review and where the user can pause it.
 
 ## Build and maintain an app
 
@@ -102,6 +110,7 @@ a Monday check-in and waits for review before copying the saved text to notes.
 
 ```json
 {
+  "name": "Monday check-in for notes",
   "run_as": "personal",
   "cron": { "expression": "0 9 * * MON", "timezone": "UTC" },
   "steps": [
@@ -113,13 +122,25 @@ a Monday check-in and waits for review before copying the saved text to notes.
 ```
 
 Run `runtap app workflow updates --plan weekly.json` once. That creates an
-active schedule. Use `runtap app schedules updates` to confirm it and
-`runtap app workflow updates --run ID` with its `last_workflow` after a run.
+active schedule. Use `runtap app schedules updates` to confirm it. If more
+than 100 schedules are visible, the CLI prints a cursor on standard error.
+Continue with `runtap app schedules updates --after CURSOR`. After a run,
+use its `last_workflow` ID with `runtap app workflow updates --run ID`.
 Use Runs in the dashboard to review, pause or stop it. A stopped agent is
 fine. The daemon must be running to execute work.
 
-Use at most 16 steps. Omit app_id for the current app. Keys in from_previous
-are input fields, values are JSON pointers into the immediately preceding
-result. Inspect each tool's schema before composing it. Choose personal for
-your own identity or app for explicitly shared access. Never put credentials
-in a plan. For a single run replace cron with due_at in Unix milliseconds.
+Use at most 16 steps. Omit `app_id` for the current app. Each step uses the
+active build when you submit the plan. To require a build you inspected,
+set the step’s `version` to its full digest. A mismatch rejects the entire plan.
+Each key in `from_previous` names an input field. Its value is a JSON pointer
+into the preceding result. Check the schemas first. If a later step fails,
+earlier steps may already have saved data or sent a message.
+
+Use `personal` for your own identity or `app` for shared access. Never put
+credentials in a plan. Give recurring work a name of up to 96 characters so
+you can find it in **Automations**. For a single run, replace `name` and
+`cron` with `due_at` in Unix milliseconds.
+
+If access changes, check every app in the plan with its owner. You need
+access to each one to see the schedule. An agent’s disconnection leaves
+approved work running. Pause or cancel the schedule separately.

@@ -6,7 +6,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use serde_json::json;
 
 use crate::{
     access::{AccountError, DeployToken, Principal, Publication},
+    runner::RunnerError,
     service::{
         HostState,
         api::{ApiError, Reply, blocking},
@@ -24,7 +25,8 @@ use super::{
     AppSummary, Editor, SourceFile, StoreError, Version,
     deployment::{Activation, DeploymentBase},
     runtime::{
-        DeploymentInput, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, provider_retry_guidance,
+        DeploymentInput, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, RUNNER_BUSY_GUIDANCE,
+        RUNNER_DEADLINE_GUIDANCE, provider_retry_guidance,
     },
     valid_app_id,
 };
@@ -34,6 +36,10 @@ impl From<StoreError> for ApiError {
         match error {
             StoreError::NotFound(_) => Self::not_found(),
             StoreError::AlreadyExists => Self(StatusCode::CONFLICT, "That app already exists."),
+            StoreError::Migration { .. } => Self(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A database migration failed. Check the SQL against the app’s current schema.",
+            ),
             StoreError::IncompatibleMigrations => Self(
                 StatusCode::CONFLICT,
                 "The retained version requires a different database schema.",
@@ -68,7 +74,11 @@ impl From<AccountError> for ApiError {
         match error {
             AccountError::OutsideConnection => Self(
                 StatusCode::FORBIDDEN,
-                "Allow this personal account in Connection for the OAuth client, then request review again.",
+                "Allow this personal account for the agent in Connections, then request review again.",
+            ),
+            AccountError::StaleApproval => Self(
+                StatusCode::CONFLICT,
+                "A reviewed personal account changed or is unavailable. Restore its link if the credential is unchanged. Otherwise request fresh approval with the current account.",
             ),
             AccountError::Forbidden => Self::not_found(),
             AccountError::Invalid => Self(StatusCode::BAD_REQUEST, "Invalid account settings."),
@@ -95,9 +105,13 @@ impl From<InvocationError> for ApiError {
                 StatusCode::CONFLICT,
                 "Link the required provider account before calling this tool.",
             ),
+            InvocationError::Account(AccountError::StaleApproval) => Self(
+                StatusCode::CONFLICT,
+                "A reviewed account changed. Restore its link if the credential is unchanged. Otherwise request a new run with the current account.",
+            ),
             InvocationError::Account(AccountError::Reconnect) => Self(
                 StatusCode::CONFLICT,
-                "Open the app’s Access tab and reconnect the linked account.",
+                "Check this app’s account links. The account owner can reconnect if offered or connect a new account.",
             ),
             InvocationError::Account(AccountError::ProviderUnavailable)
             | InvocationError::Network(_) => Self(
@@ -146,6 +160,12 @@ impl From<InvocationError> for ApiError {
                 "This tool requires review. Run it from the Runtap dashboard.",
             ),
             InvocationError::Store(error) => Self::from(error),
+            InvocationError::Runner(RunnerError::Busy) => {
+                Self(StatusCode::SERVICE_UNAVAILABLE, RUNNER_BUSY_GUIDANCE)
+            }
+            InvocationError::Runner(RunnerError::Deadline) => {
+                Self(StatusCode::GATEWAY_TIMEOUT, RUNNER_DEADLINE_GUIDANCE)
+            }
             InvocationError::Runner(_) => Self(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "The isolated app could not complete the request.",
@@ -179,6 +199,10 @@ pub(crate) fn routes() -> Router<HostState> {
         .merge(deploy_ci::routes())
         .merge(lifecycle::routes())
         .route("/api/apps", get(list).post(create))
+        .route(
+            "/api/apps/{id}",
+            put(create_checkout).layer(DefaultBodyLimit::max(super::GIT_UPLOAD_LIMIT)),
+        )
         .route("/api/apps/{id}/copy", post(copy))
         .route(
             "/api/apps/{id}/deploy",
@@ -203,76 +227,31 @@ struct ListOptions {
     connections: bool,
 }
 
-#[derive(Default, Serialize)]
-struct ConnectionSummary {
-    total: usize,
-    linked: usize,
-    reconnect: usize,
-}
-
-fn connections(
+fn read_app(
     state: &HostState,
-    actor: &Principal,
-    app: &AppSummary,
-    editable: bool,
-) -> Reply<Option<ConnectionSummary>> {
-    use crate::access::{HealthCheck, HealthState, Slot};
-    #[derive(Deserialize)]
-    struct Slots {
-        accounts: std::collections::BTreeMap<String, crate::runner::AccountSlot>,
-    }
-    let Some((version, slots)) = state.apps.active_manifest::<Slots>(&app.id)? else {
-        return Ok(None);
+    options: &ListOptions,
+    id: &str,
+) -> super::Result<(AppSummary, Option<super::manifest::Requirements>)> {
+    let summary = state.apps.get(id)?;
+    let requirements = match &summary.active {
+        Some(active) if options.connections => state
+            .apps
+            .active_manifest(id)?
+            .filter(|(version, _)| version == &active.digest)
+            .map(|(_, requirements)| requirements),
+        _ => None,
     };
-    if app
-        .active
-        .as_ref()
-        .is_none_or(|active| active.digest != version)
-    {
-        return Ok(None);
-    }
-    let mut status = ConnectionSummary::default();
-    for (name, declaration) in &slots.accounts {
-        let slot = Slot::for_account(name, declaration);
-        if !editable && slot.scope == crate::access::SlotScope::App {
-            continue;
-        }
-        let accounts = state.accounts.linked_accounts(&app.id, actor, &slot)?;
-        status.total += 1;
-        status.linked += usize::from(!accounts.is_empty());
-        if !declaration.health {
-            continue;
-        }
-        for account in accounts {
-            let check = HealthCheck {
-                app: &app.id,
-                actor,
-                version: &version,
-                account: &account.id,
-                slot: Slot::for_account(name, declaration),
-            };
-            match state.accounts.account_health(&check) {
-                Ok(Some(health))
-                    if matches!(
-                        health.state,
-                        HealthState::Rejected | HealthState::MissingPermissions
-                    ) =>
-                {
-                    status.reconnect += 1;
-                    break;
-                }
-                Ok(_) | Err(AccountError::Forbidden) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    Ok(Some(status))
+    Ok((summary, requirements))
 }
 
 #[derive(Serialize)]
 struct Listing {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    integration: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    connection: Option<ConnectionSummary>,
+    connection: Option<super::manifest::Connections>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance_entry: Option<String>,
     #[serde(flatten)]
     summary: AppSummary,
     editable: bool,
@@ -287,18 +266,44 @@ fn listing(
     options: &ListOptions,
     access: crate::access::AppAccess,
 ) -> Reply<Listing> {
-    let mut summary = state.apps.get(&access.id)?;
+    let app = read_app(state, options, &access.id)?;
+    visible_listing(state, actor, options, access, app)
+}
+
+fn visible_listing(
+    state: &HostState,
+    actor: &Principal,
+    options: &ListOptions,
+    access: crate::access::AppAccess,
+    (mut summary, requirements): (AppSummary, Option<super::manifest::Requirements>),
+) -> Reply<Listing> {
+    let integration = summary.catalog.is_some() && !summary.page;
+    let mut instance_entry = None;
     if !access.editable {
         summary.copied_from = None;
-        summary.catalog = None;
+        if let Some(release) = summary.catalog.take()
+            && integration
+            && (options.connections || release.feed == "local")
+            && crate::catalog::suggested().as_ref() == Some(&release.feed)
+        {
+            instance_entry = Some(release.entry);
+        }
     }
-    let connection = if options.connections && summary.active.is_some() {
-        connections(state, actor, &summary, access.editable)?
+    let connection = if let (Some(active), Some(requirements)) = (&summary.active, requirements) {
+        Some(requirements.resolve(
+            &state.accounts,
+            crate::access::Caller::User(actor),
+            &summary.id,
+            &active.digest,
+            access.editable,
+        )?)
     } else {
         None
     };
     Ok(Listing {
+        integration,
         connection,
+        instance_entry,
         summary,
         editable: access.editable,
         owned: access.owned,
@@ -306,16 +311,41 @@ fn listing(
     })
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DirectoryEntry {
+    Available(Box<Listing>),
+    Unavailable {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        unavailable: bool,
+    },
+}
+
 async fn list(
     State(state): State<HostState>,
     actor: Principal,
     Query(options): Query<ListOptions>,
-) -> Reply<Json<Vec<Listing>>> {
+) -> Reply<Json<Vec<DirectoryEntry>>> {
     blocking(move || {
         let mut apps = Vec::new();
         for access in state.accounts.native_apps(&actor)? {
-            match listing(&state, &actor, &options, access) {
-                Ok(app) => apps.push(app),
+            let app = match read_app(&state, &options, &access.id) {
+                Ok(app) => app,
+                Err(StoreError::NotFound(_)) => continue,
+                Err(StoreError::Sql(_) | StoreError::Io(_) | StoreError::Manifest(_)) => {
+                    apps.push(DirectoryEntry::Unavailable {
+                        id: access.id,
+                        name: access.name,
+                        unavailable: true,
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            match visible_listing(&state, &actor, &options, access, app) {
+                Ok(app) => apps.push(DirectoryEntry::Available(Box::new(app))),
                 Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
                 Err(error) => return Err(error),
             }
@@ -347,7 +377,9 @@ async fn copy(
     Ok((
         StatusCode::CREATED,
         Json(Listing {
+            integration: false,
             connection: None,
+            instance_entry: None,
             summary,
             editable: true,
             owned: true,
@@ -359,11 +391,12 @@ async fn copy(
 pub(crate) enum NewApp {
     Empty,
     Copy(String),
-    Catalog(
+    Source(
         Vec<SourceFile>,
         super::Build,
         Option<crate::catalog::Release>,
     ),
+    Checkout(Vec<SourceFile>, super::Build, String),
 }
 
 pub(crate) async fn publish_app(
@@ -392,12 +425,20 @@ pub(crate) async fn publish_app(
                     return Err(ApiError::not_found());
                 }
                 let prepared = state.apps.prepare_app(&id, |staged| {
-                    if let NewApp::Catalog(files, build, release) = other {
-                        staged.replace_source(&id, None, &files)?;
-                        let version =
-                            staged.persist_build(&id, &build, None, release.as_ref(), None)?;
-                        staged.activate_initial(&id, &version.digest)?;
-                    }
+                    let (build, release) = match other {
+                        NewApp::Source(files, build, release) => {
+                            staged.replace_source(&id, None, &files)?;
+                            (build, release)
+                        }
+                        NewApp::Checkout(files, build, commit) => {
+                            staged.replace_git_source(&id, None, &files, &commit)?;
+                            (build, None)
+                        }
+                        NewApp::Empty | NewApp::Copy(_) => return Ok(()),
+                    };
+                    let version =
+                        staged.persist_build(&id, &build, None, release.as_ref(), None)?;
+                    staged.activate_initial(&id, &version.digest)?;
                     Ok(())
                 })?;
                 (None, prepared)
@@ -519,22 +560,43 @@ fn decode_files(files: Vec<File>) -> Reply<Vec<SourceFile>> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkout {
+    git_commit: String,
+    files: Vec<File>,
+}
+
+async fn create_checkout(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+    Json(checkout): Json<Checkout>,
+) -> Reply<(StatusCode, Json<Version>)> {
+    if !valid_app_id(&id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Use a valid app ID."));
+    }
+    let files = decode_files(checkout.files)?;
+    let revision = super::source_digest(&files, Some(&checkout.git_commit))?;
+    let runner = state.runtime()?.isolated_runner();
+    let build = super::Build::compile(&runner, &files, revision).await?;
+    let source = NewApp::Checkout(files, build, checkout.git_commit);
+    let app = publish_app(&state, &actor, &id, source).await?;
+    let version = app.active.ok_or_else(ApiError::internal)?;
+    Ok((StatusCode::CREATED, Json(version)))
+}
+
+#[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Deploy {
-    Staged {
-        revision: String,
-    },
-    Checkout {
-        git_commit: String,
-        files: Vec<File>,
-    },
+    Staged { revision: String },
+    Checkout(Checkout),
 }
 
 impl Deploy {
     fn input(self) -> Reply<DeploymentInput> {
         Ok(match self {
             Self::Staged { revision } => DeploymentInput::Staged(revision),
-            Self::Checkout { git_commit, files } => DeploymentInput::Checkout {
+            Self::Checkout(Checkout { git_commit, files }) => DeploymentInput::Checkout {
                 commit: git_commit,
                 files: decode_files(files)?,
             },
@@ -568,7 +630,20 @@ async fn manifest(
             .apps
             .active_manifest_record::<serde_json::Value>(&id, Some(super::page::ENTRY_FILE))?
             .ok_or(InvocationError::Undeployed)?;
+        let requirements = super::manifest::Requirements::deserialize(&manifest)
+            .map_err(|_| ApiError::internal())?;
+        let connections = requirements.resolve(
+            &state.accounts,
+            crate::access::Caller::User(&actor),
+            &id,
+            &digest,
+            state.accounts.can_edit(&id, &actor)?,
+        )?;
         if let Some(fields) = manifest.as_object_mut() {
+            fields.insert("connections".into(), json!(connections.tools));
+            if !connections.replacements.is_empty() {
+                fields.insert("replacements".into(), json!(connections.replacements));
+            }
             fields.remove("migrations");
             fields.insert("digest".into(), json!(digest));
             fields.insert("page".into(), json!(page));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -103,27 +104,29 @@
   }
 </script>
 
-<form id="import-remote" class="panel" method="post" onsubmit={event => {
+<details class="border-t pt-2">
+  <summary class="w-full justify-start">Import remote MCP</summary>
+  <form id="import-remote" method="post" onsubmit={event => {
   event.preventDefault();
   void update("/api/remote", "POST", { url });
 }}>
-  <h2>Import remote MCP</h2>
-  <label for="remote-url">MCP server URL</label>
+  <Label for="remote-url">MCP server URL</Label>
   <Input id="remote-url" type="url" required bind:value={url} />
   <Button variant="outline" type="submit" disabled={saving}>Import connector</Button>
 </form>
+</details>
 <ul id="remote-list" class="record-list" aria-label="Remote connectors">
   {#each connectors as entry (entry.id)}
     <li><Button variant="outline" type="button" onclick={() => open(entry)}>{entry.url}</Button></li>
   {/each}
 </ul>
 {#if connector && remotePath}
-  <form id="remote-settings" class="panel" method="post" onsubmit={event => {
+  <form id="remote-settings" data-slot="card" method="post" onsubmit={event => {
     event.preventDefault();
     if (remotePath) void update(remotePath, "PUT", { url: address });
   }}>
     <h3 id="remote-title">{connector.id}</h3>
-    <label for="remote-address">Server URL</label>
+    <Label for="remote-address">Server URL</Label>
     <Input id="remote-address" type="url" required bind:value={address} />
     <div class="actions">
       <Button variant="outline" type="submit" disabled={saving}>Update URL</Button>
@@ -133,15 +136,15 @@
     </div>
   </form>
   {#if connector.oauth}
-    <form id="remote-connect" class="panel" method="post" onsubmit={connect}>
-      <label for="remote-client-id">Provider OAuth client ID</label>
+    <form id="remote-connect" data-slot="card" method="post" onsubmit={connect}>
+      <Label for="remote-client-id">Provider OAuth client ID</Label>
       <Input id="remote-client-id" required bind:value={clientId} />
       <Button variant="outline" type="submit" disabled={connecting}>Authorize personal account</Button>
     </form>
   {/if}
   {#if tool}
-    <form id="remote-run" class="panel" method="post" onsubmit={run}>
-      <label for="remote-tool">Remote tool</label>
+    <form id="remote-run" data-slot="card" method="post" onsubmit={run}>
+      <Label for="remote-tool">Remote tool</Label>
       <NativeSelect id="remote-tool" value={toolName} onchange={event => chooseTool(event.currentTarget.value)} required>
         {#each connector.tools as entry (entry.name)}<option value={entry.name}>{entry.name}</option>{/each}
       </NativeSelect>

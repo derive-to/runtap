@@ -31,6 +31,17 @@ account they own to an app slot for shared invocations. The broker resolves
 current links and rechecks authorization before sending a provider request.
 It adds credentials from the encrypted vault to approved requests.
 
+A provider registration lets eligible people start consent. A group can
+share one registration. Eligibility controls new connections and
+reconnections. Existing grants remain separate, and members can disconnect
+their own accounts. Only an explicit app account link lets other users run a
+tool with that identity. See [provider setup](docs/provider-oauth.md).
+
+Tool declarations can narrow the app's network access. The host enforces the
+same limit on the runner and uses it to select accounts and destinations for
+review. A shared run excludes personal accounts. A plan that calls other apps
+under its creator's editing rights still depends on those rights.
+
 The app page runs in an isolated frame. Version-scoped asset access is tied to
 the current browser session and app permissions.
 
@@ -55,10 +66,17 @@ authority at the relevant capability and commit boundaries.
 
 ## Background work and observability
 
-The scheduler stores jobs, recurring rules, and workflow state durably. A local
-job can commit its result receipt with the app data so recovery can reuse the
-committed result. If the daemon stops after an external request and before its
-outcome can be confirmed, the run can surface as uncertain.
+The scheduler stores jobs, recurring rules and workflow checkpoints. A run
+waiting on a decision or a timer releases its sandbox. A queued job has yet
+to start or resume. On restart a worker checks current access before doing
+more work. An interrupted external write with no conclusive response stays
+uncertain so the operator can check the destination.
+
+The app database commits a recoverable local write and its receipt together.
+After the jobs database durably records the result, the receipt can be
+discarded. This ordering bridges a process crash between commits. A backup
+predating both commits cannot tell what happened later. Use the restore
+hold to inspect and cancel work before restarting the scheduler.
 
 The host records tool calls, approvals, and background outcomes in Activity.
 The instance operator can inspect diagnostic traces and configure telemetry export.
@@ -79,7 +97,8 @@ first interactively, then as a scheduled job.
 3. Follow `ExecutionAuthority` into the broker. Ordinary tools depend on the
    active build. Workflow steps and managed webhook operations have their own
    validity checks. Check the transaction boundary (`src/apps/transaction.rs`)
-   before adding an effect. App SQL can be rolled back. An external send cannot.
+   before adding an effect. Some calls commit individual SQL operations.
+   See [when writes commit](docs/develop.md#when-writes-commit).
 4. For a scheduled call start at the scheduler (`src/jobs/scheduler.rs`).
    Read the claim and identity checks, then follow the selected job back to
    invocation. The host tracks progress separately from the app's SQLite
@@ -98,6 +117,16 @@ first interactively, then as a scheduled job.
 - To add an entry point, adapt its identity, inputs and results at the edge.
   Exercise the same call with approval, denial and replay through another
   entry point. Check the stored record as well as the response.
+- To change a workflow plan, follow `submit_workflow` in
+  [plan admission](src/jobs/web/plan.rs). A CLI submission, an agent’s
+  preview and a human’s approval resolve the same steps. Approval recomputes
+  the preview under the build and account locks. Only a match can be saved.
+  [Workflow storage](src/jobs/workflows.rs) applies each result mapping and
+  validates the next input before dispatch.
+- To change restart behavior, start with
+  [job recovery](src/jobs/recovery.rs). Both restart and restore reconcile
+  local receipts before retrying interrupted writes. A cancelled occurrence
+  keeps its committed result, and an uncommitted write stays cancelled.
 - To change runner limits, start in process supervision (`src/runner/process.rs`).
   Verify both launchers on their native platforms. A successful tool call
   alone does not demonstrate confinement.

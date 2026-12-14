@@ -30,8 +30,8 @@ async function listen(server) {
   return server.address().port;
 }
 
-function command(profile, args, settings = {}) {
-  const child = spawn(bin, ["--profile", profile, ...args], {env: {
+function command(profile, args, settings = {}, cwd) {
+  const child = spawn(bin, ["--profile", profile, ...args], {cwd, env: {
     ...process.env, RUNTAP_CA_FILE: path.join(root, "ca.pem"),
     RUNTAP_HOST: "", RUNTAP_RUNNER_ASSETS: assets, ...settings,
   }});
@@ -49,8 +49,8 @@ function command(profile, args, settings = {}) {
   return { finished, output: () => out };
 }
 
-async function run(profile, args, exit = 0) {
-  const result = await command(profile, args).finished;
+async function run(profile, args, exit = 0, cwd) {
+  const result = await command(profile, args, {}, cwd).finished;
   assert.equal(result.exit, exit, result.error);
   return result;
 }
@@ -238,6 +238,23 @@ try {
   assert.equal(who.role, "operator");
   assert.equal(who.scope.approval_mode, "browser");
   assert.deepEqual(who.apps, ["notes"]);
+  await run(one, ["start"]);
+  try {
+    assert.equal(JSON.parse((await run(one, ["whoami"])).out).origin, host);
+    const local = ["--host", "local"];
+    assert.equal(JSON.parse((await run(one, [...local, "whoami"])).out).mode, "local");
+    await run(one, [...local, "app", "install", "ledger", "notes"]);
+    const message = "Offline notebook";
+    const write = await run(one, [...local, "app", "call", "notes", "record", "--input", JSON.stringify({ message })]);
+    assert.deepEqual(JSON.parse(write.out), { id: 1, saved: message });
+    const check = await command(one, ["app", "call", "notes", "list"], { RUNTAP_HOST: "local" }).finished;
+    assert.equal(check.exit, 0, check.error);
+    assert.deepEqual(JSON.parse(check.out), { notes: [{ id: 1, message }] });
+    assert.equal(JSON.parse((await run(one, ["whoami"])).out).origin, host);
+    console.log("Explicit local commands stay on this computer and preserve the selected hosted destination.");
+  } finally {
+    await run(one, ["stop"]);
+  }
   assert.deepEqual(JSON.parse((await run(one, ["app", "list"])).out).map(app => app.id), ["notes"]);
   await run(one, ["app", "tools", "outside"], 1);
   await run(one, ["app", "create", "unauthorized-new-app"], 1);
@@ -260,7 +277,19 @@ try {
   const weekly = JSON.parse((await run(planner, schedule)).out);
   assert.equal(weekly.steps[1].app_id, "outside");
   assert.ok(JSON.parse((await run(planner, ["app","schedules","notes"])).out).some(row => row.id === weekly.id));
+  await page.goto(host + "/connection");
+  const signIn = page.getByRole("list", {name:"CLI sign-ins"})
+    .getByRole("listitem").filter({hasText:"Workflows"});
+  await signIn.getByRole("link", {name:"View automations"}).click();
+  const scheduleRow = page.getByRole("link").filter({hasText:"Notes"}).filter({hasText:"Outside"});
+  const pauseSchedule = page.getByRole("button", {name:/^Pause /});
+  await pauseSchedule.waitFor();
+  assert.ok((await scheduleRow.getAttribute("href")).includes(weekly.id));
   await run(planner, ["logout"]);
+  await page.reload();
+  await pauseSchedule.click();
+  await page.getByRole("button", {name:/^Resume /}).waitFor();
+  assert.equal((await api("/api/apps/notes/schedules")).json.find(row => row.id === weekly.id).manually_paused, true);
   assert.equal((await api("/api/apps/notes/schedules/" + weekly.id, "DELETE")).status, 204);
   console.log("Hosted cross-app scheduling required explicit workflow consent and survived CLI logout.");
   const browserBearer = JSON.parse(await readFile(path.join(allBrowser, "cli-credentials.json"), "utf8"))
@@ -340,6 +369,27 @@ try {
   const notes = JSON.parse((await run(one, ["app", "call", "notes", "list"])).out).notes;
   assert.deepEqual(notes.map(note => note.message), ["Terminal reviewed", "Browser reviewed"]);
   console.log("The same CLI grant ran native tools with browser review or explicit terminal confirmation, and kept another device’s proposal private.");
+
+  const checkout = path.join(root, "welcome");
+  await run(one, ["init", "welcome"], 0, root);
+  const git = (...args) => execFileSync("git", args, {cwd:checkout, encoding:"utf8"}).trim();
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgsign=false", "commit", "-m", "Welcome");
+  const create = ["deploy", "--new"];
+  for (const profile of [two, allBrowser]) {
+    assert.match((await run(profile, create, 1, checkout)).error, /403/);
+  }
+  assert.equal((await api("/api/apps/welcome")).status, 404);
+  const publisher = path.join(root, "publisher");
+  await browserSignIn(publisher, "terminal", false, "all");
+  const first = JSON.parse((await run(publisher, create, 0, checkout)).out);
+  assert.equal(first.git_commit, git("rev-parse", "HEAD"));
+  const greeting = await run(publisher, ["app", "call", "welcome", "greet", "--input", '{"name":"Sam"}']);
+  assert.deepEqual(JSON.parse(greeting.out), {greeting:"Hello, Sam!"});
+  await run(publisher, ["logout"]);
+  assert.equal((await api("/api/apps/welcome")).json.active.digest, first.digest);
+  console.log("The first Git deployment required all-app access with terminal approvals and stayed active after logout.");
 
   const memberInvite = await api("/api/members", "POST", {label:"CLI fixture member"});
   assert.equal(memberInvite.status, 201);

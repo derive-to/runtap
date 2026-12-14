@@ -1,4 +1,12 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::{
+    access::{AccountError, Accounts, Caller, HealthCheck, HealthState, Slot, SlotScope},
+    runner::{AccountSlot, ToolDefinition},
+};
 
 pub(crate) struct Tool<'a> {
     pub(crate) name: &'a str,
@@ -26,4 +34,152 @@ pub(crate) fn tools(manifest: &Value) -> impl Iterator<Item = Tool<'_>> {
 
 pub(crate) fn tool<'a>(manifest: &'a Value, name: &str) -> Option<Tool<'a>> {
     tools(manifest).find(|tool| tool.name == name)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Connection {
+    NoAccount,
+    MayUse,
+    Shared,
+    Connected,
+    Choose,
+    Unavailable,
+    Connect,
+    Reconnect,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct Connections {
+    total: usize,
+    linked: usize,
+    reconnect: usize,
+    #[serde(skip)]
+    pub(crate) tools: BTreeMap<String, Connection>,
+    #[serde(skip)]
+    pub(crate) replacements: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Requirements {
+    accounts: BTreeMap<String, AccountSlot>,
+    tools: Vec<ToolDefinition>,
+}
+
+impl Requirements {
+    pub(crate) fn account_free_reads(&self) -> Vec<&str> {
+        self.tools
+            .iter()
+            .filter(|t| t.read_only && !self.accounts.keys().any(|key| t.permits_account(key)))
+            .map(|t| t.name.as_str())
+            .collect()
+    }
+
+    pub(crate) fn preview(&self, name: &str) -> Connection {
+        self.tools
+            .iter()
+            .find(|t| t.name == name)
+            .map_or(Connection::MayUse, |t| {
+                self.state(t, |_| Connection::Connect)
+            })
+    }
+
+    fn state(&self, tool: &ToolDefinition, status: impl Fn(&str) -> Connection) -> Connection {
+        let mut allowed = self
+            .accounts
+            .keys()
+            .filter(|name| tool.permits_account(name));
+        let Some(first) = allowed.next() else {
+            return Connection::NoAccount;
+        };
+        if tool.network.is_none() {
+            return Connection::MayUse;
+        }
+        let state = status(first);
+        if allowed.all(|name| status(name) == state) {
+            state
+        } else {
+            Connection::MayUse
+        }
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        accounts: &Accounts,
+        caller: Caller<'_>,
+        app: &str,
+        version: &str,
+        editable: bool,
+    ) -> Result<Connections, AccountError> {
+        use Connection::*;
+        let actor = match caller {
+            Caller::User(user) => user,
+            Caller::Agent(agent) => agent.principal(),
+            Caller::Background | Caller::Selected(..) => return Err(AccountError::Forbidden),
+        };
+        let mut result = Connections::default();
+        let mut states = BTreeMap::new();
+        for (name, declaration) in &self.accounts {
+            let slot = Slot::for_account(name, declaration);
+            if slot.scope == SlotScope::App && !editable {
+                states.insert(name.as_str(), Shared);
+                continue;
+            }
+            result.total += 1;
+            let ids = match accounts.linked_account_ids(app, caller, &slot) {
+                Err(AccountError::OutsideConnection) => Vec::new(),
+                other => other?,
+            };
+            let state = if ids.is_empty() {
+                if matches!(caller, Caller::Agent(_)) {
+                    Unavailable
+                } else {
+                    if !slot.many && accounts.link_occupied(app, actor, &slot)? {
+                        result.replacements.push(name.clone());
+                    }
+                    Connect
+                }
+            } else {
+                result.linked += 1;
+                let mut rejected = 0;
+                if declaration.health {
+                    for id in &ids {
+                        let check = HealthCheck {
+                            app,
+                            actor,
+                            version,
+                            account: id,
+                            slot: Slot::for_account(name, declaration),
+                        };
+                        match accounts.account_health(&check) {
+                            Ok(Some(health))
+                                if matches!(
+                                    health.state,
+                                    HealthState::Rejected | HealthState::MissingPermissions
+                                ) =>
+                            {
+                                rejected += 1
+                            }
+                            Ok(_) | Err(AccountError::Forbidden) => {}
+                            Err(err) => return Err(err),
+                        }
+                    }
+                }
+                result.reconnect += usize::from(rejected > 0);
+                if rejected == ids.len() {
+                    Reconnect
+                } else if ids.len() > 1 {
+                    Choose
+                } else {
+                    Connected
+                }
+            };
+            states.insert(name.as_str(), state);
+        }
+        for tool in &self.tools {
+            let state = self.state(tool, |name| states[name]);
+            result.tools.insert(tool.name.clone(), state);
+        }
+        Ok(result)
+    }
 }

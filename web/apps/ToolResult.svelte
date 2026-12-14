@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { isRecord } from "./model";
-  import { displayName, labelsFor } from "./Field.svelte";
+  import { displayName, isRecord, labelsFor } from "./model";
 
   let { result, id }: { result: unknown; id?: string } = $props();
   const list = $derived.by(() => {
@@ -22,7 +21,7 @@
   {#if entry === null}<span class="muted">None</span>
   {:else if entry === undefined}<span class="muted">—</span>
   {:else if typeof entry === "string" && (entry.startsWith('"') || entry.trim() !== entry || !Number.isNaN(Number(entry)) || ["true", "false", "null", "None", "—"].includes(entry))}
-    <span class="value">{JSON.stringify(entry)}</span>
+    <span class="whitespace-pre-wrap wrap-anywhere">{JSON.stringify(entry)}</span>
   {:else if typeof entry === "object"}
     <details>
       <summary>{Array.isArray(entry) ? `${entry.length} ${entry.length === 1 ? "item" : "items"}` : "View details"}</summary>
@@ -32,7 +31,7 @@
         <pre>{JSON.stringify(entry, null, 2)}</pre>
       {/if}
     </details>
-  {:else}<span class="value" dir="auto">{String(entry)}</span>{/if}
+  {:else}<span class="whitespace-pre-wrap wrap-anywhere" dir="auto">{String(entry)}</span>{/if}
 {/snippet}
 
 {#snippet properties(record: Record<string, unknown>, expand = false)}
@@ -41,34 +40,34 @@
   {#if fields.length}
     <dl>
       {#each fields.slice(0, 24) as [key, entry], i}
-        <div><dt title={key}>{expand ? labels[i] : key}</dt><dd>{@render item(entry, expand)}</dd></div>
+        <div class="grid gap-x-3 py-1.5 min-[521px]:grid-cols-[minmax(66px,22%)_minmax(0,1fr)]"><dt class="font-medium" title={key}>{expand ? labels[i] : key}</dt><dd class="[&_dl]:border-l-2 [&_dl]:pl-3">{@render item(entry, expand)}</dd></div>
       {/each}
     </dl>
-  {:else}<p class="muted">No fields returned.</p>{/if}
-  {#if fields.length > 24}<p class="muted">First 24 of {fields.length} fields · See JSON response for all fields.</p>{/if}
+  {:else}<p class="my-2 text-[13px] text-muted-foreground">No fields returned.</p>{/if}
+  {#if fields.length > 24}<p class="my-2 text-[13px] text-muted-foreground">First 24 of {fields.length} fields · See JSON response for all fields.</p>{/if}
 {/snippet}
 
-<div class="summary" id={id && id + "-summary"}>
+<div class="summary max-h-[420px] overflow-auto wrap-anywhere [&_pre]:max-w-[32ch] [&_pre]:text-xs" id={id && id + "-summary"}>
   {#if Array.isArray(value)}
-    {#if list}<h4 title={list[0]}>{displayName(list[0])}</h4>{/if}
+    {#if list}<h4 class="text-sm" title={list[0]}>{displayName(list[0])}</h4>{/if}
     {#if !value.length}
-      <p class="muted">No records returned.</p>
+      <p class="my-2 text-[13px] text-muted-foreground">No records returned.</p>
     {:else}
-      <p class="muted">
+      <p class="my-2 text-[13px] text-muted-foreground">
         {#if value.length > limit}First {limit} of {value.length} records · See JSON response for all records.
         {:else}{value.length} {value.length === 1 ? "record" : "records"}{/if}
       </p>
       {#if records}
-        <table>
-          <thead><tr>{#each records.columns as column, i}<th scope="col" title={column}>{records.labels[i]}</th>{/each}</tr></thead>
-          <tbody>
+        <table data-slot="table" class="w-full text-left text-sm">
+          <thead data-slot="table-header" class="border-b"><tr>{#each records.columns as column, i}<th data-slot="table-head" class="h-9 min-w-[7ch] pr-3 text-[13px] font-medium text-muted-foreground last:pr-0" scope="col" title={column}>{records.labels[i]}</th>{/each}</tr></thead>
+          <tbody data-slot="table-body" class="divide-y">
             {#each records.rows as row}
-              <tr>{#each records.columns as column}<td>{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
+              <tr data-slot="table-row" class="transition-colors hover:bg-muted">{#each records.columns as column}<td data-slot="table-cell" class="max-w-[36ch] min-w-[7ch] py-2 pr-3 align-top last:pr-0">{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
             {/each}
           </tbody>
         </table>
       {:else}
-        <ol>{#each rows as entry}<li>{@render item(entry)}</li>{/each}</ol>
+        <ol>{#each rows as entry}<li class="py-1.5">{@render item(entry)}</li>{/each}</ol>
       {/if}
     {/if}
   {:else if isRecord(value)}
@@ -79,26 +78,5 @@
 </div>
 <details>
   <summary>JSON response</summary>
-  <pre {id}>{result === undefined ? "" : JSON.stringify(result, null, 2)}</pre>
+  <pre class="bg-background p-3 text-xs" {id}>{result === undefined ? "" : JSON.stringify(result, null, 2)}</pre>
 </details>
-
-<style>
-  .summary {overflow:auto; max-height:420px; overflow-wrap:anywhere}
-  dl > div {display:grid; grid-template-columns:minmax(66px,22%) minmax(0,1fr); gap:12px; padding-block:6px}
-  details > pre {padding:12px; background:white; font-size:12px}
-
-  h4 {font-size:14px; margin-top:10px}
-  p {font-size:13px; margin-block:8px}
-  .summary > dl {margin-top:12px}
-  dd dl {padding-left:12px; border-left:2px solid var(--color-line)}
-  dd dl > div:first-child {padding-top:0}
-  @media(max-width:520px) {dl > div {display:block}}
-  dt, th {font-size:13px; font-weight:550; color:var(--color-subtle); text-transform:none}
-  table {width:100%; text-align:left; font-size:14px}
-  th, td {padding:8px 12px 8px 0; border-bottom:1px solid var(--color-line); vertical-align:top; min-width:7ch}
-  td {max-width:36ch; font-variant-numeric:tabular-nums}
-  :is(th,td):last-child {padding-right:0}
-  .value {white-space:pre-wrap; overflow-wrap:anywhere}
-  li {padding:6px 0}
-  .summary pre {font-size:12px; margin:0; max-width:32ch}
-</style>

@@ -40,6 +40,7 @@ fn local_pairing_uses_shared_operator_permissions_and_preserves_owned_credential
         .unwrap();
     let slot = Slot {
         name: "source",
+        oauth_origin: None,
         provider: "fixture",
         scope: SlotScope::Personal,
         many: false,
@@ -307,6 +308,7 @@ fn revoking_membership_blocks_the_key_session_and_linked_access_across_reopen() 
         .unwrap();
     let slot = Slot {
         name: "shared",
+        oauth_origin: None,
         provider: "fixture",
         scope: SlotScope::App,
         many: false,
@@ -415,4 +417,107 @@ fn explicit_key_recovery_keeps_subjects_and_invalidates_old_sessions() {
             .sign_in(&ops.user.id, &ops_replaced.sign_in_key, 8)
             .is_ok()
     );
+}
+
+#[test]
+fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
+    let (dir, users) = store();
+    let now = now_secs();
+    let ops = operator(&users, now);
+    let owner = member(&users, &ops, "Owner", now);
+    let editor = member(&users, &ops, "Editor", now);
+    let admin = users
+        .invite_member_with_role(&ops.user.principal(), "Admin", true, now)
+        .unwrap();
+    let admin = users.enroll(&admin.subject, &admin.token, now).unwrap();
+    let browser = |user: &Enrollment| {
+        let session = users
+            .sign_in(&user.user.id, &user.sign_in_key, now)
+            .unwrap();
+        users.browser_principal(&session.token, now).unwrap()
+    };
+    let (operator, owner, editor, admin) = (
+        browser(&ops),
+        browser(&owner),
+        browser(&editor),
+        browser(&admin),
+    );
+    let accounts = Accounts::open(dir.path()).unwrap();
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([67; 32])))
+        .unwrap();
+    let group = accounts.create_group(&operator, "Editors").unwrap();
+    accounts
+        .set_group_member(&operator, &group.id, editor.subject(), true)
+        .unwrap();
+    accounts.register_app("ledger", &owner).unwrap();
+    accounts
+        .set_group_role(&owner, "ledger", &group.id, Some(AppRole::Editor))
+        .unwrap();
+    let account = accounts
+        .create_account(&owner, "fixture", "First account", b"fixture marker")
+        .unwrap();
+    let slot = Slot {
+        name: "shared",
+        oauth_origin: None,
+        provider: "fixture",
+        scope: SlotScope::App,
+        many: false,
+    };
+    accounts
+        .link("ledger", &owner, &slot, Some(&account.id))
+        .unwrap();
+
+    let handover = |requester: &Principal, target: &Principal| {
+        users.reassign_app(requester, owner.subject(), "ledger", target.subject())
+    };
+    assert!(handover(&operator, &editor).is_err());
+    users
+        .revoke_member(&operator, owner.subject(), now)
+        .unwrap();
+    let can_recover = |actor: &Principal| {
+        users
+            .members(actor)
+            .unwrap()
+            .iter()
+            .any(|entry| !entry.recovery.is_empty())
+    };
+    assert!(!can_recover(&admin));
+    assert!(!can_recover(&ops.user.principal()));
+    assert!(can_recover(&operator));
+    assert!(handover(&admin, &admin).is_err());
+    assert!(handover(&operator, &operator).is_err());
+    users
+        .reset_member_sign_in(&operator, editor.subject(), now)
+        .unwrap();
+    assert!(handover(&operator, &operator).is_err());
+    assert!(handover(&operator, &editor).is_err());
+    accounts
+        .set_group_member(&operator, &group.id, editor.subject(), false)
+        .unwrap();
+    assert!(handover(&operator, &editor).is_err());
+    handover(&operator, &operator).unwrap();
+    assert!(!can_recover(&operator));
+    assert!(accounts.app_groups(&operator, "ledger").is_ok());
+    assert!(matches!(
+        accounts.resolve("ledger", Caller::Background, &slot),
+        Err(AccountError::MissingLink)
+    ));
+    assert!(
+        accounts
+            .link("ledger", &operator, &slot, Some(&account.id))
+            .is_err()
+    );
+    let replacement = accounts
+        .create_account(&operator, "fixture", "Replacement", b"new fixture")
+        .unwrap();
+    accounts
+        .link("ledger", &operator, &slot, Some(&replacement.id))
+        .unwrap();
+    assert!(
+        accounts
+            .resolve("ledger", Caller::Background, &slot)
+            .is_ok()
+    );
+    assert!(handover(&operator, &operator).is_err());
 }

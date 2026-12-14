@@ -46,7 +46,24 @@ try {
     await page.goto(pairing.slice(5));
   }
   await byLink(baseline ? "Catalog" : "Connect an agent").waitFor();
-  if (!baseline) await byButton("Install Ledger").waitFor();
+  if (!baseline) {
+    const sample = page.getByRole("region", { name: "Sample app" });
+    const title = sample.getByRole("heading", { name: "Ledger", exact: true });
+    const badge = sample.getByText("Sample app", { exact: true });
+    const install = sample.getByRole("button", { name: "Install Ledger", exact: true });
+    await install.waitFor();
+    for (const width of [390, 1360]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.ok(await title.isVisible());
+      assert.ok(await badge.isVisible());
+      assert.ok(await install.isVisible());
+      assert.ok(await install.evaluate(button => {
+        const { top, bottom, left, right } = button.getBoundingClientRect();
+        return top >= 0 && bottom <= innerHeight && left >= 0 && right <= innerWidth;
+      }));
+    }
+    await page.setViewportSize({ width: 1360, height: 900 });
+  }
   await screenshot(page, "01-overview");
 
   if (baseline) {
@@ -89,7 +106,15 @@ try {
     await run.getByRole("button", { name: "Run tool" }).click();
     await page.waitForFunction(() => document.getElementById("tool-result").textContent);
     assert.deepEqual(JSON.parse(await page.locator("#tool-result").textContent()), { notes: [{ id: 1, message }] });
+    const sidebarWidth = () => page.getByRole("banner").evaluate(node => node.offsetWidth);
+    const expanded = await sidebarWidth();
+    await byButton("Collapse sidebar").press("Enter");
+    await byButton("Expand sidebar").waitFor();
+    assert.ok(await sidebarWidth() < expanded);
+    await screenshot(page, "05-compact");
     await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await byButton("Expand sidebar").isHidden());
+    assert.equal(await byLink("Apps").innerText(), "Apps");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await screenshot(page, "06-mobile-tool");
     await byLink("Apps").click();
@@ -107,7 +132,13 @@ try {
     await filter.fill("ledger.list");
     const rows = page.locator("#run-list > li");
     assert.equal(await rows.count(), 1);
+    await page.route("**/api/activity/*", route => route.fulfill({ status: 503 }), { times: 1 });
     await rows.getByText("Inspect trace", { exact: true }).click();
+    await rows.getByRole("alert").waitFor();
+    await byButton("Retry trace").press("Enter");
+    await rows.getByText(/^Build |^No detailed trace/).waitFor();
+    assert.equal(await rows.getByRole("alert").count(), 0);
+    assert.ok(await rows.locator("summary").evaluate(node => node === document.activeElement));
     await rows.getByText(/Run ID/).waitFor();
     await filter.fill("ledger");
     assert.equal(await rows.locator("details[open]").count(), 1);
@@ -116,13 +147,42 @@ try {
     assert.equal(await rows.locator("details[open]").count(), 0);
     await filter.fill("missing-tool");
     await byButton("Clear filter").click();
+    assert.ok(await filter.evaluate(node => node === document.activeElement));
     await rows.getByText("ledger.record", { exact: true }).waitFor();
     await byButton("Toggle navigation").click();
+    await page.keyboard.press("Tab");
+    assert.ok(await page.locator("#account-links a").first().evaluate(node => node === document.activeElement));
     await page.keyboard.press("Escape");
+    assert.ok(await byButton("Toggle navigation").evaluate(node => node === document.activeElement));
     assert.equal(await page.locator("#menu").getAttribute("aria-expanded"), "false");
     await byLink("Connections").click();
     await byButton("Manage clients").click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
+    await byLink("Apps").press("Shift");
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.waitForFunction(() => getComputedStyle(document.activeElement, "::after").content === '"Apps"');
+    await byButton("Expand sidebar").press("Enter");
+    await byButton("Collapse sidebar").waitFor();
+    assert.equal(await sidebarWidth(), expanded);
+    if (process.env.RUNTAP_CATALOG_DIR && !invite) {
+      await byLink("Integrations").click();
+      await byLink("Add integration").click();
+      await byButton("Install GitHub").click();
+      await page.locator("#install-catalog").getByRole("button", { name: "Install GitHub", exact: true }).click();
+      await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
+      assert.equal(await byLink("Integrations").getAttribute("aria-current"), "page");
+      await byLink("Apps").click();
+      await byButton("ledger").waitFor();
+      assert.equal(await page.locator("#app-list li").count(), 1);
+      await byLink("Connections").click();
+      await byLink("Integrations").click();
+      const integrations = page.getByRole("list", { name: "Installed integrations" });
+      await integrations.getByRole("link", { name: "GitHub", exact: true }).waitFor();
+      assert.equal(await integrations.getByRole("listitem").count(), 1);
+      await integrations.getByRole("link", { name: "Connect account" }).click();
+      await page.waitForURL(url => url.searchParams.get("app") === "github" && url.searchParams.get("view") === "access");
+      console.log("PASS installed GitHub from Connections, kept Ledger separate and opened account setup");
+    }
   }
   assert.deepEqual(errors, []);
   console.log(baseline ? "Captured packaged baseline Ledger flow" : "PASS clean dashboard installed Ledger, ran and read back a note, and separated tools, runs, and deployments on desktop and mobile");

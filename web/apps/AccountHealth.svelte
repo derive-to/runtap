@@ -1,12 +1,12 @@
 <script lang="ts">
   import Button from "../ui/button.svelte";
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { api, errorMessage } from "../api";
   import type { Failure } from "./model";
   import type { Account } from "./account";
 
-  let { path, account, verify, onError, reconnect }: {
-    path: string; account: Account; verify: boolean; onError: Failure; reconnect?: () => void;
+  let { path, account, verify, onError, onChanged, reconnect, children }: {
+    path: string; account: Account; verify: boolean; onError: Failure; onChanged: () => void; reconnect?: () => void; children: Snippet;
   } = $props();
   const messages: Record<string, string> = {
     rejected: "The provider rejected the credentials.",
@@ -36,6 +36,7 @@
         ? (result.display_name ? `Signed in as ${result.display_name}` : "Connection verified")
         : messages[result?.state ?? ""] ?? "Connection has not been checked.";
       checked = result?.checked_at ? new Date(result.checked_at).toLocaleString() : "";
+      if (method === "POST") onChanged();
     } catch (error) {
       if (!signal.aborted) { status = errorMessage(error); onError(error); }
     } finally { pending = false; }
@@ -50,9 +51,7 @@
 <div class="mt-1 grid gap-2">
   <div role="status">
     <span class="text-sm" class:muted={!needsAccess} class:danger={needsAccess}>{status}</span>
-    {#if needsAccess && account.oauth && !reconnect}
-      <p class="text-sm">If you can’t reconnect this identity, connect a new account below.</p>
-    {/if}
+    {#if needsAccess && account.oauth}{@render children()}{/if}
     {#if checked}<small class="block">Checked {checked}</small>{/if}
   </div>
   <div class="actions">

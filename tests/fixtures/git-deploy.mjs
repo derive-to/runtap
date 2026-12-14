@@ -3,26 +3,27 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
 const binary = resolve(process.argv[2] ?? "target/debug/runtap");
-const scratch = await mkdtemp("/tmp/runtap-git-");
-const profile = join(scratch, "profile");
+const scratch = await realpath(await mkdtemp("/tmp/runtap-git-"));
+const profile = join(scratch, "owner's $HOME");
 const checkout = join(scratch, "checkout");
 await mkdir(checkout);
-const daemon = spawn(binary, ["--profile", profile, "serve"], { env: { ...process.env, HOME: scratch, RUNTAP_VAULT_KEY_FILE: undefined },
+const env = { ...process.env, HOME: scratch, RUNTAP_VAULT_KEY_FILE: undefined, RUNTAP_PROFILE: undefined, RUNTAP_HOST: undefined };
+const daemon = spawn(binary, ["--profile", profile, "serve"], { env,
   stdio: ["ignore", "pipe", "inherit"],
 });
 const exited = once(daemon, "exit");
 const output = createInterface({ input: daemon.stdout });
 let browser;
 
-function run(program, args, expected = 0, cwd) {
-  const result = spawnSync(program, args, { cwd, encoding: "utf8", timeout: 20_000 });
+function run(program, args, expected = 0, cwd, environment = env) {
+  const result = spawnSync(program, args, { cwd, env: environment, encoding: "utf8", timeout: 20_000 });
   assert.ifError(result.error);
   assert.equal(result.status, expected, result.stderr);
   return result;
@@ -98,10 +99,30 @@ try {
   await button("release").click();
   await button("Deployments").click();
   await activeCommit(initialCommit).waitFor();
+  const origin = new URL(pairing.slice(5)).origin;
+  await context.grantPermissions(["clipboard-write", "clipboard-read"], { origin });
+  await button("Copy deploy command").click();
+  await page.getByText("Copied", exact).waitFor();
+  const command = await page.evaluate(() => navigator.clipboard.readText());
+  await page.getByText(command, exact).waitFor();
   const firstJob = await schedule();
   await writeFile(join(checkout,"README.md"), "Documentation only");
   git("add", "README.md");
   assert.notEqual(await commit(1), initialCommit);
+  run(binary, ["start"]);
+  try {
+    run(binary, ["app", "create", "release"]);
+    const pasted = run("/bin/sh", ["-c", command], 0, checkout, {
+      ...env, PATH: dirname(binary) + ":" + env.PATH, RUNTAP_HOST: "https://remembered.invalid",
+    });
+    assert.deepEqual(JSON.parse(run(binary, ["app", "versions", "release"]).stdout), []);
+    assert.deepEqual(JSON.parse(pasted.stdout), first);
+    assert.match(pasted.stderr, /No executable changes/);
+    assert.equal(command, `runtap --host local --profile '${scratch}/owner'\\''s $HOME' deploy release`);
+  } finally {
+    run(binary, ["stop"]);
+  }
+  console.log("PASS pasted local deployment leaves the same app in the default profile untouched");
   const unchanged = deploy(checkout);
   assert.match(unchanged.stderr, /No executable changes/);
   assert.deepEqual(JSON.parse(unchanged.stdout), first);
@@ -199,7 +220,6 @@ try {
   const token = await page.locator("#deploy-token-value").inputValue();
   assert.match(token, /^rtd_[a-f0-9]{64}$/);
   const headers = { authorization: `Bearer ${token}` };
-  const origin = new URL(pairing.slice(5)).origin;
   const sourceUrl = origin + "/api/deploy/release/source";
   cli("create", "other");
   assert.equal((await page.request.get(origin + "/api/deploy/other/source", {headers})).status(), 401);
@@ -217,6 +237,12 @@ try {
   await button("Deploy revision").click();
   await page.getByRole("heading", { name: "Review activation", ...exact }).waitFor();
   await page.locator("#candidate-version").filter({ hasText: thirdCommit }).waitFor();
+  const provenance = page.locator("#candidate-version");
+  const fullCommit = provenance.getByText(thirdCommit, exact);
+  assert.equal(await fullCommit.isVisible(), false);
+  await provenance.locator("summary").filter({ hasText: "Commit from uploader" }).click();
+  await fullCommit.waitFor();
+  await provenance.getByRole("button", { name: "Copy Commit from uploader", ...exact }).waitFor();
   await button("Confirm activation").click();
   await activeCommit(thirdCommit).waitFor();
   assert.deepEqual(cli("call", "release", "read"), { version: 3 });

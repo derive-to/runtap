@@ -3,29 +3,33 @@
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --color-background: white;
-  --color-foreground: var(--color-zinc-950);
-  --color-primary: var(--color-zinc-900);
+  --color-foreground: var(--color-neutral-950);
+  --color-primary: var(--color-neutral-900);
   --color-primary-foreground: white;
-  --color-secondary: var(--color-zinc-100);
-  --color-secondary-foreground: var(--color-zinc-900);
-  --color-accent: var(--color-zinc-100);
-  --color-accent-foreground: var(--color-zinc-900);
-  --color-muted-foreground: var(--color-zinc-600);
-  --color-border: var(--color-zinc-200);
-  --color-input: var(--color-zinc-300);
-  --color-ring: var(--color-zinc-500);
+  --color-card: white;
+  --color-card-foreground: var(--color-foreground);
+  --color-muted: var(--color-neutral-100);
+  --color-secondary: var(--color-neutral-100);
+  --color-secondary-foreground: var(--color-neutral-900);
+  --color-accent: var(--color-neutral-100);
+  --color-accent-foreground: var(--color-neutral-900);
+  --color-muted-foreground: var(--color-neutral-600);
+  --color-border: var(--color-neutral-200);
+  --color-input: var(--color-neutral-300);
+  --color-ring: var(--color-neutral-500);
   --color-destructive: var(--color-red-700);
   --color-ink: var(--color-foreground);
   --color-subtle: var(--color-muted-foreground);
   --color-line: var(--color-border);
-  --color-paper: var(--color-zinc-50);
-  --color-brand: oklch(42% .085 185);
+  --color-paper: var(--color-neutral-50);
+  --color-sidebar: var(--color-neutral-50);
+  --color-sidebar-accent: var(--color-neutral-100);
 }
 @layer base {
   :root {
-    --control: 34px;
-    --rail: 192px;
-    --accent: var(--color-brand);
+    --control: 36px;
+    --rail: 224px;
+    --accent: var(--color-primary);
     --lift: 0 0 0 1px var(--color-line), 0 2px 3px oklch(20% .03 260 / .04);
     font-synthesis: none;
     font-variant-numeric: tabular-nums;
@@ -40,50 +44,33 @@
   h2 {font-size:18px}
   h3,legend {font-size:15px}
   p {text-wrap:pretty; max-width:68ch}
+  p a:not([data-slot]) {text-decoration:underline}
   small,dt {font-size:13px; color:var(--color-subtle)}
-  code,pre,textarea {font: .9em/1.6 var(--font-mono)}
+  code,pre,textarea[spellcheck=false] {font: .9em/1.6 var(--font-mono)}
   pre {padding:16px; border-radius:9px; background:var(--color-paper); white-space:pre-wrap; overflow:auto; max-height:50vh}
   a {color:var(--accent); font-weight:520; text-underline-offset:3px}
   :is(button,summary,a,select,label:has([type=checkbox])) {cursor:pointer; touch-action:manipulation}
-  button, summary {
-    display:inline-flex; align-items:center; gap:7px; justify-content:center;
-    width:fit-content; max-width:100%; min-height:var(--control); padding:6px 12px;
-    color:var(--color-ink); background:white; box-shadow:var(--lift);
-    font-size:14px; font-weight:500; border-radius:6px; line-height:1.4;
-    transition:background-color .15s, box-shadow .15s, transform .15s;
-  }
+  summary, .consent button {@apply inline-flex w-fit max-w-full min-h-(--control) items-center justify-center gap-2 rounded-md text-sm font-medium transition-colors}
+  .consent button {@apply disabled:opacity-50 disabled:cursor-not-allowed border bg-background px-3 py-1.5 shadow-xs}
   *,::before,::after {border-color:var(--color-border)}
   svg {flex:none; pointer-events:none}
-  summary {display:inline-flex; box-shadow:none; padding:6px 0; background:none}
+  summary {@apply py-1.5}
   summary::before {content:""; width:7px; height:7px; border:solid currentColor; border-width:1.5px 1.5px 0 0; transform:rotate(45deg); margin:0 6px 0 3px}
   details[open] > summary::before {transform:rotate(135deg)}
   :focus-visible {outline:3px solid var(--color-ring); outline-offset:3px}
-  :is(button,input,select,textarea):disabled {opacity:.55; cursor:default}
-  :is(button:enabled,a[data-slot="button"]):active {transform:scale(.97)}
   form {display:grid; gap:10px; align-content:start}
-  label {display:block; font-size:14px; font-weight:530}
-  :is(input:not([type=checkbox],[type=radio]),select,textarea) {
-    display:block; font-weight:400; width:100%; max-width:100%; min-width:0; min-height:var(--control);
-    background:white; border:1px solid oklch(35% .025 260 / .23); border-radius:6px; padding:6px 10px;
-    box-shadow:inset 0 1px 2px oklch(20% .03 260 / .03);
-  }
   label > :is(input:not([type=checkbox],[type=radio]),[data-slot="native-select-wrapper"],textarea) {margin-top:6px}
   label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:6px}
   form > label + :is(input,textarea,[data-slot="native-select-wrapper"]) {margin-top:-4px}
-  label:has(input:is([type=checkbox],[type=radio])) {display:flex; align-items:center; gap:9px; min-height:var(--control)}
-  input:is([type=checkbox],[type=radio]) {accent-color:var(--accent); width:17px; height:17px; flex:none}
-  textarea {resize:vertical}
-  input[readonly] {background:var(--color-paper)}
-  input::placeholder, textarea::placeholder {color:var(--color-subtle)}
+
+  input[readonly] {@apply bg-muted/50}
   [role=status]:empty {display:none}
-  details[open] > * + *, .panel > * + *, body > main > * + * {margin-top:10px}
-  dialog {margin:auto; padding:28px; width:min(92vw,32rem); border-radius:12px; box-shadow:0 16px 56px #18181b26,var(--lift)}
-  dialog::backdrop {background:oklch(20% .025 260 / .36)}
+  details[open] > * + *, [data-slot=card] > * + *, body > main > * + * {margin-top:10px}
   ol {list-style:decimal; padding-left:1.5em}
   iframe {width:100%; min-height:68vh}
   body > main,body > header {width:min(90%, 52rem); margin:40px auto}
   @media (hover:hover) and (pointer:fine) {
-    button:enabled:hover {background:var(--color-paper)}
+    .consent button:enabled:hover {@apply bg-accent}
     a:not(.brand,[data-slot="button"]):hover {text-decoration:underline}
     summary:hover {color:var(--accent)}
   }
@@ -94,134 +81,152 @@
   }
   @media (prefers-reduced-motion:reduce) {
     *,*::before,*::after {transition:none!important; animation:none!important}
-    :is(button:enabled,a[data-slot="button"]):active {transform:none}
   }
 }
 @layer components {
+  .empty-state {display:grid;gap:10px;justify-items:center;text-align:center;padding:32px 8px;color:var(--color-subtle)}
+  .empty-state h2 {font-size:16px;color:var(--color-ink)}
+  .empty-state p {max-width:38ch}
   .muted, .quiet {color:var(--color-subtle)}
-  .panel {background:white; border:1px solid var(--color-border); border-radius:10px; box-shadow:var(--shadow-xs); padding:16px}
-  .panel:where(form,.stack,.flex) > * {margin-top:0}
+  [data-slot=card] {@apply rounded-xl border bg-card p-4 text-card-foreground shadow-xs}
+  [data-slot=card]:where(form,.stack,.flex) > * {margin-top:0}
   .stack,.card-stack,.app-workspace,.connection-layout {display:grid; gap:14px; align-content:start}
-  .row,.actions,.section-heading,.app-heading,.brand,.rail,#navigation,#navigation a,.view-picker {
+  .row,.actions,.section-heading,.app-heading,.brand,.rail,#navigation,#navigation a {
     display:flex; flex-wrap:wrap; gap:10px; align-items:center;
   }
-  .section-heading,.app-heading {justify-content:space-between}
+  .section-heading {justify-content:space-between}
   .skip-link {position:fixed;z-index:5; top:8px; left:8px; padding:10px; background:white}
   .skip-link:not(:focus) {clip-path:inset(50%);pointer-events:none}
-  .bar {background:var(--color-paper);border-bottom:1px solid var(--color-line)}
+  .bar {background:var(--color-sidebar);border-bottom:1px solid var(--color-line)}
   .rail,#workspace {width:min(1080px,93%);margin:auto}
   .rail {min-height:64px;justify-content:space-between}
   .brand {color:var(--color-ink);font-size:18px;font-weight:700;letter-spacing:-.045em;min-height:var(--control);gap:8px}
-  #instance-name {max-width:15ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #instance-icon {border-radius:7px}
-  #navigation {gap:3px}
-  #navigation a,.view-picker button,#app-list button {color:var(--color-subtle);padding:0 9px;min-height:var(--control);box-shadow:none;background:none;font-size:14px;border-radius:6px;gap:8px;font-weight:520}
-  #navigation a[aria-current] {color:var(--color-ink);background:var(--color-zinc-200)}
-  #navigation a[aria-current] svg {color:var(--color-brand)}
-  #navigation a {flex-wrap:nowrap;transition:background-color 120ms,color 120ms}
+  .workspace-brand {display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .workspace-brand .brand {min-width:0;flex-wrap:nowrap;gap:10px}
+  .brand img {flex:none;border-radius:8px}
+  .brand-copy,.profile-copy {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;text-align:left;line-height:1.35}
+  .brand-copy small,.profile-copy small {font-size:12px;font-weight:450;letter-spacing:0;color:var(--color-muted-foreground)}
+  #instance-name,.profile-copy bdi {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #navigation {gap:2px}
+  .destinations {display:contents}
+  #navigation a {
+    flex-wrap:nowrap;gap:10px;min-height:var(--control);border-radius:7px;
+    color:var(--color-neutral-700);font-weight:500;transition:background-color 120ms,color 120ms
+  }
+  #navigation a[aria-current] {background:color-mix(in oklab,var(--color-foreground) 7%,transparent);color:var(--color-foreground);font-weight:550}
+  #navigation a:has([data-slot=badge]) {color:var(--color-foreground);font-weight:600}
+  #navigation [data-slot=badge] {margin-left:auto}
+  .rail :focus-visible {outline-width:2px;outline-offset:-2px}
+  .brand {border-radius:7px}
+  #navigation .profile {padding:8px;gap:9px;min-width:0;min-height:54px}
+  .profile-copy {flex:1}
+  .profile-copy bdi {color:var(--color-ink);font-weight:550}
+  .avatar {display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:50%;background:var(--color-neutral-200);color:var(--color-primary);font-size:13px;font-weight:600}
   #workspace {padding:clamp(20px,2.6vw,36px) 0 64px;outline:none}
   #workspace:has(.apps-layout) #heading {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
   #message {margin:10px 0 24px;font-size:14px}
   #message.quiet {margin:0;color:var(--color-subtle);font-size:12px;position:absolute;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  .page-title {margin-bottom:14px}
+  .page-title {@apply mb-4}
   #workspace:has(.apps-layout) .page-title {margin:0}
-  .tabs {display:flex;gap:24px;border-bottom:1px solid var(--color-line);margin:-4px 0 16px}
-  .tabs a {color:var(--color-subtle);font-size:14px;font-weight:550;padding:7px 0;min-height:var(--control);border-bottom:2px solid transparent}
-  .tabs a[aria-current] {color:var(--accent);border-color:currentColor}
+  .tabs {@apply flex w-fit max-w-full items-center rounded-lg bg-muted p-[3px] text-muted-foreground}
   .guest #workspace {max-width:420px;padding-top:10vh}
   .guest .rail {justify-content:center}
   .shell:not(.guest) {background:white;min-height:100dvh}
   @media(min-width:961px) {
     .shell:not(.guest) {display:grid;grid-template-columns:var(--rail) minmax(0,1fr);align-items:start}
-    .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;overflow:auto;border:0;border-right:1px solid var(--color-line)}
-    .shell:not(.guest) .rail {display:grid;grid-template-rows:auto 1fr auto;align-items:start;gap:16px;padding:14px 10px 48px;width:auto;min-height:100%}
-    .brand {padding-left:7px}
-    #navigation {display:flex;flex-direction:column;align-items:stretch;align-self:stretch;flex-wrap:nowrap}
-    #navigation a:is(#members-link,[href$="approvals"] + [href$="profile"]) {margin-top:auto}
-    #navigation a[href$="approvals"] {margin-top:6px}
+    .shell:not(.guest) .bar {position:sticky;top:0;height:100dvh;overflow-y:auto;scrollbar-width:thin;border:0;border-right:1px solid var(--color-line);z-index:3}
+    .shell:not(.guest) .rail {display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;align-items:start;gap:18px;padding:16px 12px 12px;width:auto;min-height:100%}
+    .workspace-brand {padding-left:7px}
+    .brand-copy {font-size:16px;letter-spacing:-.035em;font-weight:650}
+    #navigation {flex-direction:column;align-items:stretch;align-self:stretch;flex-wrap:nowrap}
+    #navigation a {min-height:max(38px,var(--control));padding-inline:12px}
+    #navigation a:not([aria-current],:has([data-slot=badge])) svg {color:var(--color-muted-foreground)}
+    #preferences {margin-top:auto;padding-top:24px}
+    #account-links {display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+    .identity {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px;border-top:1px solid var(--color-border);padding-top:8px}
+    #leave {width:var(--control);padding:0}
+    #leave span {display:none}
+    .compact .identity {grid-template-columns:1fr;justify-items:stretch}
+    .compact #leave {width:100%;min-height:44px}
     #workspace {margin-block:0}
-    #message.quiet {position:fixed;bottom:0;left:0;width:calc(var(--rail) - 1px);background:var(--color-paper);padding:12px 14px}
+    #message.quiet {position:fixed;bottom:0;left:0;width:1px;height:1px;clip-path:inset(50%)}
+    .shell.compact {--rail:68px}
+    .compact .workspace-brand {padding:0;flex-direction:column;gap:6px}
+    .compact .brand-copy,.compact .nav-label,.compact .profile-copy {display:none}
+    .compact #navigation a {anchor-name:--item;anchor-scope:--item;position:relative;justify-content:center;padding-inline:0;min-height:44px}
+    .compact #navigation a:has([data-slot=badge]) {flex-direction:column;gap:2px}
+    .compact #navigation [data-slot=badge] {margin:0}
+    .compact #navigation a.hint:is(:hover,:focus-visible)::after {
+      content:attr(aria-label);position:fixed;left:calc(var(--rail) + 6px);white-space:nowrap;
+      padding:5px 9px;border-radius:6px;background:var(--color-primary);
+      color:var(--color-primary-foreground);font-size:12px;pointer-events:none
+    }
+    @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+      .compact #navigation a.hint:hover:not(:focus-visible)::after {animation:show-hint 100ms ease-out 350ms backwards}
+      @keyframes show-hint {from {opacity:0}}
+    }
+    @supports (anchor-scope:--item) {
+      .compact #navigation a::after {position-anchor:--item;top:anchor(center);transform:translateY(-50%)}
+    }
+    .compact #open-release-notice span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   }
+
   .apps-layout {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
-  .directory #app-list li + li {border-top:1px solid var(--color-line);padding-top:2px}
   #workspace:has(.welcome) .page-title {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
-  .directory aside {display:grid; gap:16px}
-  .directory #app-list {display:grid; gap:2px; white-space:normal}
-  .directory .app-icon {width:30px; height:30px; font-size:15px}
-  .directory #create-app {max-width:360px}
-  .app-icon {display:grid; place-items:center; width:25px; height:25px; background:white; color:var(--accent); border-radius:7px; box-shadow:var(--lift); font-size:12px; flex:none}
-  .find-app {position:relative}
-  .find-app svg {position:absolute; top:50%; transform:translateY(-50%); left:10px; color:var(--color-subtle)}
-  .app-heading {justify-content:flex-start}
-  #open-app-page {margin-left:auto; background:none; box-shadow:none; color:var(--color-subtle); padding-inline:6px; min-height:var(--control); font-size:13px}
-  .app-state {display:flex; gap:6px; align-items:center; color:var(--color-subtle); font-size:12px}
-  .app-state::before {content:""; width:7px; height:7px; border-radius:50%; background:currentColor}
-  .app-state.live::before {background:oklch(56% .14 159)}
   #app-workspace:has([hidden] #tool-input-request, [hidden] #tool-approval) [data-app-view="tools"]::after {content:""; width:7px; height:7px; background:var(--accent); border-radius:50%}
-  .view-picker {gap:18px; border-bottom:1px solid var(--color-line); margin-top:-12px}
-  .view-picker button {border-color:transparent}
-  .view-picker [aria-pressed=true] {color:var(--color-ink); border-color:currentColor}
-  #create-app-options summary::before {display:none}
-  #create-app-options summary {color:var(--color-subtle); gap:8px; padding-left:10px}
-  .record-list > li, #run-list > li, #jobs > li, #recurring-schedules > li {padding:10px 0; border-top:1px solid var(--color-line)}
-  .tool-field,.tool-fields {display:grid; gap:9px}
+  .record-list > li, #jobs > li, #recurring-schedules > li {padding:10px 0; border-top:1px solid var(--color-line)}
+  .tool-field,.tool-fields {@apply grid gap-1.5}
   .tool-fields > .tool-group > legend {font-size:14px; color:var(--color-subtle); margin-bottom:8px}
   .tool-field-name {text-transform:capitalize}
-  .tool-mode,.tool-description {color:var(--color-subtle); font-size:14px}
-  .tool-mode {margin-top:8px; width:fit-content; font-size:13px}
+  .tool-description {@apply text-sm text-muted-foreground}
   .tool-fields > .tool-group:has(> .field-stack:empty) {display:none}
   .tool-request .tool-fields > .tool-group {padding:0}
   .tool-request .tool-fields > .tool-group > legend {position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden}
-  .tool-request .tool-field {gap:6px}
-  .tool-description {margin-top:-6px}
-  #run-tool textarea[spellcheck=true] {font:inherit}
   #schedule-options {padding-block:8px}
   #schedule-options[open] {padding-bottom:24px}
   #schedule-options > summary {width:100%; justify-content:start}
-  #run-tool {gap:16px}
-  .run-feedback {padding:20px; border-radius:12px; background:var(--color-paper)}
-  #tool-feedback h3 {display:flex; align-items:center; gap:9px}
-  #tool-feedback .success { display:grid; place-items:center; border-radius:50%; font-size:14px; width:22px; height:22px; color:white; background:oklch(49% .105 163)}
-  #tool-approval,.approval-proposal {background:oklch(97% .035 83); padding:18px; border-radius:10px}
-  .tool-error {color:oklch(45% .18 24)}
-  .app-heading h2 {font-size:21px; letter-spacing:-.03em}
-  #create-app-options {border-top:1px solid var(--color-line); padding-top:6px}
-  .panel form, .panel fieldset {max-width:680px}
-  .panel:has(>h2) > h2 {margin-bottom:8px}
-  .panel dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}
+  .tool-error {@apply text-destructive}
+  [data-slot=card] form, [data-slot=card] fieldset {max-width:680px}
+  [data-slot=card]:has(>h2) > h2 {margin-bottom:8px}
+  [data-slot=card] > dl > div {display:grid; grid-template-columns: minmax(90px,25%) 1fr; gap:14px; padding:7px 0}
 
   @media (hover:hover) and (pointer:fine) {
-    #navigation a:hover,.view-picker button:hover,#app-list button:hover {background:oklch(95% .008 165); color:var(--color-ink); text-decoration:none}
+    #navigation a:hover {text-decoration:none}
+    #navigation a:not([aria-current]):hover {background:var(--color-sidebar-accent);color:var(--color-ink)}
   }
   @media (max-width:960px) {
-    .rail {gap:0;padding-top:6px}
-    #instance-name {max-width:29vw}
-    #navigation {flex-basis:100%;min-width:0;padding-bottom:6px}
-    #navigation {display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between;gap:0}
-    #navigation a {padding:0 4px;justify-content:center;gap:4px;font-size:clamp(12px,3.55vw,14px)}
+    .rail {gap:0;padding-top:6px;position:relative}
+    .shell:not(.guest) .rail {display:grid;grid-template-columns:minmax(0,1fr) auto 44px}
+    #release-notice {grid-column:1/-1}
+    .workspace-brand small {display:none}
+    .workspace-brand img {width:26px;height:26px}
+    #navigation {display:contents}
+    .destinations {grid-area:2/1/3/-1;padding-bottom:6px;display:flex;justify-content:space-between}
+    #navigation a {min-height:44px;padding:0 4px;justify-content:center;gap:4px;font-size:clamp(12px,3.55vw,14px)}
     #navigation a svg {display:none}
-    #navigation a[href$="approvals"] {position:absolute;top:7px;right:calc(4% + 52px);padding-inline:8px;font-size:14px}
-    #navigation a:nth-child(n+6) {grid-column:span 2}
-    #navigation:not(.expanded) a:nth-child(n+6) {display:none}
+    #navigation a[href$="approvals"] {padding-inline:8px;font-size:14px}
+    #menu {width:44px;height:44px}
+    #menu[aria-expanded=false] + #account-links {display:none}
+    #account-links {
+      position:absolute;z-index:2;right:0;top:calc(100% + 4px);max-height:calc(100dvh - 120px);overflow-y:auto;
+      width:224px;padding:4px;background:var(--color-background);border-radius:10px;
+      box-shadow:var(--lift),0 8px 24px #18181b14
+    }
+    #account-links a {justify-content:start;padding-inline:10px;gap:10px;min-height:44px;font-size:14px}
+    #account-links a svg {display:block}
+    #leave {width:100%;justify-content:start;padding-inline:10px;min-height:44px;gap:10px}
+    #account-links a + .identity {border-top:1px solid var(--color-border);margin-top:4px;padding-top:4px}
     #workspace {padding-top:14px; width:92%}
     #message.quiet {width:1px;height:1px;clip-path:inset(50%)}
-    .app-heading h2 {font-size:22px}
-    .app-heading .app-state {font-size:0}
-    .view-picker {margin-top:0}
-    .find-app {grid-column:1 / -1}
-    .view-picker {gap:4px 10px}
     .app-workspace {gap:12px}
   }
 }
 
 @layer utilities {
-  #app-list button {
-    width:100%; min-height:52px; flex-shrink:1; justify-content:flex-start; text-align:left;
-    padding:7px 9px; gap:10px; color:var(--color-ink)
-  }
-  .view-picker button {border-radius:0; padding:0 4px; border-bottom-width:2px}
+  #sidebar-toggle {color:var(--color-muted-foreground)}
   @media (min-width:961px) { #menu {display:none} }
-  @media (max-width:760px) { .view-picker button {font-size:13px; padding-inline:0} }
+  @media (max-width:960px) { #sidebar-toggle {display:none} }
+
 }
 @layer components {
   .consent > header, .consent > main {width:min(92%,38rem); margin:28px auto}

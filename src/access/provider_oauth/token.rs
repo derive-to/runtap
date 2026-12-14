@@ -27,7 +27,7 @@ impl Drop for Material {
 }
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct TokenBundle {
+pub(in crate::access) struct TokenBundle {
     pub(super) identity: String,
     pub(super) expires_at: Option<u64>,
     pub(super) material: Material,
@@ -35,27 +35,32 @@ pub(super) struct TokenBundle {
 }
 
 impl TokenBundle {
-    pub(super) fn encode(&self) -> std::result::Result<Zeroizing<Vec<u8>>, AccountError> {
+    pub(in crate::access) fn encode(
+        &self,
+    ) -> std::result::Result<Zeroizing<Vec<u8>>, AccountError> {
         serde_json::to_vec(self)
             .map(Zeroizing::new)
             .map_err(|_| AccountError::Cipher)
     }
 
-    pub(super) fn decode(bytes: &[u8]) -> std::result::Result<Self, AccountError> {
+    pub(in crate::access) fn decode(bytes: &[u8]) -> std::result::Result<Self, AccountError> {
         serde_json::from_slice::<Self>(bytes).map_err(|_| AccountError::Cipher)
     }
 
-    pub(super) fn identity(&self) -> &str {
+    pub(in crate::access) fn identity(&self) -> &str {
         &self.identity
     }
 
+    pub(in crate::access) fn can_refresh(&self) -> bool {
+        !self.grant.requires_refresh_token() || self.refresh_token().is_some()
+    }
+
+    pub(in crate::access) fn expires_without_refresh(&self) -> bool {
+        self.expires_at.is_some() && !self.can_refresh()
+    }
+
     pub(super) fn expires_soon(&self, when: u64) -> bool {
-        let margin = if self.grant.requires_refresh_token() && self.material.refresh_token.is_none()
-        {
-            0
-        } else {
-            30
-        };
+        let margin = if self.can_refresh() { 30 } else { 0 };
         self.expired(when.saturating_add(margin))
     }
 

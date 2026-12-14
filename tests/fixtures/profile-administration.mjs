@@ -45,8 +45,9 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   try {
     db.prepare(`INSERT INTO provider_oauth_clients
       VALUES (?,?,'Retirement fixture','https://fixture.invalid','https://fixture.invalid/authorize',
-        'https://fixture.invalid/token','fixture-public','none','https://fixture.invalid/resource',
-        '[]',NULL,NULL,'everyone',1)`).run(registration, identity.subject);
+        'https://fixture.invalid/token','fixture-public','none',NULL,NULL,0,1)`).run(registration, identity.subject);
+    db.prepare(`INSERT INTO provider_oauth_client_access(client,resource,scopes,audience)
+      VALUES (?, 'https://fixture.invalid','[]','everyone')`).run(registration);
   } finally { db.close(); }
   const clients = async page => (await (await api(page, origin, "/api/provider-oauth/clients", "GET")).json()).clients;
   assert.ok((await clients(operator)).some(client => client.id === registration));
@@ -60,7 +61,7 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   assert.equal((await demoted).status(), 204);
   assert.ok(!(await clients(operator)).some(client => client.id === registration));
   const ownClient = (await clients(member)).find(client => client.id === registration);
-  assert.equal(ownClient.audience.type, "private");
+  assert.equal(ownClient.access[0].audience.type, "private");
   await api(member, origin, "/api/members", "GET", undefined, 403);
   const oldInvite = new URLSearchParams(new URL(pending.link).hash.slice(1));
   await api(operator, origin, "/api/enroll", "POST", {

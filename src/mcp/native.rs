@@ -15,7 +15,8 @@ use crate::{
     apps::{
         AppStore, StoreError, manifest,
         runtime::{
-            AppRuntime, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, provider_retry_guidance,
+            AppRuntime, InvocationError, InvokeAs, PROVIDER_GONE_GUIDANCE, RUNNER_BUSY_GUIDANCE,
+            RUNNER_DEADLINE_GUIDANCE, provider_retry_guidance,
         },
     },
     jobs::JobStore,
@@ -137,7 +138,9 @@ impl PublishedTools {
             host.apps.clone(),
             host.public_http.clone(),
         )?;
-        tools.workspace = Some(Arc::new(super::workspace::Workspace::new(host.clone())));
+        let workspace = super::workspace::Workspace::new(host.clone(), tools.approvals.clone());
+        workspace.recover_plans()?;
+        tools.workspace = Some(Arc::new(workspace));
         Ok(tools)
     }
 
@@ -274,6 +277,7 @@ impl super::Mcp {
         forms: Option<Arc<dyn crate::elicitation::FormDelivery>>,
     ) -> Result<ToolOutcome, ErrorData> {
         let query = matches!(invocation, super::Invocation::Query);
+        let report = |error| invocation_error(error, &self.origin, actor, access);
         if crate::remote::connector_id(&access.app) {
             if query {
                 return Err(ErrorData::invalid_params(
@@ -293,13 +297,7 @@ impl super::Mcp {
                         .as_ref()
                         .is_some_and(|data| data["reason"] == "account_outside_connection")
                     {
-                        invocation_error(
-                            InvocationError::Account(
-                                crate::access::AccountError::OutsideConnection,
-                            ),
-                            &self.origin,
-                            &access.app,
-                        )
+                        report(InvocationError::Account(AccountError::OutsideConnection))
                     } else {
                         error
                     }
@@ -319,7 +317,7 @@ impl super::Mcp {
                 None,
             )
             .await
-            .map_err(|error| invocation_error(error, &self.origin, &access.app))?
+            .map_err(report)?
             .with_forms(forms);
         if query && !prepared.proposal().read_only {
             return Err(ErrorData::invalid_params(
@@ -336,15 +334,26 @@ impl super::Mcp {
             .submit(runtime, prepared, program)
             .await
             .map_err(|error| match error {
-                SubmitError::Invocation(error) => {
-                    invocation_error(error, &self.origin, &access.app)
-                }
+                SubmitError::Invocation(error) => report(error),
                 SubmitError::Approval(error) => error,
             })
     }
 }
 
-pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) -> ErrorData {
+pub(super) fn setup_url(origin: &str, app: &str, tool: &str) -> String {
+    format!("{origin}/apps?app={app}&view=access&tool={tool}")
+}
+
+pub(super) fn connection_url(origin: &str, actor: &AuthorizedAgent) -> String {
+    format!("{origin}/connection?grant={}", actor.grant_id())
+}
+
+pub(super) fn invocation_error(
+    error: InvocationError,
+    origin: &str,
+    actor: &AuthorizedAgent,
+    access: &ToolAccess,
+) -> ErrorData {
     if let InvocationError::ProviderStatus {
         status,
         retry_after_seconds: Some(seconds),
@@ -381,17 +390,17 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
         ),
         InvocationError::Account(AccountError::MissingLink) => (
             "account_required",
-            "Connect an account and link it to this app in the dashboard.",
+            "This tool needs an account. The user can connect one or select an existing account.",
             true,
         ),
         InvocationError::Account(AccountError::OutsideConnection) => (
             "account_outside_connection",
-            "Allow the linked personal account for this app in the MCP connection settings.",
+            "This agent cannot use the selected account. The user can review it under Manage access → Personal accounts.",
             true,
         ),
         InvocationError::Account(AccountError::Reconnect) => (
             "account_reconnect",
-            "Reconnect the linked provider account in the dashboard.",
+            "The account owner should check the app’s account links. Reconnect if offered or connect a new account.",
             true,
         ),
         InvocationError::Store(StoreError::StaleVersion) => (
@@ -409,16 +418,10 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
             "This app is running work. Try again when it finishes.",
             false,
         ),
-        InvocationError::Runner(RunnerError::Busy) => (
-            "busy",
-            "The app runner is busy. Retry after the current work finishes.",
-            false,
-        ),
-        InvocationError::Runner(RunnerError::Deadline) => (
-            "deadline",
-            "The app ran out of time. Check Activity before retrying.",
-            false,
-        ),
+        InvocationError::Runner(RunnerError::Busy) => ("busy", RUNNER_BUSY_GUIDANCE, false),
+        InvocationError::Runner(RunnerError::Deadline) => {
+            ("deadline", RUNNER_DEADLINE_GUIDANCE, false)
+        }
         InvocationError::Account(AccountError::ProviderUnavailable)
         | InvocationError::Runner(RunnerError::CapabilityRefused)
         | InvocationError::Network(_) => (
@@ -430,7 +433,7 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
             status: 401 | 403, ..
         } => (
             "provider_denied",
-            "The provider denied the request. Reconnect the account or check its provider permissions.",
+            "The provider denied the request. Check the linked account and its provider permissions.",
             false,
         ),
         InvocationError::ProviderStatus { status: 404, .. } => (
@@ -469,9 +472,9 @@ pub(super) fn invocation_error(error: InvocationError, origin: &str, app: &str) 
     };
     let action = match reason {
         "account_required" | "account_reconnect" => {
-            Some(format!("{origin}/apps?app={app}&view=access"))
+            Some(setup_url(origin, &access.app, &access.tool))
         }
-        "account_outside_connection" => Some(format!("{origin}/connection")),
+        "account_outside_connection" => Some(connection_url(origin, actor)),
         _ => None,
     };
     let mut data = json!({"reason": reason});

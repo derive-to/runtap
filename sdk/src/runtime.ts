@@ -67,6 +67,7 @@ function networkDeclarations<Accounts extends AccountSlots, Tools extends ToolSc
       [slot, {
         scope: requirement.scope,
         origin: originOf(requirement.origin),
+        ...(requirement.purpose === undefined ? {} : { purpose: requirement.purpose }),
         ...(requirement.many === true ? { many: true } : {}),
         ...(typeof requirement.health === "function" ? { health: true } : {}),
         ...(requirement.authorization === undefined ? {} : { authorization: requirement.authorization }),
@@ -83,6 +84,12 @@ export function inspectApp<Accounts extends AccountSlots, Tools extends ToolSche
   const tools = Object.entries(app.tools).map(([name, tool]) => ({
     name,
     input: tool.input,
+    ...(tool.network === undefined ? {} : {
+      network: {
+        accounts: tool.network.accounts ?? [],
+        publicOrigins: (tool.network.publicOrigins ?? []).map(originOf),
+      },
+    }),
     ...(typeof tool.approval === "function"
       ? { approval: true, approvalPolicy: "input" }
       : tool.approval === undefined ? {} : { approval: tool.approval }),
