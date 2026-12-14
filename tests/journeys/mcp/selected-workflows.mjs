@@ -294,6 +294,12 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     )).find(row => row.id === id);
     assert.deepEqual((await api(path + "/workflows/" + active.last_workflow)).steps.map(s => s.state),
       ["completed", "awaiting_approval"]);
+    const detail = (await client.callTool({ name: "runtap_read", arguments: { topic: "schedules", schedule: id } })).structuredContent;
+    assert.deepEqual(detail.schedules[0].last_run.steps.map(step => [step.tool, step.state]),
+      [[app + ".gate", "completed"], [app + ".archive", "awaiting_approval"]]);
+    assert.match(detail.runs_url, new RegExp("schedule=" + id));
+    assert.match(detail.next, /pending decision/);
+    assert.ok(!JSON.stringify(detail).includes(archive.slice(0, 8)));
     const control = path + "/schedules/" + id;
     await api(control, "PATCH", {paused: true});
     await api(path + "/accounts/archive", "PUT", {unlink: archive});
@@ -312,6 +318,10 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     assert.ok(metadata);
     assert.ok(!metadata.steps.some((step) => step.accounts || step.selected_accounts));
     assert.ok(!JSON.stringify(metadata).includes(archive.slice(0, 8)));
+    const ongoing = (await client.callTool({ name: "runtap_read", arguments: { topic: "schedules" } })).structuredContent;
+    assert.ok(ongoing.schedules.some(row => row.id === digest.id));
+    assert.ok(!JSON.stringify(ongoing).includes(archive.slice(0, 8)));
+    assert.ok(!JSON.stringify(ongoing).includes(work.slice(0, 8)));
     assert.deepEqual(await runs(), []);
     console.log(
       "PASS restricted workspace proposals, stale policy and selected accounts inherited by a child workflow.",

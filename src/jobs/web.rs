@@ -189,7 +189,7 @@ async fn schedule(
 }
 
 #[derive(Default, Deserialize)]
-struct AutomationQuery {
+pub(crate) struct AutomationQuery {
     #[serde(default)]
     after: String,
     id: Option<String>,
@@ -197,13 +197,13 @@ struct AutomationQuery {
 }
 
 #[derive(Serialize)]
-struct Automation {
+pub(crate) struct Automation {
     #[serde(flatten)]
-    rule: RecurringSchedule,
+    pub(crate) rule: RecurringSchedule,
     #[serde(skip_serializing_if = "Option::is_none")]
     app_name: Option<String>,
-    can_control: bool,
-    retired: bool,
+    pub(crate) can_control: bool,
+    pub(crate) retired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     issue: Option<&'static str>,
 }
@@ -264,7 +264,7 @@ async fn automations(
     .await
 }
 
-fn visit_automations(
+pub(crate) fn visit_automations(
     state: &HostState,
     actor: &Principal,
     query: AutomationQuery,
@@ -503,6 +503,109 @@ pub(crate) async fn workspace_schedules(
         return Err(ApiError::not_found());
     }
     serde_json::to_value(page).map_err(|_| ApiError::internal())
+}
+
+impl Automation {
+    fn summary(&self) -> Value {
+        let rule = &self.rule;
+        let tools = if rule.steps.is_empty() {
+            vec![format!("{}.{}", rule.app_id, rule.tool)]
+        } else {
+            rule.steps
+                .iter()
+                .map(|step| format!("{}.{}", step.app_id, step.tool))
+                .collect()
+        };
+        let mut item = json!({
+            "id": rule.id, "app_id": rule.app_id, "name": rule.name, "tools": tools,
+            "run_as": rule.run_as, "paused": rule.paused, "next_due": rule.next_due,
+            "last_state": rule.last_state,
+        });
+        match &rule.cadence {
+            Cadence::Calendar { cron } => item["cron"] = json!(cron),
+            Cadence::Interval { every_seconds } => item["every_seconds"] = json!(every_seconds),
+        }
+        if let Some(issue) = self.issue {
+            item["issue"] = json!(issue);
+        }
+        if let Some(failure) = rule.last_failure {
+            item["last_failure"] = json!(failure);
+        }
+        item
+    }
+}
+
+pub(crate) async fn workspace_automations(
+    state: HostState,
+    agent: AuthorizedAgent,
+    app: Option<String>,
+    schedule: Option<String>,
+    after: Option<String>,
+) -> Reply<Value> {
+    blocking(move || {
+        const PAGE: usize = 25;
+        let query = AutomationQuery {
+            after: after.unwrap_or_default(),
+            id: schedule.clone(),
+            connection: None,
+        };
+        let actor = agent.principal();
+        let mut rows = Vec::new();
+        let mut editors = BTreeMap::new();
+        visit_automations(&state, actor, query, |row| {
+            let rule = &row.rule;
+            if app.as_ref().is_some_and(|id| id != &rule.app_id)
+                || !row.can_control
+                || (rule.run_as == RunMode::App && !*editors
+                    .entry(rule.app_id.clone())
+                    .or_insert_with(|| state.accounts.workspace_editor(&agent, &rule.app_id).unwrap_or(false)))
+            {
+                return ControlFlow::Continue(());
+            }
+            rows.push(row);
+            if rows.len() > PAGE { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        })?;
+        if schedule.is_some() && rows.is_empty() {
+            return Err(ApiError::not_found());
+        }
+        let mut page = json!({
+            "runs_url": format!("{}/automations", state.origin()),
+            "next": "Use runtap_read with topic schedules and schedule for the last run. Use runtap_request control with app, schedule and command to pause, resume, run or cancel.",
+        });
+        if rows.len() > PAGE {
+            page["next_after"] = json!(rows[PAGE - 1].rule.id);
+        }
+        let mut summaries = Vec::new();
+        for row in rows.into_iter().take(PAGE) {
+            let mut item = row.summary();
+            let rule = row.rule;
+            if schedule.is_some() {
+                page["runs_url"] = json!(format!("{}/apps?app={}&view=runs&schedule={}",state.origin(),rule.app_id,rule.id));
+                page["next"] = json!(match rule.last_state {
+                    Some(super::State::Uncertain | super::State::Failed) => "Check dispatched actions at their destinations before any retry. Completed steps may have saved data or sent messages. Open runs_url for details.",
+                    Some(super::State::AwaitingApproval) => "Share runs_url for the pending decision. Earlier steps may already have completed.",
+                    _ => "For saved data use the app's read tools. Open runs_url for run history.",
+                });
+                if let Some(id) = rule.last_workflow {
+                    let run = state.jobs()?.workflow(&rule.app_id, &id).map_err(job_error)?;
+                    if !run.identity.visible_to(&state.accounts, actor, rule.run_as == RunMode::App).map_err(job_error)? {
+                        return Err(ApiError::not_found());
+                    }
+                    let steps = run.steps.iter().map(|s| json!({
+                        "tool":format!("{}.{}",s.app_id,s.tool), "state":s.state,
+                        "dispatched_at":s.dispatched_at, "finished_at":s.finished_at,
+                    })).collect::<Vec<_>>();
+                    item["last_run"] = json!({"started_at":run.created_at,"state":run.state,"steps":steps});
+                }
+            }
+            summaries.push(item);
+        }
+        if !state.accounts.workspace_allowed(&agent)? {
+            return Err(ApiError::not_found());
+        }
+        page["schedules"] = Value::Array(summaries);
+        Ok(page)
+    }).await
 }
 
 async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {

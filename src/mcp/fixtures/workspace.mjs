@@ -57,6 +57,16 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.ok(flow.id);
   assert.equal(flow.name, plan.name);
   const next = await connect();
+  const active = () => next("runtap_read", { topic:"schedules" });
+  const handoff = await active();
+  const summary = handoff.schedules.find(rule => rule.name === plan.name);
+  assert.equal(summary.app_id, app);
+  assert.equal(summary.id, flow.id);
+  assert.deepEqual(summary.cron, plan.cron);
+  assert.deepEqual(summary.tools, ["teamlog.record"]);
+  assert.match(handoff.next, /runtap_request/);
+  assert.match(handoff.execution, /computer.*awake/i);
+  assert.ok(!JSON.stringify(handoff).includes("weekly"));
   const ownSchedules = () => next("runtap_read", { topic:"schedules", app });
   const [discovered] = (await ownSchedules()).schedules;
   assert.equal(discovered.id, flow.id);
@@ -81,6 +91,7 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.equal(separate.find(rule => rule.id === flow.id).paused, false);
   await assert.rejects(invoke(next, "record", {message:"no interactive access"}));
   await approve(next, await next("runtap_request", {action:"control",app,schedule:scheduled.id,command:"cancel"}), "cancel");
+  assert.deepEqual((await active()).schedules.filter(row => row.app_id === app).map(row => row.id), [flow.id]);
   const source = () => next("runtap_read", { topic:"source", app });
   await assert.rejects(source(), /Request access with edit=true from an app editor to maintain this app/);
   await assert.rejects(next("runtap_status", { request_id:proposal.request_id }), /Request unavailable/);

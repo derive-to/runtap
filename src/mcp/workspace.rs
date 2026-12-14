@@ -43,10 +43,11 @@ pub(super) fn definitions() -> Vec<Tool> {
         search_tool(),
         describe(
             READ,
-            "Inspect an app, get a dashboard starter or SDK examples, test files, or read approved source and schedules.",
+            "Find automations across agents with topic schedules. Also inspect tools, get a dashboard starter or SDK examples, test files and read approved source.",
             json!({
                 "topic":{"type":"string","enum":["app","starter","sdk","check","source","schedules"]},
-                "after":{"type":"string","description":"For schedules, continue from next_after with the same app."},
+                "schedule":{"type":"string","description":"For schedules, omit app to list ongoing work or give a schedule ID for step outcomes. App alone includes cancelled schedules."},
+                "after":{"type":"string","description":"Continue schedules from next_after with the same filters."},
                 "origin":{"type":"string","description":"For app with configuration, supply the service origin."},
                 "section":{"type":"string","description":"SDK title. Omit to list."},
                 "app":{"type":"string"},"tool":{"type":"string","description":"For topic app, omit for a capability and approval overview. Specify one tool only when you need its input schema."},
@@ -206,7 +207,9 @@ impl Mcp {
                 "Provide files as a path-to-text object and optional tests with tool and input."
             }
             Some("source") => "Provide only topic and app.",
-            Some("schedules") => "Provide app and optionally after from the previous page.",
+            Some("schedules") => {
+                "Omit app to list ongoing work. Use schedule for the last run, or after to continue a list."
+            }
             Some("starter") => "Provide only topic starter.",
             Some("sdk") => "Provide topic sdk and an optional section title.",
             _ => "Choose topic app, starter, sdk, check, source or schedules.",
@@ -503,7 +506,7 @@ impl Mcp {
         } else if collision {
             "The installed app and catalog entry with the same ID are different. For the catalog entry, use runtap_request with its request fields and the tools you need."
         } else if browse {
-            "For suggestions, use these descriptions. Catalog entries are available to install. Only granted tools can run now. Search by task or app.tool for details. To build an app use runtap_read topic starter."
+            "Catalog entries can be installed. Only granted tools can run now. Search by task or app.tool. For existing automations use runtap_read topic schedules, for a new app use topic starter."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
             "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
         } else if ids.is_empty() && qualified.is_some() && after.is_empty() {

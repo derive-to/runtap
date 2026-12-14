@@ -25,7 +25,8 @@ pub(super) enum Read {
         app: String,
     },
     Schedules {
-        app: String,
+        app: Option<String>,
+        schedule: Option<String>,
         after: Option<String>,
     },
     App {
@@ -74,9 +75,33 @@ impl Workspace {
                 self.require_editor(actor, &app)?;
                 Ok(json!({"app":app,"base":base,"active":summary.active,"files":files}))
             }
-            Read::Schedules { app, after } => {
-                let mut page = crate::jobs::workspace_schedules(host, actor, &app, after).await?;
-                page["runs_url"] = json!(format!("{}/apps?app={app}&view=runs", host.origin()));
+            Read::Schedules {
+                app,
+                schedule,
+                after,
+            } => {
+                let mut page = if let Some(app) = &app
+                    && schedule.is_none()
+                {
+                    let mut page =
+                        crate::jobs::workspace_schedules(host, actor, app, after).await?;
+                    page["runs_url"] = json!(format!("{}/apps?app={app}&view=runs", host.origin()));
+                    page
+                } else {
+                    crate::jobs::web::workspace_automations(
+                        host.clone(),
+                        actor.clone(),
+                        app,
+                        schedule,
+                        after,
+                    )
+                    .await?
+                };
+                if !host.is_hosted() {
+                    page["execution"] = json!(
+                        "Local schedules run while this computer is awake and Runtap is running."
+                    );
+                }
                 Ok(page)
             }
             Read::App { app, tool, origin } => {
