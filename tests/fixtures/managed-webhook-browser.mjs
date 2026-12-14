@@ -27,8 +27,9 @@ try {
   const origin = ready.split(" ")[1];
   assert.ok(pair.startsWith("Pair " + origin));
   browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
-  const page = await browser.newPage();
-  page.setDefaultTimeout(12_000);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(12_000);
+  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(pair.slice(5));
@@ -68,6 +69,18 @@ try {
   assert.deepEqual((await setup).postDataJSON().state, { provider_id: "manual-provider-registration" });
   await panel.getByText("manual · Webhook ready", { exact: false }).waitFor();
 
+  const access = await context.newPage();
+  access.on("pageerror", error => errors.push(error.message));
+  await access.goto(origin + "/apps?app=hook-ledger&view=access&purpose=member");
+  await access.getByText("Connect another account", { exact: true }).click();
+  await access.getByLabel("Account name", { exact: true }).fill("Separate identity");
+  await access.getByLabel("Provider access token").fill("second-manual-fixture-token");
+  await access.getByRole("button", { name: "Save token account" }).click();
+  await access.getByRole("button", { name: "Add account", exact: true }).click();
+  await access.getByRole("button", { name: "Make Separate identity default" }).waitFor();
+  const linked = () => request("GET", app + "/accounts/member", undefined, 200);
+  assert.equal((await linked()).id, account.id);
+
   const raw = '{ "message": "manual signed record" }';
   const signature = createHmac("sha256", secret).update(raw).digest("hex");
   const deliver = signature => fetch(callback, {
@@ -79,6 +92,11 @@ try {
   assert.equal((await deliver(signature)).status, 200);
   const rows = await request("POST", app + "/tools/deliveries", {}, 200);
   assert.deepEqual(rows, [{ message: "manual signed record" }]);
+  await access.getByRole("button", { name: "Unlink Separate identity" }).click();
+  await access.getByText("Currently linked · Fixture account", { exact: true }).waitFor();
+  assert.equal((await linked()).id, account.id);
+  await access.close();
+  console.log("PASS A second personal account kept the original webhook and signed delivery active.");
   await panel.getByRole("button", { name: "Remove webhook", exact: true }).click();
   await panel.getByRole("button", { name: "Finish removal", exact: true }).click();
   assert.equal((await deliver(signature)).status, 410);

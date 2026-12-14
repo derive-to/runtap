@@ -9,7 +9,7 @@ export function connectionLabel({linked, total, reconnect}: NonNullable<Installa
   return "Connected";
 }
 
-export type AccountLink = { id: string; label: string };
+export type AccountLink = { id: string; label: string; alternative?: boolean };
 export type Account = AccountLink & { provider: string; oauth: boolean; grants?: string[] };
 export type OAuth = {
   version: string;

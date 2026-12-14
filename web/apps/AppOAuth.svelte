@@ -2,6 +2,7 @@
   import ProviderClients from "../access/ProviderClients.svelte";
   import ClientCredentials from "../access/ClientCredentials.svelte";
   import Label from "../ui/label.svelte";
+  import Checkbox from "../ui/checkbox.svelte";
   import Input from "../ui/input.svelte";
   import CopyButton from "../ui/copy-button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
@@ -28,8 +29,12 @@
   let client = $state(untrack(() => choices.length > 1 ? "choose" : choices[0]?.id ?? (options.automatic ? "automatic" : "")));
   const selected = $derived(choices.find(item => item.id === client));
   const missing = $derived(!machine && !available && !manual && !localOwner);
-  const current = $derived(many ? undefined : linked[0]);
-  const reviewed = $derived(many ? linked.find(account => account.id === target) : current);
+  let keepDefault = $state(false);
+  const current = $derived(many ? undefined : linked.find(account => !account.alternative));
+  const existing = $derived(linked.find(account => account.id === target));
+  const canAdd = $derived(!shared && !many && !!current && !existing);
+  const additional = $derived((!many && !!existing?.alternative) || (canAdd && keepDefault));
+  const reviewed = $derived(many || additional ? existing : current);
   let label = $state(untrack(() => options.accounts.length ? "" : service.slice(0, 120)));
   let clientId = $state("");
   let secret = $state("");
@@ -51,6 +56,7 @@
         configuration: options.configuration,
         return_tool: new URLSearchParams(location.search).get("tool"),
         expected_link: reviewed?.id ?? "",
+        add: additional,
         ...(target ? { account_id: target } : { label: label.trim() }),
         client: client === "automatic" ? { automatic: true } : selected ? { id: selected.id, revision: selected.revision } : {
           client_id: clientId, client_secret: authentication === "none" ? undefined : secret, authentication,
@@ -114,10 +120,15 @@
           {/each}
         </NativeSelect>
       {/if}
-      {#if !target && (!client || options.accounts.length)}
+      {#if !target && (!client || options.accounts.length || canAdd)}
         {@render accountName()}
       {/if}
-      {#if many && target && !reviewed}
+      {#if canAdd && current}
+        <Label><Checkbox bind:checked={keepDefault} disabled={locked}/><span>Keep <bdi>{display(current)}</bdi> as my default</span></Label>
+      {/if}
+      {#if additional}
+        <p role="status" class="text-sm">{existing ? "Reconnecting keeps your current links." : "Approve this account on each agent connection that needs it."}</p>
+      {:else if many && target && !reviewed}
         <p role="status">Connecting adds this account {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
       {:else if current && target !== current.id}
         <p role="status">Connecting {target ? "the selected account" : "a new account"} replaces <bdi>{display(current)}</bdi> {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
@@ -134,7 +145,7 @@
           <div class="grid min-w-0 gap-2 pt-2">
             {#if choices.length <= 1}{@render setups()}{/if}
             {#if client}
-              {#if !target && !options.accounts.length}{@render accountName()}{/if}
+              {#if !target && !options.accounts.length && !canAdd}{@render accountName()}{/if}
               {@render permissions()}
               {#if setup}<p>{setup}</p>{/if}
             {/if}

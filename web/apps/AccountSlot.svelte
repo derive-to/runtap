@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
@@ -34,15 +35,19 @@
   let token = $state("");
   let confirmLink = $state(false);
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
-  const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
-  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !confirmLink && !current && !replacement && !definition.many && definition.scope === "personal");
-  const expectedLink = $derived(definition.many ? undefined : current);
+  const personal = $derived(!definition.many && definition.scope === "personal");
+  const multiple = $derived(definition.many || linked.some(link => link.alternative));
+  const primary = $derived(definition.many ? undefined : linked.find(link => !link.alternative));
+  const current = $derived(multiple ? "" : primary?.id ?? "");
+  const direct = $derived(personal && (definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !confirmLink && !linked.length && !replacement);
+  const expectedLink = $derived(definition.many ? undefined : primary?.id ?? "");
+  const addSaved = $derived(personal && !!linked.length && !!selected && selected !== current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
   const collapsible = $derived(linked.length > 0 || (!definition.oauth && accounts.length > 0));
   const owned = $derived(new Map(accounts.map(account => [account.id, account])));
   const display = $derived(accountNames([...visible, ...linked]));
-  const choices = $derived(definition.many ? accounts.filter(account => !linked.some(item => item.id === account.id))
+  const choices = $derived(multiple ? accounts.filter(account => !linked.some(item => item.id === account.id))
     : [...accounts, ...linked.filter(item => !owned.has(item.id))]);
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
@@ -64,7 +69,7 @@
     try {
       const [saved, links] = await Promise.all([
         api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, signal),
-        api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
+        api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, signal),
       ]);
       if (signal.aborted) return;
       linksLoaded = true;
@@ -122,7 +127,7 @@
     onError(error);
   }
 
-  async function update(data: { account: string | null } | { unlink: string }, check?: string) {
+  async function update(data: { account: string | null } | { unlink: string } | { add: string } | { default: string }, check?: string) {
     if (locked || loading || stale) return;
     locked = true;
     try {
@@ -183,7 +188,7 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    if (selected !== current) void update({ account: selected || null }, selected || undefined);
+    if (selected !== current) void update(addSaved ? { add: selected } : { account: selected || null }, selected || undefined);
   }
 </script>
 
@@ -197,7 +202,7 @@
         {#if !failed && oauth && !oauth.accounts.length}
           <p class="text-sm">
             Reconnecting requires a verified identity. To update access here, connect a new account.
-            {#if definition.many}Unlink the old account separately.{/if}
+            {#if multiple}Unlink the old account separately.{/if}
           </p>
         {/if}
       </AccountHealth>
@@ -212,39 +217,55 @@
   {#if replacement}
     <p role="status">Earlier account links don’t match this version. Choosing an account replaces those links. Your saved accounts stay in Connections.</p>
   {/if}
-  {#if !stale && definition.many && linked.length}
+  {#if !stale && multiple && linked.length}
+    {#if personal}
+      <p class="text-sm leading-relaxed text-muted-foreground">
+        {#if !primary}No default account. {/if}
+        The dashboard, webhooks and agents with linked access use the default. Approve other accounts on each agent connection.
+      </p>
+    {/if}
     <ul id="linked-accounts" class="record-list" aria-label="Linked accounts">
       {#each linked as account (account.id)}
         <li>
           <div class="section-heading">
-            <strong><bdi>{display(account)}</bdi></strong>
-            <Button variant="outline" type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</Button>
+            <div class="flex flex-wrap items-center gap-2">
+              <strong><bdi>{display(account)}</bdi></strong>
+              {#if account.id === primary?.id}<Badge variant="secondary">Default</Badge>{/if}
+            </div>
+            <div class="actions">
+              {#if personal && account.alternative}
+                <Button variant="outline" type="button" aria-label={`Make ${display(account)} default`} disabled={locked || loading || stale} onclick={() => update({ default: account.id })}>Make default</Button>
+              {/if}
+              <Button variant="outline" type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</Button>
+            </div>
           </div>
           {@render health(account)}
         </li>
       {/each}
     </ul>
-  {:else if !stale && linked[0]}
+  {:else if !stale && primary}
     <div id="account-health">
-      <p>Currently linked · <strong><bdi>{display(linked[0])}</bdi></strong></p>
-      {@render health(linked[0])}
+      <p>Currently linked · <strong><bdi>{display(primary)}</bdi></strong></p>
+      {@render health(primary)}
     </div>
   {/if}
-  {#if choices.length || loading || failed || linked.length}
+  {#if choices.length || loading || failed || (definition.many && linked.length)}
   <form method="post" onsubmit={save}>
-  <Label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</Label>
+  <Label for="account-id">{multiple ? "Add a connected account" : "Connected account"}</Label>
   {#if loading || stale}
     <NativeSelect id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></NativeSelect>
   {:else}
     <NativeSelect id="account-id" bind:value={selected} disabled={locked || stale}>
-      <option value="">{definition.many ? "Choose an account" : "No account"}</option>
+      <option value="">{multiple ? "Choose an account" : "No account"}</option>
       {#each choices as account (account.id)}<option value={account.id}>{display(account)}</option>{/each}
     </NativeSelect>
   {/if}
-  {#if !loading && !stale && selected !== current && current}
-    <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(linked[0])}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
+  {#if !loading && !stale && addSaved}
+    <p role="status" class="text-sm">{#if primary}<bdi>{display(primary)}</bdi> stays your default. {/if}Approve the added account on each agent connection.</p>
+  {:else if !loading && !stale && selected !== current && primary}
+    <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(primary)}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
-  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</Button>
+  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : addSaved || multiple ? "Add account" : "Save account link"}</Button>
   </form>
   {/if}
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load(undefined, true)}>Retry account lookup</Button>{/if}

@@ -135,6 +135,24 @@ try {
     await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).waitFor({ state: "detached" });
     await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
     console.log("Chromium added a third personal link, showed its authenticated identity, reopened the app and removed that link while keeping the other two.");
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(access + "&purpose=rejected");
+    const picker = page.getByLabel("Connected account", { exact: true });
+    await picker.selectOption({ label: "Owner B" });
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    const row = label => accounts.getByRole("listitem").filter({ has: page.getByText(label, { exact: true }) });
+    await row("Owner B").getByText("Signed in as Owner B", { exact: true }).waitFor();
+    await row("Rejected").getByText("Default", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+    await page.reload();
+    await accounts.getByRole("button", { name: "Make Owner B default" }).click();
+    await row("Owner B").getByText("Default", { exact: true }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink Owner B" }).click();
+    await page.getByText("No default account.", { exact: false }).waitFor();
+    await accounts.getByRole("button", { name: "Make Rejected default" }).click();
+    await page.getByText("Currently linked · Rejected", { exact: true }).waitFor();
+    console.log("Chromium added a saved account, switched the default, and left it empty after unlinking.");
   } else {
     const accountsPage = await page.goto(`${fixture.origin}/accounts`);
     assert.equal(accountsPage.status(), 200);
@@ -193,6 +211,24 @@ try {
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("first-fixture-user", { exact: true }).waitFor();
     console.log("Chromium registered a client, finished signed consent, reopened the linked app slot and ran its provider tool.");
+
+    const work = await session(fixture.cookie, true);
+    await work.setViewportSize({ width: 360, height: 800 });
+    await work.goto(`${fixture.origin}/apps?app=custom-oauth&view=access&purpose=work`);
+    await work.getByText("Connect or reconnect an account", { exact: true }).click();
+    await work.getByLabel("Connection setup", { exact: true }).selectOption({ label: "Browser fixture client · Personal" });
+    await work.getByLabel("New account name", { exact: true }).fill("Work");
+    await work.getByRole("checkbox", { name: "Keep Browser fixture account as my default" }).check();
+    await work.getByRole("button", { name: "Connect custom-oauth", exact: true }).click();
+    await work.getByRole("link", { name: "Authorize fixture account" }).click();
+    await work.getByRole("link", { name: "Return to app access" }).click();
+    await work.getByRole("button", { name: "Check connection for Work" }).click();
+    await work.getByText("Signed in as second-fixture-user", { exact: true }).waitFor();
+    assert.equal(await work.evaluate(() => document.documentElement.scrollWidth), 360);
+    await work.getByRole("button", { name: "Tools", exact: true }).click();
+    await work.getByRole("button", { name: "Run tool", exact: true }).click();
+    await work.getByText("first-fixture-user", { exact: true }).waitFor();
+    console.log("Chromium connected and checked a second OAuth identity while the dashboard kept using the first.");
   }
 } finally {
   await browser.close();
