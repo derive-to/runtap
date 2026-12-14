@@ -183,12 +183,12 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
   await accountHints(page, call, next, approve);
-  await pairedAccess(page, call, next, evidence);
+  await pairedAccess(page, call, next, evidence, proposal.request_id);
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");
 }
 
-async function pairedAccess(page, owner, other, evidence) {
+async function pairedAccess(page, owner, other, evidence, foreign) {
   const grouped = () => other("runtap_request",{action:"access",tools:["journal.list","weekly.stats"]});
   const review = await grouped();
   assert.equal(review.status,"pending");
@@ -208,6 +208,12 @@ async function pairedAccess(page, owner, other, evidence) {
   await page.getByText("Request approved",{exact:true}).waitFor();
   const outcome = await check();
   assert.deepEqual(outcome.results.map(item=>[item.app,item.status]),[["journal","denied"],["weekly","approved"]]);
+  const mixed = await other("runtap_status", {request_id: foreign + "." + review.request_id});
+  assert.deepEqual(mixed.results.slice(1), outcome.results);
+  const [{next, ...unavailable}] = mixed.results;
+  assert.deepEqual(unavailable, {request_id:foreign, status:"unavailable"});
+  assert.match(next, /original connection/);
+  await assert.rejects(other("runtap_status", {request_id:review.request_id + "."}), /Provide one request_id/);
   assert.deepEqual(await other("runtap_query",{tool:"weekly.stats"}),{total:17});
   await assert.rejects(other("runtap_query",{tool:"journal.list"}),/outside the agent grant/);
   console.log("PASS One link for related requests kept separate decisions across refresh. Another connection had no access to the receipts.");

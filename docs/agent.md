@@ -33,7 +33,10 @@ and installing.
   decision. This includes installation when needed. Use `install`
   to choose a custom ID or API origin. For a pending review, end your turn
   with the approval link. Once the user replies, check `runtap_status` by
-  request ID. Check each result and respect a denial. Use `runtap_query` for declared reads
+  request ID. Check each result, even if another decision is pending. Keep
+  approvals and respect denials. Request only expired access that is still
+  needed. If a receipt is unavailable, check your connection and current
+  access first. Use `runtap_query` for declared reads
   and `runtap_call` for writes, with `tool: "app.tool"` and an input object. Access approval does not approve an individual write.
 - When a tool offers several accounts, ask which to use unless the user
   already specified one. Send its ID in `account` alongside `tool` and

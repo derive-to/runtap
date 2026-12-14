@@ -12,7 +12,7 @@ mod tool_scope;
 pub mod users;
 
 pub use pairing::Principal;
-pub(crate) use pairing::{Pairing, digest, local_routes, random_secret};
+pub(crate) use pairing::{Pairing, digest, local_routes, random_secret, secret_syntax};
 
 pub use account_policy::ConnectionAccount;
 pub(crate) use accounts::AccountSelection;

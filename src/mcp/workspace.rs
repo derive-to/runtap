@@ -303,19 +303,9 @@ impl Mcp {
             .and_then(Value::as_str)
             .filter(|_| args.len() == 1)
             .ok_or_else(|| ErrorData::invalid_params("Provide request_id.", None))?;
-        let workspace = self.workspace(actor)?;
-        let mut receipts = Vec::new();
-        for request in id.split('.') {
-            if receipts.len() == 4 {
-                return Err(ErrorData::invalid_params("Provide one request_id.", None));
-            }
-            receipts.push(
-                workspace
-                    .status(actor, request)
-                    .map_err(|e| ErrorData::invalid_params(e.1, None))?,
-            );
-        }
-        Ok(workspace.receipts(receipts))
+        self.workspace(actor)?
+            .statuses(actor, id)
+            .map_err(|e| ErrorData::invalid_params(e.1, None))
     }
 
     pub(super) async fn search_workspace(

@@ -113,7 +113,7 @@ impl Workspace {
             },
             other => other,
         };
-        let (change, mut review, app, tools) = match proposal {
+        let (change, mut review, app, mut tools) = match proposal {
             Proposal::Control {
                 app,
                 schedule,
@@ -187,15 +187,7 @@ impl Workspace {
                 {
                     return Err(ApiError::not_found());
                 }
-                let (version, mut manifest) = host.runtime()?.active_manifest(&app)?;
-                if !edit {
-                    let mut scope: crate::runner::Manifest =
-                        serde_json::from_value(manifest).map_err(|_| ApiError::internal())?;
-                    scope
-                        .retain_tool_network(&tools.iter().map(String::as_str).collect::<Vec<_>>());
-                    scope.tools.retain(|tool| tools.contains(&tool.name));
-                    manifest = json!(scope);
-                }
+                let (version, manifest) = host.runtime()?.active_manifest(&app)?;
                 (
                     Change::Access(version),
                     json!({"action":"access","edit":edit,"manifest":manifest}),
@@ -224,18 +216,26 @@ impl Workspace {
         }
         if let Change::Access(version) = &change {
             let edit = review["edit"] == true;
-            let names = tools.iter().map(String::as_str).collect::<Vec<_>>();
-            let current = if names.is_empty() {
+            let granted = host.accounts.workspace_tools(actor, &app, version, edit)?;
+            let current = if tools.is_empty() {
                 edit && host.accounts.workspace_editor(actor, &app)?
             } else {
-                host.accounts
-                    .workspace_covers(actor, &app, version, &names, edit)?
-                    && host.apps.active_digest(&app)?.as_ref() == Some(version)
+                tools.iter().all(|tool| granted.contains(tool))
             };
             if current {
+                host.apps.require_active(&app, version)?;
                 let mut receipt = json!({"status":"approved","app":app,"tools":tools,"already_granted":true,"version":version});
                 self.describe_access(actor, &mut receipt);
                 return Ok(receipt);
+            }
+            if !edit {
+                tools.retain(|name| !granted.contains(name));
+                let mut scope: crate::runner::Manifest =
+                    serde_json::from_value(review["manifest"].take())
+                        .map_err(|_| ApiError::internal())?;
+                scope.retain_tool_network(&tools.iter().map(String::as_str).collect::<Vec<_>>());
+                scope.tools.retain(|tool| tools.contains(&tool.name));
+                review["manifest"] = json!(scope);
             }
         }
         review["app"] = json!(app);
@@ -289,8 +289,7 @@ impl Workspace {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(internal)?;
-        tx.execute("DELETE FROM workspace_requests WHERE expires_at<=?1", [now])
-            .map_err(internal)?;
+        Approvals::prune_requests(&tx, now).map_err(internal)?;
         let change_json = serde_json::to_string(&change).map_err(|_| ApiError::internal())?;
         let review_json = review.to_string();
         let existing: Option<String> = tx.query_row(
@@ -334,13 +333,40 @@ impl Workspace {
         Ok(receipt)
     }
 
-    pub(super) fn status(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
+    pub(super) fn statuses(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
+        let mut results = Vec::new();
+        for request in id.split('.') {
+            if results.len() == 4 || !crate::access::secret_syntax(request) {
+                return Err(invalid(
+                    "Provide one request_id as returned by runtap_request.",
+                ));
+            }
+            results.push(match self.status(actor, request) {
+                Ok(receipt) => receipt,
+                Err(ApiError(StatusCode::NOT_FOUND, _)) => {
+                    json!({"status":"unavailable","request_id":request,
+                        "next":"Check the original connection and current access before requesting anything again."})
+                }
+                Err(error) => return Err(error),
+            });
+        }
+        if results.iter().all(|r| r["status"] == "unavailable") {
+            return Err(missing());
+        }
+        Ok(self.receipts(results))
+    }
+
+    fn status(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let value: String = db
             .query_row(
-                "SELECT CASE WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END
+                "SELECT CASE WHEN expires_at<=?3 THEN json_object('status','expired','app',review->>'app',
+                                 'action',review->>'action','entry',review->>'entry','tools',review->'tools')
+                         WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END
                  FROM workspace_requests
-             WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3)",
+                 WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3
+                     OR (expires_at>?3-86400000 AND review->>'action' IN ('access','install')
+                         AND receipt->>'status' IN ('pending','expired')))",
                 params![id, actor.grant_id(), now_millis()],
                 |row| row.get(0),
             )
@@ -351,6 +377,22 @@ impl Workspace {
         let mut result: Value = serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
         if result["status"] == "approved" {
             self.describe_access(actor, &mut result);
+        } else if result["status"] == "expired" {
+            let app = result["app"].as_str().ok_or_else(ApiError::internal)?;
+            if self.host.accounts.can_use(app, actor.principal())?
+                && let Some(version) = self.host.apps.active_digest(app)?
+            {
+                let granted = self
+                    .host
+                    .accounts
+                    .workspace_tools(actor, app, &version, false)?;
+                if let Some(tools) = result["tools"].as_array_mut() {
+                    tools.retain(|tool| !tool.as_str().is_some_and(|name| granted.contains(name)));
+                }
+            }
+            result["next"] = json!(
+                "Check current access. Request only remaining tools if needed, using the original catalog entry for installation. Respect denials."
+            );
         }
         Ok(result)
     }

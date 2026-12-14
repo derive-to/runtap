@@ -240,27 +240,33 @@ impl Accounts {
         tools: &[&str],
         edit: bool,
     ) -> Result<bool> {
+        let granted = self.workspace_tools(actor, app, version, edit)?;
+        Ok(!tools.is_empty() && tools.iter().all(|tool| granted.contains(*tool)))
+    }
+
+    pub(crate) fn workspace_tools(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        version: &str,
+        edit: bool,
+    ) -> Result<BTreeSet<String>> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         if !workspace_current(&tx, actor)?
             || !super::accounts::can_use(&tx, app, actor.principal().subject(), edit)?
         {
-            return Ok(false);
+            return Ok(BTreeSet::new());
         }
-        Ok(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workspace_apps w
-             WHERE w.grant_id=?1 AND w.app=?2 AND w.version=?3 AND (w.maintenance OR NOT ?4)
-             AND NOT EXISTS(SELECT value FROM json_each(?5)
-                            EXCEPT SELECT tool FROM tool_access WHERE grant_id=?1 AND app=?2))",
-            params![
-                actor.grant_id(),
-                app,
-                version,
-                edit,
-                serde_json::json!(tools).to_string()
-            ],
-            |row| row.get(0),
-        )?)
+        let mut query = tx.prepare(
+            "SELECT t.tool FROM workspace_apps w JOIN tool_access t USING(grant_id,app)
+             WHERE w.grant_id=?1 AND w.app=?2 AND w.version=?3 AND (w.maintenance OR NOT ?4)",
+        )?;
+        Ok(query
+            .query_map(params![actor.grant_id(), app, version, edit], |row| {
+                row.get(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn workspace_editor(&self, actor: &AuthorizedAgent, app: &str) -> Result<bool> {

@@ -64,7 +64,9 @@ The agent can discover catalog entries, visible apps and personal schedule
 metadata. It can check app code in disposable storage. It starts with no
 app tool grants. Links from the agent open a review in your signed-in
 browser. Check the app, requested tools and account destinations. Declining
-leaves the proposal unapplied. Requests stay available for 15 minutes, including across restarts. If Runtap
+leaves the proposal unapplied. Each request stays open for 15 minutes, including
+across restarts. If one expires, the others keep their decisions. For 24 hours
+the requesting agent can see which app and tools still need approval. If Runtap
 stops during approval, check the app or automation before asking again.
 An interrupted change is never applied a second time automatically.
 
