@@ -4,16 +4,18 @@
 
   let { entry, compact = false, app = false }: { entry?: CatalogEntry; compact?: boolean; app?: boolean } = $props();
   const icon = $derived(entry?.icon);
+  let size = $state(0);
   let visible = $derived(icon && icon.width > 0 && icon.height > 0 && icon.paths?.length &&
     icon.paths.every(path => path.d && /^#[0-9a-f]{6}$/i.test(path.fill)));
 
   function checkBounds(svg: SVGSVGElement) {
+    if (!size) return;
     const { width, height } = svg.getBBox();
     if (!width || !height) visible = false;
   }
 </script>
 
-<span class={["grid shrink-0 place-items-center rounded-md", compact ? "size-6" : "size-9",
+<span bind:clientWidth={size} class={["grid shrink-0 place-items-center rounded-md", compact ? "size-6" : "size-9",
   !visible && "bg-secondary text-muted-foreground"]} aria-hidden="true">
   {#if visible && icon}
     {#key icon}
