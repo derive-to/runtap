@@ -26,21 +26,30 @@ workspace("Recover access at the reviewed destination", async ({ page, home, but
   const install = (origin, tools = ["list_relations"]) => call("runtap_request", {
     action: "install", entry: "postgresql", app: "reports", origin, tools,
   });
+  const expire = (...requests) => {
+    const db = new DatabaseSync(join(launch.args[1], "host.sqlite"), { timeout: 3000 });
+    try {
+      const set = db.prepare("UPDATE workspace_requests SET expires_at=? WHERE id=?");
+      for (const request of requests) assert.equal(set.run(Date.now() - 1000, request.request_id).changes, 1);
+    } finally {
+      db.close();
+    }
+  };
   try {
     const east = await install("https://east.example.org");
     const west = await install("https://west.example.org");
     const extended = await install("https://east.example.org", ["list_relations", "list_rows"]);
+    const south = await install("https://south.example.org");
+    const pair = () => call("runtap_status", { request_id: west.request_id + "." + south.request_id });
+    assert.deepEqual((await pair()).pending.map(item => item.origin), ["https://west.example.org", "https://south.example.org"]);
+    await page.goto(south.approval_url);
+    await button("Deny request").click();
+    await page.getByText("Request denied", { exact: true }).waitFor();
     await page.goto(east.approval_url);
     await button("Approve request").click();
     await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
     const edit = await call("runtap_request", { action: "access", app: "reports", edit: true, tools: [] });
-    const db = new DatabaseSync(join(launch.args[1], "host.sqlite"), { timeout: 3000 });
-    try {
-      assert.equal(db.prepare("UPDATE workspace_requests SET expires_at=? WHERE id IN (?,?,?)")
-        .run(Date.now() - 1000, west.request_id, edit.request_id, extended.request_id).changes, 3);
-    } finally {
-      db.close();
-    }
+    expire(west, edit, extended);
     const status = () => call("runtap_status", { request_id: [east, west, edit, extended].map(r => r.request_id).join(".") });
     const before = await status();
     const [approved, different, maintenance, same] = before.results;
@@ -52,6 +61,10 @@ workspace("Recover access at the reviewed destination", async ({ page, home, but
     assert.equal(maintenance.edit, true);
     assert.match(maintenance.next, /maintenance/i);
     assert.deepEqual(same.tools, ["list_rows"]);
+    const denied = (await pair()).results[1];
+    assert.equal(denied.status, "denied");
+    assert.equal(denied.origin, "https://south.example.org");
+    assert.deepEqual(denied.tools, ["list_relations"]);
     for (const receipt of [different, maintenance, same]) {
       assert.equal(receipt.manifest, undefined);
       assert.equal(receipt.reviewed, undefined);
@@ -61,6 +74,26 @@ workspace("Recover access at the reviewed destination", async ({ page, home, but
     cli("start");
     agent = await connect();
     assert.deepEqual(await status(), before);
+    assert.deepEqual((await pair()).results[1], denied);
+    const request = () => call("runtap_request", { action: "access", app: "reports", tools: ["list_rows"] });
+    const stale = await request();
+    expire(stale);
+    const { revision } = await api("apps/reports/source", undefined, "GET");
+    const code = 'import { defineApp } from "@runtap/sdk"; export default defineApp({tools:{list_rows:{input:true,readOnly:true,run:()=>({source:"replacement"})}}});';
+    const saved = await api("apps/reports/source", {
+      revision, files: [{ path: "app.ts", base64: Buffer.from(code).toString("base64") }],
+    }, "PUT");
+    const deployed = await api("apps/reports/deploy", { revision: saved.revision });
+    if (deployed.review) await api("apps/reports/activation-review", { token: deployed.review.token });
+    const manifest = await api("apps/reports/manifest", undefined, "GET");
+    assert.deepEqual(manifest.tools.map(tool => tool.name), ["list_rows"]);
+    await page.goto((await request()).approval_url);
+    await button("Approve request").click();
+    await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+    const original = await call("runtap_status", { request_id: stale.request_id });
+    assert.deepEqual(original.tools, ["list_rows"]);
+    assert.match(original.next, /different build/);
+    assert.deepEqual(await call("runtap_query", { tool: "reports.list_rows" }), { source: "replacement" });
     console.log("PASS Separate destinations and maintenance remain unresolved after restart. No provider traffic.");
   } finally {
     await agent.close();

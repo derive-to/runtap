@@ -162,7 +162,8 @@ async function checkPartialAccess() {
   const ids = group.request_id.split(".");
   assert.equal(ids.length, 4);
   assert.equal(ids[1], first.request_id);
-  assert.deepEqual(group.pending_tools, apps.map(app => app + ".list"));
+  const pending = app => ({ app, action: "access", tools: ["list"] });
+  assert.deepEqual(group.pending, apps.map(pending));
   await page.goto(group.approval_url);
   const decide = (tool, action) => page.getByLabel("Agent request", { exact: true })
     .filter({ hasText: tool }).getByRole("button", { name: action + " request" }).click();
@@ -174,13 +175,14 @@ async function checkPartialAccess() {
   const remaining = await status();
   assert.equal(remaining.status, "pending");
   assert.equal(remaining.request_id, ids[3]);
-  assert.deepEqual(remaining.pending_tools, ["minutes.list"]);
-  assert.deepEqual((await call("runtap_status", { request_id: ids[3] })).pending_tools, ["minutes.list"]);
+  assert.deepEqual(remaining.pending, [pending("minutes")]);
+  assert.deepEqual((await call("runtap_status", { request_id: ids[3] })).pending, [pending("minutes")]);
   assert.equal(new URL(remaining.approval_url).searchParams.get("request"), ids[3]);
   const outcomes = r => r.results.map(({ app, status }) => [app, status]);
   const done = [["archive", "approved"], ["briefing", "expired"], ["drafts", "denied"]];
   assert.deepEqual(outcomes(remaining), done);
   assert.deepEqual(remaining.results[1].tools, ["list"]);
+  assert.deepEqual(remaining.results[2].tools, ["list"]);
   const offline = profileDatabase("apps/briefing.sqlite3");
   offline.exec("ALTER TABLE __runtap_app RENAME COLUMN active_digest TO unavailable");
   try {
@@ -203,7 +205,7 @@ async function checkPartialAccess() {
   await page.getByText("Request approved", { exact: true }).waitFor();
   const final = await status();
   assert.equal(final.status, "partial");
-  assert.equal(final.pending_tools, undefined);
+  assert.equal(final.pending, undefined);
   assert.deepEqual(outcomes(final), [...done, ["minutes", "approved"]]);
   const retry = await request(["archive", "briefing", "minutes"]);
   assert.notEqual(retry.request_id, first.request_id);

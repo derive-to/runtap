@@ -228,6 +228,7 @@ impl Workspace {
                 self.describe_access(actor, &mut receipt);
                 return Ok(receipt);
             }
+            review["reviewed"] = json!(crate::apps::catalog_review_id(&app, version));
             if !edit {
                 tools.retain(|name| !granted.contains(name));
                 let mut scope: crate::runner::Manifest =
@@ -257,14 +258,14 @@ impl Workspace {
             return results.remove(0);
         }
         let mut pending = Vec::new();
-        let mut pending_tools = Vec::new();
+        let mut scopes = Vec::new();
         results.retain(|result| {
             if result["status"] == "pending"
                 && let Some(id) = result["request_id"].as_str()
             {
                 pending.push(id.to_owned());
-                if let Some(tools) = result["pending_tools"].as_array() {
-                    pending_tools.extend_from_slice(tools);
+                if let Some(items) = result["pending"].as_array() {
+                    scopes.extend_from_slice(items);
                 }
                 return false;
             }
@@ -272,8 +273,8 @@ impl Workspace {
         });
         if !pending.is_empty() {
             let mut receipt = self.pending_receipt(&pending.join("."));
-            if !pending_tools.is_empty() {
-                receipt["pending_tools"] = Value::Array(pending_tools);
+            if !scopes.is_empty() {
+                receipt["pending"] = Value::Array(scopes);
             }
             if !results.is_empty() {
                 receipt["results"] = json!(results);
@@ -292,17 +293,15 @@ impl Workspace {
         let id = random_secret().map_err(|_| ApiError::internal())?;
         let now = now_millis();
         let mut receipt = self.pending_receipt(&id);
-        if matches!(change, Change::Install(_) | Change::Access(_))
-            && let (Some(app), Some(tools)) = (review["app"].as_str(), review["tools"].as_array())
-            && !tools.is_empty()
-        {
-            receipt["pending_tools"] = Value::Array(
-                tools
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|tool| json!(format!("{app}.{tool}")))
-                    .collect(),
-            );
+        if matches!(change, Change::Install(_) | Change::Access(_)) {
+            let mut scope =
+                json!({"app":review["app"], "action":review["action"], "tools":review["tools"]});
+            for field in ["entry", "origin", "edit"] {
+                if !review[field].is_null() && review[field] != false {
+                    scope[field] = review[field].clone();
+                }
+            }
+            receipt["pending"] = json!([scope]);
         }
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
@@ -379,11 +378,9 @@ impl Workspace {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let (value, reviewed): (String, Option<String>) = db
             .query_row(
-                "SELECT CASE WHEN expires_at<=?3 THEN json_patch(json_object('status','expired'),
-                            json_object('app',review->>'app','action',review->>'action','entry',review->>'entry',
-                                        'origin',review->>'origin','edit',review->'edit','tools',review->'tools'))
+                "SELECT CASE WHEN expires_at<=?3 THEN json_set(receipt->'$.pending[0]','$.status','expired')
                          WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END,
-                         review->>'$.manifest.reviewed'
+                         coalesce(review->>'reviewed',review->>'$.manifest.reviewed')
                  FROM workspace_requests
                  WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3
                      OR (expires_at>?3-86400000 AND review->>'action' IN ('access','install')
@@ -420,11 +417,9 @@ impl Workspace {
             );
         }
         let version = self.host.apps.active_digest(app)?.ok_or_else(missing)?;
-        if result["action"] == "install"
-            && reviewed != Some(crate::apps::catalog_review_id(app, &version).as_str())
-        {
+        if reviewed != Some(crate::apps::catalog_review_id(app, &version).as_str()) {
             return Ok(
-                "A different installation uses this app ID. Confirm the destination before requesting access or choosing another ID.",
+                "This app now has a different build or destination. Confirm which one to use before requesting access again.",
             );
         }
         let maintenance =
@@ -532,7 +527,10 @@ impl Workspace {
         let state = if approve { "applying" } else { "denied" };
         let claimed = db
             .execute(
-                "UPDATE workspace_requests SET pending=NULL,receipt=json_object('status',?2),
+                "UPDATE workspace_requests SET pending=NULL,
+                    receipt=CASE WHEN ?2='denied' AND receipt->'$.pending[0]' IS NOT NULL
+                        THEN json_set(receipt->'$.pending[0]','$.status',?2)
+                        ELSE json_object('status',?2) END,
                     expires_at=CASE WHEN ?2='denied' THEN ?3+86400000 END,
                     review=CASE WHEN ?2='applying' AND review->>'$.control.action'='run' THEN
                         json_object('action','control','app',review->>'app','run',json_object(
