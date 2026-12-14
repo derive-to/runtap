@@ -303,8 +303,7 @@ impl Profile {
                 "SELECT id,label,operator,administrator,active,revoked FROM member_directory",
             )?;
             crate::access::Accounts::check_provider_registry(&db)?;
-            let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
-            crate::jobs::JobStore::check_queue(&jobs)?;
+            let jobs = view.jobs(self)?;
             check_store(
                 &jobs,
                 &[
@@ -367,7 +366,7 @@ impl Profile {
                         format!("The app database for {id} is incomplete. Restore a complete profile backup.")
                     })?;
                     if let Some(old) = pending {
-                        let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
+                        let jobs = view.jobs(self)?;
                         crate::jobs::JobStore::check_page_schedules(&jobs, &id, &old)?;
                     }
                 }
@@ -493,6 +492,12 @@ enum Inspection {
 }
 
 impl Inspection {
+    fn jobs(&self, profile: &Profile) -> Result<rusqlite::Connection> {
+        let db = self.read(&profile.dir().join("jobs.sqlite"))?;
+        crate::jobs::JobStore::check_queue(&db)?;
+        Ok(db)
+    }
+
     fn read(&self, path: &Path) -> Result<rusqlite::Connection> {
         use rusqlite::{Connection, ErrorCode, OpenFlags};
         let mut uri = url::Url::from_file_path(path).map_err(|_| INVALID_PROFILE)?;

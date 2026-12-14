@@ -390,10 +390,6 @@ impl JobStore {
             WHERE workflow IS NOT NULL;
             CREATE INDEX IF NOT EXISTS scheduled_jobs_recent ON scheduled_jobs(app_id,created_at DESC,id);
             CREATE INDEX IF NOT EXISTS scheduled_jobs_visible ON scheduled_jobs(app_id,finished_at IS NULL,created_at,id);
-            CREATE TABLE IF NOT EXISTS provider_failures (
-                job TEXT PRIMARY KEY REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
-                status INTEGER NOT NULL CHECK(status BETWEEN 400 AND 599)
-            ) STRICT;
             CREATE INDEX IF NOT EXISTS scheduled_jobs_unfinished ON scheduled_jobs(subject,workflow)
             WHERE finished_at IS NULL;
             CREATE INDEX IF NOT EXISTS scheduled_jobs_review ON scheduled_jobs(created_at,id)
@@ -405,6 +401,7 @@ impl JobStore {
                OR (state='pending' AND dispatched_at IS NOT NULL);",
         )?;
         recurring::open(&tx)?;
+        recovery::open_queue_additions(&tx, "main")?;
         tx.execute_batch(workflows::SCHEMA)?;
         tx.execute_batch(authored::SCHEMA)?;
         tx.execute_batch(webhooks::SCHEMA)?;

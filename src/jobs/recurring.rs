@@ -44,14 +44,6 @@ const SCHEMA: &str = "
         created_by TEXT,
         created_via TEXT
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS schedule_receipts (
-        work_id TEXT PRIMARY KEY NOT NULL,
-        schedule TEXT NOT NULL REFERENCES recurring_schedules(id),
-        name TEXT,
-        next_due INTEGER,
-        previous_job TEXT REFERENCES scheduled_jobs(id)
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS schedule_receipts_by_schedule ON schedule_receipts(schedule);
     CREATE UNIQUE INDEX IF NOT EXISTS active_declaration ON recurring_schedules(app_id,declaration,ifnull(subject,''))
     WHERE cancelled_at IS NULL AND declaration IS NOT NULL;
     CREATE INDEX IF NOT EXISTS recurring_schedules_due ON recurring_schedules(next_due,id)
