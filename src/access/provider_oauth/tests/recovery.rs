@@ -35,11 +35,15 @@ fn reports_grant(host: &HostFixture) -> crate::access::IssuedGrant {
         .unwrap()
 }
 
-async fn mcp_call(host: &HostFixture, grant: &crate::access::IssuedGrant) -> Value {
+pub(super) async fn mcp_call(
+    host: &HostFixture,
+    grant: &crate::access::IssuedGrant,
+    name: &str,
+) -> Value {
     let version = "2026-07-28";
     let payload = json!({
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-            "name":"reports.whoami","arguments":{},
+            "name":name,"arguments":{},
             "_meta":{"io.modelcontextprotocol/protocolVersion":version,"io.modelcontextprotocol/clientCapabilities":{}}
         }
     });
@@ -50,7 +54,7 @@ async fn mcp_call(host: &HostFixture, grant: &crate::access::IssuedGrant) -> Val
         .header("accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", version)
         .header("Mcp-Method", "tools/call")
-        .header("Mcp-Name", "reports.whoami")
+        .header("Mcp-Name", name)
         .body(Body::from(payload.to_string()))
         .unwrap();
     let response = host.routes.clone().oneshot(request).await.unwrap();
@@ -124,7 +128,7 @@ async fn shared_setup_recovery() {
     let (status, failure) = who(member).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let grant = reports_grant(&host);
-    let mcp = &mcp_call(&host, &grant).await["error"];
+    let mcp = &mcp_call(&host, &grant, "reports.whoami").await["error"];
     assert_eq!(mcp["data"]["reason"], "account_reconnect", "{mcp}");
     assert_eq!(
         mcp["data"]["action_url"],
@@ -184,7 +188,7 @@ async fn shared_setup_recovery() {
     let (status, linked) = read(UNVERIFIED, owner).await;
     assert_eq!(status, StatusCode::OK);
     assert_ne!(linked["id"], unverified);
-    let response = mcp_call(&host, &grant).await;
+    let response = mcp_call(&host, &grant, "reports.whoami").await;
     assert_eq!(
         response["result"]["structuredContent"]["sub"], "second-fixture-user",
         "{response}"

@@ -1167,16 +1167,6 @@ async fn custom_https_fixture() {
             .1,
         verified,
     );
-    let (path, response) = custom_consent(&host, owner, reconnect.clone(), "ok").await;
-    let (status, reconnected) = host.post(&path, owner, response).await;
-    assert_eq!(status, StatusCode::OK, "{reconnected}");
-    assert_eq!(reconnected["account"]["id"], account);
-    assert_eq!(
-        host.request(Method::GET, &health, Some(owner), ORIGIN, Value::Null)
-            .await,
-        (StatusCode::OK, Value::Null),
-    );
-
     let mut additional = saved.clone();
     additional["add"] = json!(true);
     additional["label"] = json!("Second");
@@ -1190,6 +1180,20 @@ async fn custom_https_fixture() {
     assert_eq!(
         host.post(&secondary_health, owner, Value::Null).await.1["display_name"],
         "second-fixture-user"
+    );
+    let home = selected_grant(&host, "custom-oauth", "whoami", account);
+    let work = selected_grant(&host, "custom-oauth", "whoami", other);
+    let (personal, office) = tokio::join!(
+        recovery::mcp_call(&host, &home, "custom-oauth.whoami"),
+        recovery::mcp_call(&host, &work, "custom-oauth.whoami"),
+    );
+    assert_eq!(
+        personal["result"]["structuredContent"]["sub"], "first-fixture-user",
+        "{personal}"
+    );
+    assert_eq!(
+        office["result"]["structuredContent"]["sub"], "second-fixture-user",
+        "{office}"
     );
     let mut renew = reconnect.clone();
     renew["add"] = json!(true);
@@ -1215,6 +1219,16 @@ async fn custom_https_fixture() {
         host.post(&path, owner, response).await.0,
         StatusCode::CONFLICT
     );
+    let denied = recovery::mcp_call(&host, &work, "custom-oauth.whoami").await;
+    assert_eq!(
+        denied["error"]["data"]["reason"], "account_outside_connection",
+        "{denied}"
+    );
+    let remaining = recovery::mcp_call(&host, &home, "custom-oauth.whoami").await;
+    assert_eq!(
+        remaining["result"]["structuredContent"]["sub"],
+        "first-fixture-user"
+    );
     assert_eq!(primary().await.1["id"], account);
     assert_eq!(
         host.request(
@@ -1227,6 +1241,16 @@ async fn custom_https_fixture() {
         .await
         .0,
         StatusCode::NO_CONTENT
+    );
+
+    let (path, response) = custom_consent(&host, owner, reconnect.clone(), "ok").await;
+    let (status, reconnected) = host.post(&path, owner, response).await;
+    assert_eq!(status, StatusCode::OK, "{reconnected}");
+    assert_eq!(reconnected["account"]["id"], account);
+    assert_eq!(
+        host.request(Method::GET, &health, Some(owner), ORIGIN, Value::Null)
+            .await,
+        (StatusCode::OK, Value::Null),
     );
 
     verify_unlink_during_reconnect(&host, &base, &reconnect).await;
@@ -1804,7 +1828,12 @@ async fn account_slots_and_health_https_fixture() {
     );
 }
 
-async fn verify_multilink_grant(host: &HostFixture, app: &str, tool: &str, account: &str) {
+fn selected_grant(
+    host: &HostFixture,
+    app: &str,
+    tool: &str,
+    account: &str,
+) -> crate::access::IssuedGrant {
     let audience = format!("{ORIGIN}/mcp");
     let actor = &host.owner.principal;
     let oauth = OAuth::new(host.accounts.clone());
@@ -1833,13 +1862,17 @@ async fn verify_multilink_grant(host: &HostFixture, app: &str, tool: &str, accou
             }],
         )
         .unwrap();
-    let issued = host
-        .accounts
+    host.accounts
         .issue_oauth_fixture_grant(actor, &client, &audience, &[])
-        .unwrap();
+        .unwrap()
+        .access
+}
+
+async fn verify_multilink_grant(host: &HostFixture, app: &str, tool: &str, account: &str) {
+    let grant = selected_grant(host, app, tool, account);
     let agent = host
         .accounts
-        .authenticate_agent(issued.access.token(), &audience, Transport::Http)
+        .authenticate_agent(grant.token(), &format!("{ORIGIN}/mcp"), Transport::Http)
         .unwrap();
     let actual = host
         .runtime
