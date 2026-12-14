@@ -142,8 +142,7 @@ pub(super) async fn register(
         .accounts
         .write(|tx| {
             let unused: i64 = tx.query_row(
-                "SELECT count(*) FROM oauth_registrations
-                 WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE registration=oauth_registrations.id)",
+                "SELECT count(*) FROM oauth_registrations WHERE pending_at IS NOT NULL",
                 [],
                 |row| row.get(0),
             )?;
@@ -153,8 +152,7 @@ pub(super) async fn register(
                 let removed = tx.execute(
                     "DELETE FROM oauth_registrations WHERE rowid IN (
                         SELECT rowid FROM oauth_registrations
-                        WHERE NOT EXISTS (SELECT 1 FROM oauth_clients WHERE registration=oauth_registrations.id)
-                        AND touched < unixepoch() - ?1 ORDER BY touched, rowid LIMIT ?2
+                        WHERE pending_at < unixepoch() - ?1 ORDER BY pending_at, rowid LIMIT ?2
                     )",
                     params![lifetime.as_secs() as i64, needed],
                 )?;
@@ -188,7 +186,8 @@ pub(super) async fn register(
 
 pub(super) fn registered(db: &Connection, id: &str) -> FlowResult<Option<(String, Vec<String>)>> {
     db.query_row(
-        "UPDATE oauth_registrations SET touched=unixepoch() WHERE id=?1 RETURNING name,redirects",
+        "UPDATE oauth_registrations SET pending_at=CASE WHEN pending_at IS NOT NULL THEN unixepoch() END
+         WHERE id=?1 RETURNING name,redirects",
         [id],
         |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
     )
@@ -281,7 +280,10 @@ mod tests {
             .accounts
             .db()
             .unwrap()
-            .execute("UPDATE oauth_registrations SET touched=unixepoch()-420", [])
+            .execute(
+                "UPDATE oauth_registrations SET pending_at=unixepoch()-420",
+                [],
+            )
             .unwrap();
         assert!(
             matches!(more().await, Err(OAuthError::Busy)),
@@ -291,7 +293,7 @@ mod tests {
         let returning = format!("{:064x}", 2);
         {
             let db = oauth.accounts.db().unwrap();
-            db.execute("UPDATE oauth_registrations SET touched=0", [])
+            db.execute("UPDATE oauth_registrations SET pending_at=0", [])
                 .unwrap();
             assert!(registered(&db, &first).unwrap().is_some());
         }

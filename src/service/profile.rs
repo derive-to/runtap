@@ -291,7 +291,7 @@ impl Profile {
                     ),
                     ("agent_grants", "id,subject,expires_at"),
                     ("oauth_clients", "id,owner,registration"),
-                    ("oauth_registrations", "id,name,redirects,touched"),
+                    ("oauth_registrations", "id,name,redirects,pending_at"),
                     ("oauth_grant_sessions", "grant_id,client_id,refresh_hash"),
                 ],
             )?;

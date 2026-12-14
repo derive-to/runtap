@@ -942,7 +942,7 @@ fn deployment_requires_the_queue_recovery_schema() {
         (&jobs, "workflows", "subject"),
         (&jobs, "recurring_workflows", "personal"),
         (&host, "oauth_clients", "registration"),
-        (&host, "oauth_registrations", "touched"),
+        (&host, "oauth_registrations", "pending_at"),
         (&host, "provider_oauth_clients", "auth_method"),
         (&host, "provider_oauth_clients", "nonce"),
         (&host, "provider_oauth_clients", "client_id"),

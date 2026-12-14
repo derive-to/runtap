@@ -1,6 +1,14 @@
 const form = document.querySelector("form");
 const status = document.querySelector("#consent-status");
 
+function review(message) {
+  const link = document.createElement("a");
+  link.href = window.location.href;
+  link.textContent = "Review again";
+  status.replaceChildren(message + " ", link);
+  link.focus();
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const values = new URLSearchParams(new FormData(form, event.submitter));
@@ -12,12 +20,14 @@ form.addEventListener("submit", async (event) => {
       headers: { Accept: "application/json" },
       body: values,
     });
+    if (response.status === 401 || response.status === 403) {
+      return review("Your sign-in changed or this request expired. Check your account before continuing.");
+    }
     if (response.status === 409) {
       const problem = await response.json();
-      status.textContent = problem.error === "scope_changed"
-        ? "Tool or event access changed. Reload this page to review it."
-        : "Personal account access changed. Reload this page to review it.";
-      return;
+      return review(problem.error === "scope_changed"
+        ? "Tool or event access changed."
+        : "Personal account access changed.");
     }
     if (!response.ok) throw new Error("Consent was refused");
     const { location } = await response.json();

@@ -222,6 +222,24 @@ async function automaticRegistration(redirect) {
   const wrong = new URL(authorization);
   wrong.searchParams.set("redirect_uri", "https://client.example.test/other");
   assert.equal((await page(wrong)).status, 403);
+  const implicit = new URL(authorization);
+  implicit.searchParams.delete("redirect_uri");
+  assert.equal((await page(implicit)).status, 400, "Multiple callbacks require a choice");
+  const fixed = "https://client.example.test/return";
+  const one = await register({ ...clientMetadata, redirect_uris: [fixed] });
+  assert.equal(one.status, 201);
+  implicit.searchParams.set("client_id", (await one.json()).client_id);
+  const review = await page(implicit);
+  assert.equal(review.status, 200);
+  const summary = await review.text();
+  assert.ok(summary.includes(fixed));
+  const deny = await browserPost("/oauth/authorize", new URLSearchParams({
+    request: /name="request" value="([a-f0-9]{64})"/.exec(summary)[1], decision: "deny",
+  }));
+  assert.equal(deny.status, 303);
+  const returned = new URL(deny.headers.get("location"));
+  assert.equal(returned.origin + returned.pathname, fixed);
+  assert.equal(returned.searchParams.get("error"), "access_denied");
   const decide = async decision => {
     const consent = await page(authorization);
     assert.equal(consent.status, 200);
@@ -317,6 +335,24 @@ async function automaticRegistration(redirect) {
   assert.equal((await refresh(client_id, (await remaining.json()).refresh_token)).status, 400);
   assert.deepEqual(await clients(), before);
   assert.deepEqual(await connections(), []);
+  const db = new DatabaseSync(join(profile, "host.sqlite"));
+  try {
+    db.exec(`UPDATE oauth_registrations SET pending_at=0 WHERE pending_at IS NOT NULL;
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<512)
+      INSERT INTO oauth_registrations(id,name,redirects,pending_at)
+      SELECT lower(hex(randomblob(32))), 'Pending', '["https://example.test/return"]', 1 FROM n`);
+  } finally {
+    db.close();
+  }
+  assert.equal((await register(clientMetadata)).status, 201);
+  tokens = undefined;
+  const resume = new StreamableHTTPClientTransport(new URL(resource), { authProvider });
+  const returning = new Client({ name: "Ordinary client", version: "1" });
+  await assert.rejects(returning.connect(resume), UnauthorizedError);
+  assert.equal(authorization.searchParams.get("client_id"), client_id);
+  assert.equal((await decide("deny")).get("error"), "access_denied");
+  assert.deepEqual(await connections(), []);
+  await returning.close();
   console.log("PASS SDK automatic registration, denied and approved PKCE, private policy, refresh and revocation");
 }
 
@@ -546,9 +582,9 @@ async function verifyAccountEditor(redirect) {
       );
       await browserPage.getByRole("button", { name: "Allow", exact: true }).click();
       assert.equal((await submitted).status(), 409);
-      await browserPage.getByText("Personal account access changed. Reload this page to review it.").waitFor();
+      await browserPage.getByText("Personal account access changed. Review again").waitFor();
       assert.equal((await putPolicy(id, empty)).status, 200);
-      await browserPage.reload();
+      await browserPage.getByRole("link", { name: "Review again" }).click();
       await browserPage.getByText("Personal account access is blocked for this client.").waitFor();
       assert.equal((await putPolicy(id, selected)).status, 200);
       await browserPage.reload();
@@ -622,8 +658,8 @@ async function verifyScopeEditor(redirect) {
       );
       await browserPage.getByRole("button", { name: "Allow", exact: true }).click();
       assert.equal((await submitted).status(), 409);
-      await browserPage.getByText("Tool or event access changed. Reload this page to review it.").waitFor();
-      await browserPage.reload();
+      await browserPage.getByText("Tool or event access changed. Review again").waitFor();
+      await browserPage.getByRole("link", { name: "Review again" }).click();
       await browserPage.getByText("ledger.record", { exact: true }).waitFor();
     },
     async checkExchange(id, exchange) {

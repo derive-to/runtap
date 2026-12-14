@@ -89,7 +89,11 @@ struct Timed<T> {
 struct Authorization {
     subject: Principal,
     connector_revisions: Vec<(String, i64)>,
-    request: AuthorizationRequest,
+    client_id: String,
+    redirect_uri: String,
+    resource: String,
+    code_challenge: String,
+    state: Option<String>,
     policy: Policy,
 }
 
@@ -116,7 +120,7 @@ pub(super) enum Policy {
 #[derive(Deserialize)]
 struct AuthorizationRequest {
     client_id: String,
-    redirect_uri: String,
+    redirect_uri: Option<String>,
     resource: String,
     response_type: String,
     code_challenge_method: String,
@@ -326,8 +330,11 @@ impl OAuth {
             let metadata = registration::document(&host.public_http, &url).await?;
             (PublicId::Document(url), Some(metadata))
         };
-        let redirect_uri = request.redirect_uri.clone();
         if let Some((name, redirects)) = public {
+            let redirect_uri = match (&request.redirect_uri, redirects.as_slice()) {
+                (Some(uri), _) | (None, [uri]) => uri.clone(),
+                _ => return Err(OAuthError::BadRequest),
+            };
             let redirect = registration::destination(&redirects, &redirect_uri)?;
             return Ok(Client {
                 policy: Policy::Automatic {
@@ -351,7 +358,8 @@ impl OAuth {
             .optional()
             .map_err(|_| OAuthError::Store)?
             .ok_or(OAuthError::BadRequest)?;
-        if owner != actor.subject() || !redirect_matches(&redirect, &redirect_uri) {
+        let redirect_uri = request.redirect_uri.as_ref().unwrap_or(&redirect);
+        if owner != actor.subject() || !redirect_matches(&redirect, redirect_uri) {
             return Err(OAuthError::Blocked);
         }
         let scope = Scope::read(&db, actor, &id).map_err(account_consent_error)?;
@@ -365,7 +373,7 @@ impl OAuth {
             },
             account_summary: consent_account_summary(&accounts),
             name,
-            redirect_uri,
+            redirect_uri: redirect_uri.clone(),
             scope,
         })
     }
@@ -442,9 +450,10 @@ impl Policy {
                 let id = match registration {
                     PublicId::Document(url) => url.as_str(),
                     PublicId::Dynamic(id) => {
-                        if !tx
-                            .prepare_cached("SELECT 1 FROM oauth_registrations WHERE id=?1")?
-                            .exists([id])?
+                        if tx.execute(
+                            "UPDATE oauth_registrations SET pending_at=NULL WHERE id=?1",
+                            [id],
+                        )? != 1
                         {
                             return Err(AccountError::PolicyChanged);
                         }
@@ -731,7 +740,11 @@ async fn authorize(
         Authorization {
             subject: principal,
             connector_revisions,
-            request,
+            client_id: request.client_id,
+            redirect_uri: client.redirect_uri.clone(),
+            resource: request.resource,
+            code_challenge: request.code_challenge,
+            state: request.state,
             policy: client.policy.clone(),
         },
     )?;
@@ -777,8 +790,8 @@ async fn consent(
     }
     let mut pending = oauth.state.lock().map_err(|_| OAuthError::Store)?;
     let approved = pending_consent(&pending, &ticket, &principal)?;
-    let destination = approved.request.redirect_uri.clone();
-    let state = approved.request.state.clone();
+    let destination = approved.redirect_uri.clone();
+    let state = approved.state.clone();
     if consent.decision == "allow" {
         reserve_pending(&mut pending.codes, principal.subject())?;
     }
@@ -914,7 +927,7 @@ async fn token(
             .codes
             .get(&code)
             .filter(|entry| {
-                let prior = &entry.value.request;
+                let prior = &entry.value;
                 entry.deadline > Instant::now()
                     && prior.resource == expected_resource
                     && prior.client_id == client_id

@@ -43,8 +43,9 @@ struct RefreshGrant {
 
 pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_registrations (
                 id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, redirects TEXT NOT NULL,
-                touched INTEGER NOT NULL DEFAULT (unixepoch())
+                pending_at INTEGER DEFAULT (unixepoch())
              );
+             CREATE INDEX IF NOT EXISTS oauth_registration_queue ON oauth_registrations(pending_at) WHERE pending_at IS NOT NULL;
              CREATE TABLE IF NOT EXISTS oauth_clients (
                 id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL,
                 redirect_uri TEXT NOT NULL, tools TEXT NOT NULL,
@@ -57,7 +58,6 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_registrations 
                 epoch INTEGER NOT NULL DEFAULT 0,
                 CHECK(workspace=0 OR (tools='[]' AND schedule=0 AND read=0 AND subscribe=0))
              ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS oauth_clients_by_registration ON oauth_clients(registration);
              CREATE TABLE IF NOT EXISTS oauth_grant_sessions (
                 grant_id TEXT PRIMARY KEY NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
                 client_id TEXT NOT NULL REFERENCES oauth_clients(id), access_expires_at INTEGER NOT NULL,
