@@ -11,8 +11,9 @@ export async function personalIdentities(page, origin) {
     const read = {readOnly: true, input:{type:"object"}, async run(){ return {ready:true} }};
     export default defineApp({
       name:"Repository tracker",
-      accounts: {profile:{scope:"personal",origin:"${provider}"}, other:{scope:"personal",origin:"${provider}"}},
+      accounts: {profile:{scope:"personal",origin:"${provider}"}, other:{scope:"personal",many:true,origin:"${provider}"}},
       tools: {
+        general:read,
         info:{...read,network:{accounts:["profile"]}},
         public:{...read,network:{}},
         record:{approval:true,input:{type:"object"},network:{accounts:["profile"]},
@@ -31,7 +32,7 @@ export async function personalIdentities(page, origin) {
   const link = async (label, slot, primary) => {
     const { id } = await api("accounts", "POST", { label, origin: provider, token: randomUUID() });
     await api(path + "/accounts/" + slot, "PUT", {
-      version: version.digest, expected_link: primary ?? "", ...(primary ? { add:id } : { account:id }),
+      version: version.digest, expected_link: slot==="other"?undefined:primary??"", ...(primary ? { add:id } : { account:id }),
     });
     return id;
   };
@@ -88,6 +89,14 @@ export async function personalIdentities(page, origin) {
     await assert.rejects(query(laptop,home),/account/i);
     assert.deepEqual(await query(phone,home),{ready:true});
     assert.deepEqual(await query(laptop),{ready:true});
+    const broad = await phone("runtap_request",{action:"access",app,tools:["general"]});
+    const general = call => call("runtap_read",{topic:"app",app,tool:"general"});
+    assert.equal((await general(phone)).accounts,undefined);
+    await api("mcp/requests/"+broad.request_id,"POST",{approve:true});
+    assert.deepEqual((await general(phone)).accounts,overview.accounts);
+    await assert.rejects(query(phone,undefined,"general"),/choose.*account/i);
+    assert.deepEqual(await query(phone,work,"general"),{ready:true});
+    assert.equal((await general(laptop)).accounts,undefined);
     const pending = await phone("runtap_call",{tool:app+".record",account:work});
     assert.equal(pending.status,"approval_required");
     await page.goto(pending.approval_url);

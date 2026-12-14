@@ -210,10 +210,16 @@ impl Workspace {
             .ok_or_else(ApiError::internal)?
             .to_owned();
         let accounts = &self.host.accounts;
-        let state = match (requirements.preview(&name), version) {
-            (Connect, Some(version))
-                if accounts.workspace_covers(actor, app, version, &[&name], false)? =>
-            {
+        let preview = requirements.preview(&name);
+        let personal = requirements.personal_slot(&name);
+        let granted = match version {
+            Some(version) if preview == Connect || personal.is_some() => {
+                accounts.workspace_covers(actor, app, version, &[&name], false)?
+            }
+            _ => false,
+        };
+        let mut state = match (preview, version) {
+            (Connect, Some(version)) if granted => {
                 let states = requirements.resolve(
                     accounts,
                     crate::access::Caller::Agent(actor),
@@ -226,13 +232,13 @@ impl Workspace {
             (Connect, Some(_)) => MayUse,
             (state, _) => state,
         };
-        response["account"] = json!(state);
-        if matches!(state, Connected | Choose | Reconnect)
-            && let Some(slot) = requirements.personal_slot(&name)
-        {
+        if granted && let Some(slot) = personal {
             let choices = accounts.agent_account_choices(actor, app, &slot)?;
             if !choices.is_empty() {
                 if choices.len() > 1 {
+                    if state == MayUse {
+                        state = Choose;
+                    }
                     response["next"] = json!(
                         "Set account to the requested personal account ID beside tool and input. Ask which one to use if unclear."
                     );
@@ -243,6 +249,7 @@ impl Workspace {
                     .collect();
             }
         }
+        response["account"] = json!(state);
         if matches!(state, NoAccount | Connected | Choose | Shared) {
             return Ok(());
         }
