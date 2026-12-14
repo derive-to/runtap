@@ -45,6 +45,8 @@ pub(super) struct Connect {
     version: String,
     configuration: String,
     expected_link: Option<String>,
+    #[serde(default)]
+    add: bool,
     return_tool: Option<String>,
     client: Choice,
     label: Option<String>,
@@ -121,7 +123,7 @@ pub(super) async fn options(
     app: &str,
     slot: &str,
 ) -> Result<Options> {
-    let account = AppAccount::load(state, actor, app, slot)?;
+    let account = AppAccount::load(state, actor, app, slot, false)?;
     let declaration = account.declaration()?;
     let reusable_accounts = if can_reconnect(declaration) {
         let family = declaration.family(&account.slot.origin)?;
@@ -207,6 +209,7 @@ pub(super) struct Connected {
 }
 
 pub(super) struct CustomPending {
+    additional: bool,
     linked: Option<String>,
     return_tool: Option<String>,
     app: String,
@@ -294,7 +297,7 @@ impl ProviderOAuth {
         slot: String,
         input: Connect,
     ) -> Result<Started> {
-        let account = AppAccount::load(state, actor, &app, &slot)?;
+        let account = AppAccount::load(state, actor, &app, &slot, input.add)?;
         if account.version != input.version {
             return Err(Error::Version);
         }
@@ -422,6 +425,7 @@ impl ProviderOAuth {
         self.store_flow(
             actor,
             CustomPending {
+                additional: account.additional,
                 linked: account.reviewed_link(&target).map(str::to_owned),
                 return_tool: input
                     .return_tool
@@ -573,7 +577,13 @@ impl ProviderOAuth {
             .filter(|code| valid_token(code))
             .ok_or(Error::Rejected)?;
         let accounts = &state.accounts;
-        let context = AppAccount::load(state, actor, &pending.app, &pending.slot)?;
+        let context = AppAccount::load(
+            state,
+            actor,
+            &pending.app,
+            &pending.slot,
+            pending.additional,
+        )?;
         if context.version != pending.version {
             return Err(Error::State);
         }
@@ -689,6 +699,7 @@ impl AppAccount {
     ) -> Result<OAuthConsent<'a>> {
         let declaration = self.declaration()?;
         Ok(OAuthConsent {
+            additional: self.additional,
             app: &self.app,
             linked: self.reviewed_link(target),
             slot: slot_for(&self.name, &self.slot),

@@ -4,7 +4,9 @@ use super::super::{
 };
 use crate::{
     access::{
-        AccountError, Caller, Principal, accounts::require_current_browser_session, web::slot_for,
+        AccountError, Principal,
+        accounts::{LinkedAccount, require_current_browser_session},
+        web::slot_for,
     },
     runner::{AccountScope, AccountSlot},
     service::HostState,
@@ -12,7 +14,8 @@ use crate::{
 use url::Url;
 
 pub(super) struct AppAccount {
-    linked: Vec<String>,
+    linked: Vec<LinkedAccount>,
+    pub(super) additional: bool,
     pub(super) app: String,
     pub(super) name: String,
     pub(super) version: String,
@@ -25,6 +28,7 @@ impl AppAccount {
         actor: &Principal,
         app: &str,
         slot_name: &str,
+        additional: bool,
     ) -> Result<Self> {
         {
             let db = state.accounts.db()?;
@@ -55,13 +59,15 @@ impl AppAccount {
         if slot.scope == AccountScope::App && !state.accounts.can_edit(app, actor)? {
             return Err(AccountError::Forbidden.into());
         }
-        let linked = state.accounts.linked_account_ids(
-            app,
-            Caller::User(actor),
-            &slot_for(slot_name, &slot),
-        )?;
+        if additional && (slot.many || slot.scope != AccountScope::Personal) {
+            return Err(AccountError::Invalid.into());
+        }
+        let linked = state
+            .accounts
+            .linked_accounts(app, actor, &slot_for(slot_name, &slot))?;
         Ok(Self {
             linked,
+            additional,
             app: app.into(),
             name: slot_name.into(),
             version,
@@ -73,7 +79,10 @@ impl AppAccount {
         if self.slot.many {
             return None;
         }
-        self.linked.first().map(String::as_str)
+        self.linked
+            .iter()
+            .find(|link| !link.alternative)
+            .map(|link| link.id.as_str())
     }
 
     pub(super) fn check_expected(&self, target: &Target, expected: Option<&str>) -> Result<()> {
@@ -85,11 +94,12 @@ impl AppAccount {
 
     pub(super) fn reviewed_link(&self, target: &Target) -> Option<&str> {
         match target {
-            Target::Existing(id) if self.slot.many => self
+            Target::Existing(id) if self.slot.many || self.additional => self
                 .linked
                 .iter()
-                .find(|linked| *linked == id)
-                .map(String::as_str),
+                .find(|linked| linked.id == *id)
+                .map(|link| link.id.as_str()),
+            Target::New(_) if self.additional => None,
             _ => self.single_link(),
         }
     }

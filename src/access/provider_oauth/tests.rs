@@ -1177,6 +1177,58 @@ async fn custom_https_fixture() {
         (StatusCode::OK, Value::Null),
     );
 
+    let mut additional = saved.clone();
+    additional["add"] = json!(true);
+    additional["label"] = json!("Second");
+    let (path, response) = custom_consent(&host, owner, additional, "different_identity").await;
+    let (status, added) = host.post(&path, owner, response).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let other = added["account"]["id"].as_str().unwrap();
+    let primary = || host.request(Method::GET, link, Some(owner), ORIGIN, Value::Null);
+    assert_eq!(primary().await.1["id"], account);
+    let secondary_health = format!("{link}/health/{other}");
+    assert_eq!(
+        host.post(&secondary_health, owner, Value::Null).await.1["display_name"],
+        "second-fixture-user"
+    );
+    let mut renew = reconnect.clone();
+    renew["add"] = json!(true);
+    renew["account_id"] = json!(other);
+    renew["expected_link"] = json!(other);
+    let (path, response) = custom_consent(&host, owner, renew.clone(), "different_identity").await;
+    assert_eq!(host.post(&path, owner, response).await.0, StatusCode::OK);
+    assert_eq!(primary().await.1["id"], account);
+    let (path, response) = custom_consent(&host, owner, renew, "different_identity").await;
+    assert_eq!(
+        host.request(
+            Method::PUT,
+            link,
+            Some(owner),
+            ORIGIN,
+            json!({"unlink":other, "expected_link":account})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        host.post(&path, owner, response).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(primary().await.1["id"], account);
+    assert_eq!(
+        host.request(
+            Method::DELETE,
+            &format!("/api/accounts/{other}"),
+            Some(owner),
+            ORIGIN,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+
     verify_unlink_during_reconnect(&host, &base, &reconnect).await;
 
     let (path, mut response) = custom_consent(&host, owner, saved.clone(), "ok").await;

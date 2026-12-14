@@ -204,6 +204,7 @@ pub(super) struct OAuthVersion {
 }
 
 pub(super) struct OAuthConsent<'a> {
+    pub(super) additional: bool,
     pub(super) linked: Option<&'a str>,
     pub(super) app: &'a str,
     pub(super) slot: Slot<'a>,
@@ -905,12 +906,11 @@ impl Accounts {
         selected: Option<&str>,
         expected: &str,
     ) -> Result<()> {
-        let current = Self::read_bindings(db, app, Caller::User(principal), slot, selected)?;
-        if current
-            .first()
-            .map_or("", |binding| binding.account.as_str())
-            != expected
-        {
+        let current = Self::matching_bindings(db, app, Caller::User(principal), slot, selected)?;
+        let current = current
+            .iter()
+            .find(|link| selected.is_some() || !link.alternative);
+        if current.map_or("", |binding| binding.account.as_str()) != expected {
             return Err(AccountError::StaleApproval);
         }
         Ok(())
@@ -1484,7 +1484,7 @@ impl Accounts {
                 .query_map([&account.id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             if save.linked != Some(&account.id) {
-                write_link(tx, save.app, actor, &save.slot, &account.id, false)?;
+                write_link(tx, save.app, actor, &save.slot, &account.id, save.additional)?;
             }
             Ok(account)
         })
@@ -1549,11 +1549,12 @@ impl OAuthConsent<'_> {
             actor.subject(),
             self.slot.scope == SlotScope::App,
         )?)?;
+        let additive = self.slot.many || self.additional;
         let selected = match self.target {
-            Target::Existing(id) if self.slot.many => Some(id.as_str()),
+            Target::Existing(id) if additive => Some(id.as_str()),
             _ => None,
         };
-        if !self.slot.many || selected.is_some() {
+        if !additive || selected.is_some() {
             Accounts::check_link(
                 tx,
                 self.app,
