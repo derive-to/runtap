@@ -70,9 +70,12 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   await page.getByText("Public requests", { exact: false }).first().waitFor();
   assert.equal(requests.filter(([m, path]) => m == "POST" && path == "/api/catalog/install").length, 0);
   console.log("PASS GitHub access review in one action, zero installations");
+  const logo = await page.getByRole("heading", { name: /^GitHub/ }).locator("svg path").first().getAttribute("d");
   await capture("review");
   await button("Catalog").click();
   await button("Install GitHub").waitFor();
+  const github = page.locator(".catalog-item").filter({ has: button("Install GitHub") });
+  assert.equal(await github.locator("svg path").first().getAttribute("d"), logo, "Keep the provider logo after returning to the catalog");
   await page.goto(url.origin + "/apps");
   const find = page.getByRole("searchbox", { name: "Find an integration" });
   await find.fill("pull requests");
