@@ -66,6 +66,12 @@ privately and save the sign-in key in a password manager.
 Choose **Install Ledger** under **Apps**. Open **Tools**, run `record` with
 a message and check it with `list`. [Connect your agent](docs/mcp-connections.md)
 to `https://runtap.example.com/mcp` and ask it to read the same entry.
+
+Members choose a client in **Connections → Agents** and sign in with their
+own Runtap accounts. Keep `/.well-known/`, `/oauth/` and `/mcp` on the same
+HTTPS origin. Clients that publish their registration details need Runtap
+to fetch that public HTTPS document. Cloud clients such as ChatGPT and
+Claude Chat also need to reach your server from their own network.
 Invite teammates from **Members & groups**. Each member can
 [connect services](docs/integrations.md) for their own use.
 
@@ -133,9 +139,10 @@ sudo ./Runtap/runtap-host upgrade
 sudo /srv/runtap/runtap-host status
 ```
 
-The new release checks the saved profile format and HTTPS origin before
-replacing the running instance. If either differs, keep using the installed
-release. Restore only complete backups with their matching release and origin.
+Runtap checks the profile format and HTTPS origin before replacing the
+running instance. This release requires `runtap/8`. For another format,
+keep the matching release and use a fresh data directory for a new instance.
+Restore complete backups with their matching release and origin.
 
 An interrupted upgrade leaves the installed command in place. If status
 shows a pending version, run `sudo /srv/runtap/runtap-host upgrade` to

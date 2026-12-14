@@ -45,9 +45,10 @@ with the commit from the filename.
 Open the private **Pair** link printed by the installer. If it expires, run
 `runtap pair`. For client setup from Terminal, run `runtap guide connect`.
 
-1. Choose **Connect an agent**, then **Codex** or **Claude Code**.
-   Run the displayed command and approve the connection in your browser.
-   For [Claude Desktop and other clients](docs/mcp-connections.md), follow the appropriate setup in **Connections → Agents**.
+1. Choose **Connect an agent**, pick [your client](docs/mcp-connections.md)
+   and follow its setup. For Claude Chat, choose **Claude**. For Terminal
+   or the Desktop Code tab, choose **Claude Code**. Check the workspace
+   and account before you approve the connection in your browser.
 2. Ask “Compare rust-lang/rust and rust-lang/cargo on GitHub. Which has
    more stars and more open issues, excluding pull requests?”
 3. Review the GitHub installation and allow just `get_public_repository`.

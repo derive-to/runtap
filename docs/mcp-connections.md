@@ -1,32 +1,58 @@
-# MCP connections
+# Connect your agent
 
-## Connect your agent
+Open **Connections → Agents** in the Runtap workspace you want to use.
+Choose your agent, follow its setup and review the access request in your
+browser. Check the workspace, signed-in member and return address. Only
+approve a connection you started.
 
-1. Use a current version of Codex CLI or Claude Code. Open **Connections → Agents** and choose your agent.
-2. Copy the command and run it in Terminal on the machine where you use the agent. It adds a user-level connection with its own name. The command contains a public client ID. You never need to paste a token.
-3. Review the browser prompt while signed in to the same Runtap account. Choose **Allow**. **Active access** shows that Runtap authorized the agent. Check the connection in the agent using the same `runtap-…` name.
-   - In [Codex CLI](https://developers.openai.com/codex/mcp/), start a new chat and open `/mcp`. Check that the server is active.
-   - For [Claude Code](https://code.claude.com/docs/en/mcp#server-status), the command ends with `claude mcp get <name>`. Look for **Connected** in the final status before starting a new chat. If you see **Needs authentication**, open [`/mcp` in Claude Code](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers), select the server and sign in. Check its status again.
-4. Ask “Which GitHub tools can I use?”
+Already using Runtap in this agent? Choose **Keep another workspace
+connected** before copying the command or opening your editor. Give each
+extra workspace a distinct label, such as **work**. The first connection
+stays `runtap` and the second appears as `runtap-work`. Some clients
+replace a connection silently if you reuse its name.
 
-If the agent is already configured, choose **Continue** for the same server name and expand **Already added?** for the sign-in command. Each authorization starts a new grant lasting up to 30 days. Revoke unused grants in **Active access**. Revoking the registration disconnects every linked grant.
+Try asking **“Which GitHub tools can I use here?”** in a new conversation.
+**Active access** shows what you approved. The agent’s own tool list tells
+you whether it finished connecting.
 
-In Codex, you can allow just `runtap_request` for the session. It submits proposals for browser review. Keep separate confirmation for tool calls that change data.
+## Pick the right setup
 
-### Claude Desktop
+- [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) — For Chat on desktop or web, open **Claude Connectors**. Add the hosted URL with **OAuth → Claude’s OAuth client**, or sign in to a connector your team has added. For Chat with Runtap on your Mac, see below.
+- [Claude Code](https://code.claude.com/docs/en/mcp) — Run the command once. It adds Runtap and opens sign-in. Terminal and [local sessions in the Desktop Code tab](https://code.claude.com/docs/en/desktop#shared-configuration) share these settings.
+- [Codex](https://developers.openai.com/codex/mcp/) — Run the command in Terminal. The CLI, app and IDE extension use the same configuration. Open `/mcp` in a new session to check it.
+- [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) — Open [Plugins](https://chatgpt.com/plugins), choose **+ → Add custom MCP server**, paste the hosted URL, choose OAuth and review the plugin. Your plan and workspace role determine availability.
+- [Cursor](https://cursor.com/docs/context/mcp/install-links) — Choose **Open Cursor**, review the server and sign in. Use **Set up manually** if the link is blocked.
+- [VS Code / GitHub Copilot](https://code.visualstudio.com/docs/agent-customization/mcp-servers) — Choose **Open VS Code → Install**. Check the address, then choose **Allow** and sign in. For manual setup run **MCP: Add Server**, choose HTTP and enter the URL and name shown in Runtap. Choose **Global** if prompted, then **Copilot Global**.
+- [Google Antigravity](https://antigravity.google/docs/mcp/) — Run the command, then open `/mcp` in Antigravity CLI, choose the server and select **Authenticate**. Follow the browser and terminal prompts.
+- [OpenCode](https://opencode.ai/docs/mcp-servers/) — Run the command from your project. It adds the server and starts browser sign-in. Use `/mcps` to reconnect.
+- **Other MCP clients** — Add the URL from **Other MCP clients** as a Streamable HTTP server. Choose OAuth with automatic registration.
 
-For the **Code** tab on the same computer, use **Claude Code** above. [Local sessions share MCP settings with the CLI](https://code.claude.com/docs/en/desktop#shared-configuration), so you only need to set it up once.
+### On this Mac
 
-For the **Chat** tab, choose **Claude Desktop**. For a [cloud connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), Claude needs a publicly reachable HTTPS instance. Follow the displayed instructions for **Your own OAuth client**. Leave the secret blank.
+Local Runtap listens on this computer. Use a client running here.
+For [Claude Desktop Chat](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop),
+choose **Claude → Create 12-hour connection**. In Claude Desktop open
+**Settings → Developer → Edit Config**. Merge the Runtap entry into
+`mcpServers`, replace the placeholder privately, then quit and reopen Claude.
+This temporary connection uses a local process. Approved tools use the
+accounts linked to their apps. Keep Runtap running.
 
-On a Mac running Runtap locally, choose **Create 12-hour connection**. Merge the displayed settings into [Claude Desktop’s local configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Replace the placeholder privately, then quit and reopen Claude Desktop. Local access expires after 12 hours.
+Claude’s cloud connector and ChatGPT cannot connect directly to a loopback
+address. Use a [hosted workspace](../SELF-HOST.md) they can reach. ChatGPT
+also offers [Secure MCP Tunnel](https://developers.openai.com/plugins/deploy/connect-chatgpt)
+for private servers.
 
-### Other clients
+### If the browser didn’t open
 
-Choose **Scoped tokens → Connect agent over HTTP** for a client with
-Streamable HTTP, or **Connect agent over stdio** for a client on this Mac.
-Copy the connection settings and store the token privately in the client.
-Reload it and ask “What could you do with GitHub here?”
+Use **Already added?** for the sign-in command. If you named the workspace,
+use the same label again. In Claude Code you can also
+open `/mcp`, choose the server and authenticate. Use the same macOS user
+and home directory where you signed in. If Runtap asks you to sign in or
+pair the browser, finish that step and return to the request.
+
+A new sign-in creates separate access, even for the same agent. Revoke
+unused connections under **Active access**. A normal token refresh keeps
+your existing permissions.
 
 ## What your agent can see
 
@@ -42,21 +68,25 @@ Tool access applies to the reviewed version. Maintenance access lets the
 agent read source and propose updates. Each update needs another decision.
 A workflow has its own approval and can run without interactive tool grants.
 It runs under the displayed identity and follows that app’s account links.
-Revoking a grant stops new calls and pending one-off runs that rely on it.
+**Revoke access** stops new calls and pending one-off runs that rely on this connection.
 Apps and approved workflows keep their own permissions. In **Connections →
 Agents**, choose **View automations** for a grant to find and pause its
 recurring work. You can also follow this link immediately after revoking
 the grant. For runs already in progress, check **Activity**.
 
-For another renewable client, register an OAuth client below and check
-**Let this agent discover apps and request access**. Allow specific personal
-accounts under **Registered HTTP clients** when needed. Never paste an
-account credential into the conversation.
+For an automatic sign-in, personal accounts start blocked. Expand
+**Personal accounts** under the connection in **Active access** to allow
+[particular accounts](mcp-connection-accounts.md). An approved tool can
+also use an app’s shared account. Never paste credentials into chat.
+
+If your client can only use a token, open **Advanced setup → Scoped tokens**.
+Choose **Connect agent over HTTP** or, for a client running on the same Mac,
+**Connect agent over stdio**. Store the token in the client’s private settings.
 
 ## Grant a fixed list of tools
 
 1. Install a Runtap app or connect a remote MCP server. Link any provider accounts the tools need.
-2. Open **Connections → Agents**. Choose **Scoped tokens**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
+2. Open **Connections → Agents**. Choose **Advanced setup → Scoped tokens**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
 3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
 4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
 
@@ -96,11 +126,35 @@ Open `/mcp` in Codex to check the connection and available tools. [Codex MCP con
 
 ## Register an OAuth client
 
-For renewable access, open **Custom OAuth** and use **Register an OAuth client** with the callback URL and name supplied by your client. Set the tool scope and complete authorization from the client using the displayed client ID and MCP URL.
+Use **Advanced setup → Custom OAuth** when a client requires a preassigned
+ID or you want a renewable connection with a fixed set of tools. Supply its
+callback URL and name. Choose tools or **Let this agent discover apps and
+request access**, then register. Use the displayed client ID and URL in your
+client. Settings under **Registered HTTP clients** apply across sign-ins for
+that registration.
+
+For ordinary [MCP authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization),
+use the workspace’s `/mcp` URL. Runtap advertises protected resource and
+authorization server metadata. It accepts public client metadata documents
+and dynamic registration. The client must use PKCE with S256 and send the
+exact resource URL at authorization and code exchange. Automatic clients
+can choose a fresh loopback port. A manually registered callback with an
+explicit port must keep it. If the exchange includes a callback, it must
+match the exact URL you approved.
 
 For each app, list **specific tools** or use **App-wide access, including future tools**. **All tools** includes every tool published by the app. **Read-only tools** uses the publisher's declaration. Native tools declare `readOnly: true` in the active app build. For remote tools Runtap verifies the connector descriptor and its `readOnlyHint: true` annotation in the caller's MCP session before dispatch.
 
-An HTTP client registration stores a name, callback URL, and tool scope. Authorize the client through its browser prompt. One approval creates a renewable connection with a lifetime of up to 30 days. One-hour access tokens can rotate using the client's saved refresh token. The grant identity remains associated with runs, approvals, and event subscriptions after refresh. A client can retry the latest exchange for ten seconds and receive the same replacement credentials. Older replays revoke the grant. Authorizing the same registration again creates a separate grant with its own runs, approvals, and subscriptions. Revoking a registration ends the grants linked to it. Revoke an unlinked HTTP grant from the active grants list. Local profiles reuse their service port on restart. If you change the port, update the client's MCP URL and create a new HTTP token or authorize the OAuth client again. Revoke the grant tied to the previous address. Stdio grants stay valid.
+One approval gives the client up to 30 days of access. It can renew its
+one-hour token without changing the owner of its runs, approvals or event
+subscriptions. With the same daemon running, it can retry the latest
+refresh for ten seconds and get the same tokens. If the daemon restarts
+before the client saves that response, sign in again. Reusing an old
+refresh token after the retry window revokes the grant.
+
+Revoking a custom registration ends every grant linked to it. Use
+**Active access** to revoke one connection. Local profiles keep their
+port on restart. If the address changes, revoke access for the old
+address and connect again. Local stdio grants stay valid.
 
 Expand **Tools and events** to change the tools available to an existing client. Clearing both the specific tools and app-wide selections suspends tool access and keeps the connection renewable. Event access can be disabled or limited to specific declared events. Runtap shows suspended scopes. Restore them explicitly after regaining access to an app or replacing a connector endpoint. Edits apply to the next authorization check. Narrowing native tool, event, or personal account access invalidates existing event subscriptions on that connection. Restoring suspended access also retires existing subscriptions. A receiver must verify a new subscription to resume delivery.
 

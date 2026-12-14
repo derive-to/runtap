@@ -32,7 +32,8 @@ switches the launcher only after the new service starts. If startup fails,
 fix the reported problem.
 Use the previous launcher to check `runtap status` and start it again if needed.
 
-If the installer reports an unknown profile format, leave the profile intact.
+This release uses profile format `runtap/8`. If the installer reports an
+unknown profile format, leave the profile intact.
 Use the release that created it or restore a complete backup with its matching
 release. To try the new release separately, set `RUNTAP_PROFILE` to a new
 directory before installing. The launcher is shared across profiles.
