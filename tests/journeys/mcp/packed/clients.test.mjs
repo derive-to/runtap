@@ -1,9 +1,71 @@
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { workspace } from "./workspace.mjs";
+
+workspace("Recover access at the reviewed destination", async ({ page, home, button, url, cli, api }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  const { launch, token } = await api("mcp/stdio-grants", { workspace: true, tools: [] });
+  const connect = async () => {
+    const client = new Client({ name: "Analyst", version: "1" });
+    await client.connect(new StdioClientTransport({
+      ...launch, env: { [launch.token_env]: token, HOME: home }, stderr: "ignore",
+    }));
+    return client;
+  };
+  let agent = await connect();
+  const call = async (name, args) => {
+    const reply = await agent.callTool({ name, arguments: args });
+    assert(!reply.isError, JSON.stringify(reply.content));
+    return reply.structuredContent;
+  };
+  const install = (origin, tools = ["list_relations"]) => call("runtap_request", {
+    action: "install", entry: "postgresql", app: "reports", origin, tools,
+  });
+  try {
+    const east = await install("https://east.example.org");
+    const west = await install("https://west.example.org");
+    const extended = await install("https://east.example.org", ["list_relations", "list_rows"]);
+    await page.goto(east.approval_url);
+    await button("Approve request").click();
+    await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+    const edit = await call("runtap_request", { action: "access", app: "reports", edit: true, tools: [] });
+    const db = new DatabaseSync(join(launch.args[1], "host.sqlite"), { timeout: 3000 });
+    try {
+      assert.equal(db.prepare("UPDATE workspace_requests SET expires_at=? WHERE id IN (?,?,?)")
+        .run(Date.now() - 1000, west.request_id, edit.request_id, extended.request_id).changes, 3);
+    } finally {
+      db.close();
+    }
+    const status = () => call("runtap_status", { request_id: [east, west, edit, extended].map(r => r.request_id).join(".") });
+    const before = await status();
+    const [approved, different, maintenance, same] = before.results;
+    assert.equal(approved.status, "approved");
+    assert.equal(different.status, "expired");
+    assert.equal(different.origin, "https://west.example.org");
+    assert.deepEqual(different.tools, ["list_relations"]);
+    assert.match(different.next, /different/i);
+    assert.equal(maintenance.edit, true);
+    assert.match(maintenance.next, /maintenance/i);
+    assert.deepEqual(same.tools, ["list_rows"]);
+    for (const receipt of [different, maintenance, same]) {
+      assert.equal(receipt.manifest, undefined);
+      assert.equal(receipt.reviewed, undefined);
+    }
+    await agent.close();
+    cli("stop");
+    cli("start");
+    agent = await connect();
+    assert.deepEqual(await status(), before);
+    console.log("PASS Separate destinations and maintenance remain unresolved after restart. No provider traffic.");
+  } finally {
+    await agent.close();
+  }
+});
 
 workspace("Reconnect a desktop agent", async ({ page, home, button, url, cli, api, capture }) => {
   await page.goto(url.href);

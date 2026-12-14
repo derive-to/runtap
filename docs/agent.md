@@ -33,7 +33,8 @@ and installing.
   decision. This includes installation when needed. Use `install`
   to choose a custom ID or API origin. For a pending review, end your turn
   with the approval link. Once the user replies, check `runtap_status` by
-  request ID. Check each result, even if another decision is pending. Keep
+  request ID. Check each result. `pending_tools` names the tools still
+  awaiting a decision. Show the new link for those decisions only. Keep
   approvals and respect denials. Request only expired access that is still
   needed. If a receipt is unavailable, check your connection and current
   access first. Use `runtap_query` for declared reads

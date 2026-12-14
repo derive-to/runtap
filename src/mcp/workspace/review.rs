@@ -257,17 +257,24 @@ impl Workspace {
             return results.remove(0);
         }
         let mut pending = Vec::new();
+        let mut pending_tools = Vec::new();
         results.retain(|result| {
             if result["status"] == "pending"
                 && let Some(id) = result["request_id"].as_str()
             {
                 pending.push(id.to_owned());
+                if let Some(tools) = result["pending_tools"].as_array() {
+                    pending_tools.extend_from_slice(tools);
+                }
                 return false;
             }
             true
         });
         if !pending.is_empty() {
             let mut receipt = self.pending_receipt(&pending.join("."));
+            if !pending_tools.is_empty() {
+                receipt["pending_tools"] = Value::Array(pending_tools);
+            }
             if !results.is_empty() {
                 receipt["results"] = json!(results);
             }
@@ -284,7 +291,19 @@ impl Workspace {
     fn submit(&self, actor: &AuthorizedAgent, review: Value, change: Change) -> Reply<Value> {
         let id = random_secret().map_err(|_| ApiError::internal())?;
         let now = now_millis();
-        let receipt = self.pending_receipt(&id);
+        let mut receipt = self.pending_receipt(&id);
+        if matches!(change, Change::Install(_) | Change::Access(_))
+            && let (Some(app), Some(tools)) = (review["app"].as_str(), review["tools"].as_array())
+            && !tools.is_empty()
+        {
+            receipt["pending_tools"] = Value::Array(
+                tools
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|tool| json!(format!("{app}.{tool}")))
+                    .collect(),
+            );
+        }
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -358,17 +377,19 @@ impl Workspace {
 
     fn status(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
-        let value: String = db
+        let (value, reviewed): (String, Option<String>) = db
             .query_row(
-                "SELECT CASE WHEN expires_at<=?3 THEN json_object('status','expired','app',review->>'app',
-                                 'action',review->>'action','entry',review->>'entry','tools',review->'tools')
-                         WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END
+                "SELECT CASE WHEN expires_at<=?3 THEN json_patch(json_object('status','expired'),
+                            json_object('app',review->>'app','action',review->>'action','entry',review->>'entry',
+                                        'origin',review->>'origin','edit',review->'edit','tools',review->'tools'))
+                         WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END,
+                         review->>'$.manifest.reviewed'
                  FROM workspace_requests
                  WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3
                      OR (expires_at>?3-86400000 AND review->>'action' IN ('access','install')
                          AND receipt->>'status' IN ('pending','expired')))",
                 params![id, actor.grant_id(), now_millis()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(internal)?
@@ -378,14 +399,20 @@ impl Workspace {
         if result["status"] == "approved" {
             self.describe_access(actor, &mut result);
         } else if result["status"] == "expired" {
-            result["next"] = json!(self.remaining_access(actor, &mut result).unwrap_or(
+            result["next"] =
+                json!(self.remaining_access(actor, &mut result, reviewed.as_deref()).unwrap_or(
                 "Couldn't verify current access. Check this app before requesting access again."
             ));
         }
         Ok(result)
     }
 
-    fn remaining_access(&self, actor: &AuthorizedAgent, result: &mut Value) -> Reply<&'static str> {
+    fn remaining_access(
+        &self,
+        actor: &AuthorizedAgent,
+        result: &mut Value,
+        reviewed: Option<&str>,
+    ) -> Reply<&'static str> {
         let app = result["app"].as_str().ok_or_else(ApiError::internal)?;
         if !self.host.accounts.can_use(app, actor.principal())? {
             return Ok(
@@ -393,15 +420,29 @@ impl Workspace {
             );
         }
         let version = self.host.apps.active_digest(app)?.ok_or_else(missing)?;
+        if result["action"] == "install"
+            && reviewed != Some(crate::apps::catalog_review_id(app, &version).as_str())
+        {
+            return Ok(
+                "A different installation uses this app ID. Confirm the destination before requesting access or choosing another ID.",
+            );
+        }
+        let maintenance =
+            result["edit"] == true && !self.host.accounts.workspace_editor(actor, app)?;
         let granted = self
             .host
             .accounts
             .workspace_tools(actor, app, &version, false)?;
+        if result["edit"] == true && !maintenance {
+            result["edit"] = json!(false);
+        }
         let tools = result["tools"]
             .as_array_mut()
             .ok_or_else(ApiError::internal)?;
         tools.retain(|tool| !tool.as_str().is_some_and(|name| granted.contains(name)));
-        Ok(if tools.is_empty() {
+        Ok(if maintenance {
+            "Maintenance still needs approval. Request access with edit=true and only the remaining tools if needed."
+        } else if tools.is_empty() {
             "Check current access. No outstanding tool request is needed."
         } else {
             "Request only the remaining tools if still needed. Respect denials."

@@ -75,8 +75,10 @@ app tool grants. Links from the agent open a review in your signed-in
 browser. Check the app, requested tools and account destinations. Declining
 leaves the proposal unapplied. Each request stays open for 15 minutes, including
 across restarts. If one expires, the others keep their decisions. For 24 hours
-the requesting agent can see which app and tools still need approval. If Runtap
-stops during approval, check the app or automation before asking again.
+the requesting agent can see which tools and maintenance permissions still
+need approval. The review link opens only the outstanding decisions. If another
+installation took the same name, confirm the destination before you retry.
+If Runtap stops during approval, check the app or automation before asking again.
 An interrupted change is never applied a second time automatically.
 
 Tool access applies to the reviewed version. Maintenance access lets the

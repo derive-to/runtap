@@ -194,7 +194,7 @@ impl Approvals {
     pub(super) fn prune_requests(db: &Connection, now: i64) -> rusqlite::Result<()> {
         db.execute(
             "UPDATE workspace_requests SET pending=NULL, receipt=json_object('status','expired'),
-                review=json_object('action',review->>'action','app',review->>'app','entry',review->>'entry','tools',review->'tools')
+                review=json_set(review,'$.manifest',json_object('reviewed',review->>'$.manifest.reviewed'))
              WHERE pending IS NOT NULL AND expires_at<=?1 AND review->>'action' IN ('access','install')",
             [now],
         )?;
