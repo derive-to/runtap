@@ -829,9 +829,10 @@ async fn renewed_approval_preserves_the_remaining_step_retries() {
 
     let host = Host::start(&profile).await;
     let failed = wait_workflow(&host, &run, |r| {
-        r["status"] == "waiting" || r["status"] == "errored"
+        r["review"].is_object() || r["status"] == "errored"
     })
     .await;
+    assert_eq!(failed["status"], "errored", "{failed}");
     assert_eq!(failed["error"], "app operation", "{failed}");
     assert!(failed.get("review").is_none());
     assert_eq!(failed_attempts(&host, "restricted").await, 3);
