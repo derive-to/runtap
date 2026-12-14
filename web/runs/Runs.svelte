@@ -375,6 +375,9 @@
                 {:else if scheduleDetail(s)}
                   <span class="muted">{scheduleDetail(s)}</span>
                 {/if}
+                {#if s.last_job && !s.last_workflow}
+                  <a class="w-fit text-[13px]" href={runsUrl(app.id, s.last_job)}>View last run</a>
+                {/if}
                 <Identifier label="Schedule ID" value={s.id}/>
               </div>
               <RunState state={scheduleState(s)}/>

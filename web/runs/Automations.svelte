@@ -14,13 +14,13 @@
   import { cadence, weekdayTerms, type Schedule } from "./cadence";
   import { panel } from "./panel.svelte";
 
-  type Rule = Schedule & { app_id: string; app_name?: string; last_job?: string; can_control: boolean; issue?: string; retired: boolean };
+  type Rule = Schedule & { app_id: string; app_name?: string; can_control: boolean; issue?: string; retired: boolean };
 
   function destination(rule: Rule) {
     if (rule.version_unavailable) return;
     const inspect = rule.last_state === "failed" || rule.last_state === "uncertain"
       || (!rule.retired && rule.last_state === "awaiting_approval");
-    return runsUrl(rule.app_id, rule.can_control && !rule.steps && inspect ? rule.last_job : undefined, rule.id);
+    return runsUrl(rule.app_id, rule.can_control && !rule.last_workflow && inspect ? rule.last_job : undefined, rule.id);
   }
   const connection = new URLSearchParams(location.search).get("connection");
   const schedules = panel(async get => {

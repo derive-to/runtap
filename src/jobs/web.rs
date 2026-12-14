@@ -591,12 +591,22 @@ pub(crate) async fn workspace_automations(
                     Some(super::State::AwaitingApproval) => "Share runs_url for the pending decision. Earlier steps may already have completed.",
                     _ => "For saved data use the app's read tools. Open runs_url for run history.",
                 });
-                if let Some(id) = rule.last_workflow {
-                    let run = state.jobs()?.workflow(&rule.app_id, &id).map_err(job_error)?;
-                    if !run.identity.visible_to(&state.accounts, actor, rule.run_as == RunMode::App).map_err(job_error)? {
-                        return Err(ApiError::not_found());
-                    }
-                    let steps = run.steps.iter().map(|s| {
+                if let Some(last) = &rule.last_job {
+                    let scope = JobScope {
+                        state: &state,
+                        store: state.jobs()?,
+                        app: &rule.app_id,
+                        actor,
+                        shared: rule.run_as == RunMode::App,
+                    };
+                    let (started_at, status, jobs) = if let Some(id) = &rule.last_workflow {
+                        let run = scope.workflow(id)?;
+                        (run.created_at, json!(run.state), run.steps)
+                    } else {
+                        let job = scope.job(last)?.summary;
+                        (job.created_at, json!(job.state), vec![job])
+                    };
+                    let steps = jobs.iter().map(|s| {
                         let mut step = json!({
                             "tool":format!("{}.{}",s.app_id,s.tool), "state":s.state,
                             "dispatched_at":s.dispatched_at, "finished_at":s.finished_at,
@@ -607,7 +617,7 @@ pub(crate) async fn workspace_automations(
                         }
                         step
                     }).collect::<Vec<_>>();
-                    item["last_run"] = json!({"started_at":run.created_at,"state":run.state,"steps":steps});
+                    item["last_run"] = json!({"started_at":started_at,"state":status,"steps":steps});
                 }
             }
             summaries.push(item);
