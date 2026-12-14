@@ -198,7 +198,8 @@ pub(super) async fn local_boundary(mut request: Request, next: Next) -> Response
             | "/api/catalog/install"
             | "/api/catalog/inspect"
             | "/api/catalog/update"
-    ) || path.starts_with("/api/apps/")
+    ) || (path == "/api/instance" && request.method() == Method::GET)
+        || path.starts_with("/api/apps/")
         || path.starts_with("/api/mcp/approvals/")
         || path.starts_with("/_control/"))
     {

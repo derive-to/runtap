@@ -67,7 +67,7 @@ enum Command {
     },
     /// Restore bundled SDK types in an app checkout
     Sdk,
-    /// Deploy the clean Git checkout to the selected instance
+    /// Deploy the clean Git checkout to the selected workspace
     Deploy {
         /// Override the default app ID set by runtap init
         id: Option<String>,
@@ -75,14 +75,14 @@ enum Command {
         #[arg(long = "new")]
         create: bool,
     },
-    /// Author, install and call native apps on the selected instance
+    /// Author, install and call native apps on the selected workspace
     App {
         #[command(subcommand)]
         command: client::AppCommand,
     },
-    /// Sign in to a hosted instance through your browser
+    /// Sign in to a hosted workspace through your browser
     Login,
-    /// Show the selected instance and current CLI access
+    /// Show the selected workspace and current CLI access
     Whoami,
     /// Revoke and remove the current hosted CLI sign-in
     Logout,
@@ -168,7 +168,7 @@ fn run(cli: Cli) -> Result<()> {
         _ => return client(cli),
     };
     if cli.host.is_some() {
-        return Err("--host selects a remote instance. Omit it when starting the daemon.".into());
+        return Err("--host selects a remote workspace. Omit it when starting the daemon.".into());
     }
     service::serve(Profile::open(cli.profile)?, bind, origin)
 }
@@ -242,19 +242,13 @@ async fn client(cli: Cli) -> Result<()> {
         }
         Command::Login => {
             let origin = hosted::target(&profile, cli.host.as_deref())?
-                .ok_or("Pass --host with the hosted instance’s HTTPS origin.")?;
+                .ok_or("Pass --host with the hosted workspace’s HTTPS origin.")?;
             hosted::login(&profile, origin).await
         }
         Command::Whoami => {
-            if let Some(origin) = hosted::target(&profile, cli.host.as_deref())? {
-                hosted::whoami(&profile, origin).await?;
-            } else {
-                let origin = match profile.connection()? {
-                    Some(connection) if connection.is_ready().await? => Some(connection.origin()),
-                    _ => None,
-                };
-                println!("{}", serde_json::json!({"origin": origin, "mode":"local"}));
-            }
+            let origin = hosted::target(&profile, cli.host.as_deref())?;
+            let identity = client::AppClient::whoami(&profile, origin).await?;
+            println!("{}", serde_json::to_string_pretty(&identity)?);
             Ok(())
         }
         Command::Logout => {

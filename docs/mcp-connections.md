@@ -112,7 +112,7 @@ argument when copying a named stdio configuration.
 
 For HTTP, use the displayed MCP URL and send the token as
 `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted
-instances use their HTTPS address.
+workspaces use their HTTPS address.
 
 The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active access**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
 

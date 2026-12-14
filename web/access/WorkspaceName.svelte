@@ -14,7 +14,7 @@
     </span>
   </summary>
   <Label>Server name
-    <Input placeholder={name} maxlength={40} autocomplete="off" spellcheck={false} bind:value={override}/>
+    <Input placeholder={name} maxlength={47} autocomplete="off" spellcheck={false} bind:value={override}/>
   </Label>
   <small class="mt-1 block">Your client will use <strong>{name}</strong>. Clear the field to restore the suggestion.</small>
 </details>

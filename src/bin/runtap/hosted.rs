@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use runtap::{
     access::users::now_secs,
     service::{Profile, Result},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -80,7 +80,7 @@ pub(super) fn origin(value: &str) -> Result<Url> {
         || url.fragment().is_some()
     {
         return Err(
-            "Pass the hosted instance’s HTTPS origin, without a path or any credentials.".into(),
+            "Pass the hosted workspace’s HTTPS origin, without a path or any credentials.".into(),
         );
     }
     Ok(url)
@@ -279,24 +279,6 @@ pub(super) async fn request(
         .bearer_auth(&credentials.access_token)
         .send()
         .await?)
-}
-
-pub(super) async fn whoami(profile: &Profile, origin: Url) -> Result<()> {
-    let http = http()?;
-    let mut credentials = authorized(profile, &origin, &http, None).await?;
-    let url = origin.join("/api/cli/whoami")?;
-    let response = request(profile, &origin, &http, &mut credentials, || {
-        http.request(Method::GET, url.clone())
-    })
-    .await?;
-    if !response.status().is_success() {
-        return Err(request_error(response.status(), &origin).into());
-    }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&response.json::<Value>().await?)?
-    );
-    Ok(())
 }
 
 pub(super) async fn logout(profile: &Profile, origin: Url) -> Result<()> {

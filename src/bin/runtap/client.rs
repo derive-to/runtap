@@ -70,7 +70,7 @@ pub enum AppCommand {
     DenyCall { id: String },
     /// Print the exact source snapshot, including binary files
     Export { id: String },
-    /// Find integrations by name or purpose, including the instance catalog
+    /// Find integrations by name or purpose, including the workspace catalog
     Catalog {
         query: Option<String>,
         #[arg(long)]
@@ -171,6 +171,27 @@ impl AppClient {
             origin,
             authentication: Authentication::Local,
         })
+    }
+
+    pub(super) async fn whoami(profile: &Profile, target: Option<Url>) -> Result<Value> {
+        if let Some(origin) = target {
+            return Self::hosted(profile, origin)
+                .await?
+                .send(Method::GET, &["cli", "whoami"], None)
+                .await;
+        }
+        let mut identity = json!({"mode":"local", "origin":null, "workspace":null});
+        if let Some(connection) = profile.connection()?
+            && connection.is_ready().await?
+        {
+            identity["origin"] = connection.origin().into();
+            let workspace = Self::local(connection)
+                .await?
+                .send(Method::GET, &["instance"], None)
+                .await?;
+            identity["workspace"] = workspace["name"].clone();
+        }
+        Ok(identity)
     }
 
     fn endpoint(&self, path: &[&str]) -> Result<Url> {
@@ -445,7 +466,7 @@ impl AppClient {
                     match self.suggested().await {
                         Ok(more) => entries.extend(more),
                         Err(error) => eprintln!(
-                            "Showing built-in apps only. Instance catalog unavailable. {error}"
+                            "Showing built-in apps only. Workspace catalog unavailable. {error}"
                         ),
                     }
                 }

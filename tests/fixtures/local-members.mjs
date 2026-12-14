@@ -329,6 +329,7 @@ try {
   await button(operator, "Delete Reviewers").click();
   await operator.getByText("Delete Reviewers?", { exact: true }).waitFor();
   await operator.getByText("Loses access", { exact: true }).waitFor();
+  assert.match(await operator.locator("#group-list").innerText(), /agent grants/i);
   await operator.getByText(/shared accounts.*deployment tokens/i).waitFor();
   await api(operator, directPath, "PUT", { role: "user" }, 204);
   await button(operator, "Delete group").click();

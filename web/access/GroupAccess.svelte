@@ -123,8 +123,11 @@
     </ul>
     {#if removing}<p>Existing personal accounts stay connected.</p>{/if}
   {/if}
+  {#if removing && access.apps.some(app => app.remaining === null)}
+    <p>Losing app access removes personal account links and agent grants for that app.</p>
+  {/if}
   {#if removing && access.apps.some(app => app.role === "editor" && app.remaining?.role !== "editor")}
-    <p>Losing editor access removes shared accounts this member linked and revokes their deployment tokens. Rejoining won’t restore either.</p>
+    <p>Losing editor access unlinks shared accounts this member supplied and revokes their deployment tokens. Rejoining won’t restore either.</p>
   {/if}
 {/snippet}
 

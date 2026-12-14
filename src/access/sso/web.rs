@@ -163,9 +163,9 @@ fn request_error(status: StatusCode) -> ApiError {
     match status {
         StatusCode::UNAUTHORIZED => ApiError(
             status,
-            "This company identity cannot sign in to this instance.",
+            "This company identity cannot sign in to this workspace.",
         ),
-        StatusCode::FORBIDDEN => ApiError(status, "Start company sign-in from this instance."),
+        StatusCode::FORBIDDEN => ApiError(status, "Start company sign-in from this workspace."),
         StatusCode::NOT_FOUND => ApiError::not_found(),
         _ => ApiError::internal(),
     }
@@ -184,7 +184,7 @@ impl From<Error> for ApiError {
             ),
             Error::Rejected => Self(
                 StatusCode::UNAUTHORIZED,
-                "Use a verified account from this instance’s company domain.",
+                "Use a verified account from this workspace’s company domain.",
             ),
             Error::Busy => Self(
                 StatusCode::TOO_MANY_REQUESTS,

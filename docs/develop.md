@@ -52,7 +52,7 @@ operation when possible. A later exception can leave earlier writes in place.
 
 ## Deploy a Git commit
 
-Start Runtap or [sign in to a hosted instance](integrations.md#connect-a-hosted-cli-or-an-agent).
+Start Runtap or [sign in to a hosted workspace](integrations.md#connect-a-hosted-cli-or-an-agent).
 Check the destination with `runtap whoami`. If Git requests an identity,
 set `git config user.name` and `git config user.email` in this checkout.
 
@@ -76,7 +76,7 @@ After cloning, for a different target, or from a subdirectory, use
 the active build digest and its Git commit.
 
 For an existing app, copy the command from **Deployments** to target the
-hosted instance or local profile open in your browser. The local CLI runs
+hosted workspace or local profile open in your browser. The local CLI runs
 as the profile operator. To deploy as an invited local user, use
 [an app token](#stage-or-deploy-from-ci).
 
@@ -86,7 +86,7 @@ Run `runtap init updates --page` to start with a working dashboard. In
 `updates`, try `runtap check record --input '{"message":"Test"}'`. Commit the
 files and run `runtap deploy --new`. Save a persistent note with
 `runtap app call updates record --input '{"message":"First update"}'`.
-Open **Apps → updates → Open app page** on the same instance.
+Open **Apps → updates → Open app page** in the same workspace.
 
 Edit `page.html` to change the view and `app.ts` to add tools. The page is
 sandboxed. Use the included `call(tool, input)` helper to invoke this
@@ -143,7 +143,7 @@ to submit a build for activation. Each token applies to one app and expires on
 its configured date. Save it in your CI secret store when it appears. To cancel
 access sooner, select **Revoke token**.
 
-Set `RUNTAP_APP` to the app ID. For a hosted instance, set `RUNTAP_ORIGIN`
+Set `RUNTAP_APP` to the app ID. For a hosted workspace, set `RUNTAP_ORIGIN`
 to its HTTPS origin. For a local profile, run on the same computer and use
 the dashboard's loopback origin, including its port, such as `http://127.0.0.1:8123`.
 Use Bash, curl, jq, and the Runtap CLI in a clean Git checkout. Define this helper

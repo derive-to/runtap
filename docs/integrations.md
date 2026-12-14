@@ -19,7 +19,7 @@ Installing a separate copy gives you a different set of data.
 
 ## Use personal and work accounts
 
-On a self-hosted instance, an administrator can
+On a self-hosted workspace, an administrator can
 [set up Google once](provider-oauth.md#set-up-google-for-your-workspace).
 Each member then chooses **Connect Gmail** and signs in to their own mailbox.
 
@@ -59,7 +59,7 @@ field. Use **Runs → Run now** to check the first entry without creating a
 second plan.
 
 Set `RUNTAP_CATALOG_URL` to a public index URL before starting Runtap
-to open that catalog by default for everyone on the instance. To try another
+to open that catalog by default for everyone in the workspace. To try another
 catalog, open **Catalog sources**, enter a **Custom catalog URL**, and choose
 **Load catalog**. Use a public index URL without credentials, secret path
 components, or a query string. Editors can return to an installed
@@ -90,10 +90,11 @@ requires another review. No integration repository is required to build or run R
 
 Run `runtap --host https://runtap.example login` and open the printed browser
 link. Enter the terminal code, select the device's app access, and choose where
-to review its tool approvals. Query the selected instance with `whoami` or
-`app list` and revoke the device with `logout` or **Connections → Agents → CLI sign-ins**.
+to review its tool approvals. Revoke the device with `runtap logout` or
+**Connections → Agents → CLI sign-ins**.
 
-The CLI remembers your hosted sign-in. Check the destination with `runtap whoami`.
+The CLI remembers your hosted sign-in. Use `runtap whoami` to check the
+workspace name and address before making changes.
 Use `runtap --host local app list` for one command on this computer, or set
 `RUNTAP_HOST=local` for the terminal session. An explicit `--host` takes
 precedence over the environment and saved sign-in. Starting the local daemon

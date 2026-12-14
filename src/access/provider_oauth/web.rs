@@ -194,7 +194,7 @@ impl From<Error> for ApiError {
         match error {
             Error::Unconfigured => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This provider has not been configured on this HTTPS instance.",
+                "This provider has not been configured for this workspace.",
             ),
             Error::EndpointsChanged => Self(
                 StatusCode::CONFLICT,

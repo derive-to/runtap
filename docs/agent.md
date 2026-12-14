@@ -102,7 +102,7 @@ reference with `runtap diagnostics trace REFERENCE`.
 ## Connect apps on a schedule
 
 With explicit permission to create recurring work, save a JSON plan.
-On a hosted instance, use a CLI login granted **All apps I can access**
+On a hosted workspace, use a CLI login granted **All apps I can access**
 and **Create workflows and read runs across apps**. Only grant this to a
 trusted device. Signing out leaves scheduled work running. For
 example, with two Ledger installs named updates and notes, this plan records

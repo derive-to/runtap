@@ -91,7 +91,7 @@ pub(super) fn init(id: &str, page: bool) -> Result<()> {
         dir.join("README.md"),
         format!(
             "# {id}\n\nEdit `app.ts` and test the working files with a fresh temporary database.\n\n```sh\nruntap check {example}\n```\n\n\
-         Start Runtap with `runtap start` or sign in to a hosted instance. Confirm the destination with `runtap whoami`.\n\n```sh\n\
+         Start Runtap with `runtap start` or sign in to a hosted workspace. Confirm the destination with `runtap whoami`.\n\n```sh\n\
          git add .\ngit commit -m 'Initial app'\nruntap deploy --new {id}\n\
          runtap app call {id} {example}\n```\n\n\
          For updates, check your changes, commit them and run `runtap deploy {id}`.\n\n\

@@ -109,6 +109,11 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     assert.equal(await command.textContent(),
       `claude mcp add --scope user --transport http runtap-ops-team '${origin}/mcp' && claude mcp login runtap-ops-team`);
     await page.getByText("claude mcp login runtap-ops-team", { exact: true }).waitFor();
+    const saved = "runtap-acme-labs-client-deployments-west-coast";
+    await server.fill(saved);
+    assert.equal(await server.inputValue(), saved);
+    assert.equal(await command.textContent(),
+      `claude mcp add --scope user --transport http ${saved} '${origin}/mcp' && claude mcp login ${saved}`);
     await server.clear();
     await page.getByText(login, { exact: true }).waitFor();
     await dialog.getByText("/mcp", { exact: true }).waitFor();

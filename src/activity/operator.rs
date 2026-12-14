@@ -228,7 +228,7 @@ pub(super) fn require_operator(state: &HostState, actor: &Principal) -> Result<(
         if matches!(error, UserError::Denied) {
             ApiError(
                 StatusCode::FORBIDDEN,
-                "Only the operator can view instance activity.",
+                "Only the operator can view workspace activity.",
             )
         } else {
             ApiError::internal()
