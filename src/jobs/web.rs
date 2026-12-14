@@ -596,10 +596,17 @@ pub(crate) async fn workspace_automations(
                     if !run.identity.visible_to(&state.accounts, actor, rule.run_as == RunMode::App).map_err(job_error)? {
                         return Err(ApiError::not_found());
                     }
-                    let steps = run.steps.iter().map(|s| json!({
-                        "tool":format!("{}.{}",s.app_id,s.tool), "state":s.state,
-                        "dispatched_at":s.dispatched_at, "finished_at":s.finished_at,
-                    })).collect::<Vec<_>>();
+                    let steps = run.steps.iter().map(|s| {
+                        let mut step = json!({
+                            "tool":format!("{}.{}",s.app_id,s.tool), "state":s.state,
+                            "dispatched_at":s.dispatched_at, "finished_at":s.finished_at,
+                        });
+                        if let Some(message) = s.provider_error {
+                            step["provider_status"] = json!(s.provider_status);
+                            page["next"] = json!(format!("Check earlier steps before taking action. Do not repeat completed actions. {message}"));
+                        }
+                        step
+                    }).collect::<Vec<_>>();
                     item["last_run"] = json!({"started_at":run.created_at,"state":run.state,"steps":steps});
                 }
             }

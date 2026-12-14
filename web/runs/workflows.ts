@@ -17,7 +17,7 @@ export function recovery(change: AccountChange, schedule = false) {
   return schedule ? "Ask your agent to update this schedule with the current account." : "Cancel this run and request a new one with the current account.";
 }
 
-type Step = AccountIssue & { waiting_for_input?: boolean; id: string; app_id: string; version: string; tool: string; state: string };
+type Step = AccountIssue & { waiting_for_input?: boolean; id: string; app_id: string; version: string; tool: string; state: string; provider_error?: string };
 export type Workflow = { id: string; steps: Step[]; state: string; created_at: number };
 export type PlanStep = {
   app_id: string; app_name?: string; tool: string; version: string; retired: boolean; approval_required: boolean;

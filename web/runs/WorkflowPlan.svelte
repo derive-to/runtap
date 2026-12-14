@@ -77,6 +77,9 @@
             <RunState state="Approval required"/>
           {/if}
         </div>
+        {#if job?.provider_error}
+          <p>{job.provider_error} {index > 0 ? "Check earlier steps and avoid repeating completed actions." : ""}</p>
+        {/if}
         {#each step?.accounts ?? [] as account}
           {@const label = account.label ?? account.current_label ?? "Account changed"}
           <small class="block">

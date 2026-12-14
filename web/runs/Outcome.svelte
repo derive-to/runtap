@@ -5,7 +5,7 @@
   import { panel } from "./panel.svelte";
 
   type Receipt = {
-    job: { state: string; finished_at: number | null };
+    job: { state: string; finished_at: number | null; provider_error?: string };
     run_as: "personal" | "app" | "agent";
     input_json?: string | null;
     result: unknown;
@@ -35,6 +35,8 @@
       <p>Check the input fields and any values from earlier steps.</p>
     {:else if run.failure === "version_unavailable"}
       <p>This app version is unavailable. Check the active deployment before rescheduling.</p>
+    {:else if run.job.provider_error}
+      <p>{run.job.provider_error}</p>
     {:else if run.job.state === "failed"}
       <p>The tool failed. Check the inputs and account access before trying again.</p>
     {:else if run.result_omitted}

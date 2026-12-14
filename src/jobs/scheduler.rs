@@ -274,7 +274,17 @@ async fn execute(
                 Ok(())
             }
             Err(error) => match known_failure(effect, error) {
-                Some(reason) => store.fail_known(claim, reason, now),
+                Some(reason) => {
+                    let cause = match error {
+                        InvocationError::Refused(cause) => cause.as_ref(),
+                        e => e,
+                    };
+                    let status = match cause {
+                        InvocationError::ProviderStatus { status, .. } => Some(*status),
+                        _ => None,
+                    };
+                    store.fail(claim, reason, status, now)
+                }
                 None if effect == Effect::Local => store.defer_local(claim, now),
                 None => store.mark_uncertain(claim, now),
             },

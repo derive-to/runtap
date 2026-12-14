@@ -28,6 +28,29 @@ fn temp_store() -> (tempfile::TempDir, JobStore) {
 }
 
 #[test]
+fn service_failure_survives_restart_without_a_body_or_a_second_dispatch() {
+    let (dir, store) = temp_store();
+    let target = store.schedule(schedule(50, Effect::External), 10).unwrap();
+    let claim = store.claim_due(50).unwrap().unwrap();
+    store.mark_dispatched(&claim, 51).unwrap();
+    store
+        .fail(&claim, Failure::InvocationFailed, Some(503), 52)
+        .unwrap();
+    assert!(matches!(
+        store.fail(&claim, Failure::InvocationFailed, Some(429), 53),
+        Err(JobError::Conflict)
+    ));
+    drop(store);
+    let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    let job = reopened.get(&target.id).unwrap();
+    assert_eq!(job.summary.provider_status, Some(503));
+    assert_eq!(job.summary.state, State::Failed);
+    assert!(job.result.is_none());
+    assert_eq!(reopened.list(None, 1).unwrap()[0], job.summary);
+    assert!(reopened.claim_due(1000).unwrap().is_none());
+}
+
+#[test]
 fn retiring_an_app_stops_its_jobs_and_fences_stale_writers_after_reopen() {
     let (dir, store) = temp_store();
     let pending = store.schedule(schedule(1_000, Effect::Local), 10).unwrap();
