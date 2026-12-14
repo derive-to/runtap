@@ -211,6 +211,96 @@ async fn group_read_only_shows_grants_the_viewer_controls() {
 }
 
 #[tokio::test]
+async fn group_removal_during_recovery_preserves_personal_links_to_everyone_apps() {
+    use crate::access::{Slot, SlotScope, VaultKey};
+    let dir = tempfile::tempdir().unwrap();
+    let Fixture {
+        accounts,
+        users,
+        routes,
+        group,
+        operator: (operator, op),
+        member: (member, _),
+        ..
+    } = host(&dir);
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([1; 32])))
+        .unwrap();
+    let slot = Slot {
+        name: "reports",
+        oauth_origin: None,
+        provider: "https://provider.test",
+        scope: SlotScope::Personal,
+        many: false,
+    };
+    let account = accounts
+        .create_account(&member, slot.provider, "Personal", b"fixture-token")
+        .unwrap();
+    let subject = member.subject();
+    accounts
+        .set_group_member(&operator, &group, subject, true, None)
+        .unwrap();
+    for app in ["everyone", "team", "both"] {
+        accounts.register_app(app, &operator).unwrap();
+        if app != "team" {
+            accounts.share_with_everyone(&operator, app, true).unwrap();
+        }
+        if app != "everyone" {
+            accounts
+                .set_group_role(&operator, app, &group, Some(AppRole::User))
+                .unwrap();
+        }
+        accounts
+            .link(app, &member, &slot, Some(&account.id))
+            .unwrap();
+    }
+    let now = users::now_secs();
+    let invite = users.reset_member_sign_in(&operator, subject, now).unwrap();
+    let path = format!("/api/groups/{group}");
+    let (status, review) = request(
+        &routes,
+        &op,
+        Method::GET,
+        &format!("{path}?member={subject}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(review["apps"][0]["app"], "both");
+    assert_eq!(
+        review["apps"][0]["remaining"],
+        json!({"role":"user","via":["Everyone"]})
+    );
+    assert_eq!(review["apps"][1]["remaining"], Value::Null);
+    assert!(accounts.app_access(&member, None).unwrap().is_empty());
+    assert_eq!(
+        request(
+            &routes,
+            &op,
+            Method::DELETE,
+            &format!("{path}/members/{subject}"),
+            Some(&review)
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(!accounts.can_use("everyone", &member).unwrap());
+    let (restored, _) = browser(&users, invite, now);
+    for app in ["everyone", "both"] {
+        assert!(
+            accounts.link_occupied(app, &restored, &slot).unwrap(),
+            "{app}"
+        );
+    }
+    assert!(!accounts.can_use("team", &restored).unwrap());
+    accounts
+        .set_group_member(&operator, &group, subject, true, None)
+        .unwrap();
+    assert!(!accounts.link_occupied("team", &restored, &slot).unwrap());
+}
+
+#[tokio::test]
 async fn membership_review_predicts_only_the_strongest_remaining_grants_and_guards_the_write() {
     let dir = tempfile::tempdir().unwrap();
     let Fixture {

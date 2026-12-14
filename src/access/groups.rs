@@ -33,7 +33,7 @@ pub(super) const SCHEMA: &str = "
         UNION ALL SELECT g.app,m.subject,g.editor,g.group_id,NULL
             FROM app_group_access AS g JOIN group_members AS m ON m.group_id=g.group_id
         UNION ALL SELECT sharing.app,member.id,0,NULL,'Everyone' FROM apps AS sharing
-            CROSS JOIN hosted_active_users AS member WHERE sharing.everyone=1;
+            CROSS JOIN hosted_users AS member WHERE sharing.everyone=1 AND member.revoked_at IS NULL;
 ";
 
 #[derive(Debug, Serialize)]
