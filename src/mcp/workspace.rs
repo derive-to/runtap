@@ -60,21 +60,21 @@ pub(super) fn definitions() -> Vec<Tool> {
         ),
         describe(
             REQUEST,
-            "Use access for tools. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. If pending, end your turn with approval_url.",
+            "For access, request all needed app.tool names together for one review link. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. If pending, end your turn with approval_url.",
             json!({
                 "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
-                "app":{"type":"string","description":"App ID, usually the catalog ID."},
-                "tools":{"type":"array","items":{"type":"string"},"description":"Bare names for interactive access only."},
+                "app":{"type":"string","description":"Required except for access by app.tool."},
+                "tools":{"type":"array","items":{"type":"string"},"maxItems":64,"description":"For access omit app and use ['app.tool','other.tool'] across up to four apps. With app, use bare names."},
                 "edit":{"type":"boolean","description":"Access only. Maintain source and shared schedules."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Deploy app.ts and optional page.html after runtap_read starter and check."},
                 "base":{"type":"string","description":"Update with base from runtap_read source."},
                 "schedule":{"type":"string","description":"Schedule ID for control."},
                 "command":{"type":"string","enum":["run","pause","resume","cancel"]},
-                "plan":{"type":"object","description":"Workflow only. To change existing work use {schedule:id,cron:{expression:'0 9 * * MON',timezone:'UTC'}}. Send only changes to name, timing or the full steps. To create, omit schedule and include a short public name, cron or every_seconds, run_as ('personal' or 'app' for shared accounts only) and steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]. Include app in steps. For one run replace name and timing with due_at (Unix ms)."},
+                "plan":{"type":"object","description":"Edit in place with {schedule:id,cron:{expression:'0 9 * * MON',timezone:'UTC'}}. Send only changed name, timing, accounts or full steps. Create with name, cron or every_seconds, run_as:'personal' ('app' only for shared work) and steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/key'}}]. Include app in steps. Use accounts:{app_id:account_id} to choose or repair a personal identity. For one run replace name and timing with due_at (Unix ms)."},
                 "entry":{"type":"string","description":"Catalog ID when different from app ID."},
                 "origin":{"type":"string","description":"Configurable service origin."}
             }),
-            vec!["action", "app"],
+            vec!["action"],
             false,
         ),
         describe(
@@ -120,7 +120,7 @@ fn search_tool() -> Tool {
     });
     Tool::new(
         SEARCH,
-        "Omit query for a workspace overview with integration descriptions, installed apps and granted tools. Search by task or app.tool for matches and small input schemas.",
+        "Search by integration, task or app.tool for available tools and small input schemas. Omit query only to browse the workspace.",
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))
@@ -230,7 +230,46 @@ impl Mcp {
         args: JsonObject,
     ) -> Result<Value, ErrorData> {
         let workspace = self.workspace(actor)?;
-        let hint = match args.get("action").and_then(Value::as_str) {
+        let action = args.get("action").and_then(Value::as_str);
+        if action == Some("access") && !args.contains_key("app") {
+            let invalid = || {
+                ErrorData::invalid_params(
+                    "For access without app use only action and tools, with 1–64 app.tool names across up to four apps.",
+                    None,
+                )
+            };
+            let tools = args
+                .get("tools")
+                .and_then(Value::as_array)
+                .filter(|t| args.len() == 2 && (1..=64).contains(&t.len()))
+                .ok_or_else(invalid)?;
+            let mut apps = BTreeMap::<_, BTreeSet<_>>::new();
+            for name in tools {
+                let (app, tool) = name
+                    .as_str()
+                    .and_then(|s| s.split_once('.'))
+                    .filter(|(app, tool)| crate::apps::valid_app_id(app) && !tool.is_empty())
+                    .ok_or_else(invalid)?;
+                apps.entry(app).or_default().insert(tool.to_owned());
+            }
+            if apps.len() > 4 {
+                return Err(invalid());
+            }
+            let mut receipts = Vec::new();
+            for (app, tools) in apps {
+                let proposal = review::Proposal::Access {
+                    app: app.to_owned(),
+                    tools: tools.into_iter().collect(),
+                    edit: false,
+                };
+                receipts.push(match workspace.propose(actor, proposal).await {
+                    Ok(receipt) => receipt,
+                    Err(error) => json!({"app":app,"status":"failed","error":error.1}),
+                });
+            }
+            return Ok(workspace.receipts(receipts));
+        }
+        let hint = match action {
             Some("workflow") => "Provide only action, app and plan. Put tools inside plan.steps.",
             Some("deploy") => {
                 "Provide app and files including app.ts. Include base for updates and tools for interactive access."
@@ -264,9 +303,19 @@ impl Mcp {
             .and_then(Value::as_str)
             .filter(|_| args.len() == 1)
             .ok_or_else(|| ErrorData::invalid_params("Provide request_id.", None))?;
-        self.workspace(actor)?
-            .status(actor, id)
-            .map_err(|e| ErrorData::invalid_params(e.1, None))
+        let workspace = self.workspace(actor)?;
+        let mut receipts = Vec::new();
+        for request in id.split('.') {
+            if receipts.len() == 4 {
+                return Err(ErrorData::invalid_params("Provide one request_id.", None));
+            }
+            receipts.push(
+                workspace
+                    .status(actor, request)
+                    .map_err(|e| ErrorData::invalid_params(e.1, None))?,
+            );
+        }
+        Ok(workspace.receipts(receipts))
     }
 
     pub(super) async fn search_workspace(
@@ -520,9 +569,9 @@ impl Mcp {
                 .iter()
                 .any(|entry| entry.get("without_account").is_some())
         {
-            "No tools granted here yet. Prefer a matching read in without_account. Before calling it, use runtap_request with action access, app and tools for one review."
+            "Prefer a matching read in without_account. Before calling it, use runtap_request action access with all needed app.tool names together."
         } else if installed.is_empty() {
-            "No tools granted here yet. Inspect with runtap_read topic app or request access with the app ID and bare tool names."
+            "Inspect with runtap_read topic app or request needed app.tool names together with runtap_request action access."
         } else if matched_tools.values().all(Vec::is_empty) {
             "No installed tools matched. Try a different task or check whether the app has been deployed."
         } else {

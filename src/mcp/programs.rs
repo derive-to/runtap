@@ -80,7 +80,7 @@ pub(super) fn definitions(example: &str) -> [Tool; 2] {
     [
         Tool::new(
             EXECUTE,
-            "Combine up to 16 granted calls in JavaScript. Pass tools to check and restrict access before the first call. Use await tools.call('app.tool', input), tools.search(query) or tools.describe(name). Return only the data you need. Resume approvals with __runtap.resume. Earlier writes may have committed.",
+            "Combine up to 16 granted calls in JavaScript. Pass tools to check and limit access before starting. Use await tools.call('app.tool', input, optionalAccountId), tools.search(query) or tools.describe(name). Return only needed data. Resume approvals with __runtap.resume. Earlier writes may have committed.",
             Arc::new(json!({
                 "type":"object", "required":["code"], "additionalProperties":false,
                 "properties":{
@@ -466,12 +466,20 @@ impl ProgramCalls {
         self.mcp.tool(&self.actor, name)
     }
 
-    async fn dispatch(&self, tool: &str, input: JsonObject) -> Result<Value, ErrorData> {
+    async fn dispatch(
+        &self,
+        tool: &str,
+        input: JsonObject,
+        account: Option<String>,
+    ) -> Result<Value, ErrorData> {
         let (access, _) = self.tool(tool)?;
+        let selected = account
+            .map(|id| super::with_account(&self.actor, tool, &id))
+            .transpose()?;
         let outcome = self
             .mcp
             .invoke(
-                &self.actor,
+                selected.as_ref().unwrap_or(&self.actor),
                 &access,
                 input,
                 super::Invocation::Program(&self.id),
@@ -546,7 +554,12 @@ impl ProgramCalls {
         }
     }
 
-    async fn call_tool(&self, tool: &str, input: JsonObject) -> Result<Value, ErrorData> {
+    async fn call_tool(
+        &self,
+        tool: &str,
+        input: JsonObject,
+        account: Option<String>,
+    ) -> Result<Value, ErrorData> {
         if self.count.fetch_add(1, Ordering::Relaxed) >= MAX_CALLS {
             return Err(ErrorData::invalid_params(
                 "Program tool call limit reached.",
@@ -563,7 +576,7 @@ impl ProgramCalls {
             summary.push(json!({"tool":tool,"status":"outcome_unknown"}));
             index
         };
-        let result = self.dispatch(tool, input).await;
+        let result = self.dispatch(tool, input, account).await;
         if let Ok(mut summary) = self.summary.lock() {
             summary[index]["status"] = json!(if result.is_ok() {
                 "succeeded"
@@ -624,9 +637,11 @@ impl Capabilities for ProgramCalls {
                 return Err(RunnerError::CapabilityRefused);
             }
             let result = match request {
-                CapabilityRequest::ProgramCall { tool, input } => {
-                    self.call_tool(&tool, input).await
-                }
+                CapabilityRequest::ProgramCall {
+                    tool,
+                    input,
+                    account,
+                } => self.call_tool(&tool, input, account).await,
                 CapabilityRequest::ProgramSearch { query } => self.search(&query),
                 CapabilityRequest::ProgramDescribe { tool } => {
                     self.tool(&tool).map(|(_, info)| info.inspect())

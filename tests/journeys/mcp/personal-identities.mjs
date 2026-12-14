@@ -51,6 +51,33 @@ export async function personalIdentities(page, origin) {
   };
   const access = (call) => call("runtap_request", {action:"access",app,tools:["info","public","record","count"]});
   const inspect = (call) => call("runtap_read",{topic:"app",app,tool:"info"});
+  async function combinedReview() {
+    const inbox = "apps/inbox";
+    await api("apps", "POST", {id:"inbox"});
+    const source = await api(inbox+"/source", "PUT", {
+      files:[{path:"app.ts",base64:Buffer.from(code).toString("base64")}],
+    });
+    const installed = await api(inbox+"/deploy","POST",source);
+    await api(inbox+"/accounts/profile","PUT",{account:home,version:installed.digest,expected_link:""});
+    const daily = await agent("Daily report");
+    const proposal = await daily("runtap_request",{action:"access",tools:["inbox.info","tracker.info"]});
+    await page.goto(proposal.approval_url);
+    const panel = id => page.getByLabel("Agent request",{exact:true}).filter({hasText:id+".info"});
+    await panel("inbox").getByRole("checkbox",{name:"Personal GitHub"}).check();
+    await panel("tracker").getByRole("checkbox",{name:"Work GitHub"}).check();
+    for (const [index,id] of ["inbox","tracker"].entries()) {
+      await panel(id).getByRole("button",{name:"Approve request"}).click();
+      const decision = page.getByRole("status").filter({hasText:/Request (approved|failed)/}).nth(index);
+      await decision.waitFor();
+      assert.match(await decision.innerText(),/Request approved/);
+    }
+    const status = await daily("runtap_status",{request_id:proposal.request_id});
+    assert.equal(status.status,"approved");
+    assert.deepEqual((await inspect(daily)).accounts,[{id:work,label:"Work GitHub"}]);
+    const linked = await daily("runtap_read",{topic:"app",app:"inbox",tool:"info"});
+    assert.deepEqual(linked.accounts,[{id:home,label:"Personal GitHub"}]);
+    console.log("PASS Selecting accounts on two review cards kept a separate identity for each integration.");
+  }
   const review = async (call, labels, accept) => {
     const proposal = await access(call);
     await page.goto(proposal.approval_url);
@@ -71,6 +98,7 @@ export async function personalIdentities(page, origin) {
     return status;
   };
   try {
+    await combinedReview();
     const laptop = await agent("Repository agent");
     const phone = await agent("Phone assistant");
     await review(laptop,["Work GitHub"],false);
@@ -89,6 +117,13 @@ export async function personalIdentities(page, origin) {
     await assert.rejects(query(laptop,home),/account/i);
     assert.deepEqual(await query(phone,home),{ready:true});
     assert.deepEqual(await query(laptop),{ready:true});
+    const compare = (call, ids) => call("__runtap.execute",{
+      tools:["tracker.info"],
+      code:"const rows=[]; for (const id of "+JSON.stringify(ids)+") rows.push(await tools.call('tracker.info', {}, id)); return rows;",
+    });
+    const both = await compare(phone,[home,work]);
+    assert.deepEqual(both.result,[{ready:true},{ready:true}]);
+    await assert.rejects(compare(laptop,[home]),/account/i);
     const broad = await phone("runtap_request",{action:"access",app,tools:["general"]});
     const general = call => call("runtap_read",{topic:"app",app,tool:"general"});
     assert.equal((await general(phone)).accounts,undefined);
@@ -107,10 +142,43 @@ export async function personalIdentities(page, origin) {
     await page.getByText("Tool call approved.",{exact:true}).waitFor();
     assert.deepEqual(await query(phone,undefined,"count"),{n:1});
     assert.equal((await api(path+"/accounts/profile")).id,home);
+    const propose = (call, plan) => call("runtap_request",{action:"workflow",app,plan});
+    const decide = async (call, request, expected, before) => {
+      await page.goto(request.approval_url);
+      const approve = page.getByRole("button",{name:"Approve request"});
+      await approve.waitFor();
+      const panel = page.getByLabel("Agent request",{exact:true});
+      assert.ok((await panel.innerText()).includes(expected));
+      if (before) {
+        const [current, proposed] = (await panel.innerText()).split("Proposed change");
+        assert.ok(current.includes(before), current);
+        assert.ok(proposed.includes(expected), proposed);
+        if (process.env.RUNTAP_MCP_BROWSER_EVIDENCE) {
+          await page.screenshot({path:join(process.env.RUNTAP_MCP_BROWSER_EVIDENCE,"change-identity.png"),fullPage:true,animations:"disabled"});
+        }
+      }
+      await approve.click();
+      await page.getByRole("status").filter({hasText:"Request approved"}).waitFor();
+      const receipt = await call("runtap_status",{request_id:request.request_id});
+      assert.equal(receipt.status,"approved");
+      return receipt.id;
+    };
+    const plan = {name:"Check open issues",run_as:"personal",every_seconds:3600,due_at:Date.now()+3600000,steps:[{tool:"info",input:{}}]};
+    await assert.rejects(propose(phone,plan),/account/i);
+    const schedule = await decide(phone,await propose(phone,{...plan,accounts:{tracker:work}}),"Work GitHub");
+    assert.ok(schedule);
+    const timing = await propose(laptop,{schedule,every_seconds:7200});
+    assert.equal(await decide(laptop,timing,"Work GitHub"),schedule);
+    const change = await propose(phone,{schedule,accounts:{tracker:home}});
+    assert.equal(await decide(phone,change,"Personal GitHub","Work GitHub"),schedule);
+    const current = async () => (await phone("runtap_read",{topic:"schedules",app})).schedules;
+    assert.deepEqual((await current()).map(s => [s.id,s.every_seconds]),[[schedule,7200]]);
     await api(path+"/accounts/profile","PUT",{unlink:work,version:version.digest,expected_link:home});
+    assert.ok(!(await current())[0].account_changed);
     assert.equal((await inspect(laptop)).account,"unavailable");
     assert.deepEqual((await inspect(phone)).accounts,[{id:home,label:"Personal GitHub"}]);
     await assert.rejects(query(phone,work),/account/i);
+    console.log("PASS One recurring workflow retained its identity across agents, changed accounts only by review and survived unlinking the old identity.");
     console.log("PASS Two automatically registered agents reviewed different accounts on one integration. Explicit calls and write approvals kept the chosen identity without changing the app default.");
   } finally {
     await Promise.all(clients.map(client=>client.close()));

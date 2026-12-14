@@ -240,7 +240,17 @@
 
 <section id="profile" class="connection-layout" aria-labelledby="heading">
   {#if request !== null}
-    <WorkspaceReview id={request} />
+    {@const requests = request.split(".")}
+    {#if requests.length > 4}
+      <p role="alert">This review link is invalid. Ask your agent for a new one.</p>
+    {:else}
+      <div class="stack gap-4">
+        {#if requests.length > 1}<p>Review each request, then return to your agent.</p>{/if}
+        {#each requests as id}
+          <WorkspaceReview {id} grouped={requests.length > 1} />
+        {/each}
+      </div>
+    {/if}
   {:else if view === "profile"}
     <Profile />
   {:else}

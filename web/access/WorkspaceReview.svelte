@@ -54,7 +54,7 @@
     | { status: "approved" | "denied" | "applying" | "uncertain" | "failed" }
   );
 
-  let { id }: { id: string } = $props();
+  let { id, grouped = false }: { id: string; grouped?: boolean } = $props();
   let request = $state.raw<Request>();
   let busy = $state(false);
   let selected = $state<string[]>([]);
@@ -150,7 +150,7 @@
     {#if request.status === "applying"}
       <Button variant="outline" onclick={() => load()} disabled={busy}>Refresh status</Button>
     {:else if request.status === "approved" || request.status === "uncertain"}
-      {#if request.status === "approved"}<p>Return to your agent to continue.</p>{/if}
+      {#if request.status === "approved" && !grouped}<p>Return to your agent to continue.</p>{/if}
       {#if request.review.action === "workflow" || request.review.action === "control"}
         {@const app = request.review.app}
         {@const schedule = request.command === "cancel" ? undefined : request.schedule}
@@ -235,6 +235,11 @@
           <div class="grid gap-1">
             <span class="text-sm text-muted-foreground">Current schedule</span>
             <p>{#if previous.name}<bdi>{previous.name}</bdi>{" · "}{/if}{cadence(previous)}</p>
+            {#each previous.steps ?? [] as step}
+              {#each step.accounts ?? [] as account}
+                <p><bdi>{step.app_name || step.app_id}</bdi> · <bdi>{account.label || "Account unavailable"}</bdi>{account.change === "replace" ? " · Credentials changed" : account.change ? " · Disconnected" : ""}</p>
+              {/each}
+            {/each}
           </div>
           <span class="mt-1 text-sm text-muted-foreground">Proposed change</span>
         {/if}

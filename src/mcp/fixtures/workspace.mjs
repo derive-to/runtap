@@ -183,8 +183,34 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
   await accountHints(page, call, next, approve);
+  await pairedAccess(page, call, next, evidence);
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");
+}
+
+async function pairedAccess(page, owner, other, evidence) {
+  const grouped = () => other("runtap_request",{action:"access",tools:["journal.list","weekly.stats"]});
+  const review = await grouped();
+  assert.equal(review.status,"pending");
+  assert.deepEqual(await grouped(),review);
+  const check = () => other("runtap_status",{request_id:review.request_id});
+  await assert.rejects(owner("runtap_status",{request_id:review.request_id}),/Request unavailable/);
+  await page.goto(review.approval_url);
+  const decide = name => page.getByLabel("Agent request",{exact:true}).filter({hasText:name});
+  await decide("weekly.stats").getByRole("button",{name:"Approve request"}).waitFor();
+  await decide("journal.list").getByRole("button",{name:"Deny request"}).waitFor();
+  if(evidence)await page.screenshot({path:join(evidence,"related-access.png"),fullPage:true,animations:"disabled"});
+  await decide("journal.list").getByRole("button",{name:"Deny request"}).click();
+  await page.getByText("Request denied",{exact:true}).waitFor();
+  assert.equal((await check()).status,"pending");
+  await page.reload();
+  await decide("weekly.stats").getByRole("button",{name:"Approve request"}).click();
+  await page.getByText("Request approved",{exact:true}).waitFor();
+  const outcome = await check();
+  assert.deepEqual(outcome.results.map(item=>[item.app,item.status]),[["journal","denied"],["weekly","approved"]]);
+  assert.deepEqual(await other("runtap_query",{tool:"weekly.stats"}),{total:17});
+  await assert.rejects(other("runtap_query",{tool:"journal.list"}),/outside the agent grant/);
+  console.log("PASS One link for related requests kept separate decisions across refresh. Another connection had no access to the receipts.");
 }
 
 async function accountHints(page, owner, other, approve) {

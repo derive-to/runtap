@@ -920,13 +920,11 @@ impl Accounts {
         {
             return Ok(None);
         }
-        let policy = account_policy::agent_policy(db, agent)?;
-        if !matches!(
-            policy,
-            account_policy::PersonalAccountPolicy::Selected { .. }
-        ) {
+        let mut policy = account_policy::agent_policy(db, agent)?;
+        let account_policy::PersonalAccountPolicy::Selected { accounts } = &mut policy else {
             return Ok(None);
-        }
+        };
+        accounts.retain(|entry| entry.app == app);
         let mut choices = BTreeMap::new();
         let mut keys = Vec::new();
         for (name, declaration) in &manifest.accounts {

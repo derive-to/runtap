@@ -30,7 +30,7 @@ pub(super) fn guide() -> Value {
             "app.ts":include_str!("../../../catalog/ledger/app.ts").replace("name: \"Ledger\"", "name: \"Updates\""),
             "page.html":include_str!("../../bin/runtap/starter/page.html"),
         },
-        "instructions":"Send a complete UTF-8 files object, including app.ts. Use the existing page bridge for dashboard calls, never network credentials. Keep applied migrations unchanged and append new ones. To update, read the current files and provide the returned source revision as base. Check compiles without publishing. Optionally pass tests:[{tool,input}] to run up to 8 calls in order on fresh disposable SQL storage (8 migrations, 15 seconds, 64 KiB of results). No real app data, network, accounts, events or approvals are available.",
+        "instructions":"Send complete UTF-8 files including app.ts. Use the page bridge, never credentials. Keep schedules in a personal workflow unless explicitly shared. Don’t hard-code timing in the page. Use migrations for schema, tools to save readings. Append migrations without changing applied ones. For updates read source and use its revision as base. Check compiles without publishing. Pass tests:[{tool,input}] for up to 8 calls on fresh disposable SQL (8 migrations, 15 seconds, 64 KiB of results). No real data, network, accounts, events or approvals.",
     })
 }
 

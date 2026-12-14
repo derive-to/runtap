@@ -243,15 +243,48 @@ impl Workspace {
         self.submit(actor, review, change)
     }
 
-    fn submit(&self, actor: &AuthorizedAgent, review: Value, change: Change) -> Reply<Value> {
-        let id = random_secret().map_err(|_| ApiError::internal())?;
-        let now = now_millis();
-        let receipt = json!({
+    fn pending_receipt(&self, id: &str) -> Value {
+        json!({
             "status":"pending",
             "request_id":id,
             "approval_url":format!("{}/connection?request={id}",self.host.origin()),
             "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. The user must decide within 15 minutes of the original request and before the connection expires."
+        })
+    }
+
+    pub(super) fn receipts(&self, mut results: Vec<Value>) -> Value {
+        if results.len() == 1 {
+            return results.remove(0);
+        }
+        let mut pending = Vec::new();
+        results.retain(|result| {
+            if result["status"] == "pending"
+                && let Some(id) = result["request_id"].as_str()
+            {
+                pending.push(id.to_owned());
+                return false;
+            }
+            true
         });
+        if !pending.is_empty() {
+            let mut receipt = self.pending_receipt(&pending.join("."));
+            if !results.is_empty() {
+                receipt["results"] = json!(results);
+            }
+            return receipt;
+        }
+        let status = if results.iter().all(|r| r["status"] == results[0]["status"]) {
+            &results[0]["status"]
+        } else {
+            &json!("partial")
+        };
+        json!({"status":status,"results":results})
+    }
+
+    fn submit(&self, actor: &AuthorizedAgent, review: Value, change: Change) -> Reply<Value> {
+        let id = random_secret().map_err(|_| ApiError::internal())?;
+        let now = now_millis();
+        let receipt = self.pending_receipt(&id);
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -303,10 +336,16 @@ impl Workspace {
 
     pub(super) fn status(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
-        let value: String = db.query_row(
-            "SELECT receipt FROM workspace_requests WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3)",
-            params![id,actor.grant_id(),now_millis()], |row| row.get(0)
-        ).optional().map_err(internal)?.ok_or_else(missing)?;
+        let value: String = db
+            .query_row(
+                "SELECT json_set(receipt,'$.app',review->>'app') FROM workspace_requests
+             WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3)",
+                params![id, actor.grant_id(), now_millis()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or_else(missing)?;
         drop(db);
         let mut result: Value = serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
         if result["status"] == "approved" {
