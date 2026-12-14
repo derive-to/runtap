@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { hosted } from "./hosted.mjs";
@@ -6,6 +7,7 @@ import { hosted } from "./hosted.mjs";
 const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
 if (screens) await mkdir(screens, { recursive: true });
 await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
+  await sharedRegistration(origin, operator, member, operatorId, memberId);
   const created = await member.request.post(origin + "/api/apps", { headers: { Origin: origin }, data: { id: "brief" } });
   assert.equal(created.status(), 201);
   await member.goto(origin + "/apps?app=brief&view=deployments");
@@ -25,24 +27,47 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     assert.equal(identity.local_profile, null);
     await page.setViewportSize({ width, height: 844 });
     await page.goto(origin + "/connection");
-    await page.getByRole("button", { name: "Connect Claude Desktop", exact: true }).click();
+    const clients = async () => (await page.request.get(origin + "/api/oauth/clients")).json();
+    const before = await clients();
+    const button = name => page.getByRole("button", { name, exact: true });
+    const dialog = page.getByRole("dialog");
+    await button("Connect Claude").click();
     await page.getByRole("button", { name: "Copy Server URL", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Copy Client ID", exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("link").getAttribute("href"), "https://claude.ai/customize/connectors");
+    await dialog.getByText(origin + "/mcp", { exact: true }).waitFor();
+    assert.equal(await button("Copy Client ID").count(), 0);
     assert.equal(await page.getByRole("button", { name: "Create 12-hour connection" }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    await page.getByRole("button", { name: "Connect Claude Code", exact: true }).click();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("heading", { name: "CLI sign-ins" }).count(), 0, "Skip empty CLI settings");
+    await button("Connect ChatGPT").click();
+    await dialog.getByText(origin + "/mcp", { exact:true }).waitFor();
+    assert.equal(await dialog.getByRole("link").getAttribute("href"), "https://chatgpt.com/plugins");
+    await button("Close").click();
+    await button("Connect Claude Code").click();
     const command = page.getByText(/claude mcp add --scope user/);
     await command.waitFor();
-    const id = await page.getByRole("list", { name: "Registered HTTP clients" })
-      .getByRole("listitem").filter({ hasText: "Claude Code" }).locator("code").textContent();
-    const alias = "runtap-" + id.slice(0, 8);
-    const login = `claude mcp login ${alias} && claude mcp get ${alias}`;
+    const alias = "runtap";
+    const login = `claude mcp login ${alias}`;
     assert.equal(await command.textContent(),
-      `claude mcp add --scope user --transport http --client-id ${id} --callback-port 36297 ${alias} '${origin}/mcp' && ${login}`);
-    await page.getByText(`Start a new chat when the final status in Terminal is Connected. If you see Needs authentication, open /mcp in Claude Code, select ${alias} and sign in.`, { exact: true }).waitFor();
+      `claude mcp add --scope user --transport http ${alias} '${origin}/mcp' && ${login}`);
     await page.getByText("Already added?", { exact: true }).click();
     await page.getByText(login, { exact: true }).waitFor();
+    await dialog.getByRole("checkbox", { name: "Keep another workspace connected" }).check();
+    assert.equal(await command.textContent(),
+      `claude mcp add --scope user --transport http runtap-work '${origin}/mcp' && claude mcp login runtap-work`);
+    await page.getByText("claude mcp login runtap-work", { exact: true }).waitFor();
+    await dialog.getByRole("textbox", { name: "Workspace label" }).fill("Ops Team");
+    assert.equal(await command.textContent(),
+      `claude mcp add --scope user --transport http runtap-ops-team '${origin}/mcp' && claude mcp login runtap-ops-team`);
+    await page.getByText("claude mcp login runtap-ops-team", { exact: true }).waitFor();
+    await dialog.getByText("/mcp", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await clients(), before);
+    assert.equal(await button("Custom OAuth").count(), 0);
+    await page.getByText("Advanced setup", { exact: true }).press("Enter");
     await page.getByRole("button", { name: "Scoped tokens", exact: true }).click();
     await page.getByRole("button", { name: "Connect agent over HTTP", exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Connect agent over stdio" }).count(), 0);
@@ -60,4 +85,62 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     console.log("PASS hosted navigation, role links and sign out", role);
     console.log("PASS hosted loopback HTTPS", role, width, "Chat connector, Code command, HTTP only");
   }
-});
+}, { operatorLabel: "Taylor", memberLabel: "Taylor" });
+
+async function sharedRegistration(origin, operator, member, operatorId, memberId) {
+  const name = "Shared desktop client";
+  const redirect = "http://localhost:48170/callback";
+  const response = await operator.request.post(origin + "/oauth/register", {
+    data: { client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none" },
+  });
+  assert.equal(response.status(), 201);
+  const { client_id } = await response.json();
+  const resource = origin + "/mcp";
+  const connect = async (page, port, subject) => {
+    const code_verifier = randomBytes(32).toString("base64url");
+    const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
+    const redirect_uri = "http://localhost:" + port + "/callback";
+    const query = new URLSearchParams({
+      client_id, resource, redirect_uri, code_challenge, code_challenge_method: "S256", response_type: "code",
+    });
+    await page.route(redirect_uri + "?*", route => route.fulfill({ body: "Connected" }));
+    await page.goto(origin + "/oauth/authorize?" + query);
+    await page.getByText(redirect_uri, { exact: true }).waitFor();
+    assert.equal(await page.locator("bdi").filter({hasText:"Taylor"}).innerText(), "Taylor · " + subject.slice(0,8));
+    await page.getByText("Personal account access is blocked for this client.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Allow", exact: true }).click();
+    await page.waitForURL(url => url.origin + url.pathname === redirect_uri);
+    const code = new URL(page.url()).searchParams.get("code");
+    const exchanged = await page.request.post(origin + "/oauth/token", {
+      form: { grant_type: "authorization_code", client_id, code, code_verifier, resource, redirect_uri },
+    });
+    assert.equal(exchanged.status(), 200);
+    const { refresh_token } = await exchanged.json();
+    assert.deepEqual(await (await page.request.get(origin + "/api/oauth/clients")).json(), []);
+    const settings = await (await page.request.get(origin + "/api/mcp/grants")).json();
+    assert.equal(settings.length, 1);
+    assert.equal(settings[0].client, name);
+    assert.equal(settings[0].automatic, true);
+    return {
+      policy: origin + "/api/oauth/clients/" + settings[0].id,
+      grant: origin + "/api/mcp/grants/" + settings[0].id,
+      renew: () => page.request.post(origin + "/oauth/token", {
+        form: { grant_type: "refresh_token", client_id, resource, refresh_token },
+      }),
+    };
+  };
+  const [first, second] = await Promise.all([connect(operator, 48171, operatorId), connect(member, 48172, memberId)]);
+  assert.notEqual(first.policy, second.policy);
+  assert.equal((await operator.request.get(first.policy + "/accounts")).status(), 200);
+  assert.equal((await member.request.get(second.policy + "/accounts")).status(), 200);
+  assert.equal((await member.request.get(first.policy + "/accounts")).status(), 404);
+  assert.equal((await operator.request.get(second.policy + "/accounts")).status(), 404);
+  const headers = { Origin: origin };
+  assert.equal((await operator.request.delete(first.policy, { headers })).status(), 403);
+  assert.equal((await operator.request.delete(first.grant, { headers })).status(), 204);
+  assert.equal((await operator.request.get(first.policy + "/accounts")).status(), 404);
+  assert.equal((await first.renew()).status(), 400);
+  assert.equal((await second.renew()).status(), 200);
+  assert.equal((await member.request.delete(second.grant, { headers })).status(), 204);
+  console.log("PASS one public client, simultaneous member consent, isolated account policies and independent revocation");
+}

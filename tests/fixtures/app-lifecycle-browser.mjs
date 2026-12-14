@@ -238,7 +238,7 @@ try {
   assert.equal(await page.locator('#accounts a[href*="reserved-name"]').count(), 0);
   await page.getByRole("link", { name: /Unlinked HTTP token.*status/ }).click({ timeout: 5000 });
   const reviewGrant = page.locator("#grant-" + grant.id);
-  const revoke = reviewGrant.getByRole("button", { name: "Revoke grant" });
+  const revoke = reviewGrant.getByRole("button", { name: "Revoke access" });
   await revoke.waitFor();
   assert.equal(await reviewGrant.evaluate(row => document.activeElement === row), true);
   assert.match(await reviewGrant.innerText(), /reserved-name\.status/);

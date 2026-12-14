@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { clientLogos } from "./clientLogos";
+  import { clientLogos } from "./agents";
+  import WorkspaceName from "./WorkspaceName.svelte";
   import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
   import { onMount } from "svelte";
@@ -18,7 +19,8 @@
   let copied = $state("");
   let copyRevision = 0;
   let format = $state("MCP JSON");
-  const client = $derived(desktop ? "Claude Desktop" : format);
+  let name = $state("runtap");
+  const client = $derived(desktop ? "Claude" : format);
   const variable = $derived(url ? "RUNTAP_MCP_HTTP_TOKEN" : launch?.token_env ?? "RUNTAP_MCP_STDIO_TOKEN");
   const config = $derived.by(() => {
     if (client === "Codex") {
@@ -33,7 +35,7 @@
       ? { url, headers: { Authorization: "Bearer " + placeholder } }
       : launch && { command: launch.command, args: launch.args, env: { [variable]: placeholder } };
     if (!server) return;
-    if (client === "Claude Desktop") return JSON.stringify({ mcpServers: { runtap: server } }, null, 2);
+    if (client === "Claude") return JSON.stringify({ mcpServers: { [name]: server } }, null, 2);
     return JSON.stringify(claude
       ? { mcpServers: { runtap: { type: url ? "http" : "stdio", ...server } } }
       : server, null, 2);
@@ -67,7 +69,7 @@
   {#if config}
     {#if !desktop}
       <div role="group" aria-label="Settings format" class="formats flex max-w-full flex-wrap sm:w-fit gap-1 rounded-lg bg-secondary p-1">
-        {#each Object.entries(clientLogos).filter(([name]) => !url || name !== "Claude Desktop") as [option, logo]}
+        {#each Object.entries(clientLogos).filter(([name]) => !url || name !== "Claude") as [option, logo]}
           <Button variant="ghost" size="sm" class="max-sm:flex-[1_0_9.25rem] max-sm:justify-start text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => selectFormat(option)}>
             <img class="size-4 shrink-0" src={logo} alt=""/>{option}
           </Button>
@@ -75,9 +77,10 @@
       </div>
     {/if}
     {#if client === "Codex"}
-      <p>Add this section to <code>~/.codex/config.toml</code>. Replace an existing Runtap entry if needed.</p>
-    {:else if client === "Claude Desktop"}
+      <p>Add this section to <code>~/.codex/config.toml</code>. Keep existing workspace entries under separate names.</p>
+    {:else if client === "Claude"}
       <p>In Claude Desktop, open Settings → Developer → Edit Config. Add Runtap to <code>mcpServers</code> and keep any existing entries.</p>
+      <WorkspaceName bind:name/>
     {:else if client === "Claude Code"}
       <p>Merge the Runtap entry into <code>mcpServers</code> in your project’s <code>.mcp.json</code> file.</p>
     {:else}
@@ -87,14 +90,14 @@
   {:else}
     <p>Run <code>runtap --profile PATH stdio</code> using this daemon's profile path.</p>
   {/if}
-  {#if config && (client === "MCP JSON" || client === "Claude Desktop")}
+  {#if config && (client === "MCP JSON" || client === "Claude")}
     <p>Replace <code>&lt;scoped token&gt;</code> with the token below in your private client settings. Keep the token out of chat and source control.</p>
   {:else}
     <p>Set <code>{variable}</code> to the token in the environment that starts {config ? client : "your client"}. Keep the token out of chat and source control.</p>
   {/if}
   {@render copyField(token, "Token", "token")}
   <p class="block min-h-5" role="status">{copied}</p>
-  <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude Desktop"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that Runtap appears in your client.</p>
+  <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that Runtap appears in your client.</p>
 </section>
 
 {#snippet copyField(value: string, label: "Client settings" | "Token", field: string)}

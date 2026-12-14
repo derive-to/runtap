@@ -44,6 +44,68 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   const calls = requests.filter(([m, path]) => ["/api/apps", "/api/remote"].includes(path));
   assert.equal(calls.length, 0);
   console.log("PASS agent setup unused inventory calls", calls.length);
+  const endpoint = url.origin + "/mcp";
+  const name = "runtap";
+  const dialog = page.getByRole("dialog");
+  const another = dialog.getByRole("checkbox", { name: "Keep another workspace connected" });
+  const label = dialog.getByRole("textbox", { name: "Workspace label" });
+  await page.setViewportSize({ width: 360, height: 740 });
+  assert.equal(await page.getByRole("button", { name: /^Connect Claude/ }).count(), 2);
+  for (const [agent, command] of [
+    ["Claude Code", `claude mcp add --scope user --transport http ${name} '${endpoint}' && claude mcp login ${name}`],
+    ["OpenCode", `opencode mcp add ${name} --url '${endpoint}' && opencode mcp auth ${name}`],
+    ["Google Antigravity", `agy mcp add ${name} '${endpoint}'`],
+    ["Codex", `codex mcp add ${name} --url '${endpoint}'`],
+  ]) {
+    await button("Connect " + agent).press("Enter");
+    await dialog.getByText(command, { exact: true }).waitFor();
+    await another.check();
+    await dialog.getByText(command.replaceAll(name, "runtap-local"), { exact: true }).waitFor();
+    await label.fill("Design team");
+    await dialog.getByText(command.replaceAll(name, "runtap-design-team"), { exact: true }).waitFor();
+    await label.fill("! ; ()");
+    await dialog.getByText(command.replaceAll(name, "runtap-local"), { exact: true }).waitFor();
+    await another.uncheck();
+    await dialog.getByText(command, { exact: true }).waitFor();
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.keyboard.press("Escape");
+    assert.ok(await button("Connect " + agent).evaluate(el => el === document.activeElement));
+  }
+  await button("Connect Cursor").click();
+  const cursor = new URL(await dialog.getByRole("link", { name: "Open Cursor" }).getAttribute("href"));
+  assert.equal(cursor.protocol + "//" + cursor.host + cursor.pathname,
+    "cursor://anysphere.cursor-deeplink/mcp/install");
+  assert.equal(cursor.searchParams.get("name"), name);
+  assert.deepEqual(JSON.parse(atob(cursor.searchParams.get("config"))), { url: endpoint });
+  await another.check();
+  await label.fill("Studio");
+  const second = new URL(await dialog.getByRole("link", { name: "Open Cursor" }).getAttribute("href"));
+  assert.equal(second.searchParams.get("name"), "runtap-studio");
+  await dialog.getByText("Set up manually").click();
+  assert.deepEqual(JSON.parse(await dialog.locator("code").last().innerText()),
+    { mcpServers: { "runtap-studio": { url: endpoint } } });
+  await button("Close").click();
+  await button("Connect VS Code").click();
+  const vscode = new URL(await dialog.getByRole("link", { name: "Open VS Code" }).getAttribute("href"));
+  assert.equal(vscode.protocol + vscode.pathname, "vscode:mcp/install");
+  assert.deepEqual(JSON.parse(decodeURIComponent(vscode.search.slice(1))), { name, type: "http", url: endpoint });
+  await dialog.getByText(/choose Allow/).waitFor();
+  await another.check();
+  const link = new URL(await dialog.getByRole("link", { name: "Open VS Code" }).getAttribute("href"));
+  assert.deepEqual(JSON.parse(decodeURIComponent(link.search.slice(1))), { name: "runtap-local", type: "http", url: endpoint });
+  await dialog.getByText("Set up manually").click();
+  await dialog.getByText(/runtap-local.*Copilot Global/).waitFor();
+  await button("Close").click();
+  await button("Connect ChatGPT").click();
+  await dialog.getByText(/ChatGPT can’t reach/).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: /Copy/ }).count(), 0);
+  await button("Close").click();
+  await button("Connect Other MCP clients").click();
+  await dialog.getByText(endpoint, { exact: true }).waitFor();
+  await button("Close").click();
+  assert.equal(requests.filter(([method]) => method === "POST").length, 0);
+  console.log("PASS local agent choices, exact install links and keyboard navigation without issuing credentials");
+  await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Scoped tokens").press("Enter");
   await page.waitForLoadState("networkidle");
   assert.equal(requests.filter(([m, path]) => ["/api/apps", "/api/remote"].includes(path)).length, 2);
@@ -282,8 +344,9 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   await button("Copy callback URL").waitFor();
   console.log("PASS Public GitHub without a credential, private input survives setup, Slack setup follows the selected tool.");
   await page.goto(url.origin + "/connection");
-  await button("Connect Claude Desktop").click();
-  await page.getByRole("heading", { name: "Claude Desktop setup" }).waitFor();
+  await button("Connect Claude").click();
+  await page.getByRole("heading", { name: "Connect Claude", exact: true }).waitFor();
+  await page.getByText("Approved tools use the accounts linked to their apps.", { exact: false }).waitFor();
   await capture("desktop");
   assert.equal(requests.length, 0);
   const direct = button("Create 12-hour connection");
@@ -321,14 +384,19 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   );
   const settings = JSON.parse(await page.getByRole("textbox", { name: "Client settings", exact: true }).inputValue());
   assert.deepEqual(Object.values(settings.mcpServers.runtap.env), ["<scoped token>"]);
+  await page.getByRole("checkbox", { name: "Keep another workspace connected" }).check();
+  await page.getByRole("textbox", { name: "Workspace label" }).fill("Studio");
+  const renamed = JSON.parse(await page.getByRole("textbox", { name: "Client settings", exact: true }).inputValue());
+  assert.deepEqual(renamed.mcpServers, { "runtap-studio": settings.mcpServers.runtap });
   await button("Copy token").click();
   await page.getByText("Clipboard unavailable. Use Show token to copy it manually.").waitFor();
   assert(!(await page.locator("#agent-client-result textarea[aria-label=Token]").isVisible()));
   console.log("PASS manual settings fallback, token hidden");
   await button("Dismiss credentials").click();
   console.log("Dismiss focus", await page.evaluate(() => document.activeElement.innerText.slice(0, 55)));
-  assert(await button("Connect Claude Desktop").evaluate((e) => e === document.activeElement));
+  assert(await button("Connect Claude").evaluate((e) => e === document.activeElement));
   {
+    await page.getByText("Advanced setup", { exact: true }).press("Enter");
     await button("Scoped tokens").click();
     await button("Connect agent over stdio").click();
     await button("MCP JSON").waitFor();
@@ -353,10 +421,11 @@ workspace("Configure an HTTP agent", async ({ page, url, button, capture }) => {
   await button("Sample apps").waitFor();
   console.log("PASS 320px built-in examples to branded Runtap catalog, keyboard");
   await page.goto(url.origin + "/connection");
+  await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Scoped tokens").click();
   await button("Connect agent over HTTP").click();
   await button("MCP JSON").waitFor();
-  assert.equal(await button("Claude Desktop").count(), 0);
+  assert.equal(await button("Claude").count(), 0);
   assert.equal(await page.locator(".formats img").count(), 3);
   for (const name of ["Codex", "Claude Code", "MCP JSON"]) {
     await button(name).press("Enter");

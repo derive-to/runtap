@@ -6,6 +6,7 @@ workspace("Register a custom agent", async ({ page, button, url, api }) => {
   await button("Install Ledger").press("Enter");
   await page.locator("#run-tool").waitFor();
   await page.goto(url.origin + "/connection");
+  await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Custom OAuth").click();
   const submit = button("Register HTTP client");
   const tools = page.locator("#oauth-client-tools");

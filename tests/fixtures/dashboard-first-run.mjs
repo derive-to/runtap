@@ -156,6 +156,7 @@ try {
     assert.ok(await byButton("Toggle navigation").evaluate(node => node === document.activeElement));
     assert.equal(await page.locator("#menu").getAttribute("aria-expanded"), "false");
     await byLink("Connections").click();
+    await page.getByText("Advanced setup", { exact: true }).press("Enter");
     await byButton("Manage clients").click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
     await byLink("Apps").press("Shift");

@@ -144,7 +144,10 @@
           </div>
           {#each agents ?? [] as [grant, scopes] (grant.id)}
             <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
-              <span>{grantName(grant)}{#if !grant.client || (agents?.size ?? 0) > 1} <small>· {grant.id.slice(0, 12)}</small>{/if}</span>
+              <span><bdi>{grantName(grant)}</bdi>
+                {#if !grant.client}<small>· {grant.id.slice(0, 12)}</small>
+                {:else if grant.approved_at && (agents?.size ?? 0) > 1}<small>· Approved {new Date(grant.approved_at).toLocaleString()}</small>{/if}
+              </span>
               <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
             </a>
           {:else}

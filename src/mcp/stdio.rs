@@ -195,7 +195,7 @@ pub async fn relay(profile: &Profile) -> Result<()> {
     }
     let token = Zeroizing::new(
         env::var(STDIO_TOKEN_ENV)
-            .map_err(|_| "Open Connections → Agents → Scoped tokens → Connect agent over stdio and set RUNTAP_MCP_STDIO_TOKEN privately in your client. For Codex or Claude Code, run runtap guide connect instead.")?,
+            .map_err(|_| "Open Connections → Agents → Advanced setup → Scoped tokens → Connect agent over stdio and set RUNTAP_MCP_STDIO_TOKEN privately in your client. For Codex or Claude Code, run runtap guide connect instead.")?,
     );
     if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Invalid scoped Local stdio grant".into());

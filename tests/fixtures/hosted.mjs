@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
-export async function hosted(binary, run) {
+export async function hosted(binary, run, { operatorLabel = "Operator", memberLabel = "Private Activity member" } = {}) {
   const scratch = await mkdtemp("/tmp/runtap-activity-");
   const profile = join(scratch, "profile");
   let daemon, server, browser, origin;
@@ -91,10 +91,10 @@ export async function hosted(binary, run) {
     lines.close();
 
     browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
-    const operatorInvite = execFileSync(binary, ["--profile", profile, "operator-invite"], { encoding: "utf8" }).trim();
+    const operatorInvite = execFileSync(binary, ["--profile", profile, "operator-invite", "--label", operatorLabel], { encoding: "utf8" }).trim();
     const { page: operator, subject: operatorId } = await session(operatorInvite);
     await operator.getByRole("link", { name: "Members & groups" }).click();
-    await operator.getByLabel("Name", { exact: true }).fill("Private Activity member");
+    await operator.getByLabel("Name", { exact: true }).fill(memberLabel);
     await operator.getByRole("button", { name: "Create invitation" }).click();
     const invitation = operator.locator("#invite-link").filter({ hasText: /^https:\/\// });
     await invitation.waitFor();

@@ -54,6 +54,7 @@ try {
   await page.getByRole("button", { name: "Toggle navigation" }).click();
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   const tokens = page.getByRole("button", { name: "Scoped tokens" });
+  await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await tokens.click();
   const empty = page.locator("#token-setup").getByText("Install tools from the catalog or add a remote connector in Integrations to give a client access to its tools.", { exact: true });
   await empty.waitFor();
@@ -65,6 +66,7 @@ try {
     await page.screenshot({path: join(evidence, "empty.png"), fullPage: true});
   }
   await verifyWorkspaceOAuth({ page, origin, Client, StreamableHTTPClientTransport, evidence });
+  await page.getByText("Advanced setup", {exact:true}).click();
   await tokens.click();
   const issued = page.waitForResponse(response => response.url().endsWith("/api/mcp/http-tokens") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Connect agent over HTTP" }).press("Enter");
@@ -292,7 +294,7 @@ try {
   const automation = await grant.getByRole("link", { name: "View automations" }).getAttribute("href");
   assert.equal(automation, "/automations?connection=" + grantId);
   await page.getByText("Apps and approved automations continue independently.", {exact:false}).waitFor();
-  await grant.getByRole("button", { name: "Revoke grant" }).click();
+  await grant.getByRole("button", { name: "Revoke access" }).click();
   await grant.waitFor({ state: "detached" });
   assert.equal((await page.request.post(origin + "/mcp", { headers: { authorization: "Bearer " + token } })).status(), 401);
   const remaining = page.getByRole("status").getByRole("link", { name: "View automations" });
@@ -425,7 +427,7 @@ try {
     requestInit: { headers: { authorization: "Bearer " + http.token } },
   }));
   const activeHttpGrant = page.locator("#agent-grants").getByRole("listitem").filter({ hasText: "Unlinked HTTP token" });
-  await activeHttpGrant.getByRole("button", { name: "Revoke grant", exact: true }).click();
+  await activeHttpGrant.getByRole("button", { name: "Revoke access", exact: true }).click();
   await connection.getByRole("region", { name: "MCP client settings" }).waitFor({ state: "detached" });
   const revoked = await page.request.post(http.settings.url, { headers: { authorization: "Bearer " + http.token } });
   assert.equal(revoked.status(), 401);

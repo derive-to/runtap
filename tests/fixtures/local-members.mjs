@@ -135,6 +135,9 @@ try {
   operator.setDefaultTimeout(15_000);
   member.setDefaultTimeout(15_000);
   await api(member, "/api/session", "GET", undefined, 401);
+  await member.goto(origin + "/connection");
+  await member.locator("#pairing-help").getByText("Local operator", { exact: true }).waitFor();
+  await member.getByText("Invited members sign in with their user ID and key.").waitFor();
   await operator.goto(pairing.href);
   const operatorIdentity = await session(operator, "operator");
   await api(member, "/api/pair", "POST", { token: pairToken }, 401);
@@ -224,6 +227,7 @@ try {
   const saved = await (await api(operator, "/api/apps/ledger/tools/record", "POST", { message: operatorMessage })).json();
   const connection = await member.context().newPage();
   await connection.goto(origin + "/connection");
+  await connection.getByText("Advanced setup", { exact: true }).press("Enter");
   await connection.getByRole("button", { name: "Scoped tokens" }).click();
   const picker = connection.locator("#token-setup").getByLabel("Add a tool");
   await picker.selectOption("record");
