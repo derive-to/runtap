@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
-  import { impact, listMembers, lostAccess, lostEditing, permission, type AppRole as Role, type Member, type Remaining } from "../access/members";
+  import { impact, labelMembers, listMembers, lostAccess, lostEditing, permission, type AppRole as Role, type Member, type Remaining } from "../access/members";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Checkbox from "../ui/checkbox.svelte";
@@ -12,14 +12,14 @@
   import type { Failure } from "./model";
 
   type Group = { id: string; name: string; role: Role | null };
-  type RoleReview = { name: string; role: Role; members: Record<string, Remaining | null>; revision: string };
+  type RoleImpact = { label: string; active: boolean; remaining: Remaining | null };
+  type RoleReview = { name: string; role: Role; members: Record<string, RoleImpact>; revision: string };
   type Access = { direct: Role | null; effective: Role | null; everyone: boolean; groups: { name: string | null; role: Role }[] };
   let { path, onError }: { path: string; onError: Failure } = $props();
   let groups = $state<Group[]>([]);
   let everyone = $state<boolean>();
   let savedEveryone = $state(false);
-  let directory = $state<Member[]>([]);
-  const members = $derived(directory.filter(item => item.active && item.id !== session.user?.subject));
+  let members = $state<Member[]>([]);
   let group = $state(new URLSearchParams(location.search).get("group") ?? "");
   let groupRole = $state("");
   let user = $state("");
@@ -40,21 +40,15 @@
   const reviewing = $derived(reducing && session.operator);
   let review = $state<RoleReview>();
   let reviewError = $state("");
-  const changes = $derived(review && Object.entries(review.members));
-  const labels = $derived(new Map(directory.map(member => [member.id, member.label])));
-  const stale = $derived(review && (review.name !== selectedGroup?.name || review.role !== savedGroupRole ||
-    changes?.some(([id]) => !labels.has(id))));
+  const changes = $derived(review && labelMembers(Object.entries(review.members).map(([id, person]) => ({id, ...person}))));
+  const stale = $derived(review && (review.name !== selectedGroup?.name || review.role !== savedGroupRole));
 
   $effect(() => {
     review = undefined;
     reviewError = "";
     if (!reviewing) return;
     const request = new AbortController();
-    api<RoleReview>(groupPath, "GET", undefined, request.signal).then(async result => {
-      if (Object.keys(result.members).some(id => !labels.has(id))) {
-        const people = await listMembers(request.signal);
-        if (!request.signal.aborted) directory = people;
-      }
+    api<RoleReview>(groupPath, "GET", undefined, request.signal).then(result => {
       if (!request.signal.aborted) review = result;
     }).catch(error => {
       if (!request.signal.aborted) reviewError = errorMessage(error);
@@ -83,7 +77,7 @@
     ]).then(([, workspace, people]) => {
       if (signal.aborted) return;
       everyone = savedEveryone = workspace.enabled;
-      directory = people;
+      members = people.filter(item => item.active && item.id !== session.user?.subject);
     }).catch(error => {
       if (signal.aborted) return;
       loadError = errorMessage(error);
@@ -104,7 +98,9 @@
     try {
       if (section === "group") {
         if (reviewing && (!review || stale)) return;
-        const headers = reviewing && review ? { "If-Match": `"${review.revision}"` } : undefined;
+        const headers: Record<string, string> = {};
+        if (reviewing && review) headers["If-Match"] = `"${review.revision}"`;
+        if (!savedGroupRole) headers["If-None-Match"] = "*";
         await api(groupPath, "PUT", { role: groupRole || null }, signal, headers);
         await loadGroups();
         groupNote = "Group access updated.";
@@ -227,10 +223,11 @@
               <p>Checking access…</p>
             {:else}
               {#if review && changes}
-                {#each changes as [id, other] (id)}
-                  {@const remaining = other ?? (groupRole === "user" ? { role: "user" as const, via: [review.name] } : null)}
-                  <div><bdi class="font-medium">{labels.get(id)}</bdi>
-                    <p class="muted">{impact({role: review.role, remaining}, true)}</p>
+                {#each changes as person (person.id)}
+                  <div><bdi class="font-medium">{person.label}</bdi>
+                    <p class="muted">{person.active ? "" : "After signing back in · "}{!person.remaining && groupRole === "user"
+                      ? "Loses editing · Can still run tools through this group"
+                      : impact({role: review.role, remaining: person.remaining}, true)}</p>
                   </div>
                 {:else}
                   <p>This group has no members.</p>
@@ -238,8 +235,8 @@
               {:else}
                 <p>Members keep permissions granted directly or through other groups.</p>
               {/if}
-              {#if !groupRole && (!changes || changes.some(([, other]) => !other))}<p>{lostAccess}</p>{/if}
-              {#if savedGroupRole === "editor" && (!changes || changes.some(([, other]) => other?.role !== "editor"))}<p>{lostEditing}</p>{/if}
+              {#if !groupRole && (!changes || changes.some(person => !person.remaining))}<p>{lostAccess}</p>{/if}
+              {#if savedGroupRole === "editor" && (!changes || changes.some(person => person.remaining?.role !== "editor"))}<p>{lostEditing}</p>{/if}
             {/if}
           </div>
         {/if}

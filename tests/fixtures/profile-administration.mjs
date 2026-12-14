@@ -59,6 +59,19 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(operator, origin, grant, "PUT", { role: "editor" }, 204);
   const preview = inspect.locator("#group-impact");
   const roleField = inspect.locator("#share-group-role");
+  const staleNotice = "Access changed. Review the updated permissions before continuing.";
+  await inspect.locator("#share-group-choice").selectOption(ordinaryGroup.id);
+  assert.equal(await roleField.inputValue(), "");
+  const unassigned = "/api/apps/ledger/groups/" + ordinaryGroup.id;
+  await roleField.selectOption("user");
+  await api(operator, origin, unassigned, "PUT", { role: "editor" }, 204);
+  const staleWrite = inspect.waitForResponse(response => response.url().endsWith(unassigned) && response.request().method() === "PUT");
+  await button(inspect, "Update group access").click();
+  assert.equal((await staleWrite).status(), 412, "A new grant must never downgrade another operator's edit");
+  await inspect.getByText(staleNotice, exact).waitFor();
+  await inspect.locator('#share-group-role option[value="editor"]:checked').waitFor({ state: "attached" });
+  await api(operator, origin, unassigned, "PUT", { role: null }, 204);
+  await inspect.locator("#share-group-choice").selectOption(protectedGroup.id);
   await roleField.selectOption("");
   await preview.getByText("App editor", exact).waitFor();
   await preview.getByText("Profile fixture", exact).waitFor();
@@ -66,9 +79,10 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await preview.getByText("Can still edit and deploy via direct access", exact).waitFor();
   await api(operator, origin, grant, "PUT", { role: "user" }, 204);
   await button(inspect, "Update group access").click();
-  await inspect.getByText("Access changed. Review the updated permissions before continuing.", exact).waitFor();
+  await inspect.getByText(staleNotice, exact).waitFor();
   await api(teammate, origin, "/api/apps/ledger/source", "GET");
   await roleField.selectOption("user");
+  await preview.getByText("Loses editing · Can still run tools through this group", exact).waitFor();
   await preview.getByText("Loses editing · Can still run tools via direct access", exact).waitFor();
   await button(inspect, "Update group access").click();
   await inspect.getByText("Group access updated.", exact).waitFor();
@@ -266,6 +280,15 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   assert.equal(await invite.count(), 0, "A superseded invitation must disappear on directory refresh");
   await newRole.selectOption("member");
   await savedRole.locator('option[value="member"]:checked').waitFor({ state: "attached" });
+  const reissue = "/api/members/" + replaced.get("enroll") + "/invite";
+  await operator.route("**" + reissue, async route => {
+    const first = await route.fetch();
+    await api(second, origin, reissue, "POST", undefined, 201);
+    await route.fulfill({ response: first });
+  }, { times: 1 });
+  await button(operator, "Renew invitation for Cancelled invite").click();
+  await operator.getByText("This invitation has changed. Renew it to get a new link.", exact).waitFor();
+  assert.equal(await invite.count(), 0, "A superseded invitation must never appear after a delayed response");
   await second.close();
   console.log("PASS cancelling an invitation blocks enrollment and cannot revoke a member who already joined");
   await api(newMember, origin, app + "/tools/list", "POST", {});

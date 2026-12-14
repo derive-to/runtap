@@ -21,7 +21,7 @@
   const tabs = [["members", "Members"], ["groups", "Groups"], ["general", "General"]];
   const current = view === "groups" || view === "general" ? view : "members";
   const groupsPath = "/workspace?view=groups";
-  type Invite = { id: string; link: string; expires_at: number };
+  type Invite = { id: string; link: string; expires_at: number; revision: string };
 
   let members = $state<Member[]>([]);
   let groups = $state<Group[]>([]);
@@ -48,7 +48,7 @@
       if (current !== generation) return;
       members = nextMembers;
       groups = nextGroups;
-      if (invite) await clearInvite(invite.id);
+      if (invite && !currentInvite(invite)) await clearInvite(invite.id);
     } finally {
       if (current === generation) reading = false;
     }
@@ -56,9 +56,17 @@
 
   onMount(() => { if (current !== "general") void load().catch(fail); });
 
+  function currentInvite(issued: Invite) {
+    const member = memberById.get(issued.id);
+    return member?.invited && member.invite_revision === issued.revision;
+  }
+
   async function showInvite(issued: Invite, name: string, trigger: HTMLElement) {
     await load();
-    if (!memberById.get(issued.id)?.invited) return;
+    if (!currentInvite(issued)) {
+      session.message = "This invitation has changed. Renew it to get a new link.";
+      return;
+    }
     invite = { ...issued, label: name };
     inviteStatus = "Invitation ready to copy.";
     const focusCopy = trigger.contains(document.activeElement) || document.activeElement === document.body;
@@ -231,7 +239,7 @@
           {@const assigned = groups.filter(group => group.members.includes(member.id))}
           <li class="directory-row section-heading" tabindex="-1" data-directory-key={`member:${member.id}`}>
             <div class="directory-detail min-w-0 wrap-anywhere">
-              <strong><bdi>{member.label}</bdi></strong><span aria-hidden="true">{" · "}</span><span class="text-muted-foreground">{member.revoked ? "Revoked" : member.active ? "Active" : member.invited ? "Invited" : "No active invitation"}</span>
+              <strong><bdi>{member.label}</bdi></strong><span aria-hidden="true">{" · "}</span><span class="text-muted-foreground">{member.revoked ? "Revoked" : member.active ? "Active" : member.invited ? "Invited" : member.invite_revision ? "Invitation paused" : "No active invitation"}</span>
               {#if assigned.length}
                 <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
                   {#each assigned as group (group.id)}
@@ -257,7 +265,7 @@
                     });
                   }}>Renew invitation</Button>
                 {/if}
-                {#if member.invited}
+                {#if member.invite_revision}
                   <Button variant="outline" type="button" aria-label={`Cancel invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => cancelInvitation(member))}>Cancel invitation</Button>
                 {:else}
                   <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>

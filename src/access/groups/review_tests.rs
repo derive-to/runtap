@@ -264,7 +264,22 @@ async fn group_removal_during_recovery_preserves_personal_links_to_everyone_apps
             .unwrap();
     }
     let now = users::now_secs();
+    let role_review = format!("/api/apps/both/groups/{group}");
+    let prior = request(&routes, &op, Method::GET, &role_review, None)
+        .await
+        .1;
+    assert_eq!(prior["members"][subject]["active"], true);
     let invite = users.reset_member_sign_in(&operator, subject, now).unwrap();
+    let suspended = request(&routes, &op, Method::GET, &role_review, None)
+        .await
+        .1;
+    assert_ne!(prior["revision"], suspended["revision"]);
+    assert_eq!(suspended["members"][subject]["label"], "Reader");
+    assert_eq!(suspended["members"][subject]["active"], false);
+    assert_eq!(
+        suspended["members"][subject]["remaining"],
+        json!({"role":"user","via":["Everyone"]})
+    );
     let path = format!("/api/groups/{group}");
     let (status, review) = request(
         &routes,

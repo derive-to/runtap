@@ -84,6 +84,7 @@ pub(super) struct MemberView {
     pub role: UserRole,
     pub active: bool,
     pub invited: bool,
+    pub invite_revision: Option<String>,
     pub revoked: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recovery: Vec<departure::Recovery>,
@@ -93,6 +94,7 @@ pub struct Invite {
     pub subject: String,
     pub token: Zeroizing<String>,
     pub expires_at: i64,
+    pub(super) revision: String,
 }
 
 pub struct Enrollment {
@@ -208,8 +210,10 @@ impl Users {
         let mut recovery = departure::recoveries(&tx, actor, None)?;
         let mut query = tx.prepare(
             "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL,
-                EXISTS(SELECT 1 FROM eligible_invites i WHERE i.subject=u.id AND i.expires_at>?1)
+                EXISTS(SELECT 1 FROM eligible_invites i WHERE i.subject=u.id AND i.expires_at>?1),
+                pending.digest
              FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id
+             LEFT JOIN hosted_invites pending ON pending.subject=u.id AND pending.expires_at>?1
              ORDER BY u.operator DESC,u.label COLLATE NOCASE,u.id",
         )?;
         Ok(query
@@ -223,6 +227,10 @@ impl Users {
                     active: row.get(4)?,
                     revoked: row.get(5)?,
                     invited: row.get(6)?,
+                    invite_revision: row
+                        .get::<_, Option<Vec<u8>>>(7)?
+                        .as_deref()
+                        .map(invite_revision),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -648,6 +656,10 @@ fn pending_member(db: &Connection, subject: &str) -> rusqlite::Result<bool> {
     )
 }
 
+fn invite_revision(digest: &[u8]) -> String {
+    hex::encode(super::digest(digest))
+}
+
 fn issue_invite(
     db: &Connection,
     subject: String,
@@ -667,6 +679,7 @@ fn issue_invite(
         subject,
         token,
         expires_at,
+        revision: invite_revision(&digest),
     })
 }
 

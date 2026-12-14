@@ -404,6 +404,53 @@ fn directory_reports_only_invitations_that_can_be_accepted() {
 }
 
 #[test]
+fn suspended_invitation_still_has_a_cancellable_revision() {
+    let (_dir, users) = store();
+    let now = now_secs();
+    let ops = operator(&users, now).user.principal();
+    let link = users
+        .invite_member_with_role(&ops, "Admin", true, now)
+        .unwrap();
+    let admin = users
+        .enroll(&link.subject, &link.token, now)
+        .unwrap()
+        .user
+        .principal();
+    let invite = users.invite_member(&admin, "Invited", now).unwrap();
+    let target = || {
+        let entry = users
+            .members(&ops)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == invite.subject)
+            .unwrap();
+        serde_json::to_value(entry).unwrap()
+    };
+    let original = target();
+    assert!(original["invite_revision"].is_string());
+    let replacement = users
+        .renew_member_invite(&admin, &invite.subject, now)
+        .unwrap();
+    let latest = target();
+    assert_ne!(original["invite_revision"], latest["invite_revision"]);
+    assert_ne!(latest["invite_revision"], replacement.token.as_str());
+    let reset = users
+        .reset_member_sign_in(&ops, admin.subject(), now)
+        .unwrap();
+    let held = target();
+    assert_eq!(held["invited"], false);
+    assert_eq!(held["invite_revision"], latest["invite_revision"]);
+    assert!(users.cancel_member_invite(&ops, &invite.subject).unwrap());
+    users.enroll(&reset.subject, &reset.token, now).unwrap();
+    assert!(
+        users
+            .enroll(&invite.subject, &replacement.token, now)
+            .is_err()
+    );
+    assert!(target()["invite_revision"].is_null());
+}
+
+#[test]
 fn cancelling_an_invitation_only_withdraws_that_sign_in_link() {
     let (_dir, users) = store();
     let ops = operator(&users, 0);

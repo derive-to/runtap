@@ -167,10 +167,12 @@
         {#each group.members as id (id)}
           <section class="grid gap-2 border-t pt-3">
             <h5 class="font-semibold"><bdi>{memberById.get(id)?.label}</bdi></h5>
+            {#if !memberById.get(id)?.active}<p>Permissions after signing back in</p>{/if}
             {@render permissions(removal.members[id], true)}
           </section>
         {/each}
       {:else}
+        {#if member && !member.active}<p>Permissions after signing back in</p>{/if}
         {@render permissions(access, removing)}
       {/if}
       {#if affected.length && access.integrations.length}<p>Existing personal accounts stay connected.</p>{/if}

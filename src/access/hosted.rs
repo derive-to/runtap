@@ -241,7 +241,7 @@ fn invitation(state: &Host, issued: Invite) -> Value {
         issued.subject,
         issued.token.as_str()
     );
-    json!({"id": issued.subject, "link": link, "expires_at": issued.expires_at})
+    json!({"id": issued.subject, "link": link, "expires_at": issued.expires_at, "revision": issued.revision})
 }
 
 async fn member_impact(

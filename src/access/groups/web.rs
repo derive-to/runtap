@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    AppGroup, Group,
+    AppGroup, Group, RoleCheck,
     review::{GroupAccess, GroupRemoval, RoleReview},
 };
 
@@ -219,11 +219,15 @@ async fn share(
     headers: HeaderMap,
     Json(input): Json<Grant>,
 ) -> Reply<StatusCode> {
-    let revision = reviewed_revision(&headers)?;
+    let expected = match (headers.get("if-none-match"), reviewed_revision(&headers)?) {
+        (None, revision) => revision.map(RoleCheck::Reviewed),
+        (Some(value), None) if value == "*" => Some(RoleCheck::New),
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid access review.")),
+    };
     run(move || {
         state
             .accounts
-            .set_group_role(&actor, &app, &group, input.role, revision.as_deref())?;
+            .set_group_role(&actor, &app, &group, input.role, expected)?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

@@ -51,6 +51,11 @@ pub(super) struct AppGroup {
     role: Option<AppRole>,
 }
 
+pub(super) enum RoleCheck {
+    New,
+    Reviewed(String),
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct MemberAccess {
     direct: Option<AppRole>,
@@ -308,15 +313,24 @@ impl Accounts {
         app: &str,
         group: &str,
         role: Option<AppRole>,
-        expected: Option<&str>,
+        expected: Option<RoleCheck>,
     ) -> Result<()> {
         self.write(|tx| {
             require_current_browser_session(tx, actor)?;
             require_owner(tx, app, actor.subject())?;
             require_group(tx, group)?;
-            if let Some(revision) = expected
-                && review::role_review(tx, actor, app, group)?.revision != revision
-            {
+            let changed = match expected {
+                Some(RoleCheck::New) => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM app_group_access WHERE app=?1 AND group_id=?2)",
+                    params![app, group],
+                    |row| row.get(0),
+                )?,
+                Some(RoleCheck::Reviewed(revision)) => {
+                    review::role_review(tx, actor, app, group)?.revision != revision
+                }
+                None => false,
+            };
+            if changed {
                 return Err(AccountError::StaleApproval);
             }
             if let Some(role) = role {

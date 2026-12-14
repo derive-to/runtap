@@ -57,8 +57,15 @@ pub(super) struct GroupRemoval {
 pub(super) struct RoleReview {
     name: String,
     role: AppRole,
-    members: BTreeMap<String, Option<Remaining>>,
+    members: BTreeMap<String, RoleImpact>,
     pub(super) revision: String,
+}
+
+#[derive(Serialize)]
+struct RoleImpact {
+    label: String,
+    active: bool,
+    remaining: Option<Remaining>,
 }
 
 impl Accounts {
@@ -106,13 +113,18 @@ fn fingerprint(value: impl Serialize) -> Result<String> {
 fn member_impacts<T>(
     db: &Connection,
     group: &str,
-    assess: impl Fn(&str) -> Result<T>,
+    assess: impl Fn(&str, String, bool) -> Result<T>,
 ) -> Result<BTreeMap<String, T>> {
     let mut members = BTreeMap::new();
-    let mut query = db.prepare("SELECT subject FROM group_members WHERE group_id=?1")?;
-    for row in query.query_map([group], |row| row.get::<_, String>(0))? {
-        let subject = row?;
-        let impact = assess(&subject)?;
+    let mut query = db.prepare(
+        "SELECT u.id,u.label,a.id IS NOT NULL FROM group_members m
+         JOIN hosted_users u ON u.id=m.subject LEFT JOIN hosted_active_users a ON a.id=u.id
+         WHERE group_id=?1",
+    )?;
+    let mut roster = query.query([group])?;
+    while let Some(row) = roster.next()? {
+        let subject: String = row.get(0)?;
+        let impact = assess(&subject, row.get(1)?, row.get(2)?)?;
         members.insert(subject, impact);
     }
     Ok(members)
@@ -135,7 +147,13 @@ pub(super) fn role_review(
         )
         .optional()?
         .ok_or(AccountError::Forbidden)?;
-    let members = member_impacts(db, group, |subject| Ok(remaining(db, app, subject, group)?))?;
+    let members = member_impacts(db, group, |subject, label, active| {
+        Ok(RoleImpact {
+            label,
+            active,
+            remaining: remaining(db, app, subject, group)?,
+        })
+    })?;
     let revision = fingerprint((actor.subject(), app, group, &name, role, &members))?;
     Ok(RoleReview {
         name,
@@ -148,7 +166,9 @@ pub(super) fn role_review(
 pub(super) fn removal(db: &Connection, actor: &Principal, group: &str) -> Result<GroupRemoval> {
     let name = require_group(db, group)?;
     let access = grants(db, actor, group, None)?;
-    let members = member_impacts(db, group, |subject| grants(db, actor, group, Some(subject)))?;
+    let members = member_impacts(db, group, |subject, _, _| {
+        grants(db, actor, group, Some(subject))
+    })?;
     let revision = fingerprint((
         actor.subject(),
         group,
