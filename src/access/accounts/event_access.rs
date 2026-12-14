@@ -191,6 +191,7 @@ fn can_read_sources(
     bindings: &ResultSources,
 ) -> Result<bool> {
     let member = recipient.principal().subject();
+    let policy = account_policy::agent_policy(db, recipient)?;
     for (source, accounts) in bindings {
         if source != app && !can_receive_from(db, recipient, source)? {
             return Ok(false);
@@ -201,21 +202,23 @@ fn can_read_sources(
             personal,
         } in accounts
         {
-            if *personal && !account_policy::agent_can_use(db, recipient, source, account)? {
-                return Ok(false);
-            }
             let subject = if *personal { member } else { "" };
-            let owner = db
+            let linked = db
                 .query_row(
-                    "SELECT a.owner FROM account_links l JOIN provider_accounts a ON a.id=l.account
-             WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
+                    "SELECT a.owner, alt.account IS NOT NULL
+                     FROM account_links l JOIN provider_accounts a ON a.id=l.account
+                     LEFT JOIN personal_alternatives alt USING(app,slot,subject,account)
+                     WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
                     params![source, slot, account, subject],
-                    |row| row.get::<_, String>(0),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
                 )
                 .optional()?;
-            let Some(owner) = owner.filter(|owner| !*personal || owner == member) else {
+            let Some((owner, alternative)) = linked else {
                 return Ok(false);
             };
+            if *personal && (owner != member || !policy.allows(source, account, alternative)) {
+                return Ok(false);
+            }
             if !can_use(db, source, &owner, !*personal)? {
                 return Ok(false);
             }

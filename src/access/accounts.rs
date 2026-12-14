@@ -36,6 +36,8 @@ pub enum AccountError {
     MissingLink,
     #[error("This personal account is outside the MCP connection policy")]
     OutsideConnection,
+    #[error("Choose one personal account for this call")]
+    ChooseAccount,
     #[error("The reviewed account changed")]
     StaleApproval,
     #[error("Review access before deleting this group")]
@@ -131,10 +133,31 @@ pub struct Account {
     pub(crate) grants: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LinkChange {
+    Account(Option<String>),
+    Add(String),
+    Default(String),
+    Unlink(String),
+}
+
 #[derive(Serialize)]
 pub(crate) struct LinkedAccount {
     pub(crate) id: String,
     pub(crate) label: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) alternative: bool,
+}
+
+impl From<Binding> for LinkedAccount {
+    fn from(binding: Binding) -> Self {
+        Self {
+            id: binding.account,
+            label: binding.label,
+            alternative: binding.alternative,
+        }
+    }
 }
 
 pub struct ResolvedAccount {
@@ -191,6 +214,7 @@ pub(super) struct OAuthConsent<'a> {
 
 struct Binding {
     account: String,
+    alternative: bool,
     owner: String,
     label: String,
     sealed: Sealed,
@@ -209,6 +233,16 @@ fn approval_key(account: &str, token_nonce: Option<&[u8]>) -> String {
 impl Binding {
     fn approval_key(&self) -> String {
         approval_key(&self.account, (!self.oauth).then_some(&self.sealed.nonce))
+    }
+
+    fn permitted(
+        &self,
+        policy: &account_policy::PersonalAccountPolicy,
+        app: &str,
+        choice: Option<&str>,
+    ) -> bool {
+        policy.allows(app, &self.account, self.alternative)
+            && choice.is_none_or(|id| id == self.account)
     }
 }
 
@@ -272,6 +306,13 @@ pub(super) const SCHEMAS: &[&str] = &[
                  FOREIGN KEY(account,oauth_grant)
                      REFERENCES provider_oauth_grants(account,provider) ON DELETE CASCADE,
                  PRIMARY KEY(app,slot,subject,account)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS personal_alternatives (
+                 app TEXT NOT NULL, slot TEXT NOT NULL,
+                 subject TEXT NOT NULL CHECK(subject <> ''), account TEXT NOT NULL,
+                 PRIMARY KEY(app,slot,subject,account),
+                 FOREIGN KEY(app,slot,subject,account)
+                     REFERENCES account_links(app,slot,subject,account) ON DELETE CASCADE
              ) WITHOUT ROWID;",
     app_lifecycle::SCHEMA,
     deploy_tokens::SCHEMA,
@@ -506,7 +547,7 @@ impl Accounts {
         for (name, declaration) in &manifest.accounts {
             let slot = Slot::for_account(name, declaration);
             if slot.scope == SlotScope::Personal {
-                for link in Self::read_bindings(&db, app, Caller::User(actor), &slot, None)? {
+                for link in Self::matching_bindings(&db, app, Caller::User(actor), &slot, None)? {
                     links.insert((name.clone(), link.approval_key()), link.label);
                 }
             }
@@ -530,44 +571,44 @@ impl Accounts {
                         && super::grants::workspace_current(tx, agent)?,
                 )?;
             }
-            let caller = if editing {
-                Caller::Background
-            } else {
-                Caller::User(actor)
-            };
-            let selected = match workspace {
-                Some(agent) if !editing => account_policy::agent_selection(tx, agent)?,
-                _ => None,
-            };
+            let agent = workspace.filter(|_| !editing);
+            let policy = agent
+                .map(|agent| account_policy::agent_policy(tx, agent))
+                .transpose()?;
             let mut links = JobLinks {
                 accounts: BTreeMap::new(),
-                selected: selected.is_some(),
+                selected: matches!(
+                    policy,
+                    Some(account_policy::PersonalAccountPolicy::Selected { .. })
+                ),
             };
             for (app, slots, pins) in apps {
                 allowed(can_use(tx, app, actor.subject(), editing)?)?;
-                if !slots.is_empty() {
-                    let caller = pins
-                        .as_ref()
-                        .map_or(caller, |pins| Caller::Selected(actor, pins));
-                    let mut reviewed = Self::review_links(tx, app, caller, slots)?;
-                    if let Some(selection) = &selected {
-                        for (slot, rows) in slots.iter().zip(&mut reviewed) {
-                            if slot.scope != SlotScope::Personal || rows.is_empty() {
-                                continue;
-                            }
-                            let before = rows.len();
-                            rows.retain(|row| {
-                                selection
-                                    .iter()
-                                    .any(|entry| entry.app == app && entry.account == row.account)
-                            });
-                            if rows.is_empty() || (pins.is_some() && before != rows.len()) {
-                                return Err(AccountError::OutsideConnection);
-                            }
+                if slots.is_empty() {
+                    continue;
+                }
+                let caller = if editing {
+                    Caller::Background
+                } else if let Some(pins) = &pins {
+                    Caller::Selected(actor, pins)
+                } else {
+                    agent.map_or(Caller::User(actor), Caller::Agent)
+                };
+                let mut reviewed = Vec::new();
+                for slot in slots {
+                    let rows = Self::read_bindings(tx, app, caller, slot, None)?;
+                    if slot.scope == SlotScope::Personal
+                        && pins.is_some()
+                        && let (Some(agent), Some(policy)) = (agent, &policy)
+                    {
+                        let choice = agent.selected_account(app).filter(|_| !slot.many);
+                        if rows.iter().any(|row| !row.permitted(policy, app, choice)) {
+                            return Err(AccountError::OutsideConnection);
                         }
                     }
-                    links.accounts.insert(app, reviewed);
+                    reviewed.push(Self::review_slot(slot, rows)?);
                 }
+                links.accounts.insert(app, reviewed);
             }
             Ok(action(links))
         })
@@ -767,7 +808,7 @@ impl Accounts {
                 .optional()?;
             let id =
                 self.insert_encrypted(tx, owner.subject(), slot.provider, label, secret, false)?;
-            write_link(tx, app, owner, slot, &id)?;
+            write_link(tx, app, owner, slot, &id, false)?;
             if let Some(former) = former {
                 tx.execute(
                     "DELETE FROM provider_accounts WHERE id=?1 AND owner=?2 AND provider=?3",
@@ -832,14 +873,33 @@ impl Accounts {
         let shared = slot.scope == SlotScope::App;
         require_app_access(&db, app, principal, shared)?;
         Ok(
-            Self::read_bindings(&db, app, Caller::User(principal), slot, None)?
+            Self::matching_bindings(&db, app, Caller::User(principal), slot, None)?
                 .into_iter()
-                .map(|binding| LinkedAccount {
-                    id: binding.account,
-                    label: binding.label,
-                })
+                .map(LinkedAccount::from)
                 .collect(),
         )
+    }
+
+    pub(crate) fn authorized_accounts(
+        &self,
+        app: &str,
+        caller: Caller<'_>,
+        slot: &Slot<'_>,
+    ) -> Result<Vec<LinkedAccount>> {
+        let db = self.db()?;
+        let read = db.unchecked_transaction()?;
+        if slot.scope == SlotScope::App {
+            let actor = match caller {
+                Caller::Agent(agent) => agent.principal(),
+                Caller::User(user) | Caller::Selected(user, _) => user,
+                Caller::Background => return Err(AccountError::Forbidden),
+            };
+            require_app_access(&read, app, actor, true)?;
+        }
+        match Self::read_bindings(&read, app, caller, slot, None) {
+            Err(AccountError::OutsideConnection) => Ok(Vec::new()),
+            other => Ok(other?.into_iter().map(LinkedAccount::from).collect()),
+        }
     }
 
     fn check_link(
@@ -868,12 +928,22 @@ impl Accounts {
         slot: &Slot<'_>,
         account: Option<&str>,
     ) -> Result<()> {
-        self.change_link(app, principal, slot, account, None, None)
+        self.change_link(
+            app,
+            principal,
+            slot,
+            &LinkChange::Account(account.map(str::to_owned)),
+            None,
+        )
     }
 
     fn occupied(db: &Connection, app: &str, user: &Principal, slot: &Slot<'_>) -> Result<bool> {
         Ok(db
-            .prepare_cached("SELECT 1 FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3")?
+            .prepare_cached(
+                "SELECT 1 FROM account_links l
+                LEFT JOIN personal_alternatives alt USING(app,slot,subject,account)
+                WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND alt.account IS NULL",
+            )?
             .exists(params![
                 app,
                 slot.name,
@@ -907,27 +977,22 @@ impl Accounts {
                 return Err(AccountError::StaleApproval);
             }
             let account = self.insert_account(tx, user, slot.provider, label, token, false)?;
-            write_link(tx, app, user, slot, &account.id)?;
+            write_link(tx, app, user, slot, &account.id, false)?;
             Ok(account)
         })
     }
 
-    pub(crate) fn change_link(
+    pub(super) fn change_link(
         &self,
         app: &str,
         principal: &Principal,
         slot: &Slot<'_>,
-        account: Option<&str>,
-        unlink: Option<&str>,
+        change: &LinkChange,
         expected_link: Option<&str>,
     ) -> Result<()> {
         required(slot.name)?;
-        if let Some(id) = unlink {
-            required(id)?;
-        }
-        if slot.many && (account.is_some() == unlink.is_some() || expected_link.is_some())
-            || !slot.many && unlink.is_some()
-        {
+        let personal = slot.scope == SlotScope::Personal && !slot.many;
+        if slot.many && expected_link.is_some() {
             return Err(AccountError::Invalid);
         }
         self.write(|tx| {
@@ -936,17 +1001,32 @@ impl Accounts {
                 Self::check_link(tx, app, principal, slot, None, expected)?;
             }
             let subject = subject_for(slot.scope, principal.subject());
-            match account {
-                Some(account) => write_link(tx, app, principal, slot, account)?,
-                None => {
+            match change {
+                LinkChange::Account(Some(id)) => write_link(tx, app, principal, slot, id, false),
+                LinkChange::Account(None) if !slot.many => clear_default(tx, app, slot.name, subject),
+                LinkChange::Add(id) if personal => write_link(tx, app, principal, slot, id, true),
+                LinkChange::Unlink(id) if slot.many || personal => {
+                    required(id)?;
                     tx.execute(
-                        "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
-                     AND (?4 IS NULL OR account=?4)",
-                        params![app, slot.name, subject, unlink],
+                        "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3 AND account=?4",
+                        params![app, slot.name, subject, id],
                     )?;
+                    Ok(())
                 }
+                LinkChange::Default(id) if personal => {
+                    let links = Self::matching_bindings(tx, app, Caller::User(principal), slot, None)?;
+                    allowed(links.iter().any(|link| link.account == *id))?;
+                    if let Some(previous) = links.iter().find(|link| !link.alternative && link.account != *id) {
+                        mark_alternative(tx, app, slot.name, subject, &previous.account)?;
+                    }
+                    tx.execute(
+                        "DELETE FROM personal_alternatives WHERE app=?1 AND slot=?2 AND subject=?3 AND account=?4",
+                        params![app, slot.name, subject, id],
+                    )?;
+                    Ok(())
+                }
+                _ => Err(AccountError::Invalid),
             }
-            Ok(())
         })
     }
 
@@ -1152,9 +1232,23 @@ impl Accounts {
         slot: &Slot<'_>,
     ) -> Result<Vec<String>> {
         let db = self.db()?;
-        Ok(Self::read_bindings(&db, app, caller, slot, None)?
+        match Self::read_bindings(&db, app, caller, slot, None) {
+            Err(AccountError::OutsideConnection) if slot.many => Ok(Vec::new()),
+            other => Ok(other?.into_iter().map(|binding| binding.account).collect()),
+        }
+    }
+
+    fn review_slot(slot: &Slot<'_>, bindings: Vec<Binding>) -> Result<Vec<ReviewLink>> {
+        if !slot.many && bindings.len() > 1 {
+            return Err(AccountError::ChooseAccount);
+        }
+        Ok(bindings
             .into_iter()
-            .map(|binding| binding.account)
+            .map(|binding| ReviewLink {
+                approval_key: binding.approval_key(),
+                account: binding.account,
+                label: binding.label,
+            })
             .collect())
     }
 
@@ -1164,21 +1258,16 @@ impl Accounts {
         caller: Caller<'_>,
         slots: &[Slot<'_>],
     ) -> Result<Vec<Vec<ReviewLink>>> {
+        let explicit =
+            matches!(caller, Caller::Agent(agent) if agent.selected_account(app).is_some());
         slots
             .iter()
             .map(|slot| {
                 let visible = match Self::read_bindings(db, app, caller, slot, None) {
-                    Err(AccountError::OutsideConnection) => return Ok(Vec::new()),
+                    Err(AccountError::OutsideConnection) if slot.many || !explicit => Vec::new(),
                     other => other?,
                 };
-                Ok(visible
-                    .into_iter()
-                    .map(|binding| ReviewLink {
-                        approval_key: binding.approval_key(),
-                        account: binding.account,
-                        label: binding.label,
-                    })
-                    .collect())
+                Self::review_slot(slot, visible)
             })
             .collect()
     }
@@ -1193,12 +1282,56 @@ impl Accounts {
         if slot.many != selected.is_some() {
             return Err(AccountError::MissingLink);
         }
-        Self::read_bindings(db, app, caller, slot, selected)?
-            .pop()
-            .ok_or(AccountError::MissingLink)
+        let mut bindings = Self::read_bindings(db, app, caller, slot, selected)?;
+        if bindings.len() > 1 {
+            return Err(AccountError::ChooseAccount);
+        }
+        bindings.pop().ok_or(AccountError::MissingLink)
     }
 
     fn read_bindings(
+        db: &Connection,
+        app: &str,
+        caller: Caller<'_>,
+        slot: &Slot<'_>,
+        selected: Option<&str>,
+    ) -> Result<Vec<Binding>> {
+        let mut result = Self::matching_bindings(db, app, caller, slot, selected)?;
+        if slot.scope == SlotScope::App {
+            return Ok(result);
+        }
+        match caller {
+            Caller::User(_) => result.retain(|row| !row.alternative),
+            Caller::Agent(agent) => {
+                let policy = account_policy::agent_policy(db, agent)?;
+                let choice = agent.selected_account(app).filter(|_| !slot.many);
+                let linked = !result.is_empty();
+                result.retain(|row| row.permitted(&policy, app, choice));
+                if result.is_empty() && (linked || choice.is_some()) {
+                    return Err(AccountError::OutsideConnection);
+                }
+            }
+            Caller::Selected(_, pins) => {
+                result.retain(|link| {
+                    pins.get(&slot.binding_key(&link.account))
+                        .is_some_and(|key| *key == link.approval_key())
+                });
+                if selected.is_none()
+                    && result.len()
+                        != pins
+                            .keys()
+                            .filter(|key| key.split('/').next() == Some(slot.name))
+                            .count()
+                {
+                    return Err(AccountError::StaleApproval);
+                }
+            }
+            Caller::Background => return Err(AccountError::Forbidden),
+        }
+        Ok(result)
+    }
+
+    fn matching_bindings(
         db: &Connection,
         app: &str,
         caller: Caller<'_>,
@@ -1223,8 +1356,9 @@ impl Accounts {
         };
         let mut statement = db.prepare(
             "SELECT a.id,a.owner,COALESCE(g.nonce,a.nonce),COALESCE(g.ciphertext,a.ciphertext),
-             a.label,g.account IS NOT NULL
+             a.label,g.account IS NOT NULL,alt.account IS NOT NULL
              FROM account_links l JOIN provider_accounts a ON a.id=l.account
+             LEFT JOIN personal_alternatives alt USING(app,slot,subject,account)
              LEFT JOIN provider_oauth_grants g ON g.account=l.account AND g.provider=l.oauth_grant
              WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.oauth_origin IS ?6
              AND (g.provider=?4 OR (a.provider=?4 AND NOT EXISTS (
@@ -1232,7 +1366,7 @@ impl Accounts {
              )))
              AND (?3='' OR a.owner=?3)
              AND (?5 IS NULL OR l.account=?5)
-             ORDER BY l.account",
+             ORDER BY alt.account IS NOT NULL,l.account",
         )?;
         let rows = statement.query_map(
             params![
@@ -1253,6 +1387,7 @@ impl Accounts {
                     },
                     label: row.get(4)?,
                     oauth: row.get(5)?,
+                    alternative: row.get(6)?,
                 })
             },
         )?;
@@ -1262,36 +1397,10 @@ impl Accounts {
             if !can_use(db, app, &binding.owner, slot.scope == SlotScope::App)? {
                 continue;
             }
-            if let Caller::Agent(agent) = caller
-                && slot.scope == SlotScope::Personal
-                && !account_policy::agent_can_use(db, agent, app, &binding.account)?
-            {
-                if !slot.many || selected.is_some() {
-                    return Err(AccountError::OutsideConnection);
-                }
-                continue;
-            }
             result.push(binding);
         }
-        if !slot.many && result.len() > 1 {
+        if !slot.many && result.iter().filter(|row| !row.alternative).count() > 1 {
             result.clear();
-        }
-        if let Caller::Selected(_, pins) = caller
-            && slot.scope == SlotScope::Personal
-        {
-            result.retain(|link| {
-                pins.get(&slot.binding_key(&link.account))
-                    .is_some_and(|key| *key == link.approval_key())
-            });
-            if selected.is_none()
-                && result.len()
-                    != pins
-                        .keys()
-                        .filter(|key| key.split('/').next() == Some(slot.name))
-                        .count()
-            {
-                return Err(AccountError::StaleApproval);
-            }
         }
         Ok(result)
     }
@@ -1386,7 +1495,7 @@ impl Accounts {
                 .query_map([&account.id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             if save.linked != Some(&account.id) {
-                write_link(tx, save.app, actor, &save.slot, &account.id)?;
+                write_link(tx, save.app, actor, &save.slot, &account.id, false)?;
             }
             Ok(account)
         })
@@ -1529,12 +1638,36 @@ fn owned_oauth_identity(
 
 const MAX_LINKS: i64 = 32;
 
+fn clear_default(db: &Connection, app: &str, slot: &str, subject: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
+         AND account NOT IN (SELECT account FROM personal_alternatives WHERE app=?1 AND slot=?2 AND subject=?3)",
+        params![app, slot, subject],
+    )?;
+    Ok(())
+}
+
+fn mark_alternative(
+    db: &Connection,
+    app: &str,
+    slot: &str,
+    subject: &str,
+    account: &str,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO personal_alternatives VALUES (?1,?2,?3,?4)",
+        params![app, slot, subject, account],
+    )?;
+    Ok(())
+}
+
 fn write_link(
     db: &Connection,
     app: &str,
     actor: &Principal,
     slot: &Slot<'_>,
     account: &str,
+    alternative: bool,
 ) -> Result<()> {
     let subject = subject_for(slot.scope, actor.subject());
     allowed(db.query_row(
@@ -1545,15 +1678,18 @@ fn write_link(
         params![account, actor.subject(), slot.provider, slot.oauth_origin],
         |row| row.get(0),
     )?)?;
-    if slot.many {
-        if slot.scope == SlotScope::Personal {
-            db.execute(
-                "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
-                 AND (oauth_origin IS NOT ?5 OR
-                      COALESCE(oauth_grant,(SELECT provider FROM provider_accounts WHERE id=account))<>?4)",
-                params![app, slot.name, subject, slot.provider, slot.oauth_origin],
-            )?;
-        }
+    if slot.scope == SlotScope::Personal {
+        db.execute(
+            "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
+             AND (oauth_origin IS NOT ?5 OR
+                  COALESCE(oauth_grant,(SELECT provider FROM provider_accounts WHERE id=account))<>?4)",
+            params![app, slot.name, subject, slot.provider, slot.oauth_origin],
+        )?;
+    }
+    if !slot.many && !alternative {
+        clear_default(db, app, slot.name, subject)?;
+    }
+    if slot.many || slot.scope == SlotScope::Personal {
         let count = db.query_row(
             "SELECT count(*) FROM account_links l JOIN provider_accounts a ON a.id=l.account
              WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.account<>?4
@@ -1571,25 +1707,31 @@ fn write_link(
         if count >= MAX_LINKS {
             return Err(AccountError::Invalid);
         }
-    } else {
-        db.execute(
-            "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3",
-            params![app, slot.name, subject],
-        )?;
     }
-    db.execute(
+    let written = db.execute(
         "INSERT INTO account_links VALUES (?1,?2,?3,?4,?5,?6)
          ON CONFLICT(app,slot,subject,account) DO UPDATE SET
-            oauth_grant=excluded.oauth_grant,oauth_origin=excluded.oauth_origin",
+            oauth_grant=excluded.oauth_grant,oauth_origin=excluded.oauth_origin WHERE NOT ?7",
         params![
             app,
             slot.name,
             subject,
             account,
             slot.oauth_origin.map(|_| slot.provider),
-            slot.oauth_origin
+            slot.oauth_origin,
+            alternative,
         ],
     )?;
+    if alternative {
+        if written > 0 {
+            mark_alternative(db, app, slot.name, subject, account)?;
+        }
+    } else if slot.scope == SlotScope::Personal {
+        db.execute(
+            "DELETE FROM personal_alternatives WHERE app=?1 AND slot=?2 AND subject=?3 AND account=?4",
+            params![app, slot.name, subject, account],
+        )?;
+    }
     Ok(())
 }
 
@@ -1771,7 +1913,13 @@ mod tests {
         let b = db.create_account(&owner, APP.provider, "B", b"b").unwrap();
         for slot in [&APP, &PERSONAL] {
             let change = |expected: &str, next: Option<&str>| {
-                db.change_link("ledger", &owner, slot, next, None, Some(expected))
+                db.change_link(
+                    "ledger",
+                    &owner,
+                    slot,
+                    &LinkChange::Account(next.map(str::to_owned)),
+                    Some(expected),
+                )
             };
             change("", Some(&a.id)).unwrap();
             assert!(matches!(
@@ -1904,6 +2052,20 @@ mod tests {
         ));
         db.link(app, &alice, &PERSONAL, Some(&a.id)).unwrap();
         db.link(app, &alice, &APP, Some(&a.id)).unwrap();
+        let extra = db
+            .create_account(&alice, PERSONAL.provider, "Work", b"fixture work")
+            .unwrap();
+        let add_work = || {
+            db.change_link(
+                app,
+                &alice,
+                &PERSONAL,
+                &LinkChange::Add(extra.id.clone()),
+                Some(&a.id),
+            )
+        };
+        add_work().unwrap();
+        assert_eq!(db.linked_accounts(app, &alice, &PERSONAL).unwrap().len(), 2);
         assert!(matches!(
             db.resolve(app, Caller::User(&bob), &PERSONAL),
             Err(AccountError::MissingLink)
@@ -1955,6 +2117,22 @@ mod tests {
             db.resolve(app, Caller::User(&bob), &APP),
             Err(AccountError::MissingLink)
         ));
+        assert!(
+            db.linked_accounts(app, &alice, &PERSONAL)
+                .unwrap()
+                .is_empty()
+        );
+        db.link(app, &alice, &PERSONAL, Some(&a.id)).unwrap();
+        add_work().unwrap();
+        db.revoke(&alice, &a.id).unwrap();
+        assert!(matches!(
+            db.resolve(app, Caller::User(&alice), &PERSONAL),
+            Err(AccountError::MissingLink)
+        ));
+        assert_eq!(
+            db.linked_accounts(app, &alice, &PERSONAL).unwrap()[0].id,
+            extra.id
+        );
         db.revoke(&bob, &b.id).unwrap();
         assert!(matches!(
             db.resolve(app, Caller::User(&bob), &PERSONAL),

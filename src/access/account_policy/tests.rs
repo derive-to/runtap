@@ -530,3 +530,204 @@ fn reviewed_personal_selection_limits_direct_broker_calls_and_rechecks_credentia
             .is_ok()
     );
 }
+
+#[test]
+fn separate_agents_keep_reviewed_single_accounts_and_scheduled_pins() {
+    use crate::access::accounts::LinkChange;
+
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
+    accounts
+        .unlock(VaultKey::new(Zeroizing::new([2; 32])))
+        .unwrap();
+    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
+    accounts.register_app(APP, &owner).unwrap();
+    let home = accounts
+        .connect_token(APP, &owner, &PERSONAL, "Home", b"first")
+        .unwrap()
+        .id;
+    let work = accounts
+        .create_account(&owner, PROVIDER, "Work", b"second")
+        .unwrap()
+        .id;
+    let change = |change| accounts.change_link(APP, &owner, &PERSONAL, &change, Some(&home));
+    let oauth = OAuth::new(accounts.clone());
+    let connect = |name: &str| {
+        let client = oauth
+            .register(
+                &owner,
+                ClientRegistration {
+                    name: name.into(),
+                    redirect_uri: "http://127.0.0.1:32891/callback".into(),
+                    tools: Vec::new(),
+                    app_tools: Vec::new(),
+                    permissions: AgentPermissions::default(),
+                },
+                true,
+            )
+            .unwrap();
+        let grant = accounts
+            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+            .unwrap();
+        let actor = accounts
+            .authenticate_agent(grant.access.token(), AUDIENCE, Transport::Http)
+            .unwrap();
+        accounts
+            .grant_workspace_tools(&actor, &owner, APP, &["lookup".into()], "v1", false)
+            .unwrap();
+        (client, actor)
+    };
+    let (a, personal) = connect("Personal agent");
+    let (b, office) = connect("Work agent");
+    let manual = accounts
+        .issue_workspace(&owner, AUDIENCE, Transport::Stdio, Duration::from_secs(60))
+        .unwrap();
+    let direct = accounts
+        .authenticate_agent(manual.token(), AUDIENCE, Transport::Stdio)
+        .unwrap();
+    let allow = |client: &str, ids: &[&str]| {
+        let entries = ids
+            .iter()
+            .map(|id| ConnectionAccount {
+                app: APP.into(),
+                account: (*id).into(),
+            })
+            .collect::<Vec<_>>();
+        accounts.replace_oauth_account_policy(&owner, client, &entries)
+    };
+    let call = |agent: &AuthorizedAgent| accounts.resolve(APP, Caller::Agent(agent), &PERSONAL);
+    let list = |agent: &AuthorizedAgent| {
+        accounts
+            .authorized_accounts(APP, Caller::Agent(agent), &PERSONAL)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.label)
+            .collect::<Vec<_>>()
+    };
+    allow(&a, &[&home]).unwrap();
+    assert!(allow(&b, &[&work]).is_err());
+    change(LinkChange::Add(work.clone())).unwrap();
+    assert_eq!(
+        accounts
+            .oauth_account_settings(&owner, &b)
+            .unwrap()
+            .choices
+            .len(),
+        2
+    );
+    assert!(list(&office).is_empty());
+    assert_eq!(list(&direct), ["Home"]);
+    assert_eq!(list(&personal), ["Home"]);
+    assert!(matches!(
+        call(&direct.select_account(APP, &work)),
+        Err(AccountError::OutsideConnection)
+    ));
+    allow(&b, &[&work]).unwrap();
+    assert_eq!(list(&office), ["Work"]);
+    assert_eq!(call(&office).unwrap().broker_secret(), b"second");
+    assert_eq!(call(&personal).unwrap().broker_secret(), b"first");
+    assert_eq!(
+        accounts
+            .resolve(APP, Caller::User(&owner), &PERSONAL)
+            .unwrap()
+            .id,
+        home
+    );
+
+    let event = [(
+        APP.into(),
+        [SourceAccount {
+            account: work.clone(),
+            slot: PERSONAL.name.into(),
+            personal: true,
+        }]
+        .into(),
+    )]
+    .into();
+    let reads_event = |agent| accounts.agent_can_read_sources(agent, APP, &event).unwrap();
+    assert!(reads_event(&office));
+    assert!(!reads_event(&personal));
+    assert!(!reads_event(&direct));
+
+    let review = |agent, pins| {
+        accounts.with_job_access(
+            [(APP, &[PERSONAL][..], pins)],
+            &owner,
+            false,
+            Some(agent),
+            |links| {
+                assert!(links.selected);
+                let chosen = &links.accounts[APP][0];
+                assert_eq!(chosen.len(), 1);
+                assert_eq!(chosen[0].account, work);
+                [(PERSONAL.name.to_owned(), chosen[0].approval_key.clone())].into()
+            },
+        )
+    };
+    let pins: std::collections::BTreeMap<_, _> = review(&office, None).unwrap();
+    let scheduled = || accounts.resolve(APP, Caller::Selected(&owner, &pins), &PERSONAL);
+    assert_eq!(scheduled().unwrap().id, work);
+    assert!(matches!(
+        review(&personal, Some(pins.clone())),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert!(matches!(
+        review(&direct, Some(pins.clone())),
+        Err(AccountError::OutsideConnection)
+    ));
+    allow(&b, &[&work, &home]).unwrap();
+    assert!(matches!(call(&office), Err(AccountError::ChooseAccount)));
+    assert!(matches!(
+        review(&office, None),
+        Err(AccountError::ChooseAccount)
+    ));
+    assert_eq!(call(&office.select_account(APP, &home)).unwrap().id, home);
+    let narrowed = office.select_account(APP, &work);
+    assert_eq!(review(&narrowed, None).unwrap(), pins);
+    assert_eq!(review(&office, Some(pins.clone())).unwrap(), pins);
+    let different = office.select_account(APP, &home);
+    assert!(matches!(
+        review(&different, Some(pins.clone())),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert!(matches!(
+        call(&office.select_account(APP, "unknown")),
+        Err(AccountError::OutsideConnection)
+    ));
+    allow(&b, &[&home]).unwrap();
+    assert!(matches!(
+        call(&narrowed),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert!(!reads_event(&office));
+    accounts.reset_oauth_account_policy(&owner, &b).unwrap();
+    assert_eq!(list(&office), ["Home"]);
+    assert!(!reads_event(&office));
+    allow(&b, &[&work]).unwrap();
+
+    change(LinkChange::Unlink(home.clone())).unwrap();
+    assert!(
+        accounts
+            .resolve(APP, Caller::User(&owner), &PERSONAL)
+            .is_err()
+    );
+    assert!(call(&direct).is_err());
+    assert!(call(&personal).is_err());
+    assert_eq!(call(&office).unwrap().id, work);
+    assert_eq!(scheduled().unwrap().id, work);
+    accounts.link(APP, &owner, &PERSONAL, Some(&home)).unwrap();
+    assert_eq!(call(&direct).unwrap().id, home);
+    assert_eq!(scheduled().unwrap().id, work);
+    change(LinkChange::Unlink(work.clone())).unwrap();
+    assert!(!reads_event(&office));
+    assert!(matches!(
+        call(&office),
+        Err(AccountError::OutsideConnection)
+    ));
+    assert!(matches!(scheduled(), Err(AccountError::StaleApproval)));
+    change(LinkChange::Add(work.clone())).unwrap();
+    assert_eq!(scheduled().unwrap().id, work);
+    accounts.reconnect(&owner, &work, b"changed").unwrap();
+    assert!(matches!(scheduled(), Err(AccountError::StaleApproval)));
+    assert_eq!(call(&direct).unwrap().id, home);
+}

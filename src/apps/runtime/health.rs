@@ -213,13 +213,18 @@ impl HealthCapabilities {
             version: &self.version,
         };
         self.confirm(&check)?;
+        let pins = [(
+            check.slot.binding_key(&self.account),
+            self.binding.approval_key.clone(),
+        )]
+        .into();
         let resolved = self
             .runtime
             .accounts
             .resolve_for_broker(
                 &self.runtime.http,
                 &self.app,
-                AccountCaller::User(&self.caller),
+                AccountCaller::Selected(&self.caller, &pins),
                 &check.slot,
                 selected,
                 Some(&self.binding.approval_key),

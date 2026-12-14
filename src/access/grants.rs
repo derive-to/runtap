@@ -85,9 +85,27 @@ impl IssuedGrant {
 pub struct AuthorizedAgent {
     grant: String,
     caller: Principal,
+    selection: Option<super::ConnectionAccount>,
 }
 
 impl AuthorizedAgent {
+    pub(crate) fn select_account(&self, app: &str, account: &str) -> Self {
+        Self {
+            selection: Some(super::ConnectionAccount {
+                app: app.into(),
+                account: account.into(),
+            }),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn selected_account(&self, app: &str) -> Option<&str> {
+        self.selection
+            .as_ref()
+            .filter(|choice| choice.app == app)
+            .map(|choice| choice.account.as_str())
+    }
+
     pub fn principal(&self) -> &Principal {
         &self.caller
     }
@@ -347,6 +365,7 @@ impl Accounts {
                 |row| {
                     Ok(AuthorizedAgent {
                         grant: row.get(0)?,
+                        selection: None,
                         caller: Principal::new(row.get(1)?),
                     })
                 },
@@ -428,6 +447,7 @@ impl Accounts {
     ) -> Result<AuthorizedAgent> {
         let actor = AuthorizedAgent {
             grant,
+            selection: None,
             caller: Principal::new(owner.subject().to_owned()),
         };
         if !self.workspace_allowed(&actor)? {
@@ -445,6 +465,7 @@ impl Accounts {
     ) -> Result<AuthorizedAgent> {
         let actor = AuthorizedAgent {
             grant: grant.to_owned(),
+            selection: None,
             caller: Principal::new(owner.subject().to_owned()),
         };
         self.check_agent_tool(&actor, app, tool, None)?;
@@ -458,6 +479,7 @@ impl Accounts {
     ) -> Result<AuthorizedAgent> {
         let actor = AuthorizedAgent {
             grant,
+            selection: None,
             caller: Principal::new(owner),
         };
         self.require_agent_permission(&actor, AgentPermission::SubscribeEvents)?;

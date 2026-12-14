@@ -1556,6 +1556,72 @@ async fn account_slots_and_health_https_fixture() {
         .0,
         StatusCode::NO_CONTENT,
     );
+    let extra = json!({"add":ids[1], "expected_link":ids[3]});
+    for _ in 0..2 {
+        assert_eq!(
+            link(owner, "rejected", extra.clone()).await.0,
+            StatusCode::NO_CONTENT,
+        );
+    }
+    let personal_slot = format!("/api/apps/{app}/accounts/rejected");
+    let primary = || {
+        host.request(
+            Method::GET,
+            &personal_slot,
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+    };
+    assert_eq!(primary().await.1["id"], ids[3]);
+    let list = format!("{personal_slot}?all=true");
+    let choices = |actor| host.request(Method::GET, &list, Some(actor), ORIGIN, Value::Null);
+    let links = choices(owner).await.1;
+    assert_eq!(links[0]["id"], ids[3]);
+    assert_eq!(links[1]["id"], ids[1]);
+    assert_eq!(links[1]["alternative"], true);
+    assert_eq!(choices(member).await.1, json!([]));
+    let (status, checked) = health(Method::POST, owner, "rejected", 1).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["display_name"], "Owner B");
+    assert_eq!(
+        health(Method::GET, owner, "rejected", 3).await.1["state"],
+        "rejected"
+    );
+    assert_eq!(
+        link(
+            owner,
+            "rejected",
+            json!({"default":ids[1], "expected_link":ids[3]})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+    );
+    assert_eq!(primary().await.1["id"], ids[1]);
+    assert_eq!(link(owner, "rejected", extra).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        link(
+            owner,
+            "rejected",
+            json!({"unlink":ids[1], "expected_link":ids[1]})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+    );
+    assert_eq!(primary().await.1, Value::Null);
+    assert_eq!(choices(owner).await.1[0]["id"], ids[3]);
+    assert_eq!(
+        link(
+            owner,
+            "rejected",
+            json!({"default":ids[3], "expected_link":""})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+    );
     let attempts = get(&host.http, &base.join("test-account-health").unwrap()).await;
     assert_eq!(attempts["writes"], 0);
 

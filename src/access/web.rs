@@ -14,7 +14,7 @@ use crate::{
     service::api::{ApiError, Reply},
 };
 
-use super::{Account, AppRole, Principal, Slot};
+use super::{Account, AppRole, Principal, Slot, SlotScope, accounts::LinkChange};
 
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
@@ -201,8 +201,8 @@ fn link_error(error: super::AccountError) -> ApiError {
 #[serde(deny_unknown_fields)]
 struct Link {
     version: Option<String>,
-    account: Option<String>,
-    unlink: Option<String>,
+    #[serde(flatten)]
+    change: LinkChange,
     expected_link: Option<String>,
 }
 
@@ -222,36 +222,44 @@ async fn link(
         return Err(crate::apps::StoreError::StaleVersion.into());
     }
     let target = slot_for(&slot, &declaration);
-    if target.many {
-        state.apps.pin_versions([(id.clone(), version)], || {
-            state.accounts.change_link(
-                &id,
-                &actor,
-                &target,
-                input.account.as_deref(),
-                input.unlink.as_deref(),
-                input.expected_link.as_deref(),
-            )
-        })??;
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    if input.unlink.is_some() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Choose one account for this slot.",
-        ));
+    let expected = input.expected_link.as_deref();
+    let save = || {
+        state
+            .apps
+            .pin_versions([(id.clone(), version.clone())], || {
+                state
+                    .accounts
+                    .change_link(&id, &actor, &target, &input.change, expected)
+                    .map_err(link_error)
+            })?
+    };
+    if target.many || matches!(input.change, LinkChange::Add(_)) {
+        return save().map(|()| StatusCode::NO_CONTENT);
     }
     let current = state.accounts.linked_accounts(&id, &actor, &target)?;
-    let linked = current.first().map(|link| link.id.as_str());
-    if input
-        .expected_link
-        .as_deref()
-        .is_some_and(|expected| linked.unwrap_or_default() != expected)
-    {
+    let linked = current
+        .iter()
+        .find(|link| !link.alternative)
+        .map(|link| link.id.as_str());
+    if expected.is_some_and(|expected| linked.unwrap_or_default() != expected) {
         return Err(link_error(super::AccountError::StaleApproval));
     }
-    let changing = linked != input.account.as_deref();
-    let eligible = input.account.as_ref().is_none_or(|id| {
+    let next = match &input.change {
+        LinkChange::Account(id) => id.as_deref(),
+        LinkChange::Default(id)
+            if target.scope == SlotScope::Personal && current.iter().any(|link| link.id == *id) =>
+        {
+            Some(id.as_str())
+        }
+        LinkChange::Unlink(id)
+            if target.scope == SlotScope::Personal && linked == Some(id.as_str()) =>
+        {
+            None
+        }
+        _ => return save().map(|()| StatusCode::NO_CONTENT),
+    };
+    let changing = linked != next;
+    let eligible = next.is_none_or(|id| {
         state
             .accounts
             .list_for_origin(&actor, target.oauth_origin)
@@ -266,25 +274,8 @@ async fn link(
     if changing && eligible {
         crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;
     }
-    let saved = state
-        .apps
-        .pin_versions([(id.clone(), version)], || {
-            state
-                .accounts
-                .change_link(
-                    &id,
-                    &actor,
-                    &target,
-                    input.account.as_deref(),
-                    None,
-                    input.expected_link.as_deref(),
-                )
-                .map_err(link_error)
-        })
-        .map_err(ApiError::from)
-        .and_then(|result| result);
-    if saved.is_ok() && input.account.is_some()
-        || saved.is_err() && changing && eligible && linked.is_some()
+    let saved = save();
+    if saved.is_ok() && next.is_some() || saved.is_err() && changing && eligible && linked.is_some()
     {
         tokio::spawn(crate::jobs::managed_hooks::web::after_link(
             state, actor, id, slot,
@@ -293,19 +284,26 @@ async fn link(
     saved.map(|()| StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct LinkQuery {
+    #[serde(default)]
+    all: bool,
+}
+
 async fn linked(
     State(state): State<HostState>,
     actor: Principal,
     Path((id, slot)): Path<(String, String)>,
+    Query(query): Query<LinkQuery>,
 ) -> Reply<Json<serde_json::Value>> {
     let (_, declaration) = account_slot(&state, &actor, &id, &slot)?;
-    let mut links = state
+    let links = state
         .accounts
         .linked_accounts(&id, &actor, &slot_for(&slot, &declaration))?;
-    Ok(Json(if declaration.many {
+    Ok(Json(if declaration.many || query.all {
         serde_json::json!(links)
     } else {
-        serde_json::json!(links.pop())
+        serde_json::json!(links.iter().find(|link| !link.alternative))
     }))
 }
 

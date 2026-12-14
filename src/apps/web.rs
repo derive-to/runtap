@@ -72,6 +72,10 @@ impl From<StoreError> for ApiError {
 impl From<AccountError> for ApiError {
     fn from(error: AccountError) -> Self {
         match error {
+            AccountError::ChooseAccount => Self(
+                StatusCode::CONFLICT,
+                "Choose one personal account for this app before requesting a review.",
+            ),
             AccountError::OutsideConnection => Self(
                 StatusCode::FORBIDDEN,
                 "Allow this personal account for the agent in Connections, then request review again.",
