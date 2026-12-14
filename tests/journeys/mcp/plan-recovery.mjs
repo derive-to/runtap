@@ -159,4 +159,34 @@ export async function planRecovery({ page, origin, call }) {
   console.log("PASS Repairs preserved earlier results in Runs and MCP. Changing a completed schedule kept the old result on the tool that ran.");
   await api(saved, "DELETE");
   console.log("PASS Overdue replacement showed its catch-up before approval. The suspended plan kept its next interval after the missed runs.");
+
+  const standalone = await api(path + "/schedules", "POST", {
+    name: "First draft", run_as: "personal", due_at: Date.now() + 3600000,
+    every_seconds: 3600, tool: "summarize", input: { title: "Original" },
+  });
+  const controlPath = path + "/schedules/" + standalone.id;
+  await api(controlPath + "/run", "POST");
+  const until = AbortSignal.timeout(10000);
+  let result;
+  do {
+    await delay(50, undefined, { signal: until });
+    result = (await api(path + "/schedules")).find(r => r.id === standalone.id);
+  } while (result.last_state !== "completed");
+  const edit = await call("runtap_request", { action: "workflow", app, plan: {
+    schedule: standalone.id, steps: [{ tool: "rejected", input: {} }, { tool: "summarize", input: {} }],
+  }});
+  await page.goto(edit.approval_url);
+  await page.getByRole("button", { name: "Approve request", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+  const status = await call("runtap_status", { request_id: edit.request_id });
+  assert.equal(status.id, standalone.id);
+  const detail = await call("runtap_read", { topic: "schedules", schedule: standalone.id });
+  await page.goto(detail.runs_url);
+  const current = page.locator("#schedule-" + standalone.id);
+  await current.getByText("Scheduled steps", { exact: true }).waitFor();
+  assert.deepEqual(detail.schedules[0].last_run?.steps.map(s => [s.tool, s.state]), [[app + ".summarize", "completed"]]);
+  await current.getByRole("link", { name: "View last run" }).click();
+  await page.locator("#run-" + result.last_job).getByText(/Original/).first().waitFor();
+  await api(controlPath, "DELETE");
+  console.log("PASS Editing a one-tool schedule kept its original run separate from the new workflow in MCP and Runs.");
 }
