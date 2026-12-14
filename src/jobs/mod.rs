@@ -307,7 +307,7 @@ impl JobStore {
             changed: Arc::new(Notify::new()),
         };
         let mut db = store.connect(true)?;
-        crate::storage::journal(&db)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS scheduled_jobs (

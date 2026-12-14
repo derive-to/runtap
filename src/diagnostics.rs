@@ -27,24 +27,21 @@ impl Diagnostics {
         if !directory.is_dir() || directory.uid() != owner {
             return Err("Diagnostics requires a profile owned by the current OS user.".into());
         }
-        profile.open_storage()?;
         let path = profile.dir().join("activity.sqlite");
-        if crate::storage::for_path(&path).is_none() {
-            let store = fs::symlink_metadata(&path).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    "No Activity store. Start Runtap once with this profile.".into()
-                } else {
-                    Box::<dyn std::error::Error + Send + Sync>::from(error)
-                }
-            })?;
-            if !store.is_file() || store.uid() != owner {
-                return Err(
-                    "The Activity store must be a regular file owned by the profile user.".into(),
-                );
+        let store = fs::symlink_metadata(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "No Activity store. Start Runtap once with this profile.".into()
+            } else {
+                Box::<dyn std::error::Error + Send + Sync>::from(error)
             }
+        })?;
+        if !store.is_file() || store.uid() != owner {
+            return Err(
+                "The Activity store must be a regular file owned by the profile user.".into(),
+            );
         }
-        let db = crate::storage::open(
-            &path,
+        let db = Connection::open_with_flags(
+            path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(activity_error)?;

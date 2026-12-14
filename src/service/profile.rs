@@ -38,31 +38,6 @@ impl Profile {
         &self.0
     }
 
-    pub fn migrate_postgres(&self) -> Result<()> {
-        let _lifecycle = self.lifecycle_lock()?;
-        let _lease = self
-            .claim()?
-            .ok_or("Stop the Runtap host before migration.")?;
-        crate::storage::configure(self, true, true)
-    }
-    pub fn reporting_tables(
-        &self,
-        app: &str,
-        names: Vec<String>,
-        clear: bool,
-    ) -> Result<Vec<String>> {
-        let _lifecycle = self.lifecycle_lock()?;
-        let _lease = self
-            .claim()?
-            .ok_or("Stop the Runtap host before managing tables.")?;
-        self.open_storage()?;
-        Ok(crate::storage::tables::manage(app, names, clear)?)
-    }
-
-    pub fn open_storage(&self) -> Result<()> {
-        crate::storage::configure(self, false, false)
-    }
-
     pub fn name(&self) -> String {
         self.dir().file_name().map_or_else(
             || "Local profile".to_owned(),
@@ -167,7 +142,7 @@ impl Profile {
         Ok(())
     }
 
-    pub(crate) fn write_durable(&self, name: &str, data: &[u8]) -> io::Result<()> {
+    pub(super) fn write_durable(&self, name: &str, data: &[u8]) -> io::Result<()> {
         let stage = self.dir().join(format!(".{name}.tmp"));
         let mut file = OpenOptions::new()
             .write(true)

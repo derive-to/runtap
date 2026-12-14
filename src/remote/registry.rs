@@ -7,18 +7,6 @@ use url::Url;
 use super::{Authorization, Connector, RemoteError, Result};
 use crate::access::{Principal, ToolAccess, can_use, random_secret};
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_connectors (
-                 app TEXT PRIMARY KEY NOT NULL REFERENCES apps(app) ON DELETE CASCADE,
-                 url TEXT NOT NULL, oauth TEXT, tools TEXT NOT NULL, revision INTEGER NOT NULL
-             ) WITHOUT ROWID;
-             CREATE TRIGGER IF NOT EXISTS verified_remote_grant BEFORE INSERT ON tool_access
-             WHEN EXISTS(SELECT 1 FROM remote_connectors WHERE app=NEW.app)
-             AND NOT EXISTS(
-                 SELECT 1 FROM remote_connectors r, json_each(r.tools) t
-                 WHERE r.app=NEW.app AND json_extract(t.value,'$.name')=NEW.tool
-             )
-             BEGIN SELECT RAISE(ABORT, 'remote tool unverified'); END;";
-
 pub(super) struct Registry(Mutex<Connection>);
 
 #[derive(Clone)]
@@ -43,10 +31,22 @@ impl From<Stored> for Connector {
 
 impl Registry {
     pub fn open(profile: &Path) -> Result<Self> {
-        let db = sql(crate::storage::open_profile(&profile.join("host.sqlite")))?;
+        let db = sql(Connection::open(profile.join("host.sqlite")))?;
         sql(db.busy_timeout(Duration::from_secs(2)))?;
-        sql(db.pragma_update(None, "foreign_keys", true))?;
-        sql(db.execute_batch(SCHEMA))?;
+        sql(db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS remote_connectors (
+                 app TEXT PRIMARY KEY NOT NULL REFERENCES apps(app) ON DELETE CASCADE,
+                 url TEXT NOT NULL, oauth TEXT, tools TEXT NOT NULL, revision INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TRIGGER IF NOT EXISTS verified_remote_grant BEFORE INSERT ON tool_access
+             WHEN EXISTS(SELECT 1 FROM remote_connectors WHERE app=NEW.app)
+             AND NOT EXISTS(
+                 SELECT 1 FROM remote_connectors r, json_each(r.tools) t
+                 WHERE r.app=NEW.app AND json_extract(t.value,'$.name')=NEW.tool
+             )
+             BEGIN SELECT RAISE(ABORT, 'remote tool unverified'); END;",
+        ))?;
         Ok(Self(Mutex::new(db)))
     }
 

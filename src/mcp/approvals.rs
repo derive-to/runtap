@@ -39,18 +39,6 @@ pub(super) const STATUS_TOOL: &str = "__runtap.approval";
 const MAX_PAYLOAD: usize = 64 * 1024;
 type Reply<T> = Result<T, StatusCode>;
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS mcp_approvals (
-                 id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, grant_id TEXT NOT NULL,
-                 app TEXT NOT NULL, tool TEXT NOT NULL, version TEXT NOT NULL, input TEXT NOT NULL,
-                 state TEXT NOT NULL CHECK(state IN ('waiting','running','succeeded','denied','uncertain')),
-                 created_at INTEGER NOT NULL, result TEXT, program TEXT
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS approval_destinations (
-                 id TEXT PRIMARY KEY NOT NULL REFERENCES mcp_approvals(id), snapshot TEXT NOT NULL
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS mcp_approvals_by_owner ON mcp_approvals(owner,created_at);
-             CREATE INDEX IF NOT EXISTS mcp_approvals_by_grant ON mcp_approvals(grant_id,owner);";
-
 pub struct Approvals {
     db: Mutex<Connection>,
     live_programs: Mutex<BTreeSet<String>>,
@@ -154,11 +142,21 @@ impl Approvals {
         accounts: Arc<Accounts>,
         runtime: Option<AppRuntime>,
     ) -> rusqlite::Result<Self> {
-        let db = crate::storage::open_profile(&profile.join("host.sqlite"))?;
+        let db = Connection::open(profile.join("host.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
-        db.execute_batch(SCHEMA)?;
         db.execute_batch(
-            "UPDATE mcp_approvals SET state='uncertain' WHERE state='running';
+            "CREATE TABLE IF NOT EXISTS mcp_approvals (
+                 id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, grant_id TEXT NOT NULL,
+                 app TEXT NOT NULL, tool TEXT NOT NULL, version TEXT NOT NULL, input TEXT NOT NULL,
+                 state TEXT NOT NULL CHECK(state IN ('waiting','running','succeeded','denied','uncertain')),
+                 created_at INTEGER NOT NULL, result TEXT, program TEXT
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS approval_destinations (
+                 id TEXT PRIMARY KEY NOT NULL REFERENCES mcp_approvals(id), snapshot TEXT NOT NULL
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS mcp_approvals_by_owner ON mcp_approvals(owner,created_at);
+             CREATE INDEX IF NOT EXISTS mcp_approvals_by_grant ON mcp_approvals(grant_id,owner);
+             UPDATE mcp_approvals SET state='uncertain' WHERE state='running';
              UPDATE mcp_approvals SET state='denied' WHERE program IS NOT NULL AND state='waiting';",
         )?;
         Ok(Self {

@@ -24,7 +24,7 @@ memchr = "2"
 percent-encoding = "2.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 rmcp = { version = "=3.13.0", default-features = false, features = ["client", "elicitation", "server", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
-rusqlite = { version = "0.44", features = ["bundled", "hooks", "limits", "backup", "serialize"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks", "limits"] }
 rustix = { version = "1.1.6", features = ["fs"] }
 semver = "1.0"
 serde = { version = "1", features = ["derive"] }
@@ -41,10 +41,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 
 tower = { version = "0.5", features = ["util"] }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
-sqlite-vfs = "0.2"
-deadpool-postgres = "0.15"
-tokio-postgres = "0.7"
-tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs", "webpki-roots"] }
 
 [build-dependencies]
 serde_json = "1"
