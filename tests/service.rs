@@ -934,6 +934,27 @@ fn deployment_requires_the_core_tables_in_each_store() {
 }
 
 #[test]
+fn deployment_checks_the_queue_before_startup_adds_new_tables() {
+    let home = TempDir::new().unwrap();
+    let profile = home.path().join("profile");
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    let jobs = profile.join("jobs.sqlite");
+    rusqlite::Connection::open(&jobs)
+        .unwrap()
+        .execute_batch("DROP TABLE provider_failures; DROP TABLE schedule_receipts;")
+        .unwrap();
+    let before = std::fs::read(&jobs).unwrap();
+    successful(deployment_check(&profile));
+    assert!(std::fs::read(&jobs).unwrap() == before);
+    successful(cli(&profile, &["start"]));
+    successful(cli(&profile, &["stop"]));
+    let db = rusqlite::Connection::open(&jobs).unwrap();
+    assert!(db.table_exists(None, "provider_failures").unwrap());
+    assert!(db.table_exists(None, "schedule_receipts").unwrap());
+}
+
+#[test]
 fn deployment_requires_the_queue_recovery_schema() {
     let home = TempDir::new().unwrap();
     let profile = home.path().join("profile");
@@ -954,6 +975,8 @@ fn deployment_requires_the_queue_recovery_schema() {
         (&jobs, "managed_webhooks", "account"),
         (&jobs, "workflows", "subject"),
         (&jobs, "recurring_workflows", "personal"),
+        (&jobs, "provider_failures", "status"),
+        (&jobs, "schedule_receipts", "previous_job"),
         (&host, "oauth_clients", "registration"),
         (&host, "instance_identity", "icon_version"),
         (&host, "oauth_registrations", "pending_at"),
