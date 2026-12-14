@@ -56,8 +56,9 @@ alone gives no access to the integration or anyone's mailbox.
    or choose **Everyone**. Leave **Only me** selected to test privately.
    Select **Save setup**.
 
-Manage groups under **Members & groups**. Once a group has provider access,
-only the operator can change its membership.
+Open **Workspace → Groups** to see who can connect. Only the operator can
+change membership in a group with provider access. Removing someone can
+prevent a new connection. It doesn’t disconnect their existing personal accounts.
 
 ### Enable another purpose or API
 
@@ -119,7 +120,7 @@ To enter your own client, start where you connect the account.
 - Without workspace setup, open **Connection options → Use my own client**.
 - With a saved or automatic setup, select **Enter a client** under
   **Connection setup**. Expand **Connection options** if needed.
-- On a local instance, **Connect with OAuth** can appear directly.
+- In a local workspace, **Connect with OAuth** can appear directly.
 
 Register the displayed callback, enter the client details, and select
 **Continue to provider**. Choose **Public client (no secret)** only if the

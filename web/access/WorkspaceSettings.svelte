@@ -2,11 +2,12 @@
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
+  import mark from "../runtap.svg";
   import { api, errorMessage } from "../api";
   import { session, type Instance } from "../session.svelte";
 
   let name = $state(session.instance!.name);
-  let slug = $state(session.instance!.slug);
+  let picker: HTMLInputElement;
   let status = $state("");
   let iconStatus = $state("");
   let saving = $state(false);
@@ -24,9 +25,9 @@
     saving = true;
     status = "";
     try {
-      await api("/api/instance", "PUT", { name, slug });
-      ({ name, slug } = await reload());
-      status = "Instance settings saved.";
+      await api("/api/instance", "PUT", { name });
+      name = (await reload()).name;
+      status = "Workspace name saved.";
     } catch (error) {
       status = errorMessage(error);
     } finally {
@@ -34,12 +35,11 @@
     }
   }
 
-  async function upload(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
-    event.preventDefault();
-    if (uploading) return;
-    const form = event.currentTarget;
-    const file = new FormData(form).get("icon");
-    if (!(file instanceof File) || file.size > 2 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+  async function upload() {
+    const file = picker.files?.[0];
+    if (uploading || !file) return;
+    picker.value = "";
+    if (file.size > 2 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       iconStatus = "Choose a PNG, JPEG, or WebP image up to 2 MiB.";
       return;
     }
@@ -62,7 +62,6 @@
       } finally {
         bitmap.close();
       }
-      form.reset();
       await reload();
       iconStatus = "Icon saved.";
     } catch (error) {
@@ -88,25 +87,29 @@
   }
 </script>
 
-<form id="instance-settings" data-slot="card" method="post" onsubmit={save}>
-  <h2>Instance settings</h2>
-  <Label for="instance-label">Instance name</Label>
-  <Input id="instance-label" maxlength={120} required bind:value={name} />
-  <Label for="instance-slug">URL slug</Label>
-  <Input id="instance-slug" maxlength={45} required bind:value={slug} />
-  <a id="instance-url" href={`/instance/${session.instance!.slug}`}>{new URL(`/instance/${session.instance!.slug}`, location.origin).href}</a>
-  <Button variant="outline" type="submit" disabled={saving}>Save instance</Button>
-  <p id="instance-status" role="status">{status}</p>
-</form>
-<form id="instance-icon-settings" data-slot="card" method="post" onsubmit={upload}>
-  <h2>Instance icon</h2>
-  <Label for="instance-image">Upload icon</Label>
-  <Input id="instance-image" name="icon" type="file" accept="image/png,image/jpeg,image/webp" />
-  <div class="actions">
-    <Button variant="outline" type="submit" disabled={uploading}>Save icon</Button>
-    {#if session.instance?.icon_version}
-      <Button variant="outline" id="remove-instance-icon" type="button" disabled={uploading} onclick={remove}>Remove icon</Button>
-    {/if}
+<section data-slot="card" class="max-w-xl">
+  <form method="post" onsubmit={save}>
+    <Label for="workspace-name">Workspace name</Label>
+    <div class="flex flex-wrap items-center gap-2">
+      <Input id="workspace-name" class="min-w-36 flex-1" placeholder="Runtap" maxlength={96} bind:value={name} oninput={() => status = ""}/>
+      <Button type="submit" disabled={saving || (name.trim() || "Runtap") === session.instance!.name}>Save changes</Button>
+    </div>
+    <p class="muted">Members and new agent connections see this name. Existing connections keep working.</p>
+    <p role="status">{status}</p>
+  </form>
+  <div class="grid gap-3 border-t pt-4">
+    <h2 class="text-sm font-medium">Workspace icon</h2>
+    <div class="flex flex-wrap items-center gap-3">
+      <img class="size-12 rounded-lg border object-contain p-1" alt=""
+        src={session.instance?.icon_version ? `/api/instance/icon?v=${session.instance.icon_version}` : mark}/>
+      <input type="file" aria-label="Upload icon" hidden accept="image/png,image/jpeg,image/webp" bind:this={picker} onchange={upload} />
+      <Button variant="outline" disabled={uploading} onclick={() => picker.click()}>
+        {session.instance?.icon_version ? "Change icon" : "Upload icon"}
+      </Button>
+      {#if session.instance?.icon_version}
+        <Button variant="ghost" disabled={uploading} onclick={remove}>Remove icon</Button>
+      {/if}
+    </div>
+    <p role="status" class="muted">{uploading ? "Saving…" : iconStatus || "PNG, JPEG or WebP up to 2 MB."}</p>
   </div>
-  <p id="instance-icon-status" role="status">{iconStatus}</p>
-</form>
+</section>

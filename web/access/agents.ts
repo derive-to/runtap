@@ -24,6 +24,14 @@ export const agents = [
 
 export type Agent = typeof agents[number];
 
+export function serverName(workspace: string, override: string) {
+  const suffix = (override.trim() || workspace)
+    .normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-/, "")
+    .replace(/^(runtap-)+/, "").slice(0, 24).replace(/-$/, "");
+  return suffix && suffix !== "runtap" ? "runtap-" + suffix : "runtap";
+}
+
 export function terminal(agent: Agent["name"], name: string, url: string) {
   const endpoint = "'" + url.replaceAll("'", "'\\''") + "'";
   switch (agent) {

@@ -8,6 +8,21 @@ const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
 if (screens) await mkdir(screens, { recursive: true });
 await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
   await sharedRegistration(origin, operator, member, operatorId, memberId);
+  await member.goto(origin + "/connection");
+  await member.getByRole("link", { name: "Runtap", exact: true }).waitFor();
+  await operator.bringToFront();
+  const rename = await operator.request.put(origin + "/api/instance", {
+    headers: { Origin: origin }, data: { name: "Acme Labs" },
+  });
+  assert.equal(rename.status(), 204);
+  await member.bringToFront();
+  await member.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await member.getByRole("link", { name: "Acme Labs", exact: true }).waitFor();
+  assert.equal(await member.title(), "Connections · Acme Labs");
+  await member.getByRole("button", { name: "Connect Codex", exact: true }).click();
+  await member.getByText(`codex mcp add runtap-acme-labs --url '${origin}/mcp'`, { exact: true }).waitFor();
+  await member.getByRole("button", { name: "Close", exact: true }).click();
+  console.log("PASS a returning member sees the renamed workspace and fresh agent suggestion without reloading");
   const created = await member.request.post(origin + "/api/apps", { headers: { Origin: origin }, data: { id: "brief" } });
   assert.equal(created.status(), 201);
   await member.goto(origin + "/apps?app=brief&view=deployments");
@@ -33,6 +48,7 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     const dialog = page.getByRole("dialog");
     await button("Connect Claude").click();
     await page.getByRole("button", { name: "Copy Server URL", exact: true }).waitFor();
+    assert.match(await dialog.innerText(), /runtap-acme-labs/);
     assert.equal(await dialog.getByRole("link").getAttribute("href"), "https://claude.ai/customize/connectors");
     await dialog.getByText(origin + "/mcp", { exact: true }).waitFor();
     assert.equal(await button("Copy Client ID").count(), 0);
@@ -42,29 +58,54 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     assert.equal(await page.getByRole("heading", { name: "CLI sign-ins" }).count(), 0, "Skip empty CLI settings");
     await button("Connect ChatGPT").click();
     await dialog.getByText(origin + "/mcp", { exact:true }).waitFor();
+    assert.match(await dialog.innerText(), /runtap-acme-labs/);
     assert.equal(await dialog.getByRole("link").getAttribute("href"), "https://chatgpt.com/plugins");
     await button("Close").click();
     await button("Connect Claude Code").click();
     const command = page.getByText(/claude mcp add --scope user/);
     await command.waitFor();
-    const alias = "runtap";
+    const alias = "runtap-acme-labs";
     const login = `claude mcp login ${alias}`;
     assert.equal(await command.textContent(),
       `claude mcp add --scope user --transport http ${alias} '${origin}/mcp' && ${login}`);
+    await page.context().grantPermissions(["clipboard-write", "clipboard-read"], { origin });
+    await button("Copy command").click();
+    await button("Copied").waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await command.textContent());
     await page.getByText("Already added?", { exact: true }).click();
     await page.getByText(login, { exact: true }).waitFor();
-    await dialog.getByRole("checkbox", { name: "Keep another workspace connected" }).check();
+    await dialog.locator("summary").filter({ hasText: "Edit name" }).press("Enter");
+    const server = dialog.getByRole("textbox", { name: "Server name" });
+    await server.fill("runtap");
     assert.equal(await command.textContent(),
-      `claude mcp add --scope user --transport http runtap-work '${origin}/mcp' && claude mcp login runtap-work`);
-    await page.getByText("claude mcp login runtap-work", { exact: true }).waitFor();
-    await dialog.getByRole("textbox", { name: "Workspace label" }).fill("Ops Team");
+      `claude mcp add --scope user --transport http runtap '${origin}/mcp' && claude mcp login runtap`);
+    await page.getByText("claude mcp login runtap", { exact: true }).waitFor();
+    await button("Copy sign-in command").click();
+    await button("Copied").waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "claude mcp login runtap");
+    await server.fill("Ops Team");
     assert.equal(await command.textContent(),
       `claude mcp add --scope user --transport http runtap-ops-team '${origin}/mcp' && claude mcp login runtap-ops-team`);
     await page.getByText("claude mcp login runtap-ops-team", { exact: true }).waitFor();
+    await server.clear();
+    await page.getByText(login, { exact: true }).waitFor();
     await dialog.getByText("/mcp", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
     await page.keyboard.press("Escape");
+    await button("Connect Cursor").click();
+    const cursor = new URL(await dialog.getByRole("link").getAttribute("href"));
+    assert.equal(cursor.searchParams.get("name"), alias);
+    await dialog.getByText("Set up manually").click();
+    assert.deepEqual(JSON.parse(await dialog.locator("code").last().innerText()),
+      { mcpServers: { [alias]: { url: origin + "/mcp" } } });
+    await button("Close").click();
+    await button("Connect VS Code").click();
+    const vscode = new URL(await dialog.getByRole("link").getAttribute("href"));
+    assert.deepEqual(JSON.parse(decodeURIComponent(vscode.search.slice(1))), { name: alias, type: "http", url: origin + "/mcp" });
+    await dialog.getByText("Set up manually").click();
+    await dialog.getByText(/runtap-acme-labs.*Copilot Global/).waitFor();
+    await button("Close").click();
     assert.deepEqual(await clients(), before);
     assert.equal(await button("Custom OAuth").count(), 0);
     await page.getByText("Advanced setup", { exact: true }).press("Enter");
@@ -74,7 +115,7 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     const nav = page.getByRole("navigation", { name: "Workspace", exact: true });
     if (width < 961) await page.getByRole("button", { name: "Toggle navigation" }).click();
     await nav.getByRole("link", { name: "Your profile" }).waitFor();
-    assert.equal(await nav.getByRole("link", { name: "Members & groups" }).count(), role === "member" ? 0 : 1);
+    assert.equal(await nav.getByRole("link", { name: "Workspace", exact: true }).count(), role === "member" ? 0 : 1);
     const session = await (await page.request.get(origin + "/api/session")).json();
     assert.equal(session.subject, role === "operator" ? operatorId : memberId);
     if (screens) await page.screenshot({ path: join(screens, role + "-connections.png") });

@@ -9,7 +9,6 @@
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
   import WorkspaceReview from "./WorkspaceReview.svelte";
-  import Members from "./Members.svelte";
   import Profile from "./Profile.svelte";
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
@@ -37,8 +36,7 @@
   const initialApp = params.get("app") ?? "";
   const user = $derived(session.user!);
   const hosted = $derived(session.instance!.hosted);
-  const members = $derived(view === "members" && session.operator);
-  const setup = $derived(request === null && !members && view !== "profile");
+  const setup = $derived(request === null && view !== "profile");
   let clients = $state<Client[]>([]);
   const focusGrant = params.get("grant");
   let advanced = $state(!!initialApp);
@@ -225,7 +223,7 @@
 </script>
 
 {#snippet credentials(result: GrantResult)}
-  <ConnectionCredentials {hosted} desktop={result.desktop} token={result.token} expires={result.expires}
+  <ConnectionCredentials desktop={result.desktop} token={result.token} expires={result.expires}
     url={result.url} launch={result.launch} scope={scopeLabels(result).join(" · ")} />
   <Button variant="outline" type="button" onclick={dismiss}>Dismiss credentials</Button>
 {/snippet}
@@ -245,8 +243,6 @@
     <WorkspaceReview id={request} />
   {:else if view === "profile"}
     <Profile />
-  {:else if members}
-    <Members />
   {:else}
     <div id="connection-setup" class="stack gap-5 pt-1">
       {#if revoked}
@@ -464,7 +460,7 @@
         </Card>
       {/if}
       <details class="border-t pt-2">
-        <summary class="w-full justify-start text-muted-foreground hover:text-foreground">Instance details</summary>
+        <summary class="w-full justify-start text-muted-foreground hover:text-foreground">Connection details</summary>
         <dl class="grid gap-2 [&>div]:grid [&>div]:grid-cols-[8rem_1fr] [&>div]:gap-3">
           <div><dt>Runtap version</dt><dd>{session.instance?.version}</dd></div>
           <div><dt>Profile</dt><dd id="profile-name">{user.profile}</dd></div>

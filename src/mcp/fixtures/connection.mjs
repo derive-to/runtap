@@ -380,11 +380,12 @@ try {
           : { type: "stdio", ...generic, env: { RUNTAP_MCP_STDIO_TOKEN: "${RUNTAP_MCP_STDIO_TOKEN}" } };
         assert.deepEqual(JSON.parse(config), { mcpServers: { runtap: entry } });
       }
-      const another = settings.getByRole("checkbox", { name: "Keep another workspace connected" });
-      assert.equal(await another.count(), 1);
-      await another.check();
+      const edit = settings.locator("summary").filter({ hasText: "Edit name" });
+      const server = settings.getByRole("textbox", { name: "Server name" });
+      assert.equal(await server.isVisible(), false);
+      await edit.press("Enter");
+      await server.fill("Ops Team");
       assert.equal(await settings.getByRole("status").innerText(), "");
-      await settings.getByRole("textbox", { name: "Workspace label" }).fill("Ops Team");
       await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
       await settings.getByText("Client settings copied.", { exact: true }).waitFor();
       const named = await page.evaluate(() => navigator.clipboard.readText());
@@ -404,8 +405,12 @@ try {
           : { type: "stdio", command: generic.command, args: [...generic.args, "--token-env", variable], env: { [variable]: placeholder } };
         assert.deepEqual(JSON.parse(named), { mcpServers: { "runtap-ops-team": entry } });
       }
-      await another.uncheck();
+      await server.clear();
       assert.equal(await settings.getByRole("status").innerText(), "");
+      await edit.press("Enter");
+      await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
+      await settings.getByText("Client settings copied.", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), config);
     }
     if (dismiss) {
       await connection.getByRole("button", { name: "Dismiss credentials", exact: true }).click();

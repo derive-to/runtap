@@ -4,7 +4,8 @@
   import Button from "../ui/button.svelte";
   import Dialog from "../ui/dialog.svelte";
   import CopyButton from "../ui/copy-button.svelte";
-  import { agents, terminal, type Agent } from "./agents";
+  import { session } from "../session.svelte";
+  import { agents, serverName, terminal, type Agent } from "./agents";
   import WorkspaceName from "./WorkspaceName.svelte";
   import type { Grant } from "./client-scope";
 
@@ -16,7 +17,8 @@
 
   let dialog = $state<HTMLDialogElement>();
   let selected = $state<Agent>();
-  let name = $state("runtap");
+  let override = $state("");
+  const name = $derived(serverName(session.instance!.name, override));
   let existing = $state.raw<Set<string>>();
   const approvals = $derived(existing && grants?.filter(grant => grant.automatic && !existing?.has(grant.id)).length);
 
@@ -40,7 +42,11 @@
   });
 
   async function choose(agent: Agent) {
-    name = "runtap";
+    if (selected) {
+      selected = undefined;
+      await tick();
+    }
+    override = "";
     selected = agent;
     await tick();
     dialog?.showModal();
@@ -79,7 +85,10 @@
     {@const cli = terminal(agent, name, url)}
     <div class="flex items-center gap-3">
       <img class="size-6" src={selected.logo} alt=""/>
-      <h2 id="setup-title">Connect {agent}</h2>
+      <div class="min-w-0 wrap-anywhere">
+        <h2 id="setup-title">Connect {agent}</h2>
+        {#if session.instance?.name && session.instance.name !== "Runtap"}<small><bdi>{session.instance.name}</bdi></small>{/if}
+      </div>
       <Button class="-mr-1 ml-auto" variant="ghost" size="icon" aria-label="Close" onclick={() => dialog?.close()}><X/></Button>
     </div>
     {#if approvals}
@@ -96,11 +105,12 @@
           Review access in the browser, then start a new conversation.
         {/if}
       </p>
-      <WorkspaceName bind:name {hosted}/>
       {@render copy("command", cli.command)}
+      <WorkspaceName {name} bind:override showName={false}/>
       {#if cli.login}
         <details class="border-t pt-2">
           <summary>Already added?</summary>
+          <p>If the workspace was renamed, use <strong>Edit name</strong> to match the server already in {agent}.</p>
           {#if agent === "Claude Code"}
             <p>Open <code>/mcp</code> and choose <strong>{name}</strong> to sign in, or run this command.</p>
           {:else}
@@ -119,10 +129,11 @@
     {:else if agent === "Claude" || agent === "ChatGPT"}
       {@const claude = agent === "Claude"}
       <p>{#if claude}
-        Choose <strong>Add custom connector</strong> in Claude and paste this URL. Select OAuth and <strong>Claude’s OAuth client</strong>.
+        Choose <strong>Add custom connector</strong> in Claude. Enter the name and URL below. Select OAuth and <strong>Claude’s OAuth client</strong>.
       {:else}
-        In ChatGPT Plugins, select <strong>+ → Add custom MCP server</strong>. Name it Runtap, paste this URL and select OAuth.
+        In ChatGPT Plugins, select <strong>+ → Add custom MCP server</strong>. Enter the name and URL below and select OAuth.
       {/if}</p>
+      <WorkspaceName {name} bind:override/>
       {@render copy("Server URL", url)}
       <Button href={claude ? "https://claude.ai/customize/connectors" : "https://chatgpt.com/plugins"}
         target="_blank" rel="noopener noreferrer" variant="outline">Open {claude ? "Claude Connectors" : "ChatGPT Plugins"}<ArrowUpRight/></Button>
@@ -137,7 +148,7 @@
       {:else}
         <p>Select <strong>Install</strong> in VS Code. When it asks to sign in to this Runtap address, choose <strong>Allow</strong> and review access in your browser.</p>
       {/if}
-      <WorkspaceName bind:name {hosted}/>
+      <WorkspaceName {name} bind:override/>
       <Button {href}>Open {agent}<ArrowUpRight/></Button>
       <details class="border-t pt-2">
         <summary>Set up manually</summary>
@@ -151,6 +162,7 @@
       </details>
     {:else}
       <p>Add a Streamable HTTP server with this address. Choose OAuth and let your client register automatically.</p>
+      <WorkspaceName {name} bind:override/>
       {@render copy("Server URL", url)}
       <p class="text-sm text-muted-foreground">If your client only accepts a token, choose Advanced setup → Scoped tokens.</p>
     {/if}

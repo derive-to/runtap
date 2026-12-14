@@ -118,7 +118,7 @@ export async function automaticConsent(origin, page) {
 
 export async function teamConsent(origin, admin, alice, morgan) {
   const inbox = origin + "/apps?app=team-inbox&view=access&purpose=work";
-  const members = origin + "/connection?view=members";
+  const groups = origin + "/workspace?view=groups";
   const add = async name => {
     await admin.getByLabel("Add a member to Finance").selectOption({ label: name });
     await button(admin, "Add member to Finance").click();
@@ -142,7 +142,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await button(alice, "Cancel").click();
   await expectMemberView(alice);
 
-  await admin.goto(members);
+  await admin.goto(groups);
   await admin.getByLabel("Group name", { exact: true }).fill("Finance");
   await button(admin, "Create group").click();
   await add("Member");
@@ -196,7 +196,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   ]);
   console.log("PASS missing setup, copied request, guided registration, private default and group availability");
 
-  await admin.goto(members);
+  await admin.goto(groups);
   await add("Morgan");
   await morgan.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await button(morgan, "Connect Team Inbox").waitFor({ timeout: 5000 });
@@ -228,6 +228,9 @@ export async function teamConsent(origin, admin, alice, morgan) {
   console.log("PASS two independent consents, two provider identities, explicit custom app reuse and cross-user linking denied");
 
   await button(admin, "Remove Member from Finance").click();
+  await admin.getByText("Can no longer connect", { exact: true }).waitFor();
+  await admin.getByText("Existing personal accounts stay connected.", { exact: true }).waitFor();
+  await button(admin, "Remove member").click();
   await button(admin, "Remove Member from Finance").waitFor({ state: "detached" });
   await alice.goto(inbox);
   await text(alice, "Connect or reconnect an account").click();

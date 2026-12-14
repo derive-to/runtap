@@ -894,6 +894,9 @@ fn deployment_requires_the_core_tables_in_each_store() {
     successful(deployment_check(&profile));
     for (name, table) in [
         ("host.sqlite", "hosted_users"),
+        ("host.sqlite", "instance_identity"),
+        ("host.sqlite", "group_members"),
+        ("host.sqlite", "app_permissions"),
         ("host.sqlite", "oauth_clients"),
         ("host.sqlite", "oauth_registrations"),
         ("host.sqlite", "oauth_grant_sessions"),
@@ -907,9 +910,14 @@ fn deployment_requires_the_core_tables_in_each_store() {
     ] {
         let path = profile.join(name);
         let original = fs::read(&path).unwrap();
+        let kind = if table == "app_permissions" {
+            "VIEW"
+        } else {
+            "TABLE"
+        };
         rusqlite::Connection::open(&path)
             .unwrap()
-            .execute_batch(&format!("PRAGMA foreign_keys=OFF; DROP TABLE {table}"))
+            .execute_batch(&format!("PRAGMA foreign_keys=OFF; DROP {kind} {table}"))
             .unwrap();
         let broken = fs::read(&path).unwrap();
         let result = deployment_check(&profile);
@@ -942,6 +950,7 @@ fn deployment_requires_the_queue_recovery_schema() {
         (&jobs, "workflows", "subject"),
         (&jobs, "recurring_workflows", "personal"),
         (&host, "oauth_clients", "registration"),
+        (&host, "instance_identity", "icon_version"),
         (&host, "oauth_registrations", "pending_at"),
         (&host, "provider_oauth_clients", "auth_method"),
         (&host, "provider_oauth_clients", "nonce"),

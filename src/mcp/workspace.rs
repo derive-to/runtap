@@ -131,6 +131,11 @@ fn installations<'a>(entries: &'a BTreeMap<String, String>, entry: &str) -> Vec<
 }
 
 impl Workspace {
+    pub(super) fn title(&self) -> Option<String> {
+        let name = self.host.users().workspace_identity().ok()?.name;
+        (name != "Runtap").then(|| format!("Runtap · {name}"))
+    }
+
     fn catalog_entries(&self, visible: &[AppAccess]) -> Reply<BTreeMap<String, String>> {
         let suggested = catalog::suggested();
         let bundled = catalog::Catalog::bundled().map_err(|_| ApiError::internal())?;

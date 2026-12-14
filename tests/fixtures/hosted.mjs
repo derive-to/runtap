@@ -93,7 +93,7 @@ export async function hosted(binary, run, { operatorLabel = "Operator", memberLa
     browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
     const operatorInvite = execFileSync(binary, ["--profile", profile, "operator-invite", "--label", operatorLabel], { encoding: "utf8" }).trim();
     const { page: operator, subject: operatorId } = await session(operatorInvite);
-    await operator.getByRole("link", { name: "Members & groups" }).click();
+    await operator.getByRole("link", { name: "Workspace", exact: true }).click();
     await operator.getByLabel("Name", { exact: true }).fill(memberLabel);
     await operator.getByRole("button", { name: "Create invitation" }).click();
     const invitation = operator.locator("#invite-link").filter({ hasText: /^https:\/\// });

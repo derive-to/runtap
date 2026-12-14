@@ -272,7 +272,7 @@ workspace("Recover from failures", async ({ page, url, button, cli, out, capture
     console.log("PASS outside menu dismissal");
   }
   await page.route("**/api/instance/activity?*", (route) => route.fulfill({ json: [] }));
-  await go("activity?view=instance");
+  await go("activity?view=workspace");
   await page.getByRole("button", { name: "Search activity" }).waitFor();
   await capture("range");
   {

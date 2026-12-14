@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode},
     routing::{get, put},
 };
 use serde::{Deserialize, Serialize};
@@ -9,18 +9,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     access::{AccountError, AppRole, Principal},
     service::HostState,
-    service::api::{ApiError, Reply},
+    service::api::{ApiError, Reply, expected_version},
 };
 
-use super::{AppGroup, Group};
+use super::{AppGroup, Group, review::GroupAccess};
 
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .route("/api/groups", get(list).post(create))
-        .route("/api/groups/{group}", put(rename).delete(remove))
+        .route(
+            "/api/groups/{group}",
+            get(access).put(rename).delete(remove),
+        )
         .route(
             "/api/groups/{group}/members/{member}",
-            put(add_member).delete(remove_member),
+            put(change_membership).delete(change_membership),
         )
         .route("/api/apps/{app}/groups", get(app_groups))
         .route("/api/apps/{app}/groups/{group}", put(share))
@@ -81,6 +84,28 @@ async fn list(State(state): State<HostState>, actor: Principal) -> Reply<Json<Ve
     run(move || Ok(Json(state.accounts.groups(&actor)?))).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessQuery {
+    member: Option<String>,
+}
+
+async fn access(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(group): Path<String>,
+    Query(query): Query<AccessQuery>,
+) -> Reply<Json<GroupAccess>> {
+    run(move || {
+        Ok(Json(state.accounts.group_access(
+            &actor,
+            &group,
+            query.member.as_deref(),
+        )?))
+    })
+    .await
+}
+
 async fn create(
     State(state): State<HostState>,
     actor: Principal,
@@ -120,33 +145,23 @@ async fn remove(
     .await
 }
 
-async fn add_member(
-    State(state): State<HostState>,
-    actor: Principal,
-    Path((group, member)): Path<(String, String)>,
-) -> Reply<StatusCode> {
-    change_membership(state, actor, group, member, true).await
-}
-
-async fn remove_member(
-    State(state): State<HostState>,
-    actor: Principal,
-    Path((group, member)): Path<(String, String)>,
-) -> Reply<StatusCode> {
-    change_membership(state, actor, group, member, false).await
-}
-
 async fn change_membership(
-    state: HostState,
+    State(state): State<HostState>,
     actor: Principal,
-    group: String,
-    member: String,
-    add: bool,
+    Path((group, member)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Reply<StatusCode> {
+    let revision = expected_version(&headers)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid membership review."))?;
     run(move || {
-        state
-            .accounts
-            .set_group_member(&actor, &group, &member, add)?;
+        state.accounts.set_group_member(
+            &actor,
+            &group,
+            &member,
+            method == Method::PUT,
+            revision.as_deref(),
+        )?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -183,6 +198,10 @@ async fn run<T: Send + 'static>(
         .map_err(|_| ApiError::internal())?
         .map_err(|error| match error {
             AccountError::Forbidden => ApiError::not_found(),
+            AccountError::StaleApproval => ApiError(
+                StatusCode::PRECONDITION_FAILED,
+                "Group access changed. Review the membership change again.",
+            ),
             AccountError::Invalid => ApiError(
                 StatusCode::BAD_REQUEST,
                 "Use a unique group name of 1 to 96 characters.",

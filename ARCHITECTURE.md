@@ -79,7 +79,7 @@ predating both commits cannot tell what happened later. Use the restore
 hold to inspect and cancel work before restarting the scheduler.
 
 The host records tool calls, approvals, and background outcomes in Activity.
-The instance operator can inspect diagnostic traces and configure telemetry export.
+The workspace operator can inspect diagnostic traces and configure telemetry export.
 
 ## Trace one call
 

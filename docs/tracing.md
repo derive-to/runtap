@@ -1,8 +1,8 @@
 # Inspect and export tool traces
 
-## Inspect instance activity
+## Inspect workspace activity
 
-As the operator, open **Activity → Instance activity**. Search by app ID,
+As the operator, open **Activity → Workspace activity**. Search by app ID,
 outcome, time range, run reference, or 32-character OTLP trace ID. The caller
 filter accepts a user ID, `me`, or `shared` for runs without a personal caller.
 
@@ -11,7 +11,7 @@ trace** to see the app build and capability timings. **My activity** shows
 the runs available to your login.
 
 Open **Activity → Diagnostics** to inspect request traces and diagnostic
-logs as the instance operator. Runtap keeps sampled dashboard API and MCP
+logs as the workspace operator. Runtap keeps sampled dashboard API and MCP
 request spans in the Activity store by default. They show the HTTP method,
 router template, status, duration, and parent span when present. Follow a
 request's **Trace** link, then choose **Matching tool runs** to see its native

@@ -274,6 +274,8 @@ impl Profile {
                 &db,
                 &[
                     ("hosted_users", "id,operator,revoked_at"),
+                    ("instance_identity", "id,name,icon,icon_version"),
+                    ("group_members", "group_id,subject"),
                     ("apps", "app,owner"),
                     ("remote_connectors", "app,url"),
                     (
@@ -295,6 +297,7 @@ impl Profile {
                     ("oauth_grant_sessions", "grant_id,client_id,refresh_hash"),
                 ],
             )?;
+            db.prepare("SELECT app,subject,editor,group_id,source FROM app_permissions")?;
             crate::access::Accounts::check_provider_registry(&db)?;
             let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
             crate::jobs::JobStore::check_queue(&jobs)?;

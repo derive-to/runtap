@@ -59,7 +59,7 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   assert.equal(await page.locator("#app-list li").count(), 1);
   assert.match(await page.locator("#app-list").innerText(), /project/i);
   console.log("PASS authored tools remain in Apps");
-  await go("/connection?view=members");
+  await go("/workspace");
   const { member, subject } = await invite(page, browser, origin);
   await api("apps/github-eng/members/" + subject, { role: "user" }, "PUT");
   await member.goto(origin + "/apps");
@@ -233,7 +233,7 @@ workspace("Operate a busy workspace", async ({ page, url, api, browser, out, cap
     await job.getByText("Send out monthly report", { exact: false }).waitFor();
     console.log("PASS one-off review opens exact payload");
   }
-  await go("/connection?view=members");
+  await go("/workspace");
   const { member, subject } = await invite(page, browser, origin);
   await api("apps/project/members/" + subject, { role: "user" }, "PUT");
   await member.goto(origin + "/accounts");

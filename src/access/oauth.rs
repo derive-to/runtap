@@ -726,6 +726,10 @@ async fn authorize(
         .display_name(principal.subject())
         .map_err(|_| OAuthError::Store)?
         .ok_or(OAuthError::Blocked)?;
+    let workspace = host
+        .users()
+        .workspace_identity()
+        .map_err(|_| OAuthError::Store)?;
     if !client.scope.workspace && client.scope.tools.is_empty() && client.scope.app_tools.is_empty()
     {
         return Err(OAuthError::Blocked);
@@ -750,7 +754,13 @@ async fn authorize(
     )?;
     Ok((
         [(header::REFERRER_POLICY, "same-origin")],
-        Html(consent_page(&client, &ticket, &identity, host.origin())),
+        Html(consent_page(
+            &client,
+            &ticket,
+            &identity,
+            &workspace,
+            host.origin(),
+        )),
     )
         .into_response())
 }
@@ -1038,7 +1048,13 @@ fn consent_account_summary(settings: &ConnectionAccountsView) -> String {
     }
 }
 
-fn consent_page(client: &Client, ticket: &str, identity: &str, origin: &str) -> String {
+fn consent_page(
+    client: &Client,
+    ticket: &str,
+    identity: &str,
+    workspace: &super::users::profile::WorkspaceIdentity,
+    origin: &str,
+) -> String {
     let identity = escaped(identity);
     let origin = escaped(origin);
     let source = match &client.policy {
@@ -1113,7 +1129,8 @@ fn consent_page(client: &Client, ticket: &str, identity: &str, origin: &str) -> 
         format!("<p>Return to <code>{redirect}</code></p>")
     };
     let content = format!(
-        r#"<h1>Authorize {name}</h1>
+        r#"<header><span class="brand"><img src="{icon}" width="26" height="26" alt=""><bdi>{workspace}</bdi></span></header>
+        <main><h1>Authorize {name}</h1>
         <p class="muted">{source}</p>
         <p>Signed in as <bdi>{identity}</bdi> at <code id="workspace-origin">{origin}</code></p>
         {access}{runs}
@@ -1124,7 +1141,12 @@ fn consent_page(client: &Client, ticket: &str, identity: &str, origin: &str) -> 
         {destination}</div>
         <form method="post" action="{AUTHORIZE}"><input type="hidden" name="request" value="{ticket}">
         <button name="decision" value="allow">Allow</button> <button name="decision" value="deny">Deny</button>
-        </form><p id="consent-status" role="status"></p><noscript>Enable JavaScript to complete browser authorization.</noscript>"#,
+        </form><p id="consent-status" role="status"></p><noscript>Enable JavaScript to complete browser authorization.</noscript></main>"#,
+        icon = workspace.icon_version.map_or_else(
+            || "/runtap.svg".into(),
+            |version| format!("/api/instance/icon?v={version}")
+        ),
+        workspace = escaped(&workspace.name),
         name = escaped(&client.name),
     );
     crate::service::web::OAUTH_CONSENT.replace("OAUTH_CONSENT_CONTENT", &content)

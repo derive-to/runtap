@@ -143,7 +143,7 @@ try {
   await api(member, "/api/pair", "POST", { token: pairToken }, 401);
   console.log("PASS runtap start and one-use Local pairing establish a normal operator session");
 
-  await link(operator, "Members & groups").click();
+  await link(operator, "Workspace").click();
   await operator.getByLabel("Name", { exact: true }).fill("Fixture member");
   const invitationRole = operator.getByLabel("Invitation role", { exact: true });
   assert.ok(await invitationRole.evaluate(field =>
@@ -163,12 +163,12 @@ try {
   assert.equal(memberIdentity.profile, operatorIdentity.profile);
   assert.equal(memberIdentity.local_profile, null);
   assert.notEqual(memberIdentity.subject, operatorIdentity.subject);
-  assert.equal(await link(member, "Members & groups").count(), 0);
+  assert.equal(await link(member, "Workspace").count(), 0);
   await api(member, "/api/members", "GET", undefined, 403);
   await api(member, "/api/members", "POST", { label: "Denied invitation" }, 403);
   await api(member, "/api/instance/activity", "GET", undefined, 403);
   await api(operator, "/api/instance/activity");
-  console.log("PASS an invited Local member signs in independently and cannot access instance administration");
+  console.log("PASS an invited Local member signs in independently and cannot access workspace administration");
 
   await operator.reload();
   const role = operator.getByLabel("Role for Fixture member");
@@ -193,6 +193,7 @@ try {
   assert.deepEqual(await (await api(member, "/api/accounts")).json(), [memberAccount]);
   console.log("PASS both Local users have private provider account inventories and edits");
 
+  await link(operator, "Groups").click();
   await operator.getByLabel("Group name").fill("Reviewers");
   await button(operator, "Create group").click();
   const addMember = operator.getByLabel("Add a member to Reviewers");
@@ -284,8 +285,23 @@ try {
   assert.deepEqual(JSON.parse(await member.locator("#tool-result").textContent()), shared);
   console.log("PASS Local group shares Ledger data between operator and member, and the official scoped stdio client only grants the selected tool");
 
-  await link(operator, "Members & groups").click();
+  await link(operator, "Workspace").click();
+  await link(operator, "Groups").click();
+  const directPath = "/api/apps/ledger/members/" + memberIdentity.subject;
+  const confirmRemoval = button(operator, "Remove member");
   await removeMember.click();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  await api(operator, directPath, "PUT", { role: "editor" }, 204);
+  await confirmRemoval.click();
+  await operator.getByText(/Access changed/).waitFor();
+  assert.ok((await (await api(operator, "/api/groups")).json())[0].members.includes(memberIdentity.subject));
+  await operator.getByText("Can still edit and deploy via direct access", { exact: true }).waitFor();
+  await button(operator, "Cancel").click();
+  await api(operator, directPath, "PUT", { role: null }, 204);
+  await removeMember.click();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  await confirmRemoval.click();
+  await removeMember.waitFor({ state: "detached" });
   await addMember.waitFor();
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await member.bringToFront();

@@ -23,15 +23,21 @@
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
   ] as const;
   const approvalsLink = [inbox, "Approvals", ListChecks] as const;
-  const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
+  const workspaceLink = ["/workspace", "Workspace", Users] as const;
   const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
   const tabs = [["/connection","Agents"],["/accounts","Integrations"]];
   const section = $derived(path === "/catalog" || session.integrationOpen ? "/accounts" : path);
-  const nav = $derived([...primary, approvalsLink, ...(session.operator ? [membersLink] : []), profileLink]);
+  const nav = $derived([...primary, approvalsLink, ...(session.operator ? [workspaceLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === section) ? "/connection" : section)));
-  const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
-    : path === "/activity" && session.operator && view === "instance" ? "Instance activity"
+  let invitation = $state<{subject: string; key: string}>();
+  let subject = $state("");
+  let key = $state("");
+  let issued = $state("");
+  const workspace = $derived(session.instance?.name ?? "Runtap");
+  const title = $derived(invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
+    : !session.user ? session.instance?.hosted || subject ? `Sign in to ${workspace}` : "Connect your browser"
+    : path === "/activity" && session.operator && view === "workspace" ? "Workspace activity"
     : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
   const count = $derived(session.inbox ? session.inbox.tools + session.inbox.requests.length + session.inbox.jobs.length : 0);
 
@@ -49,10 +55,6 @@
 
   const pending = $derived(count ? String(count) + (session.inbox?.jobs.length === 100 ? "+" : "") : "");
 
-  let invitation = $state<{subject: string; key: string}>();
-  let subject = $state("");
-  let key = $state("");
-  let issued = $state("");
   let sso = $state(false);
   let busy = $state(false);
   function sidebarPreference() {
@@ -76,7 +78,7 @@
 
   async function connect() {
     const hash = new URLSearchParams(authorize ? "" : location.hash.slice(1));
-    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+    if (location.hash && location.hash !== "#provider-client-settings") history.replaceState(null, "", location.pathname + location.search);
     if (busy || issued) return;
     busy = true;
     try {
@@ -87,7 +89,7 @@
       sso = instance.hosted && (await api<{configured: boolean}>("/api/sso")).configured;
       if (hash.has("invite") && hash.has("enroll")) {
         invitation = {subject: hash.get("enroll")!, key: hash.get("invite")!};
-        session.message = "You’ve been invited to join this Runtap instance.";
+        session.message = "";
         return;
       }
       if (!instance.hosted && hash.has("pair")) {
@@ -101,6 +103,7 @@
       }
       const user = await api<Identity>("/api/session");
       if (authorize) return location.replace(path + location.search);
+      if (path === "/workspace" && user.role === "member") return location.replace("/apps");
       session.user = user;
       session.message = `Signed in as ${user.label}.`;
     } catch (e) {
@@ -116,6 +119,13 @@
 
   function resumePairing() {
     if (authorize && ready && !document.hidden && !session.instance?.hosted) void connect();
+  }
+
+  async function returnToWorkspace() {
+    if (!session.user) return resumePairing();
+    const previous = session.instance;
+    const updated = await api<Instance>("/api/instance").catch(() => undefined);
+    if (updated && session.instance === previous) session.instance = updated;
   }
 
   async function authenticate(event: SubmitEvent) {
@@ -191,9 +201,9 @@
   });
 </script>
 
-<svelte:head><title>{title} · Runtap</title></svelte:head>
+<svelte:head><title>{title} · {workspace}</title></svelte:head>
 <svelte:document onvisibilitychange={resumePairing}/>
-<svelte:window onfocus={resumePairing} onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
+<svelte:window onfocus={returnToWorkspace} onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
   hint = "";
   if (menu) {
@@ -205,15 +215,14 @@
   <a class="skip-link" href="#workspace" onclick={e => {e.preventDefault(); document.getElementById("workspace")?.focus()}}>Skip to content</a>
   <header class="bar"><div class="rail">
     <div class="workspace-brand">
-      <a class="brand" href="/" aria-label={session.instance?.name ?? "Runtap"} title={session.instance?.name ?? "Runtap"}>
+      <a class="brand" href="/" aria-label={workspace} title={workspace}>
         {#if session.instance?.icon_version != null}
           <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="30" height="30">
         {:else}
           <img id="brand-mark" src={mark} width="30" height="30" alt="">
         {/if}
         <span class="brand-copy">
-          <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
-          {#if session.user}<small>{session.instance?.hosted ? "Hosted workspace" : "Local workspace"}</small>{/if}
+          <span id="instance-name" dir="auto">{workspace}</span>
         </span>
       </a>
       {#if session.user}
@@ -253,7 +262,7 @@
             {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
           </Button>
           <div id="account-links">
-            {#if session.operator}{@render link(membersLink)}{/if}
+            {#if session.operator}{@render link(workspaceLink)}{/if}
             <div class="identity">
               {@render link(profileLink)}
               <Button variant="ghost" id="leave" aria-label="Sign out" title="Sign out"
@@ -268,7 +277,10 @@
     {/if}
   </div></header>
   <main id="workspace" tabindex="-1">
-    <h1 id="heading" class="page-title w-fit">{title}</h1>
+    <h1 id="heading" class="page-title w-fit max-w-full wrap-anywhere">{title}</h1>
+    {#if session.user && (request || review) && workspace !== "Runtap"}
+      <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi> in <bdi>{workspace}</bdi></p>
+    {/if}
     {#if session.user?.restoring}
       <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">
         <strong>Restored backup.</strong> Jobs, webhooks and tool calls are on hold.
@@ -292,6 +304,7 @@
     {#if session.user}
       {#await (path === "/apps" ? import("./apps/Apps.svelte")
         : review ? import("./access/Approvals.svelte")
+        : path === "/workspace" && session.operator ? import("./access/Workspace.svelte")
         : path === "/connection" ? import("./access/Connection.svelte")
         : path === "/device" && session.instance?.hosted ? import("./access/Device.svelte")
         : path === "/accounts" ? import("./access/Accounts.svelte")

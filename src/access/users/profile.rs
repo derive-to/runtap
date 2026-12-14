@@ -16,10 +16,10 @@ pub(in crate::access) const SCHEMA: &str = "CREATE VIEW IF NOT EXISTS hosted_act
                 )
             );
          CREATE TABLE IF NOT EXISTS instance_identity (
-            id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL, slug TEXT NOT NULL,
+            id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL,
             icon BLOB, icon_version INTEGER NOT NULL DEFAULT 0
          ) STRICT;
-         INSERT INTO instance_identity(id,name,slug) VALUES(1,'Runtap','runtap')
+         INSERT INTO instance_identity(id,name) VALUES(1,'Runtap')
             ON CONFLICT(id) DO NOTHING;";
 
 pub(super) fn retire_shared_clients(db: &Connection, subject: &str) -> Result<()> {
@@ -59,9 +59,8 @@ pub(in crate::access) struct PersonalProfile {
 }
 
 #[derive(Serialize)]
-pub(in crate::access) struct InstanceIdentity {
+pub(crate) struct WorkspaceIdentity {
     pub name: String,
-    pub slug: String,
     pub icon_version: Option<i64>,
 }
 
@@ -204,41 +203,24 @@ impl Users {
         })
     }
 
-    pub(in crate::access) fn instance_identity(&self) -> Result<InstanceIdentity> {
+    pub(crate) fn workspace_identity(&self) -> Result<WorkspaceIdentity> {
         self.connect(false)?.query_row(
-            "SELECT name,slug,CASE WHEN icon IS NOT NULL THEN icon_version END FROM instance_identity WHERE id=1",
+            "SELECT name,CASE WHEN icon IS NOT NULL THEN icon_version END FROM instance_identity WHERE id=1",
             [],
-            |row| Ok(InstanceIdentity { name: row.get(0)?, slug: row.get(1)?, icon_version: row.get(2)? }),
+            |row| Ok(WorkspaceIdentity { name: row.get(0)?, icon_version: row.get(1)? }),
         ).map_err(Into::into)
     }
 
-    pub(in crate::access) fn rename_instance(
-        &self,
-        actor: &Principal,
-        name: &str,
-        slug: &str,
-    ) -> Result<()> {
-        let name = name.trim();
-        if name.is_empty()
-            || name.chars().count() > 120
-            || name.chars().any(char::is_control)
-            || slug.len() > 45
-            || !slug.split('-').all(|segment| {
-                !segment.is_empty()
-                    && segment
-                        .bytes()
-                        .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9'))
-            })
-        {
-            return Err(UserError::Invalid);
-        }
+    pub(in crate::access) fn rename_workspace(&self, actor: &Principal, name: &str) -> Result<()> {
+        let name = if name.trim().is_empty() {
+            "Runtap"
+        } else {
+            checked_label(name)?
+        };
         self.write(|tx| {
             browser(tx, actor)?;
             require_operator(tx, actor)?;
-            tx.execute(
-                "UPDATE instance_identity SET name=?1,slug=?2 WHERE id=1",
-                params![name, slug],
-            )?;
+            tx.execute("UPDATE instance_identity SET name=?1 WHERE id=1", [name])?;
             Ok(())
         })
     }

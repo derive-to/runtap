@@ -194,7 +194,7 @@
               {:else if !groups}
                 <p>Loading groups…</p>
               {:else if !groups.length}
-                <p><a href="/connection?view=members">Create a group</a> before sharing this setup.</p>
+                <p><a href="/workspace?view=groups">Create a group</a> before sharing this setup.</p>
               {:else}
                 {#each groups as group (group.id)}
                   <Label><Checkbox value={group.id} bind:group={item.groups}/>{group.name}</Label>

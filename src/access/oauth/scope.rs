@@ -606,7 +606,7 @@ mod tests {
             .unwrap();
         let set_member = |included| {
             accounts
-                .set_group_member(&operator, &finance.id, member.subject(), included)
+                .set_group_member(&operator, &finance.id, member.subject(), included, None)
                 .unwrap()
         };
         set_member(true);

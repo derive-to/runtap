@@ -136,6 +136,7 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
     Router::new()
         .route("/", get(web::dashboard))
         .route("/connection", get(web::dashboard))
+        .route("/workspace", get(web::dashboard))
         .route("/device", get(web::dashboard))
         .route("/apps", get(web::dashboard))
         .route("/catalog", get(web::dashboard))

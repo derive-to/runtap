@@ -1,6 +1,9 @@
 import { api } from "../api";
 
 export type Recovery = { app: string; name: string; owners: string[] };
+export type Group = { id: string; name: string; members: string[]; can_manage_members: boolean };
+export type AppRole = "editor" | "user";
+export const permission = (role: AppRole, verb = "Can") => verb + (role === "editor" ? " edit and deploy" : " run tools");
 export type Member = { id: string; label: string; role: string; active: boolean; revoked: boolean; recovery?: Recovery[] };
 
 export async function listMembers(signal?: AbortSignal) {

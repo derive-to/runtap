@@ -72,8 +72,23 @@ own Runtap accounts. Keep `/.well-known/`, `/oauth/` and `/mcp` on the same
 HTTPS origin. Clients that publish their registration details need Runtap
 to fetch that public HTTPS document. Cloud clients such as ChatGPT and
 Claude Chat also need to reach your server from their own network.
-Invite teammates from **Members & groups**. Each member can
-[connect services](docs/integrations.md) for their own use.
+
+## Share your workspace
+
+Each installation is one workspace. If you use it alone, you’re ready.
+To give teammates a recognizable name and icon, open **Workspace → General**.
+Renaming changes the suggested [agent connection name](docs/mcp-connections.md).
+It leaves the address and existing connections alone.
+
+1. In **Workspace → Members**, create an invitation. Share the link privately.
+2. In **Groups**, create a group and choose a member. Review their access before adding them.
+3. Share an app from its **Access** tab or offer an
+   [integration setup](docs/provider-oauth.md) to the group. Each member
+   [connects their own account](docs/integrations.md).
+
+Select a group to review the apps and integration setups you manage.
+Choose **Remove** next to a member to see what they’ll lose or keep before
+you confirm. Other owners’ private grants stay hidden.
 
 ## Operate
 
@@ -191,7 +206,7 @@ history alone cannot tell you what happened.
 1. Sign in. Ask each member to sign in and compare their work with
    provider records and any later history from the old server. Only
    they can see their personal schedules.
-   If an owner left, check **Members & groups**. If the backup restored
+   If an owner left, check **Workspace → Members**. If the backup restored
    their access, revoke it first. This stops their personal work and
    removes account links. App-owned work can still run after you resume.
    Assign their apps to an active editor or take ownership if none remain.

@@ -81,7 +81,7 @@ fn local_pairing_uses_shared_operator_permissions_and_preserves_owned_credential
     let reader = users.browser_principal(&signed.token, now).unwrap();
     let group = accounts.create_group(&operator, "Readers").unwrap();
     accounts
-        .set_group_member(&operator, &group.id, reader.subject(), true)
+        .set_group_member(&operator, &group.id, reader.subject(), true, None)
         .unwrap();
     accounts
         .set_group_role(&operator, "ledger", &group.id, Some(AppRole::User))
@@ -448,7 +448,7 @@ fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
         .unwrap();
     let group = accounts.create_group(&operator, "Editors").unwrap();
     accounts
-        .set_group_member(&operator, &group.id, editor.subject(), true)
+        .set_group_member(&operator, &group.id, editor.subject(), true, None)
         .unwrap();
     accounts.register_app("ledger", &owner).unwrap();
     accounts
@@ -493,7 +493,7 @@ fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
     assert!(handover(&operator, &operator).is_err());
     assert!(handover(&operator, &editor).is_err());
     accounts
-        .set_group_member(&operator, &group.id, editor.subject(), false)
+        .set_group_member(&operator, &group.id, editor.subject(), false, None)
         .unwrap();
     assert!(handover(&operator, &editor).is_err());
     handover(&operator, &operator).unwrap();

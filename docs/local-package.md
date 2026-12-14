@@ -76,7 +76,7 @@ the backup in place.
    fix the problem and repeat that command. An ordinary start may run
    overdue work immediately. Once the hold is in place, it survives a
    stop, restart or interrupted startup.
-3. Open the pairing link. If an app owner left, check **Members & groups**.
+3. Open the pairing link. If an app owner left, check **Workspace → Members**.
    Revoke any access the backup restored before assigning a new owner.
    Revoking stops personal work and removes account links. Check app-owned
    work separately. Ask each member to sign in and compare **Automations**

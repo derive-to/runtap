@@ -5,11 +5,12 @@ Choose your agent, follow its setup and review the access request in your
 browser. Check the workspace, signed-in member and return address. Only
 approve a connection you started.
 
-Already using Runtap in this agent? Choose **Keep another workspace
-connected** before copying the command or opening your editor. Give each
-extra workspace a distinct label, such as **work**. The first connection
-stays `runtap` and the second appears as `runtap-work`. Some clients
-replace a connection silently if you reuse its name.
+The suggested server name is `runtap` by default. A workspace named
+**Derive** uses `runtap-derive` and **Acme Labs** uses `runtap-acme-labs`.
+If another workspace already uses that name in your agent, choose
+**Edit name** before copying the command or opening your editor. Some
+clients silently replace an existing connection if you reuse its name.
+Clearing the field restores the suggestion.
 
 Try asking **“Which GitHub tools can I use here?”** in a new conversation.
 **Active access** shows what you approved. The agent’s own tool list tells
@@ -44,11 +45,13 @@ for private servers.
 
 ### If the browser didn’t open
 
-Use **Already added?** for the sign-in command. If you named the workspace,
-use the same label again. In Claude Code you can also
-open `/mcp`, choose the server and authenticate. Use the same macOS user
-and home directory where you signed in. If Runtap asks you to sign in or
-pair the browser, finish that step and return to the request.
+Use **Already added?** for the sign-in command. Renaming a workspace leaves
+existing connections in place. If the suggested name has changed, choose
+**Edit name** and enter the name you originally added, such as `runtap`.
+In Claude Code you can also open `/mcp`, choose the server and authenticate.
+Use the same macOS user and home directory where you signed in. If Runtap
+asks you to sign in or pair the browser, finish that step and return to
+the request.
 
 A new sign-in creates separate access, even for the same agent. Revoke
 unused connections under **Active access**. A normal token refresh keeps
@@ -99,7 +102,17 @@ across apps, use the CLI with explicit permission. If a coding client
 asks to run a terminal command, check its destination and purpose. Allowing
 the command does not approve a pending Runtap tool call.
 
-The stdio settings include the executable and the profile path. Keep the profile running and pass the token to the launched process in `RUNTAP_MCP_STDIO_TOKEN`. Use the HTTP URL shown in the settings and send the token as `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted instances use their HTTPS address.
+The stdio settings include the executable and the profile path. Keep the
+profile running. By default, the launched process reads the token from
+`RUNTAP_MCP_STDIO_TOKEN`. For Codex and Claude Code, set the token variable
+shown with your settings. Its name follows the server name. For example,
+`runtap-derive` uses `RUNTAP_DERIVE_MCP_STDIO_TOKEN` for stdio and
+`RUNTAP_DERIVE_MCP_HTTP_TOKEN` for HTTP. Keep the displayed `--token-env`
+argument when copying a named stdio configuration.
+
+For HTTP, use the displayed MCP URL and send the token as
+`Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted
+instances use their HTTPS address.
 
 The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active access**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
 

@@ -52,6 +52,7 @@ impl Dashboard {
                 &[]
             }
             "/connection" => &["request", "approval", "grant", "app", "view"],
+            "/workspace" => &["view", "group"],
             "/apps" => &["app", "view", "purpose", "tool", "run", "schedule"],
             "/catalog" => &["review", "install", "tool"],
             "/activity" => &["view"],
@@ -175,7 +176,7 @@ impl From<Error> for ApiError {
         match error {
             Error::Disabled => Self(
                 StatusCode::NOT_FOUND,
-                "Company sign-in is unavailable on this instance.",
+                "Company sign-in is unavailable in this workspace.",
             ),
             Error::Invalid => Self(
                 StatusCode::BAD_REQUEST,

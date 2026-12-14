@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, errorMessage } from "../api";
   import { session } from "../session.svelte";
-  import { listMembers, type Member } from "../access/members";
+  import { listMembers, permission, type AppRole as Role, type Member } from "../access/members";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Checkbox from "../ui/checkbox.svelte";
@@ -11,7 +11,6 @@
   import NativeSelect from "../ui/native-select.svelte";
   import type { Failure } from "./model";
 
-  type Role = "editor" | "user";
   type Group = { id: string; name: string; role: Role | null };
   type Access = { direct: Role | null; effective: Role | null; everyone: boolean; groups: { name: string | null; role: Role }[] };
   let { path, onError }: { path: string; onError: Failure } = $props();
@@ -77,7 +76,7 @@
       } else if (section === "everyone") {
         await api(path + "/everyone", "PUT", { enabled: everyone }, signal);
         savedEveryone = !!everyone;
-        everyoneNote = "Instance access updated.";
+        everyoneNote = "Workspace access updated.";
       } else if (section === "member") {
         await api(memberPath, "PUT", { role: userRole || null }, signal);
         memberNote = userRole ? "Direct access updated." : "Direct access removed.";
@@ -105,10 +104,9 @@
     const describe = (role: Role) => {
       const via = grants.filter(item => item.role === role).map(item => item.name ?? "a group");
       if (!via.length) return "";
-      const action = role === "editor" ? "Can edit and deploy" : "Can run tools";
-      return action + " via " + new Intl.ListFormat("en").format(via) + ".";
+      return permission(role) + " via " + new Intl.ListFormat("en").format(via) + ".";
     };
-    return [describe("editor"), describe("user"), current.everyone ? "Everyone on this instance can run tools." : ""].filter(Boolean).join(" ");
+    return [describe("editor"), describe("user"), current.everyone ? "Everyone in this workspace can run tools." : ""].filter(Boolean).join(" ");
   }
 </script>
 
@@ -121,7 +119,7 @@
     <p class="muted" role="status">Loading access…</p>
   {:else}
     {#if session.operator && !members.length}
-      <p class="muted"><a href="/connection?view=members">Invite a member</a> to share this app.</p>
+      <p class="muted"><a href="/workspace">Invite a member</a> to share this app.</p>
     {:else}
       <form class="max-w-none md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_11rem] md:items-end" id="share-app" method="post" onsubmit={event => {
         event.preventDefault();
@@ -184,8 +182,8 @@
       </form>
     {/if}
     <form id="everyone-share" class="max-w-none border-t pt-4 md:grid-cols-[1fr_11rem] md:items-center" method="post" onsubmit={event => {event.preventDefault(); void update("everyone");}}>
-      <Label><Checkbox id="everyone-access" bind:checked={everyone} disabled={!!pending}/> Everyone on this instance can run tools</Label>
-      <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || savedEveryone === everyone}>Save instance access</Button>
+      <Label><Checkbox id="everyone-access" bind:checked={everyone} disabled={!!pending}/> Everyone in this workspace can run tools</Label>
+      <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || savedEveryone === everyone}>Save workspace access</Button>
       <p id="everyone-status" class="md:col-span-full text-sm muted" role="status">{everyoneNote}</p>
     </form>
   {/if}

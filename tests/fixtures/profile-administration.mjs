@@ -6,7 +6,7 @@ const exact = { exact: true };
 const button = (page, name) => page.getByRole("button", { name, ...exact });
 
 export async function verifyProfileAdministration({ browser, operator, origin, api, signUp, profile }) {
-  await operator.goto(origin + "/connection?view=members");
+  await operator.goto(origin + "/workspace");
   await operator.getByLabel("Name", exact).fill("Profile fixture");
   await operator.getByLabel("Invitation role", exact).selectOption("admin");
   await button(operator, "Create invitation").click();
@@ -35,9 +35,9 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(member, origin, `/api/groups/${protectedGroup.id}/members/${owner.subject}`, "PUT", undefined, 404);
   await api(member, origin, `/api/groups/${protectedGroup.id}`, "DELETE", undefined, 404);
   await api(member, origin, `/api/groups/${ordinaryGroup.id}/members/${identity.subject}`, "PUT", undefined, 204);
-  await member.goto(origin + "/connection?view=members");
+  await member.goto(origin + "/workspace?view=groups&group=" + protectedGroup.id);
   const protectedCard = member.locator(".directory-group").filter({ has: member.getByRole("heading", { name: "Protected release editors", ...exact }) });
-  await protectedCard.getByText("An operator manages members of this group because it grants app or account access.", exact).waitFor();
+  await protectedCard.getByText("Only the operator can change membership in groups that grant access.", exact).waitFor();
   assert.equal(await member.getByRole("button", { name: "Delete Protected release editors", ...exact }).count(), 0);
 
   const db = new DatabaseSync(join(profile, "host.sqlite"));
@@ -68,7 +68,7 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
     subject: oldInvite.get("enroll"), key: oldInvite.get("invite"),
   }, 401);
   await api(member, origin, "/api/groups", "GET", undefined, 404);
-  await api(member, origin, "/api/instance", "PUT", { name: "Denied", slug: "denied" }, 403);
+  await api(member, origin, "/api/instance", "PUT", { name: "Denied" }, 403);
 
   await member.goto(origin + "/connection?view=profile");
   await member.getByRole("heading", { name: "Your profile", ...exact }).waitFor();
@@ -129,23 +129,28 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
     await otherContext.close();
   }
 
-  await operator.getByLabel("Instance name", exact).fill("Fixture Research");
-  await operator.getByLabel("URL slug", exact).fill("fixture-research");
-  await button(operator, "Save instance").click();
-  await operator.getByText("Instance settings saved.", exact).waitFor();
+  await operator.getByRole("link", { name: "General", ...exact }).click();
+  assert.equal(await operator.getByLabel("URL slug", exact).count(), 0);
+  await operator.getByLabel("Workspace name", exact).fill("Fixture Research");
+  await button(operator, "Save changes").click();
+  await operator.getByText("Workspace name saved.", exact).waitFor();
   await operator.getByRole("link", { name: "Fixture Research", ...exact }).waitFor();
+  const workspace = await (await api(operator, origin, "/api/instance", "GET")).json();
+  assert.equal(workspace.name, "Fixture Research");
+  assert.equal("slug" in workspace, false);
   await api(operator, origin, "/instance/runtap", "GET", undefined, 404);
-  const alias = await api(operator, origin, "/instance/fixture-research", "GET", undefined, 303);
-  assert.equal(alias.headers().location, "/");
+  await api(operator, origin, "/instance/fixture-research", "GET", undefined, 404);
+  await api(operator, origin, "/api/instance", "PUT", { name: "Rejected", slug: "old" }, 422);
 
   await operator.getByLabel("Upload icon", exact).setInputFiles({
     name: "icon.png", mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNo0N8AAAKSAWA9PR/lAAAAAElFTkSuQmCC", "base64"),
   });
-  await button(operator, "Save icon").click();
   await operator.getByText("Icon saved.", exact).waitFor();
   await operator.waitForFunction(() => document.querySelector("#instance-icon").naturalWidth === 1);
-  await member.reload();
+  await member.goto(origin + "/workspace");
+  await member.waitForURL(origin + "/apps");
+  assert.equal(await member.getByRole("link", { name: "Workspace", ...exact }).count(), 0);
   await member.getByRole("link", { name: "Fixture Research", ...exact }).waitFor();
   await member.locator("#instance-icon").waitFor();
   const invalidIcon = await operator.request.put(origin + "/api/instance/icon", {
@@ -158,32 +163,32 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await button(operator, "Remove icon").click();
   await operator.getByText("Icon removed.", exact).waitFor();
   await api(operator, origin, "/api/instance/icon", "GET", undefined, 404);
-  console.log("PASS hosted profiles, member/admin controls, private browser-session revocation, key rotation, instance name, slug and icon with operator and member Chromium views.");
+  console.log("PASS hosted profiles, member/admin controls, private browser-session revocation, key rotation, workspace name and icon without URL aliases with operator and member Chromium views.");
   console.log("PASS delegated admin can manage regular groups but cannot assign or delete a protected editor group. Role demotion retires shared OAuth audience immediately.");
 
   const app = "/api/apps/everyone-ledger";
   await api(operator, origin, "/api/catalog/install", "POST", { entry: "ledger", id: "everyone-ledger" });
   await api(member, origin, app + "/tools/list", "POST", {}, 404);
   await operator.goto(origin + "/apps?app=everyone-ledger&view=access");
-  const everyone = operator.getByRole("checkbox", { name: "Everyone on this instance can run tools" });
+  const everyone = operator.getByRole("checkbox", { name: "Everyone in this workspace can run tools" });
   await everyone.check();
-  await button(operator, "Save instance access").click();
-  await operator.getByText("Instance access updated.", exact).waitFor();
+  await button(operator, "Save workspace access").click();
+  await operator.getByText("Workspace access updated.", exact).waitFor();
   await api(member, origin, app + "/tools/list", "POST", {});
   await api(member, origin, app + "/source", "GET", undefined, 404);
   await api(member, origin, app + "/everyone", "PUT", { enabled: false }, 404);
 
-  await operator.goto(origin + "/connection?view=members");
+  await operator.goto(origin + "/workspace");
   await operator.getByLabel("Name", exact).fill("New instance member");
   await button(operator, "Create invitation").click();
   await invite.waitFor();
-  const newMember = await signUp(await invite.textContent());
+  const newMember = await signUp(await invite.textContent(), undefined, "Fixture Research");
   await api(newMember, origin, app + "/tools/list", "POST", {});
   await api(newMember, origin, app + "/source", "GET", undefined, 404);
   await operator.goto(origin + "/apps?app=everyone-ledger&view=access");
   await everyone.uncheck();
-  await button(operator, "Save instance access").click();
-  await operator.getByText("Instance access updated.", exact).waitFor();
+  await button(operator, "Save workspace access").click();
+  await operator.getByText("Workspace access updated.", exact).waitFor();
   await api(member, origin, app + "/tools/list", "POST", {}, 404);
   await api(newMember, origin, app + "/tools/list", "POST", {}, 404);
   console.log("PASS Everyone grants present and newly enrolled members run-only access, which the app owner can withdraw from both live sessions.");
