@@ -511,12 +511,18 @@ impl AppRuntime {
                     .origin_tool
                     .as_ref()
                     .ok_or(InvocationError::Forbidden)?;
-                let actor = self.accounts.resume_agent(
+                let mut actor = self.accounts.resume_agent(
                     &Principal::new(subject.clone()),
                     grant,
                     &summary.app_id,
                     origin,
                 )?;
+                if let Some(tool) = manifest.tools.iter().find(|tool| &tool.name == origin)
+                    && let Some(slot) = manifest::personal_slot(&manifest.accounts, tool)
+                    && let Some(account) = scope.bindings.get(slot.name)
+                {
+                    actor = actor.select_account(&summary.app_id, account);
+                }
                 InvokeAs::ScheduledAgent(actor)
             }
             RunIdentity::Workflow { .. } => {
@@ -525,19 +531,19 @@ impl AppRuntime {
                 caller
             }
         };
-        let links = self.accounts.workflow_links(
+        match self.accounts.workflow_links(
             &summary.app_id,
             caller.account_caller(),
             &review_slots(manifest, &caller, None),
             scope.origin_tool.as_deref(),
-        )?;
-        if links.identities != scope.bindings {
-            return Err(AccountError::StaleApproval.into());
+        ) {
+            Ok(links) if links.identities == scope.bindings => Ok(AuthoredCaller {
+                caller,
+                credentials: links.credentials,
+            }),
+            Ok(_) | Err(AccountError::OutsideConnection) => Err(AccountError::StaleApproval.into()),
+            Err(error) => Err(error.into()),
         }
-        Ok(AuthoredCaller {
-            caller,
-            credentials: links.credentials,
-        })
     }
 
     pub(crate) fn authored_execution(

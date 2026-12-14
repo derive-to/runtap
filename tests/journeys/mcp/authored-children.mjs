@@ -346,4 +346,40 @@ async function blockedChild(page, { api, authorize }, origin, profileDatabase) {
   } finally {
     await client.close();
   }
+  await programWorkflow({ api, authorize }, app, id);
+}
+
+async function programWorkflow({ api, authorize }, app, primary) {
+  const base = "apps/" + app;
+  const { id } = await api("accounts", "POST", {
+    origin: service, label: "Dispatch", token: randomBytes(32).toString("hex"),
+  });
+  await api(base + "/accounts/work", "PUT", { add: id, expected_link: primary });
+  const { client, select } = await authorize("Dispatch agent", {
+    app_tools: [{ app, mode: "all" }], permissions: { schedule: true, read: true },
+  }, { app, account: primary });
+  try {
+    await select(primary, id);
+    const tool = app + ".start";
+    const reply = await client.callTool({ name: "__runtap.execute", arguments: {
+      tools: [tool], code: `return await tools.call("${tool}", {}, "${id}");`,
+    } });
+    assert.equal(reply.structuredContent?.status, "completed", JSON.stringify(reply.content));
+    const path = base + "/workflow-runs/" + reply.structuredContent.result.id;
+    const pending = await waitFor(api, path, row => row.review || row.status === "errored");
+    assert.ok(pending.review, JSON.stringify(pending));
+    const action = base + "/jobs/" + pending.review.id;
+    const { accounts, token } = await api(action + "/approval");
+    assert.deepEqual(accounts.map(account => account.label), ["Dispatch"]);
+    await select(primary);
+    await api(action + "/approve", "POST", { token }, 409);
+    assert.equal((await api(path)).review.id, pending.review.id);
+    await select(primary, id);
+    await api(action + "/approve", "POST", { token }, 204);
+    const finished = await waitFor(api, path, row => row.status === "complete");
+    assert.deepEqual(finished.output, { saved: true });
+    console.log("PASS A program's workflow kept the chosen account through step approval and stopped while the connection excluded it.");
+  } finally {
+    await client.close();
+  }
 }
