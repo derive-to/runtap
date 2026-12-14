@@ -208,7 +208,7 @@ impl Users {
         let mut recovery = departure::recoveries(&tx, actor, None)?;
         let mut query = tx.prepare(
             "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL,
-                EXISTS(SELECT 1 FROM hosted_invites i WHERE i.subject=u.id AND i.expires_at>?1)
+                EXISTS(SELECT 1 FROM eligible_invites i WHERE i.subject=u.id AND i.expires_at>?1)
              FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id
              ORDER BY u.operator DESC,u.label COLLATE NOCASE,u.id",
         )?;
@@ -321,10 +321,8 @@ impl Users {
         }
         self.write(|tx| {
             let consumed = tx.execute(
-                "DELETE FROM hosted_invites WHERE subject=?1 AND digest=?2 AND expires_at>?3
-             AND ((inviter IS NULL AND EXISTS (SELECT 1 FROM hosted_users WHERE id=?1 AND operator=1))
-                  OR EXISTS (SELECT 1 FROM hosted_active_users
-                       WHERE id=hosted_invites.inviter AND (operator=1 OR administrator=1)))",
+                "DELETE FROM hosted_invites WHERE subject=?1 AND digest=?2
+                 AND EXISTS(SELECT 1 FROM eligible_invites WHERE subject=?1 AND expires_at>?3)",
                 params![subject, digest, now],
             )?;
             if consumed != 1 {

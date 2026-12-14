@@ -371,6 +371,39 @@ fn revoking_membership_blocks_the_key_session_and_linked_access_across_reopen() 
 }
 
 #[test]
+fn directory_reports_only_invitations_that_can_be_accepted() {
+    let (_dir, users) = store();
+    let now = now_secs();
+    let ops = operator(&users, now).user.principal();
+    let link = users
+        .invite_member_with_role(&ops, "Admin", true, now)
+        .unwrap();
+    let admin = users
+        .enroll(&link.subject, &link.token, now)
+        .unwrap()
+        .user
+        .principal();
+    let invite = users.invite_member(&admin, "Invited", now).unwrap();
+    let pending = || {
+        users
+            .members(&ops)
+            .unwrap()
+            .iter()
+            .any(|m| m.id == invite.subject && m.invited)
+    };
+    assert!(pending());
+    let reset = users
+        .reset_member_sign_in(&ops, admin.subject(), now)
+        .unwrap();
+    assert!(users.enroll(&invite.subject, &invite.token, now).is_err());
+    assert!(!pending());
+    users.enroll(&reset.subject, &reset.token, now).unwrap();
+    assert!(pending());
+    users.enroll(&invite.subject, &invite.token, now).unwrap();
+    assert!(!pending());
+}
+
+#[test]
 fn cancelling_an_invitation_only_withdraws_that_sign_in_link() {
     let (_dir, users) = store();
     let ops = operator(&users, 0);

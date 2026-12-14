@@ -48,8 +48,7 @@
       if (current !== generation) return;
       members = nextMembers;
       groups = nextGroups;
-      const issued = invite && nextMembers.find(member => member.id === invite?.id);
-      if (issued && !issued.invited) await clearInvite(issued.id);
+      if (invite) await clearInvite(invite.id);
     } finally {
       if (current === generation) reading = false;
     }
@@ -58,8 +57,8 @@
   onMount(() => { if (current !== "general") void load().catch(fail); });
 
   async function showInvite(issued: Invite, name: string, trigger: HTMLElement) {
-    const member = memberById.get(issued.id);
-    if (member?.active || member?.revoked) return;
+    await load();
+    if (!memberById.get(issued.id)?.invited) return;
     invite = { ...issued, label: name };
     inviteStatus = "Invitation ready to copy.";
     const focusCopy = trigger.contains(document.activeElement) || document.activeElement === document.body;
@@ -87,7 +86,6 @@
       const issued = await api<Invite>("/api/members", "POST", { label: name, role });
       label = "";
       await showInvite(issued, name, trigger);
-      await load();
     });
   }
 
@@ -154,7 +152,6 @@
       "Work that runs as an app can continue. Replace any shared accounts it needs.",
     ].filter(Boolean).join("\n\n"))) return;
     const result = await api<{ cleanup_pending?: boolean } | undefined>(memberPath(member), "DELETE");
-    if (invite?.id === member.id) await clearInvite(member.id);
     await refreshMember(member);
     if (result?.cleanup_pending) session.message = "Access revoked. Restart Runtap to finish stopping their work.";
   }
@@ -257,7 +254,6 @@
                     const trigger = event.currentTarget;
                     void action(member.id, async () => {
                       await showInvite(await api<Invite>(memberPath(member) + "/invite", "POST"), member.label, trigger);
-                      await load();
                     });
                   }}>Renew invitation</Button>
                 {/if}

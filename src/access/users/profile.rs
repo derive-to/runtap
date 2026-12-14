@@ -15,6 +15,12 @@ pub(in crate::access) const SCHEMA: &str = "CREATE VIEW IF NOT EXISTS hosted_act
                     SELECT 1 FROM hosted_oidc_identities i WHERE i.user=u.id
                 )
             );
+         CREATE VIEW IF NOT EXISTS eligible_invites AS
+            SELECT i.subject,i.expires_at FROM hosted_invites i
+            JOIN hosted_users u ON u.id=i.subject
+            LEFT JOIN hosted_active_users issuer ON issuer.id=i.inviter
+            WHERE u.revoked_at IS NULL AND u.sign_in_hash IS NULL
+              AND ((i.inviter IS NULL AND u.operator=1) OR issuer.operator=1 OR issuer.administrator=1);
          CREATE TABLE IF NOT EXISTS instance_identity (
             id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL,
             icon BLOB, icon_version INTEGER NOT NULL DEFAULT 0
