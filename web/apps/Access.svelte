@@ -29,6 +29,15 @@
   const slot = $derived(target || requestedTool ? slots.find(([name]) => name === target) : slots[0]);
   const available = $derived(manifest?.tools.filter(tool => tool.readOnly && manifest?.connections?.[tool.name] === "no_account") ?? []);
   const purpose = $derived(manifest?.tools.filter(tool => slot && tool.network?.accounts.includes(slot[0])) ?? []);
+
+  $effect(() => {
+    const state = manifest?.connections?.[requestedTool];
+    if ((state === "connected" || state === "choose") && typeof BroadcastChannel !== "undefined") {
+      const updates = new BroadcastChannel("runtap:accounts:" + app.id);
+      updates.postMessage(null);
+      updates.close();
+    }
+  });
 </script>
 
 {#snippet picker(value: string)}
@@ -43,7 +52,7 @@
 
 <div class="card-stack" data-app-pane="access">
   {#if slot && manifest}
-    {#if app.integration && available.length && onExplore}
+    {#if app.integration && !requestedTool && available.length && onExplore}
       <section class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <h3>No account needed</h3>
         {#each available.slice(0,3) as tool (tool.name)}

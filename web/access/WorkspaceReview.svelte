@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AccountPolicy from "./AccountPolicy.svelte";
   import DecisionDeadline from "./DecisionDeadline.svelte";
   import Identifier from "../ui/identifier.svelte";
   import Badge from "../ui/badge.svelte";
@@ -48,6 +49,7 @@
     command?: string;
     grant?: { client: string | null; id: string; transport: string; expires_at: number };
     review: Review;
+    account?: { state: "no_account" } | { tool: string; state: "unavailable" | "reconnect"; accounts?: string[] };
     error?: string;
   } & (
     | ({ status: "pending" } & DecisionTime)
@@ -62,10 +64,19 @@
   let failure = $state("");
   let stale = $state<DecisionTime>();
   let deadline = $state<number>();
+  const accountFree = $derived(request?.account?.state === "no_account");
+  const setup = $derived(request?.account?.state === "no_account" ? undefined : request?.account);
   const heading = { install: "Install", access: "Grant access to", deploy: "Deploy", workflow: "Start a workflow in" };
   const controls = { pause: "Pause the schedule in", resume: "Resume the schedule in", cancel: "Cancel the schedule in", run: "Run the schedule now in" };
 
   onMount(() => { void load(); });
+
+  $effect(() => {
+    if (!request || !setup || setup.accounts || typeof BroadcastChannel === "undefined") return;
+    const updates = new BroadcastChannel("runtap:accounts:" + request.review.app);
+    updates.onmessage = () => void load();
+    return () => updates.close();
+  });
 
   $effect(() => {
     if (!deadline) return;
@@ -126,7 +137,9 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={() => { if (!document.hidden && deadline) void load(); }} />
+<svelte:document onvisibilitychange={() => {
+  if (!document.hidden && (deadline || (setup && !setup.accounts))) void load();
+}} />
 
 <Card as="section" class="stack w-full max-w-[46rem] [&>section]:grid [&>section]:gap-2 [&>section]:border-t [&>section]:pt-4" aria-label="Agent request" aria-busy={busy}>
   {#if failure}
@@ -139,6 +152,7 @@
   {:else if !request}
     <p role="status">Loading request…</p>
   {:else if request.status !== "pending"}
+    {#if grouped}<p class="text-sm text-muted-foreground"><bdi>{request.review.app}</bdi></p>{/if}
     <h2 role="status" tabindex="-1" bind:this={result}>
       {#if request.status === "approved"}Request approved
       {:else if request.status === "denied"}Request denied
@@ -150,7 +164,10 @@
     {#if request.status === "applying"}
       <Button variant="outline" onclick={() => load()} disabled={busy}>Refresh status</Button>
     {:else if request.status === "approved" || request.status === "uncertain"}
-      {#if request.status === "approved" && !grouped}<p>Return to your agent to continue.</p>{/if}
+      {#if request.status === "approved" && !setup}
+        {#if accountFree}<p>No account needed.</p>{/if}
+        {#if !grouped}<p>Return to your agent to continue.</p>{/if}
+      {/if}
       {#if request.review.action === "workflow" || request.review.action === "control"}
         {@const app = request.review.app}
         {@const schedule = request.command === "cancel" ? undefined : request.schedule}
@@ -172,6 +189,24 @@
         {:else}
           {#if request.command === "cancel"}<p>Schedule cancelled.</p>{/if}
           <Button variant="outline" href={runsUrl(app)}>View runs</Button>
+        {/if}
+      {:else if setup}
+        {@const app = request.review.app}
+        {@const client = request.grant?.client}
+        {#if setup.accounts && client && request.grant}
+          <p>Choose the accounts <bdi>{client}</bdi> can use with all its permitted tools in <bdi>{app}</bdi>.</p>
+          {#key setup.tool}
+            <AccountPolicy name={client} path={"/api/oauth/clients/" + encodeURIComponent(request.grant.id) + "/accounts"}
+              review={{ app, accounts: setup.accounts, saved: () => load() }} />
+          {/key}
+          <Button variant="link" href={"/connection?grant=" + encodeURIComponent(request.grant.id)}>View connection</Button>
+        {:else}
+          <p>{setup.state === "reconnect" ? "Reconnect your account" : "Connect an account"} to use <code>{app}.{setup.tool}</code>.</p>
+          <p class="text-sm text-muted-foreground">Setup opens in a new tab. Return here to review access{#if client}{" for "}<bdi>{client}</bdi>{/if}.</p>
+          <div class="actions">
+            <Button target="_blank" rel="noopener" href={appUrl(app) + "&view=access&tool=" + encodeURIComponent(setup.tool)}>{setup.state === "reconnect" ? "Reconnect account" : "Connect account"}</Button>
+            <Button variant="outline" disabled={busy} onclick={() => load()}>Check again</Button>
+          </div>
         {/if}
       {:else}
         <Button variant="outline" href={appUrl(request.review.app)}>Open {request.review.app}</Button>
@@ -266,6 +301,7 @@
         <h3>Agent access</h3>
         {#if review.tools.length}
           <p>Approval grants the requesting agent the tools below for this version.</p>
+          {#if accountFree}<p>No account needed for the requested tools.</p>{/if}
           {#each review.tools as tool}
             {@const info = manifest?.tools?.find(entry => entry.name === tool)}
             <div>
@@ -302,7 +338,11 @@
         <section>
           <h3>{review.action === "access" && !review.edit ? "Tool permissions" : "App permissions"}</h3>
           {#if !review.account_options && Object.keys(manifest.accounts ?? {}).length}
-            <p>Calls use the app’s linked accounts, subject to connection permissions. Changing a link can change which account an agent uses.</p>
+            {#if accountFree}
+              <p>The permissions below apply to the full app.</p>
+            {:else}
+              <p>Calls use the app’s linked accounts, subject to connection permissions. Changing a link can change which account an agent uses.</p>
+            {/if}
           {/if}
           {#each Object.entries(manifest.accounts ?? {}) as [name, account]}
             <div>

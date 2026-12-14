@@ -719,10 +719,80 @@ fn decision_deadline(item: &mut Value, deadline: i64) {
     item["server_time"] = json!(now_millis());
 }
 
-fn display(request: &Request) -> Value {
+fn account_hint(host: &HostState, request: &Request) -> Option<Value> {
+    use manifest::Connection::{NoAccount, Reconnect, Unavailable};
+
+    let source = match request.receipt["status"].as_str()? {
+        "pending" => &request.review,
+        "approved" => &request.receipt,
+        _ => return None,
+    };
+    let app = source["app"].as_str()?;
+    let tools = Vec::<&str>::deserialize(&source["tools"]).ok()?;
+    if tools.is_empty() {
+        return None;
+    }
+    let actor = &request.actor;
+    let accounts = &host.accounts;
+    let current;
+    let version = request.receipt["version"].as_str();
+    let manifest = if let Some(version) = version {
+        if !accounts
+            .workspace_covers(actor, app, version, &tools, false)
+            .ok()?
+        {
+            return None;
+        }
+        let (active, installed) = host.apps.active_manifest::<Value>(app).ok()??;
+        if active != version {
+            return None;
+        }
+        current = installed;
+        &current
+    } else {
+        &source["manifest"]
+    };
+    let requirements = manifest::Requirements::deserialize(manifest).ok()?;
+    if tools
+        .iter()
+        .all(|tool| requirements.preview(tool) == NoAccount)
+    {
+        return Some(json!({"state":NoAccount}));
+    }
+    let caller = crate::access::Caller::Agent(actor);
+    let states = requirements
+        .resolve(accounts, caller, app, version?, false)
+        .ok()?
+        .tools;
+    let tool = tools
+        .into_iter()
+        .find(|name| matches!(states.get(*name), Some(Unavailable | Reconnect)))?;
+    let mut hint = json!({"tool":tool,"state":states[tool]});
+    if states[tool] == Unavailable {
+        let mut scope = crate::runner::Manifest::deserialize(manifest).ok()?;
+        scope.retain_tool_network(&[tool]);
+        if let Some(options) = accounts
+            .workspace_account_options(actor, app, &scope)
+            .ok()?
+        {
+            let ids: Vec<_> = options
+                .choices
+                .into_iter()
+                .map(|choice| choice.id)
+                .collect();
+            hint["accounts"] = json!(ids);
+        }
+    }
+    Some(hint)
+}
+
+fn display(ws: &Workspace, request: &Request) -> Value {
     let mut result = request.receipt.clone();
     result["review"] = request.review.clone();
     result["grant"] = request.grant.clone();
+    if let Some(hint) = account_hint(&ws.host, request) {
+        result["account"] = hint;
+    }
     if let Some(deadline) = request.decision_due_at {
         decision_deadline(&mut result, deadline);
     }
@@ -742,7 +812,7 @@ async fn get_request(
     Path(id): Path<String>,
 ) -> Reply<(StatusCode, Json<Value>)> {
     let request = ws.request(&id, &user)?;
-    let mut result = display(&request);
+    let mut result = display(&ws, &request);
     let agent = request.actor;
     let pending = result["status"] == "pending";
     let review = &mut result["review"];
@@ -839,7 +909,7 @@ async fn decide(
     }
     ws.claim(&id, decision.approve)?;
     if !decision.approve {
-        return Ok(Json(display(&ws.request(&id, &user)?)));
+        return Ok(Json(display(&ws, &ws.request(&id, &user)?)));
     }
     tokio::spawn(async move {
         let reviewer = user.clone().reviewing(&request.actor);
@@ -871,7 +941,7 @@ async fn decide(
                 "The agent disconnected. Check Activity before trying this change again.",
             ));
         }
-        Ok(Json(display(&ws.request(&id, &user)?)))
+        Ok(Json(display(&ws, &ws.request(&id, &user)?)))
     })
     .await
     .map_err(|_| ApiError::internal())?
@@ -1115,7 +1185,7 @@ mod tests {
         assert_eq!(inbox.len(), 2);
         let request = workspace.request(&pending, &owner).ok().unwrap();
         let deadline = &request.grant["expires_at"];
-        assert_eq!(display(&request)["decision_due_at"], *deadline);
+        assert_eq!(display(&workspace, &request)["decision_due_at"], *deadline);
         let item = inbox.iter().find(|item| item["id"] == pending).unwrap();
         let listed = item["server_time"].as_i64().unwrap();
         assert!((before..=now_millis()).contains(&listed));
@@ -1130,7 +1200,7 @@ mod tests {
             &json!({"id":interrupted,"app":"summary","action":"access","status":"uncertain"})
         ));
         for id in [&denied, &interrupted] {
-            let receipt = display(&workspace.request(id, &owner).ok().unwrap());
+            let receipt = display(&workspace, &workspace.request(id, &owner).ok().unwrap());
             assert!(receipt.get("decision_due_at").is_none());
         }
         assert!(workspace.pending(&colleague).ok().unwrap().is_empty());

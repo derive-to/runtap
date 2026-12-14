@@ -13,6 +13,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 import { authoredChildren } from "./authored-children.mjs";
 import { dashboardSession } from "./dashboard.mjs";
+import { firstLink } from "./first-link.mjs";
 import { personalIdentities } from "./personal-identities.mjs";
 import { planRecovery } from "./plan-recovery.mjs";
 import { selectedWorkflows } from "./selected-workflows.mjs";
@@ -130,6 +131,7 @@ try {
     await start();
   }});
   await authoredChildren({ browser, page, origin, profileDatabase });
+  await firstLink(page, origin);
   await personalIdentities(page, origin);
   await page.clock.install();
   await checkReceipts(app);
