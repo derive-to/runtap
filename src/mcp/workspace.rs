@@ -64,7 +64,7 @@ pub(super) fn definitions() -> Vec<Tool> {
             json!({
                 "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
                 "app":{"type":"string","description":"Required except for access by app.tool."},
-                "tools":{"type":"array","items":{"type":"string"},"maxItems":64,"description":"For access omit app and use ['app.tool','other.tool'] across up to four apps. With app, use bare names."},
+                "tools":{"type":"array","items":{"type":"string"},"maxItems":64,"description":"For access omit app and use ['app.tool','other.tool'] across up to four apps. With app use bare names. Include the tools you will call after deploy to review them in the same step."},
                 "edit":{"type":"boolean","description":"Access only. Maintain source and shared schedules."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Deploy app.ts and optional page.html after runtap_read starter and check."},
                 "base":{"type":"string","description":"Update with base from runtap_read source."},

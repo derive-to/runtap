@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Button from "../ui/button.svelte";
@@ -17,6 +18,7 @@
     name: string; path: string;
     review?: { app: string; accounts: string[]; saved: () => Promise<void> };
   } = $props();
+  let expanded = $state(untrack(() => !!review));
   let settings = $state<Settings>();
   const choices = $derived(settings?.choices.filter(choice =>
     !review || (choice.app === review.app && review.accounts.includes(choice.account)
@@ -55,15 +57,23 @@
     if (!settings || pending || (review && (mode !== "selected" || !selected.length))) return;
     pending = true;
     status = "Saving account access…";
-    const policy = mode === "linked" ? { mode } : {
-      mode,
-      accounts: [
-        ...(review ? settings.policy.accounts ?? [] : []),
-        ...choices.filter(choice => selected.includes(key(choice))).map(({ app, account }) => ({ app, account })),
-      ],
-    };
     try {
-      const { revision } = await api<{ revision: string }>(path, "PUT", { revision: settings.revision, policy });
+      const accounts = choices.filter(choice => selected.includes(key(choice))).map(({ app, account }) => ({ app, account }));
+      let current = settings;
+      if (review) {
+        const app = review.app;
+        const forApp = (s: Settings) => JSON.stringify([
+          s.policy.mode, s.policy.accounts?.filter(a => a.app === app), s.choices.filter(a => a.app === app),
+        ]);
+        current = await api<Settings>(path);
+        if (forApp(current) !== forApp(settings)) {
+          status = "Account access changed. Reopen this section to review it.";
+          return;
+        }
+        accounts.push(...current.policy.accounts ?? []);
+      }
+      const policy = mode === "linked" ? { mode } : { mode, accounts };
+      const { revision } = await api<{ revision: string }>(path, "PUT", { revision: current.revision, policy });
       settings.revision = revision;
       missing = false;
       status = "Personal account access saved.";
@@ -76,7 +86,7 @@
   }
 </script>
 
-<details class="connection-account-policy" open={!!review} ontoggle={toggle}>
+<details class="connection-account-policy" bind:open={expanded} ontoggle={toggle}>
   <summary aria-label={`Personal accounts for ${name}`}>Personal accounts</summary>
   {#if settings && review && (mode !== "selected" || missing || !choices.length)}
     <p>Account access changed. Check the connection before continuing.</p>

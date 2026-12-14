@@ -67,6 +67,34 @@ export async function firstLink(page, origin) {
     }
     assert.equal((await inspect("bulletins")).accounts[0].label, "bulletins team");
     console.log("PASS Public reads need no account. A fresh OAuth agent gained each new account only after explicit review and kept access to the first.");
+    const { client: combined } = await authorize("Combined report");
+    try {
+      const apps = ["bulletins", "notices"];
+      const proposal = await combined.callTool({
+        name: "runtap_request", arguments: {action:"access",tools:apps.map(app=>app+".profile")},
+      });
+      await page.goto(proposal.structuredContent.approval_url);
+      const cards = page.getByRole("region", {name:"Agent request"});
+      for (const [index,app] of apps.entries()) {
+        const card = cards.nth(index);
+        await card.getByRole("button",{name:"Approve request"}).click();
+        await card.getByRole("checkbox",{name:new RegExp(app+" team")}).check();
+      }
+      for (const [index,app] of apps.entries()) {
+        const card = cards.nth(index);
+        const saved = page.waitForResponse(r=>r.request().method()==="PUT" && r.url().endsWith("/accounts"));
+        await card.getByRole("button",{name:"Save account access"}).click();
+        assert.equal((await saved).status(),200);
+        await card.getByRole("link",{name:"Open "+app}).waitFor();
+      }
+      for (const app of apps) {
+        const info = await combined.callTool({name:"runtap_read",arguments:{topic:"app",app,tool:"profile"}});
+        assert.deepEqual(info.structuredContent.accounts.map(c=>c.label),[app+" team"]);
+      }
+      console.log("PASS Two open setup forms saved their selected accounts independently on a single review page.");
+    } finally {
+      await combined.close();
+    }
   } finally {
     await client.close();
   }

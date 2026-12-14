@@ -338,7 +338,8 @@ impl Workspace {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let value: String = db
             .query_row(
-                "SELECT json_set(receipt,'$.app',review->>'app') FROM workspace_requests
+                "SELECT CASE WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END
+                 FROM workspace_requests
              WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3)",
                 params![id, actor.grant_id(), now_millis()],
                 |row| row.get(0),

@@ -552,10 +552,10 @@ fn save_workflow(
                 .into_iter()
                 .flatten()
                 .filter(|slot| slot.scope == SlotScope::Personal);
-            if personal.next().is_none_or(|slot| slot.many) || personal.next().is_some() {
+            if personal.next().is_none_or(|slot| slot.many) || personal.any(|slot| slot.many) {
                 return Err(ApiError(
                     StatusCode::BAD_REQUEST,
-                    "Choose an account only for an app that uses one personal account slot.",
+                    "Choose one identity only when it can cover every personal account the app needs.",
                 ));
             }
         }

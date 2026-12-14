@@ -42,14 +42,16 @@ and installing.
 - To build, read topic `starter` for files or `sdk` for examples by section.
   Use `check` with the complete files and up to eight test calls. Tests
   share disposable storage and cannot use real accounts or the network.
-  Request `deploy`, then open the returned app URL and verify the result.
+  Include the tools you need to call in `deploy`, then open the returned
+  app URL and verify the result. Save real data with tools, not migrations.
 - To maintain an app, request `access` with `edit: true`, read `source`,
   keep its migration history and send the returned `base` with the updated
   files. If the base changed, read the current source again.
 - To reuse integrations, request `workflow` with a participating app ID and
   the plan format below. Map outputs to the next tool. For a personal
   workflow, use `accounts: { "github": "account ID" }` to pick one approved
-  identity for an app that uses one personal account. Workflow approval
+  identity across that app’s steps. It must cover every required personal
+  permission. Tools that take entire account lists use the reviewed list. Workflow approval
   grants no interactive access.
 
 ## Take over existing work
