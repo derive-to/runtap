@@ -1104,6 +1104,14 @@ fn consent_page(client: &Client, ticket: &str, identity: &str, origin: &str) -> 
     } else {
         format!("<h2>Background permissions</h2><ul>{runs}</ul>")
     };
+    let redirect = escaped(&client.redirect_uri);
+    let destination = if client.redirect_uri.starts_with("http://") {
+        format!(
+            "<details><summary>Return to an app on this device</summary><code>{redirect}</code></details>"
+        )
+    } else {
+        format!("<p>Return to <code>{redirect}</code></p>")
+    };
     let content = format!(
         r#"<h1>Authorize {name}</h1>
         <p class="muted">{source}</p>
@@ -1113,12 +1121,11 @@ fn consent_page(client: &Client, ticket: &str, identity: &str, origin: &str) -> 
         <p>Allowed tools can also use shared accounts linked to their apps.</p>
         <p class="muted">Access lasts up to 30 days. Revoke it anytime in Connections → Agents.</p>
         <div class="return-address"><strong>Only allow access if you started this connection.</strong>
-        <p>Return to <code>{redirect}</code></p></div>
+        {destination}</div>
         <form method="post" action="{AUTHORIZE}"><input type="hidden" name="request" value="{ticket}">
         <button name="decision" value="allow">Allow</button> <button name="decision" value="deny">Deny</button>
         </form><p id="consent-status" role="status"></p><noscript>Enable JavaScript to complete browser authorization.</noscript>"#,
         name = escaped(&client.name),
-        redirect = escaped(&client.redirect_uri),
     );
     crate::service::web::OAUTH_CONSENT.replace("OAUTH_CONSENT_CONTENT", &content)
 }

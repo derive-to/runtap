@@ -188,7 +188,9 @@
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
       <p class="font-medium"><DecisionDeadline at={request.decision_due_at} {id}/></p>
       {#if request.grant}
-        <p class="text-[13px] text-muted-foreground">{request.grant.transport === "stdio" ? "Local stdio" : "HTTP"} · <code>{request.grant.id.slice(0, 12)}</code> · Connection expires {new Date(request.grant.expires_at).toLocaleString()}</p>
+        <p class="text-[13px] text-muted-foreground">Connection expires {new Date(request.grant.expires_at).toLocaleString()} ·
+          <a target="_blank" rel="noopener" href={"/connection?grant=" + encodeURIComponent(request.grant.id)}>View connection</a>
+        </p>
       {/if}
       {#if review.entry}<p>Catalog entry <code>{review.entry}</code> · {review.feed === "local" ? "Runtap catalog" : review.feed || "Built-in"}</p>{/if}
     </header>

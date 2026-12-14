@@ -68,6 +68,7 @@ try {
   await verifyWorkspaceOAuth({ page, origin, Client, StreamableHTTPClientTransport, evidence });
   await page.getByText("Advanced setup", {exact:true}).click();
   await tokens.click();
+  assert.match(await page.locator("#token-setup").innerText(), /apps, integrations and personal schedules\. Approved tools use the accounts linked to their apps\./);
   const issued = page.waitForResponse(response => response.url().endsWith("/api/mcp/http-tokens") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Connect agent over HTTP" }).press("Enter");
   const { token, id: grantId } = await (await issued).json();
@@ -379,6 +380,32 @@ try {
           : { type: "stdio", ...generic, env: { RUNTAP_MCP_STDIO_TOKEN: "${RUNTAP_MCP_STDIO_TOKEN}" } };
         assert.deepEqual(JSON.parse(config), { mcpServers: { runtap: entry } });
       }
+      const another = settings.getByRole("checkbox", { name: "Keep another workspace connected" });
+      assert.equal(await another.count(), 1);
+      await another.check();
+      assert.equal(await settings.getByRole("status").innerText(), "");
+      await settings.getByRole("textbox", { name: "Workspace label" }).fill("Ops Team");
+      await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();
+      await settings.getByText("Client settings copied.", { exact: true }).waitFor();
+      const named = await page.evaluate(() => navigator.clipboard.readText());
+      assert.ok(!named.includes(token) && !named.includes("RUNTAP_MCP_"));
+      const variable = "RUNTAP_OPS_TEAM_MCP_" + (generic.url ? "HTTP" : "STDIO") + "_TOKEN";
+      if (format === "Codex") {
+        const args = generic.args && [...generic.args, "--token-env", variable];
+        const values = generic.url
+          ? [`url = ${JSON.stringify(generic.url)}`, `bearer_token_env_var = "${variable}"`]
+          : [`command = ${JSON.stringify(generic.command)}`, `args = ${JSON.stringify(args)}`, `env_vars = ["${variable}"]`];
+        assert.equal(named, ["[mcp_servers.runtap-ops-team]", ...values].join("\n"));
+        if (args) await readLedger(new StdioClientTransport({command: generic.command, args, env: {[variable]:token}}));
+      } else {
+        const placeholder = "${" + variable + "}";
+        const entry = generic.url
+          ? { type: "http", url: generic.url, headers: { Authorization: "Bearer " + placeholder } }
+          : { type: "stdio", command: generic.command, args: [...generic.args, "--token-env", variable], env: { [variable]: placeholder } };
+        assert.deepEqual(JSON.parse(named), { mcpServers: { "runtap-ops-team": entry } });
+      }
+      await another.uncheck();
+      assert.equal(await settings.getByRole("status").innerText(), "");
     }
     if (dismiss) {
       await connection.getByRole("button", { name: "Dismiss credentials", exact: true }).click();

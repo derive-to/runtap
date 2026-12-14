@@ -105,6 +105,8 @@ async function sharedRegistration(origin, operator, member, operatorId, memberId
     });
     await page.route(redirect_uri + "?*", route => route.fulfill({ body: "Connected" }));
     await page.goto(origin + "/oauth/authorize?" + query);
+    assert.equal(await page.getByText(redirect_uri, { exact: true }).isVisible(), false);
+    await page.getByText("Return to an app on this device", { exact: true }).click();
     await page.getByText(redirect_uri, { exact: true }).waitFor();
     assert.equal(await page.locator("bdi").filter({hasText:"Taylor"}).innerText(), "Taylor · " + subject.slice(0,8));
     await page.getByText("Personal account access is blocked for this client.", { exact: true }).waitFor();

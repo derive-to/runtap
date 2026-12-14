@@ -56,6 +56,12 @@ export function grantName(grant: Grant) {
   return grant.client || (grant.transport === "stdio" ? "Local stdio" : "Unlinked HTTP token");
 }
 
+export function grantReference(grant: Grant, grants: Grant[]) {
+  if (!grant.automatic || grants.some(other => other.client === grant.client && other.id !== grant.id)) {
+    return grant.id.slice(0, 12);
+  }
+}
+
 export function accessByApp(grants: Grant[]) {
   const apps = new Map<string, Map<Grant, string[]>>();
   function add(app: string, grant: Grant, access: string) {

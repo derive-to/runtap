@@ -19,7 +19,7 @@
   import ConnectionCredentials from "./ConnectionCredentials.svelte";
   import ConnectionTools from "./ConnectionTools.svelte";
   import {
-    appToolSelection, grantName, qualifiedNames, toolScopeLabel,
+    appToolSelection, grantName, grantReference, qualifiedNames, toolScopeLabel,
     type AccessScope, type AppScope, type Grant, type Inventory, type Permissions,
   } from "./client-scope";
 
@@ -225,7 +225,7 @@
 </script>
 
 {#snippet credentials(result: GrantResult)}
-  <ConnectionCredentials desktop={result.desktop} token={result.token} expires={result.expires}
+  <ConnectionCredentials {hosted} desktop={result.desktop} token={result.token} expires={result.expires}
     url={result.url} launch={result.launch} scope={scopeLabels(result).join(" · ")} />
   <Button variant="outline" type="button" onclick={dismiss}>Dismiss credentials</Button>
 {/snippet}
@@ -272,6 +272,7 @@
           <ul id="agent-grants" class="record-list empty:hidden" aria-label="Active connections">
             {#each grants as grant (grant.id)}
               {@const client = grant.client_id ? registrations.get(grant.client_id) : undefined}
+              {@const reference = grantReference(grant, grants)}
               <li class="scroll-my-24 rounded-md focus:outline-2 focus:outline-offset-4 focus:outline-ring" id={"grant-" + grant.id} tabindex="-1">
                 <div class="section-heading">
                   <div>
@@ -283,7 +284,7 @@
                         <time datetime={approved.toISOString()}>Approved {approved.toLocaleString(undefined, {dateStyle:"medium", timeStyle:"medium"})}</time> ·
                       {/if}
                       Expires {new Date(grant.expires_at).toLocaleString(undefined, {dateStyle:"medium", timeStyle:"short"})}
-                      {#if !grant.client} · {grant.id.slice(0,12)}{/if}
+                      {#if reference} · <code>{reference}</code>{/if}
                     </small>
                     {#if grant.workspace}<div class="mt-1 text-[13px]">{@render automations(grant.id)}</div>{/if}
                   </div>
@@ -342,7 +343,7 @@
         <form hidden={!tokensOpen || grantResult?.desktop} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
-            <p>For other clients, create a temporary connection with discovery and reviewed access.</p>
+            <p>Let an agent see your apps, integrations and personal schedules. Approved tools use the accounts linked to their apps.</p>
             <div class="transports flex flex-wrap gap-3 [&>div]:grid [&>div]:gap-1 max-sm:text-center max-sm:[&>div]:w-full max-sm:[&_button]:w-full">
               {#if !hosted}
                 <div>

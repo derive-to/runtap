@@ -79,7 +79,13 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   const grant = grants.find(item => item.client === name);
   assert.ok(grant);
   await page.goto(approval_url);
-  await page.getByText(grant.id.slice(0, 12), { exact: true }).waitFor();
+  const view = page.getByRole("link", { name: "View connection" });
+  assert.equal(await view.getAttribute("href"), "/connection?grant=" + grant.id);
+  const tab = page.waitForEvent("popup");
+  await view.click();
+  const details = await tab;
+  await details.locator("#grant-" + grant.id + ":focus").getByText(name, {exact:true}).waitFor();
+  await details.close();
   await page.getByText(name, { exact: true }).waitFor();
   if (evidence) await page.screenshot({path:join(evidence,"agent-review.png"),fullPage:true});
   await button("Deny request").click();
@@ -136,6 +142,8 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
     const consent = await page.context().newPage();
     await consent.route(redirect + "?*", route => route.fulfill({body:"Callback received"}));
     await consent.goto(authorization.href);
+    assert.ok(!await consent.getByText(redirect, {exact:true}).isVisible());
+    await consent.getByText("Return to an app on this device", { exact:true }).click();
     await consent.getByText(redirect, {exact:false}).waitFor();
     await consent.getByRole("button", {name:"Allow",exact:true}).click();
     await consent.waitForURL(url => url.origin + url.pathname === redirect);
@@ -211,13 +219,19 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   await setup.getByText("2 new approvals in this workspace.", {exact:true}).waitFor();
   await setup.getByRole("button", {name:"View access"}).click();
   assert.equal(await slow.evaluate(() => document.activeElement.id), "active-access");
-  const added = slow.locator("#agent-grants li:not(#grant-" + account.id + ")");
-  assert.equal(await added.count(), 2);
-  for (const id of await added.evaluateAll(rows => rows.map(row => row.id))) {
-    const row = slow.locator("#" + id);
+  const all = await (await slow.request.get(origin + "/api/mcp/grants")).json();
+  const matching = all.filter(grant => grant.client === "Codex CLI");
+  assert.equal(matching.length, 3);
+  const list = slow.getByRole("list", { name: "Active connections" });
+  for (const { id } of matching.filter(grant => grant.id !== account.id)) {
+    const row = list.getByRole("listitem").filter({hasText:id.slice(0,12)});
+    assert.equal(await row.count(), 1);
+    await row.getByText("Codex CLI", {exact:true}).waitFor();
     await row.getByRole("button", {name:"Revoke access"}).click();
     await row.waitFor({state:"detached"});
   }
+  await list.getByText("Codex CLI", {exact:true}).waitFor();
+  assert.ok(!(await list.innerText()).includes(account.id.slice(0,12)));
   await assert.rejects(connect(secondAccess));
   await assert.rejects(connect(tokens.access_token));
   await (await connect(firstAccess)).close();

@@ -1,5 +1,5 @@
 import { api } from "./api";
-import type { Grant } from "./access/client-scope";
+import { grantName, grantReference, type Grant } from "./access/client-scope";
 import type { Destinations } from "./ActionPreview.svelte";
 
 export function approvalGrants(signal?: AbortSignal) {
@@ -11,7 +11,8 @@ export function approvalGrants(signal?: AbortSignal) {
 export function requestedBy(id: string, grants: Grant[]) {
   if (id === "CLI" || id === "Dashboard") return id;
   const grant = grants.find(item => item.id === id);
-  return (grant?.client || grant?.transport.toUpperCase() || "Agent") + " · " + id.slice(0, 12);
+  if (!grant) return "Agent · " + id.slice(0, 12);
+  return [grantName(grant), grantReference(grant, grants)].filter(Boolean).join(" · ");
 }
 
 export type Review = {

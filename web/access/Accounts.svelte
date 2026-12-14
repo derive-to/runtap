@@ -13,7 +13,7 @@
   import { installationStatus, localCatalog, type InstallationEntry } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import AccountEditor from "./AccountEditor.svelte";
-  import { grantName, accessByApp, type Grant } from "./client-scope";
+  import { grantName, grantReference, accessByApp, type Grant } from "./client-scope";
 
   let apps = $state<InstallationEntry[] | null>();
   const { installed: available, warning } = $derived(installationStatus(apps ?? []));
@@ -143,10 +143,10 @@
             {/if}
           </div>
           {#each agents ?? [] as [grant, scopes] (grant.id)}
+            {@const reference = grantReference(grant, grants ?? [])}
             <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
               <span><bdi>{grantName(grant)}</bdi>
-                {#if !grant.client}<small>· {grant.id.slice(0, 12)}</small>
-                {:else if grant.approved_at && (agents?.size ?? 0) > 1}<small>· Approved {new Date(grant.approved_at).toLocaleString()}</small>{/if}
+                {#if reference}<small>· {reference}</small>{/if}
               </span>
               <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
             </a>

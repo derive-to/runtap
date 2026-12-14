@@ -111,7 +111,10 @@ enum Command {
     /// Replace the operator key and revoke its existing sessions and agent grants
     OperatorReset,
     /// Serve scoped MCP over stdin and stdout using a running Local profile
-    Stdio,
+    Stdio {
+        #[arg(long, default_value = runtap::mcp::STDIO_TOKEN_ENV)]
+        token_env: String,
+    },
     /// Run the service in the foreground
     Serve {
         #[arg(long, default_value_t)]
@@ -271,7 +274,7 @@ async fn client(cli: Cli) -> Result<()> {
         Command::Host { .. } | Command::Serve { .. } => unreachable!("daemon command"),
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),
-        Command::Stdio => runtap::mcp::relay(&profile).await,
+        Command::Stdio { token_env } => runtap::mcp::relay(&profile, &token_env).await,
         Command::Start {
             port,
             review_restored,

@@ -189,14 +189,13 @@ async fn serve(
     }
 }
 
-pub async fn relay(profile: &Profile) -> Result<()> {
+pub async fn relay(profile: &Profile, token_env: &str) -> Result<()> {
     if profile.local_restore_hold()? {
         return Err("Agent connections are on hold during restore review.".into());
     }
-    let token = Zeroizing::new(
-        env::var(STDIO_TOKEN_ENV)
-            .map_err(|_| "Open Connections → Agents → Advanced setup → Scoped tokens → Connect agent over stdio and set RUNTAP_MCP_STDIO_TOKEN privately in your client. For Codex or Claude Code, run runtap guide connect instead.")?,
-    );
+    let token = Zeroizing::new(env::var(token_env).map_err(|_| {
+        format!("Set {token_env} privately in your client using Connections → Agents → Advanced setup → Scoped tokens. For automatic setup, run runtap guide connect.")
+    })?);
     if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Invalid scoped Local stdio grant".into());
     }

@@ -346,7 +346,8 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   await page.goto(url.origin + "/connection");
   await button("Connect Claude").click();
   await page.getByRole("heading", { name: "Connect Claude", exact: true }).waitFor();
-  await page.getByText("Approved tools use the accounts linked to their apps.", { exact: false }).waitFor();
+  await page.getByRole("dialog", { name: "Connect Claude", exact: true })
+    .getByText("Approved tools use the accounts linked to their apps.", { exact: false }).waitFor();
   await capture("desktop");
   assert.equal(requests.length, 0);
   const direct = button("Create 12-hour connection");
@@ -384,8 +385,18 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   );
   const settings = JSON.parse(await page.getByRole("textbox", { name: "Client settings", exact: true }).inputValue());
   assert.deepEqual(Object.values(settings.mcpServers.runtap.env), ["<scoped token>"]);
+  await page.evaluate(() => {
+    window.blockedCopy = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = () => new Promise(resolve => { window.completeCopy = resolve; });
+  });
+  await button("Copy client settings").click();
   await page.getByRole("checkbox", { name: "Keep another workspace connected" }).check();
   await page.getByRole("textbox", { name: "Workspace label" }).fill("Studio");
+  await page.evaluate(() => {
+    window.completeCopy();
+    navigator.clipboard.writeText = window.blockedCopy;
+  });
+  assert.equal(await page.locator("#agent-client-result [role=status]").innerText(), "");
   const renamed = JSON.parse(await page.getByRole("textbox", { name: "Client settings", exact: true }).inputValue());
   assert.deepEqual(renamed.mcpServers, { "runtap-studio": settings.mcpServers.runtap });
   await button("Copy token").click();
