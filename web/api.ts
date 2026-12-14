@@ -25,6 +25,7 @@ export async function api<T = void>(
 }
 
 export const appUrl = (app: string) => "/apps?" + new URLSearchParams({ app });
+export const appPageUrl = (app: string) => "/apps/" + encodeURIComponent(app) + "/page";
 export function runsUrl(app: string, run?: string, schedule?: string) {
   const query = new URLSearchParams({ app, view: "runs" });
   if (run) query.set("run", run);

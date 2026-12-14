@@ -47,9 +47,10 @@ workspace("Icon fallbacks", async ({ page, url, button, install }) => {
     await route.fulfill({ response, json: entries });
   });
   await page.goto(url.origin + "/apps");
+  await page.getByText("New app", { exact: true }).press("Enter");
   await checkIcon(page.getByRole("region", { name: "Sample app" }), 20);
   await button("Install Ledger").click();
-  await page.getByRole("link", { name: "Open app page" }).click();
+  await page.getByRole("link", { name: "App details" }).waitFor();
   await checkIcon(page.getByRole("link", { name: "Runtap apps" }), 24);
 });
 
@@ -268,7 +269,7 @@ workspace("Write a note", async ({ page, url, button }) => {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await button("Install Ledger").press("Enter");
-  await page.getByRole("link", { name: "Open app page" }).click();
+  await page.getByRole("link", { name: "App details" }).waitFor();
   const frame = page.frameLocator('iframe[title="App page"]');
   await frame.getByText("No notes yet.").waitFor();
   const message = "Check Monday’s GitHub digest";
@@ -278,6 +279,14 @@ workspace("Write a note", async ({ page, url, button }) => {
   await page.reload();
   await frame.getByText(message).waitFor();
   assert.equal(await frame.getByRole("listitem").count(), 1);
+  await page.getByRole("link", { name: "Runtap apps" }).click();
+  const launch = page.getByRole("link", { name: "Open ledger", exact: true });
+  await launch.getByText("ledger", { exact: true }).click();
+  await frame.getByText(message).waitFor();
+  await page.getByRole("link", { name: "App details" }).press("Enter");
+  await page.locator("#run-tool").waitFor();
+  await page.getByRole("link", { name: "Open app page" }).click();
+  await frame.getByText(message).waitFor();
   console.log("PASS first visit Ledger to app page, saved one note, reloaded and read back on mobile");
 });
 
@@ -286,6 +295,7 @@ workspace("Browse a populated workspace", async ({ page, url, button, capture, i
   await button("Install Ledger").waitFor();
   await capture("start");
   await button("Install Ledger").press("Enter");
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   for (const message of ["Ship the weekly changelog", "Check billing export on Monday", "Invite design to the beta"])
     cli("app", "call", "ledger", "record", "--input", JSON.stringify({ message }));
@@ -323,7 +333,7 @@ workspace("Browse a populated workspace", async ({ page, url, button, capture, i
     await page.waitForLoadState("networkidle");
     await capture(n);
     if (n === "apps") {
-      if ((await page.locator("#app-list li").count()) !== 1 || !(await button("ledger").isVisible()))
+      if ((await page.locator("#app-list li").count()) !== 1 || !(await button("Details for ledger").isVisible()))
         throw Error("Apps not separated");
     }
     if (n === "accounts") {

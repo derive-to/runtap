@@ -424,7 +424,7 @@ try {
   await operator.getByRole("button", { name: "Update group access" }).click();
   await operator.getByText("Group access updated.").waitFor();
   await member.getByRole("link", { name: "Apps" }).click();
-  await member.getByRole("button", { name: "ledger", exact: true }).click();
+  await member.getByRole("button", { name: "Details for ledger", exact: true }).click();
   assert.equal(await member.locator("#deployments").isVisible(), false);
   assert.equal(await member.getByRole("button", { name: "Make a copy", exact: true }).isVisible(), false);
   assert.equal(await member.locator("#group-share").isVisible(), false);
@@ -496,7 +496,8 @@ try {
   await member.bringToFront();
   await member.getByText(/You no longer have access to ledger/).waitFor({ timeout: 8000 });
   assert.equal(await member.locator("#app-workspace").count(), 0);
-  assert.equal(await member.getByRole("button", { name: "ledger", exact: true }).count(), 0);
+  assert.equal(await member.getByRole("button", { name: "Details for ledger", exact: true }).count(), 0);
+  assert.equal(await member.getByRole("link", { name: "Open ledger", exact: true }).count(), 0);
   assert.equal(await member.getByRole("button", { name: "Run tool", exact: true }).isVisible(), false);
   await screenshot(member, "member-access-removed");
   assert.equal(await member.getByRole("region", { name: "Sample app" }).count(), 0);
@@ -515,7 +516,7 @@ try {
   assert.equal((await (await api(member, origin, "/api/apps", "GET")).json()).length, 1);
   await assert.rejects(record("Denied on old grant after rejoin"));
   await operator.getByRole("link", { name: "Apps" }).click();
-  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Details for ledger", exact: true }).click();
   await operator.getByRole("button", { name: "Access", exact: true }).click();
   await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
   await operator.getByLabel("Group role").selectOption("editor");
@@ -717,7 +718,7 @@ try {
     tool: "list", input: {}, due_at: Date.now() + 5500,
   }, 201)).json();
   await operator.getByRole("link", { name: "Apps", exact: true }).click();
-  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Details for ledger", exact: true }).click();
   await operator.getByRole("button", { name: "Runs", exact: true }).click();
   const heldRow = operator.locator(`#run-${held.id}`);
   await heldRow.getByRole("button", { name: "Review run input", exact: true }).click();

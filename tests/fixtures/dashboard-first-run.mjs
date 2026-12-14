@@ -76,6 +76,8 @@ try {
   } else {
     await page.waitForFunction(() => !document.getElementById("install-ledger")?.disabled);
     await byButton("Install Ledger").press("Enter");
+    await page.frameLocator("iframe").getByText("No notes yet.").waitFor();
+    await byLink("App details").click();
   }
   await page.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
   await screenshot(page, "02-ledger");
@@ -118,12 +120,12 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await screenshot(page, "06-mobile-tool");
     await byLink("Apps").click();
-    await byButton("ledger").waitFor();
+    await byButton("Details for ledger").waitFor();
     await screenshot(page, "07-directory");
-    await byButton("ledger").click();
+    await byButton("Details for ledger").click();
     await run.waitFor();
     await page.goBack();
-    await byButton("ledger").waitFor();
+    await byButton("Details for ledger").waitFor();
     assert.equal(await run.count(), 0);
     await page.goForward();
     await run.waitFor();
@@ -131,19 +133,23 @@ try {
     const filter = page.getByRole("searchbox", { name: "Filter recent runs" });
     await filter.fill("ledger.list");
     const rows = page.locator("#run-list > li");
-    assert.equal(await rows.count(), 1);
+    await rows.nth(1).waitFor();
+    assert.deepEqual(await rows.getByText("ledger.list", { exact: true }).allTextContents(), ["ledger.list", "ledger.list"]);
+    assert.equal(await rows.count(), 2);
+    const latest = rows.first();
     await page.route("**/api/activity/*", route => route.fulfill({ status: 503 }), { times: 1 });
-    await rows.getByText("Inspect trace", { exact: true }).click();
-    await rows.getByRole("alert").waitFor();
+    await latest.getByText("Inspect trace", { exact: true }).click();
+    await latest.getByRole("alert").waitFor();
     await byButton("Retry trace").press("Enter");
-    await rows.getByText(/^Build |^No detailed trace/).waitFor();
+    await latest.getByText(/^Build |^No detailed trace/).waitFor();
     assert.equal(await rows.getByRole("alert").count(), 0);
-    assert.ok(await rows.locator("summary").evaluate(node => node === document.activeElement));
-    await rows.getByText(/Run ID/).waitFor();
+    assert.ok(await latest.locator("summary").evaluate(node => node === document.activeElement));
+    await latest.getByText(/Run ID/).waitFor();
     await filter.fill("ledger");
     assert.equal(await rows.locator("details[open]").count(), 1);
     await filter.fill("ledger.record");
     await rows.getByText("ledger.record", { exact: true }).waitFor();
+    assert.equal(await rows.count(), 1);
     assert.equal(await rows.locator("details[open]").count(), 0);
     await filter.fill("missing-tool");
     await byButton("Clear filter").click();
@@ -173,7 +179,7 @@ try {
       await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
       assert.equal(await byLink("Integrations").getAttribute("aria-current"), "page");
       await byLink("Apps").click();
-      await byButton("ledger").waitFor();
+      await byButton("Details for ledger").waitFor();
       assert.equal(await page.locator("#app-list li").count(), 1);
       await byLink("Connections").click();
       await byLink("Integrations").click();

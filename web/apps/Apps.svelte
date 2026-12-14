@@ -6,13 +6,14 @@
   import LoadingRows from "../ui/LoadingRows.svelte";
   import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { api, appUrl, RequestError } from "../api";
+  import { api, appPageUrl, appUrl, RequestError } from "../api";
   import { report, session } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
   import { localCatalog } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import Starter from "./Starter.svelte";
+  import Sample from "./Sample.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App, UnavailableApp } from "./model";
 
@@ -230,7 +231,7 @@
   <aside class="grid gap-4" aria-label="App directory">
     {#if apps}
       {#if apps.length}<AutomationSummary/>{/if}
-      {#if !appCount}<Starter integrationCount={apps.length}/>{/if}
+      {#if !appCount}<Starter installed={available}/>{/if}
     {:else if initialFailure}
       <div role="alert" class="stack justify-items-start">
         <p>Couldn’t load your apps. {initialFailure}</p>
@@ -246,23 +247,31 @@
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
-        <li class="flex items-center gap-2 py-1"><Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left" aria-label={name} aria-describedby={item.page ? undefined : "status-" + item.id} onclick={() => open(item.id)}>
-          <Mark {entry} app/>
-          <span class="min-w-0 flex-1 wrap-anywhere">
-            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>{name}</span>
-              {#if !item.page}
-                <Badge id={"status-" + item.id} variant={item.active ? "secondary" : "outline"}>
-                  {item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}
-                </Badge>
-              {/if}
+        {@const launch = item.page && !session.user?.restoring}
+        {@const subtitle = [
+          !item.owned ? "Shared with you" : item.page ? "" : entry?.description ?? "Custom tools",
+          name.toLowerCase() !== item.id.toLowerCase() && item.id,
+        ].filter(Boolean).join(" · ")}
+        <li class="flex items-center gap-2 py-1">
+          <Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left"
+            href={launch ? appPageUrl(item.id) : undefined} onclick={launch ? undefined : () => open(item.id)}
+            aria-label={launch ? "Open " + name : name} aria-describedby={item.page ? undefined : "status-" + item.id}>
+            <Mark {entry} app/>
+            <span class="min-w-0 flex-1 wrap-anywhere">
+              <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>{name}</span>
+                {#if !item.page}
+                  <Badge id={"status-" + item.id} variant={item.active ? "secondary" : "outline"}>
+                    {item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}
+                  </Badge>
+                {/if}
+              </span>
+              {#if subtitle}<small class="block font-normal">{subtitle}</small>{/if}
             </span>
-            <small class="block font-normal">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "App" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
-          </span>
-          {#if !item.page}<ChevronRight class="text-muted-foreground" size={15}/>{/if}
-        </Button>
-          {#if item.page}
-            <Button variant="outline" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</Button>
+            <ChevronRight class="text-muted-foreground" size={15}/>
+          </Button>
+          {#if launch}
+            <Button variant="outline" size="sm" aria-label={"Details for " + name} onclick={() => open(item.id)}>Details</Button>
           {/if}
         </li>
       {/each}
@@ -273,11 +282,10 @@
     {#if filter && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options" class="group w-full max-w-sm">
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
-      {#if appCount || !apps?.length}
-        <div class="my-3 rounded-lg bg-muted/60 p-4">
-          <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
-        </div>
-      {/if}
+      <div class="my-3 rounded-lg bg-muted/60 p-4">
+        <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
+      </div>
+      {#if !appCount && apps?.length}<Sample/>{/if}
       <form id="create-app" method="post" onsubmit={create} aria-labelledby="git-title">
         <div class="space-y-1">
           <h3 id="git-title" class="text-sm">Deploy from Git</h3>

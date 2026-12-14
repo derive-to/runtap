@@ -12,6 +12,6 @@ export function activeGrants(source: () => Grant[]) {
   return () => current;
 }
 
-export function workspaceGrants(grants: Grant[], url: string) {
-  return grants.filter(grant => grant.workspace && (grant.transport === "stdio" || grant.audience === url));
+export function grantsForServer(grants: Grant[], url: string) {
+  return grants.filter(grant => grant.transport === "stdio" || grant.audience === url);
 }

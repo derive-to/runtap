@@ -27,7 +27,7 @@
   import mark from "./runtap.svg";
   import Logo from "./ui/logo.svelte";
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
-  import { api, appPath, appUrl, errorMessage, RequestError } from "./api";
+  import { api, appPageUrl, appPath, appUrl, errorMessage, RequestError } from "./api";
   import { session } from "./session.svelte";
   import { displayName, type App, type Manifest, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
@@ -319,7 +319,7 @@
                           {label}{matches.length > 1 || app.id !== entry.id ? " · " + app.id : ""} <ArrowUpRight/>
                         </Button>
                       {/if}
-                      <Button variant={tool || needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
+                      <Button variant={tool || needsAccount ? "ghost" : "outline"} size="sm" href={app.page && !session.user?.restoring ? appPageUrl(app.id) : appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
                       {#if connection?.total}
                         <Button size="sm" variant={!tool && needsAccount ? "outline" : "ghost"} href={tool ? toolUrl(app.id, tool, "access") : appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
                       {/if}

@@ -6,7 +6,7 @@
   import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
   import { onDestroy, untrack } from "svelte";
-  import { api, appPath, RequestError, workflowTarget } from "../api";
+  import { api, appPageUrl, appPath, RequestError, workflowTarget } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
   import { report, session } from "../session.svelte";
   import type { App, Manifest } from "./model";
@@ -126,7 +126,7 @@
       <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
         {#if !handoff}<Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
         {#if manifest?.page}
-          <Button id="open-app-page" href={`/apps/${encodeURIComponent(app.id)}/page`}>Open app page <ArrowUpRight size={15}/></Button>
+          <Button id="open-app-page" href={appPageUrl(app.id)}>Open app page <ArrowUpRight size={15}/></Button>
         {/if}
       </div>
     {/if}

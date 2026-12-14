@@ -87,8 +87,9 @@ For unattended work while your laptop sleeps, [self-host on Linux](SELF-HOST.md)
 
 ### Work offline
 
-In an empty workspace, choose **Install Ledger** on the sample app card, run `record` with a message,
-then run `list`. To create a separate ledger from Terminal, select the local
+Choose **Install Ledger** on the sample app card. If you already use integrations,
+open **New app** to find the sample. Write a note and choose **Save note**.
+Reopen Ledger from **Apps** to see it again. To create a separate ledger from Terminal, select the local
 workspace even if you previously signed in to a server.
 
 ```sh

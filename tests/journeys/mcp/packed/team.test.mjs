@@ -30,15 +30,26 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   };
   install("github", "github-eng");
   await go("/apps");
-  await page.getByText("Build your first app").waitFor();
+  const home = page.getByRole("region", { name: "Your integrations" });
+  await home.getByText("GitHub", { exact: true }).waitFor();
   assert.equal(await page.locator("#app-list li").count(), 0);
-  await page.getByRole("button", { name: "Install Ledger" }).waitFor();
-  const connections = page.getByRole("link", { name: "1 integration", exact: true });
+  assert.equal(await page.getByRole("button", { name: "Install Ledger" }).count(), 0);
+  const connections = home.getByRole("link", { name: /GitHub.*1 integration/ });
   assert.equal(await connections.count(), 1);
   assert.equal(await connections.getAttribute("href"), "/accounts");
-  await page.getByRole("region", { name: "Build your first app" }).getByRole("button", { name: "Copy prompt" }).waitFor();
+  await home.getByRole("link", { name: "Connect an agent" }).waitFor();
   await capture("integration-only");
-  console.log("PASS integration-only workspace offers first app, no provider rows");
+  await page.getByText("New app", { exact: true }).press("Enter");
+  await page.getByRole("button", { name: "Install Ledger" }).waitFor();
+  await page.getByRole("button", { name: "Copy prompt" }).waitFor();
+  const grant = await api("mcp/stdio-grants", { tools: [{ app: "github-eng", tool: "get_public_repository" }] });
+  await go("/apps");
+  await home.getByRole("link", { name: "Manage agent access" }).waitFor();
+  assert.equal(await home.getByRole("link", { name: "Connect an agent" }).count(), 0);
+  assert.equal(await home.getByRole("link", { name: "View activity" }).getAttribute("href"), "/activity");
+  await capture("integration-agent");
+  await api("mcp/grants/" + grant.id, undefined, "DELETE");
+  console.log("PASS integration-only home recognizes scoped access. Activity and permissions are primary, creating an app is optional.");
   const app = "project";
   const files = {
     "app.ts": `import {defineApp} from '@runtap/sdk'; export default defineApp({
@@ -63,8 +74,8 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   const { member, subject } = await invite(page, browser, origin);
   await api("apps/github-eng/members/" + subject, { role: "user" }, "PUT");
   await member.goto(origin + "/apps");
-  const start = member.getByRole("region", { name: "Build your first app" });
-  await start.getByRole("link", { name: "1 integration" }).waitFor();
+  const start = member.getByRole("region", { name: "Your integrations" });
+  await start.getByRole("link", { name: /GitHub.*1 integration/ }).waitFor();
   await member.getByText("New app", { exact: true }).click();
   assert.equal(await member.getByRole("button", { name: /Copy prompt/ }).count(), 1);
   assert.equal(await member.getByRole("searchbox", { name: "Find an integration" }).count(), 0);
@@ -143,6 +154,7 @@ workspace("Operate a busy workspace", async ({ page, url, api, browser, out, cap
   await page.goto(url.href);
   await page.getByText("Install Ledger", { exact: true }).waitFor();
   await page.locator("#install-ledger").click();
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   const app = "project";
   const files = {

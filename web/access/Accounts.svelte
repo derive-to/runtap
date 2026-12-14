@@ -5,7 +5,7 @@
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
   import { onMount } from "svelte";
-  import { api, appUrl, RequestError } from "../api";
+  import { api, appPageUrl, appUrl, RequestError } from "../api";
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
@@ -139,7 +139,7 @@
             {:else if app?.integration}
               <Button variant="outline" size="sm" href={appUrl(id)}>View tools</Button>
             {:else if app}
-              <Button variant="outline" size="sm" href={appUrl(id)}>Open app</Button>
+              <Button variant="outline" size="sm" href={app.page && !session.user?.restoring ? appPageUrl(id) : appUrl(id)}>Open app</Button>
             {/if}
           </div>
           {#each agents ?? [] as [grant, scopes] (grant.id)}

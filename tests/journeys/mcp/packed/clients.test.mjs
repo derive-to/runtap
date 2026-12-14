@@ -4,6 +4,7 @@ import { workspace } from "./workspace.mjs";
 workspace("Register a custom agent", async ({ page, button, url, api }) => {
   await page.goto(url.href);
   await button("Install Ledger").press("Enter");
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   await page.goto(url.origin + "/connection");
   await page.getByText("Advanced setup", { exact: true }).press("Enter");

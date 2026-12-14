@@ -95,6 +95,7 @@ workspace("Dense workspace", async ({ page, url, button, cli, out }) => {
     else assert.ok(rect.height <= 36);
   }
   await sample.press("Enter");
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   for (let i = 1; i <= 5; i++) cli("app", "copy", "ledger", "notes-" + i);
   await page.goto(url.origin + "/apps");
@@ -212,6 +213,7 @@ workspace("Recover from failures", async ({ page, url, button, cli, out, capture
   await button("Retry loading apps").click();
   await button("Install Ledger").waitFor();
   await button("Install Ledger").click();
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   cli("app", "call", "ledger", "record", "--input", JSON.stringify({ message: "Draft the release notes" }));
   const delay = Promise.withResolvers();

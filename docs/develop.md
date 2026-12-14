@@ -86,7 +86,8 @@ Run `runtap init updates --page` to start with a working dashboard. In
 `updates`, try `runtap check record --input '{"message":"Test"}'`. Commit the
 files and run `runtap deploy --new`. Save a persistent note with
 `runtap app call updates record --input '{"message":"First update"}'`.
-Open **Apps → updates → Open app page** in the same workspace.
+Choose **updates** in **Apps** to open the dashboard. Use **App details**
+to run individual tools, view runs or manage the deployment.
 
 Edit `page.html` to change the view and `app.ts` to add tools. The page is
 sandboxed. Use the included `call(tool, input)` helper to invoke this

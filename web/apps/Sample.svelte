@@ -2,7 +2,7 @@
   import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
-  import { api, appUrl, errorMessage, RequestError } from "../api";
+  import { api, appPageUrl, errorMessage, RequestError } from "../api";
   import { report } from "../session.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
@@ -14,7 +14,7 @@
     installing = true;
     try {
       const app = await api<{ id: string }>("/api/catalog/install", "POST", { entry: entry.id, id: entry.id });
-      location.assign(appUrl(app.id));
+      location.assign(appPageUrl(app.id));
     } catch (error) {
       if (error instanceof RequestError && [404, 409].includes(error.status)) {
         location.assign("/catalog?" + new URLSearchParams({ install: entry.id }));

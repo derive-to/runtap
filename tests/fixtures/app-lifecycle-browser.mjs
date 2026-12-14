@@ -224,7 +224,7 @@ try {
   await page.getByRole("link", { name: "Back to apps" }).click();
   await unavailable.waitFor();
   assert.equal(await page.getByRole("button", { name: "reserved-name" }).count(), 0);
-  await page.getByRole("button", { name: "board", exact: true }).click();
+  await page.getByRole("button", { name: "Details for board", exact: true }).click();
   await settings.waitFor();
   assert.equal(await page.getByLabel("Switch app", { exact: true }).count(), 0);
   const integrations = await json("/api/apps?connections=true", "GET", undefined, 200);
@@ -304,7 +304,7 @@ try {
   await page.getByRole("button", { name: "Confirm delete app" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
-  const deleted = page.getByRole("button", { name: "Runtime Board", exact: true });
+  const deleted = page.locator("#app-list li").filter({ hasText: "Runtime Board" });
   assert.equal(await deleted.count(), 0);
   const delivered = page.waitForResponse(response => response.url() === origin + "/api/apps" && response.request() === stale);
   await release();

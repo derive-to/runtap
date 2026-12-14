@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { activeGrants, workspaceGrants } from "./grants.svelte";
+  import { activeGrants, grantsForServer } from "./grants.svelte";
   import Label from "../ui/label.svelte";
   import Checkbox from "../ui/checkbox.svelte";
   import Card from "../ui/card.svelte";
@@ -112,7 +112,7 @@
 
   let grantsRead = 0;
   let grantsStale = $state(false);
-  const workspace = $derived(workspaceGrants(grants, mcpUrl));
+  const workspace = $derived(grantsForServer(grants, mcpUrl).filter(grant => grant.workspace));
   const authorized = $derived(!grantsStale && workspace.length > 0);
   async function loadGrants() {
     const current = ++grantsRead;
