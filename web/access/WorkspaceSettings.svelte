@@ -6,7 +6,8 @@
   import { api, errorMessage } from "../api";
   import { session, type Instance } from "../session.svelte";
 
-  let name = $state(session.instance!.name);
+  let draft = $state<string>();
+  const name = $derived(draft ?? session.instance!.name);
   let picker: HTMLInputElement;
   let status = $state("");
   let iconStatus = $state("");
@@ -14,9 +15,7 @@
   let uploading = $state(false);
 
   async function reload() {
-    const updated = await api<Instance>("/api/instance");
-    session.instance = updated;
-    return updated;
+    session.instance = await api<Instance>("/api/instance");
   }
 
   async function save(event: SubmitEvent) {
@@ -26,7 +25,8 @@
     status = "";
     try {
       await api("/api/instance", "PUT", { name });
-      name = (await reload()).name;
+      await reload();
+      draft = undefined;
       status = "Workspace name saved.";
     } catch (error) {
       status = errorMessage(error);
@@ -91,7 +91,8 @@
   <form method="post" onsubmit={save}>
     <Label for="workspace-name">Workspace name</Label>
     <div class="flex flex-wrap items-center gap-2">
-      <Input id="workspace-name" class="min-w-36 flex-1" placeholder="Runtap" maxlength={96} bind:value={name} oninput={() => status = ""}/>
+      <Input id="workspace-name" class="min-w-36 flex-1" placeholder="Runtap" maxlength={96} disabled={saving}
+        value={name} oninput={event => { draft = event.currentTarget.value; status = ""; }}/>
       <Button type="submit" disabled={saving || (name.trim() || "Runtap") === session.instance!.name}>Save changes</Button>
     </div>
     <p class="muted">Members and new agent connections see this name. Existing connections keep working.</p>

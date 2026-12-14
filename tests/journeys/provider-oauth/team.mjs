@@ -228,7 +228,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   console.log("PASS two independent consents, two provider identities, explicit custom app reuse and cross-user linking denied");
 
   await button(admin, "Remove Member from Finance").click();
-  await admin.getByText("Can no longer connect", { exact: true }).waitFor();
+  await admin.getByText("Can no longer request these permissions", { exact: true }).waitFor();
   await admin.getByText("Existing personal accounts stay connected.", { exact: true }).waitFor();
   await button(admin, "Remove member").click();
   await button(admin, "Remove Member from Finance").waitFor({ state: "detached" });
@@ -264,8 +264,22 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await form.getByLabel("Approved API origin").last().fill(registration.access[0].resource);
   await form.getByLabel("Approved scopes, separated by spaces").last().fill("work:write work:read");
   await form.getByLabel("Who can connect").last().selectOption("everyone");
+  await button(admin, "Add another permission set").click();
+  await form.getByLabel("Approved API origin").last().fill(registration.access[0].resource);
+  await form.getByLabel("Approved scopes, separated by spaces").last().fill("work:audit");
+  await form.getByLabel("Who can connect").last().selectOption("groups");
+  await form.getByLabel("Finance", { exact: true }).last().check();
   await button(admin, "Save OAuth client").click();
   await text(admin, "OAuth client saved.").waitFor();
+  await admin.goto(groups);
+  await button(admin, "Remove Morgan from Finance").click();
+  const review = admin.getByRole("list", { name: "Integration permissions" });
+  await review.getByText("Can still request these permissions", { exact: true }).waitFor();
+  const entries = await review.getByRole("listitem").allInnerTexts();
+  assert.equal(entries.length, 2);
+  assert(entries.some(row => row.includes("work:read") && row.includes("Can still request")));
+  assert(entries.some(row => row.includes("work:audit") && row.includes("Can no longer request")));
+  await capture(admin, "group-permissions", 390);
   await admin.goto(inbox);
   await button(admin, "Set up for workspace").click();
   await form.getByLabel("Who can connect").selectOption("private");

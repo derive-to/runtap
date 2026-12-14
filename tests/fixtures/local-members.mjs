@@ -300,9 +300,18 @@ try {
   await api(operator, directPath, "PUT", { role: null }, 204);
   await removeMember.click();
   await operator.getByText("Loses access", { exact: true }).waitFor();
+  const colleague = await operator.context().newPage();
+  await colleague.goto(operator.url());
+  await button(colleague, "Remove Fixture member from Reviewers").click();
+  await button(colleague, "Remove member").click();
+  await colleague.getByText("Removed Fixture member from Reviewers.", { exact: true }).waitFor();
+  await colleague.close();
   await confirmRemoval.click();
+  await operator.getByText("Membership already changed. The list is up to date.", { exact: true }).waitFor();
   await removeMember.waitFor({ state: "detached" });
   await addMember.waitFor();
+  assert.equal(await addMember.inputValue(), "");
+  assert.equal(await button(operator, "Add member to Reviewers").count(), 0);
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await member.bringToFront();
   await member.getByText(/You no longer have access to ledger/).waitFor();

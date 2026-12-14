@@ -36,7 +36,10 @@ pub(crate) fn routes() -> Router<HostState> {
             get(member_impact).delete(revoke).patch(change_role),
         )
         .route("/api/members/{id}/apps/{app}", put(reassign))
-        .route("/api/members/{id}/invite", post(renew_invite))
+        .route(
+            "/api/members/{id}/invite",
+            post(renew_invite).delete(cancel_invite),
+        )
         .merge(super::groups::web::routes())
         .merge(profile::routes())
 }
@@ -217,6 +220,18 @@ async fn renew_invite(
     let users = state.users().clone();
     let issued = member_admin(move || users.renew_member_invite(&actor, &id, now_secs())).await?;
     Ok((StatusCode::CREATED, Json(invitation(&state, issued))))
+}
+
+async fn cancel_invite(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(id): Path<String>,
+) -> Reply<StatusCode> {
+    if member_admin(move || state.users().cancel_member_invite(&actor, &id)).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::CONFLICT)
+    }
 }
 
 fn invitation(state: &Host, issued: Invite) -> Value {

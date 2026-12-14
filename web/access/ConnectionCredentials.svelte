@@ -21,7 +21,8 @@
   let copyRevision = 0;
   let format = $state("MCP JSON");
   let override = $state("");
-  const name = $derived(serverName(session.instance!.name, override));
+  const workspace = session.instance!.name;
+  const name = $derived(serverName(workspace, override));
   const client = $derived(desktop ? "Claude" : format);
   const usesEnv = $derived(client === "Codex" || client === "Claude Code");
   const base = $derived(url ? "RUNTAP_MCP_HTTP_TOKEN" : launch?.token_env ?? "RUNTAP_MCP_STDIO_TOKEN");

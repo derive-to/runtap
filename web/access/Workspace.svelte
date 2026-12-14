@@ -5,7 +5,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
-  import { api } from "../api";
+  import { api, RequestError } from "../api";
   import { accountActions, session } from "../session.svelte";
   import { ChevronDown } from "@lucide/svelte";
   import GroupAccess from "./GroupAccess.svelte";
@@ -126,6 +126,18 @@
 
   const count = (n: number, noun: string) => n ? `${n} ${noun}${n === 1 ? "" : "s"}` : "";
 
+  async function cancelInvitation(member: Member) {
+    if (!confirm(`Cancel the invitation for ${member.label}?`)) return;
+    try {
+      await api(memberPath(member) + "/invite", "DELETE");
+      session.message = "Invitation cancelled.";
+    } catch (error) {
+      if (!(error instanceof RequestError && error.status === 409)) throw error;
+      session.message = "This invitation is no longer pending. The member list has been updated.";
+    }
+    await refreshMember(member);
+  }
+
   async function revoke(member: Member) {
     const { access, work } = await api<Impact>(memberPath(member));
     const links = [count(access.groups, "group membership"), count(access.agents, "agent connection"),
@@ -133,13 +145,13 @@
     const jobs = work && [count(work.schedules, "schedule"), count(work.queued, "queued run")].filter(Boolean);
     if (!confirm([
       `Revoke access for ${member.label}?`,
-      member.active ? "This signs them out and removes their access permanently." : "This invalidates their invitation.",
+      "This signs them out and removes their access permanently.",
       links.length && `Removes ${links.join(", ")}.`,
       !work ? "Couldn’t count their work. Their schedules and queued work will stop." : jobs?.length && `Stops ${jobs.join(" and ")}.`,
       work?.subscriptions && `Stops ${count(work.subscriptions, "webhook")} here. Remove the corresponding subscriptions at the provider.`,
       work?.in_flight && `${count(work.in_flight, "run")} may still finish. Check the destination before retrying.`,
       access.apps && `Keeps ${count(access.apps, "app")} and all app data. The operator can assign new owners here.`,
-      member.active && "Work that runs as an app can continue. Replace any shared accounts it needs.",
+      "Work that runs as an app can continue. Replace any shared accounts it needs.",
     ].filter(Boolean).join("\n\n"))) return;
     const result = await api<{ cleanup_pending?: boolean } | undefined>(memberPath(member), "DELETE");
     if (invite?.id === member.id) await clearInvite(member.id);
@@ -240,13 +252,14 @@
                   <NativeSelect aria-label={`Role for ${member.label}`} value={member.role} disabled={pending[member.id]} onchange={event => changeRole(member, event.currentTarget)}>
                     <option value="member">Member</option><option value="admin">Admin</option>
                   </NativeSelect>
+                  <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>
                 {:else}
                   <Button variant="outline" type="button" aria-label={`Renew invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={event => {
                     const trigger = event.currentTarget;
                     void action(member.id, async () => showInvite(await api<Invite>(memberPath(member) + "/invite", "POST"), member.label, trigger));
                   }}>Renew invitation</Button>
+                  <Button variant="outline" type="button" aria-label={`Cancel invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => cancelInvitation(member))}>Cancel invitation</Button>
                 {/if}
-                <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>
               </div>
             {/if}
             {#each member.recovery ?? [] as app (app.app)}

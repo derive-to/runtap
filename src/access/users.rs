@@ -258,17 +258,25 @@ impl Users {
     ) -> Result<Invite> {
         self.write(|tx| {
             require_operator(tx, operator)?;
-            let pending: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM hosted_users WHERE id=?1 AND operator=0
-               AND sign_in_hash IS NULL AND revoked_at IS NULL
-               AND NOT EXISTS(SELECT 1 FROM hosted_oidc_identities WHERE user=?1))",
-                [subject],
-                |row| row.get(0),
-            )?;
-            if !pending {
+            if !pending_member(tx, subject)? {
                 return Err(UserError::Denied);
             }
             issue_invite(tx, subject.to_owned(), Some(operator.subject()), now)
+        })
+    }
+
+    pub(super) fn cancel_member_invite(&self, actor: &Principal, subject: &str) -> Result<bool> {
+        self.write(|tx| {
+            require_operator(tx, actor)?;
+            if !pending_member(tx, subject)? {
+                return Ok(false);
+            }
+            tx.execute("DELETE FROM hosted_invites WHERE subject=?1", [subject])?;
+            tx.execute(
+                "UPDATE hosted_users SET revoked_at=?2 WHERE id=?1",
+                params![subject, now_secs()],
+            )?;
+            Ok(true)
         })
     }
 
@@ -633,6 +641,15 @@ fn reset_sign_in(
     )?;
     invalidate_sessions(db, &subject)?;
     issue_invite(db, subject, inviter, now)
+}
+
+fn pending_member(db: &Connection, subject: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM hosted_users WHERE id=?1 AND operator=0 AND revoked_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM hosted_active_users WHERE id=?1))",
+        [subject],
+        |row| row.get(0),
+    )
 }
 
 fn issue_invite(

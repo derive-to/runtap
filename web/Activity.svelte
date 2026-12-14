@@ -23,7 +23,7 @@
   const query = new URLSearchParams(location.search);
   const instance = $derived(session.operator && query.get("view")==="workspace");
   const diagnostics = $derived(session.operator && query.get("view")==="diagnostics");
-  const views = [["","My activity"],["?view=workspace","Workspace activity"],["?view=diagnostics","Diagnostics"]];
+  const views = [["","My activity"],["?view=workspace","Workspace","Workspace activity"],["?view=diagnostics","Diagnostics"]];
   const active = $derived(diagnostics ? views[2][0] : instance ? views[1][0] : "");
   let hours = $state(["24","168"].includes(query.get("hours") ?? "") ? query.get("hours")! : "1");
   let signal = $state(query.get("signal")==="logs" ? "logs" : "requests");
@@ -133,8 +133,8 @@
 <section id="activity" class="stack">
   {#if session.operator}
     <nav id="activity-views" class="tabs mb-0" aria-label="Activity views">
-      {#each views as [suffix,label]}
-        <Button variant="tab" size="compact" aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</Button>
+      {#each views as [suffix,label,description]}
+        <Button variant="tab" size="compact" aria-label={description} aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</Button>
       {/each}
     </nav>
   {/if}

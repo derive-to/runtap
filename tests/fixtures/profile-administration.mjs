@@ -179,10 +179,26 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(member, origin, app + "/everyone", "PUT", { enabled: false }, 404);
 
   await operator.goto(origin + "/workspace");
-  await operator.getByLabel("Name", exact).fill("New instance member");
+  await operator.getByLabel("Name", exact).fill("New member");
   await button(operator, "Create invitation").click();
   await invite.waitFor();
   const newMember = await signUp(await invite.textContent(), undefined, "Fixture Research");
+  operator.once("dialog", dialog => dialog.accept());
+  await button(operator, "Cancel invitation for New member").click();
+  await operator.getByText("This invitation is no longer pending. The member list has been updated.", exact).waitFor();
+  await button(operator, "Revoke New member").waitFor();
+  await api(newMember, origin, "/api/session", "GET");
+  await operator.getByLabel("Name", exact).fill("Cancelled invite");
+  await button(operator, "Create invitation").click();
+  await invite.waitFor();
+  const cancelled = new URLSearchParams(new URL(await invite.textContent()).hash.slice(1));
+  operator.once("dialog", dialog => dialog.accept());
+  await button(operator, "Cancel invitation for Cancelled invite").click();
+  await invite.waitFor({ state: "detached" });
+  await api(operator, origin, "/api/enroll", "POST", {
+    subject: cancelled.get("enroll"), key: cancelled.get("invite"),
+  }, 401);
+  console.log("PASS cancelling an invitation blocks enrollment and cannot revoke a member who already joined");
   await api(newMember, origin, app + "/tools/list", "POST", {});
   await api(newMember, origin, app + "/source", "GET", undefined, 404);
   await operator.goto(origin + "/apps?app=everyone-ledger&view=access");

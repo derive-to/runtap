@@ -10,18 +10,40 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
   await sharedRegistration(origin, operator, member, operatorId, memberId);
   await member.goto(origin + "/connection");
   await member.getByRole("link", { name: "Runtap", exact: true }).waitFor();
+  await operator.goto(origin + "/workspace?view=general");
+  const name = operator.getByLabel("Workspace name", { exact: true });
+  await name.waitFor();
+  assert.equal(await name.inputValue(), "Runtap");
   await operator.bringToFront();
   const rename = await operator.request.put(origin + "/api/instance", {
     headers: { Origin: origin }, data: { name: "Acme Labs" },
   });
   assert.equal(rename.status(), 204);
+  await operator.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await operator.getByRole("link", { name: "Acme Labs", exact: true }).waitFor();
+  assert.equal(await name.inputValue(), "Acme Labs");
+  assert.ok(await operator.getByRole("button", { name: "Save changes" }).isDisabled());
   await member.bringToFront();
   await member.evaluate(() => window.dispatchEvent(new Event("focus")));
   await member.getByRole("link", { name: "Acme Labs", exact: true }).waitFor();
   assert.equal(await member.title(), "Connections · Acme Labs");
   await member.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await member.getByText(`codex mcp add runtap-acme-labs --url '${origin}/mcp'`, { exact: true }).waitFor();
+  const renameWhileConnecting = async workspace => {
+    await name.fill(workspace);
+    await operator.getByRole("button", { name: "Save changes" }).click();
+    await operator.getByRole("link", { name: workspace, exact: true }).waitFor();
+    await member.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await member.getByRole("link", { name: workspace, exact: true, includeHidden: true }).waitFor();
+  };
+  await renameWhileConnecting("Derive");
+  await member.getByText("Already added?", { exact: true }).click();
+  await member.getByText("codex mcp login runtap-acme-labs", { exact: true }).waitFor();
   await member.getByRole("button", { name: "Close", exact: true }).click();
+  await member.getByRole("button", { name: "Connect Codex", exact: true }).click();
+  await member.getByText(`codex mcp add runtap-derive --url '${origin}/mcp'`, { exact: true }).waitFor();
+  await member.getByRole("button", { name: "Close", exact: true }).click();
+  await renameWhileConnecting("Acme Labs");
   console.log("PASS a returning member sees the renamed workspace and fresh agent suggestion without reloading");
   const created = await member.request.post(origin + "/api/apps", { headers: { Origin: origin }, data: { id: "brief" } });
   assert.equal(created.status(), 201);

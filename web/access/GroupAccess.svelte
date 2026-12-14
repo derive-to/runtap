@@ -51,6 +51,7 @@
 
   async function change() {
     if (!member || !access?.revision || access.included !== removing) return;
+    const removingBefore = removing;
     try {
       await api(path + "/members/" + encodeURIComponent(member.id), removing ? "DELETE" : "PUT",
         undefined, undefined, { "If-Match": `"${access.revision}"` });
@@ -62,6 +63,10 @@
     }
     await load();
     await tick();
+    if (selected && removing !== removingBefore) {
+      selected = "";
+      notice = "Membership already changed. The list is up to date.";
+    }
     if (document.activeElement === document.body) document.getElementById("group-select")?.focus();
   }
 
@@ -135,22 +140,27 @@
           <p class="muted">{impact(app)}</p>
         </div>
       {/each}
-      {#each access.integrations as setup}
-        <div>
-          <a class="font-medium underline-offset-4 hover:underline" href="/accounts#provider-client-settings">
-            <bdi>{setup.label}</bdi> <ArrowUpRight size={13} class="inline text-muted-foreground" aria-hidden="true"/>
-          </a>
-          <p class="muted">{setup.retained ? (removing ? "Can still connect" : "Can already connect")
-            : removing ? "Can no longer connect" : "Can connect a personal account"}</p>
-          <details class="text-xs text-muted-foreground">
-            <summary class="text-xs">Permissions</summary>
-            <p>{setup.resource}</p>
-            {#if setup.profile_origin}<p>{setup.profile_origin}</p>{/if}
-            <p>{setup.scopes.join(", ")}</p>
-          </details>
-        </div>
-      {/each}
-      {#if removing && access.integrations.length}<p>Existing personal accounts stay connected.</p>{/if}
+      {#if access.integrations.length}
+        <ul aria-label="Integration permissions" class="grid gap-3">
+          {#each access.integrations as setup}
+            <li>
+              <a class="font-medium underline-offset-4 hover:underline" href="/accounts#provider-client-settings">
+                <bdi>{setup.label}</bdi> <ArrowUpRight size={13} class="inline text-muted-foreground" aria-hidden="true"/>
+              </a>
+              <p class="text-xs text-muted-foreground">
+                {setup.resource} · {setup.scopes.join(", ") || "Provider defaults"}
+                {#if setup.profile_origin} · Profile from {setup.profile_origin}{/if}
+              </p>
+              <p>{setup.retained ? (removing ? "Can still request these permissions" : "Can already request these permissions")
+                : removing ? "Can no longer request these permissions" : "Can connect a personal account"}</p>
+            </li>
+          {/each}
+        </ul>
+        {#if removing}<p>Existing personal accounts stay connected.</p>{/if}
+      {/if}
+      {#if removing && access.apps.some(app => app.role === "editor" && app.remaining?.role !== "editor")}
+        <p>Where editing ends, shared accounts this member linked are unlinked and their deployment tokens are revoked. Rejoining won’t restore them.</p>
+      {/if}
       <small class="block text-muted-foreground">
         {access.apps.length || access.integrations.length ? "Only apps and integration setups you manage appear here." : "No apps or integration setups you manage use this group."}
       </small>

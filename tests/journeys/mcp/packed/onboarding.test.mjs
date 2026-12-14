@@ -61,13 +61,16 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
     await dialog.getByText(command, { exact: true }).waitFor();
     assert.equal(await dialog.getByRole("checkbox").count(), 0);
     assert.equal(await server.isVisible(), false);
+    await dialog.getByText("Use a different name if this one is taken.", { exact: true }).waitFor();
     await edit.press("Enter");
     for (const [label, expected] of [
       ["Design team", "runtap-design-team"],
       [" RUNTAP-Désign__Team #2!", "runtap-design-team-2"],
       ["! ; ()", "runtap"],
       ["runtap-a' && echo $(hi)", "runtap-a-echo-hi"],
-      ["abcdefghijklmnopqrstuvwxyz", "runtap-abcdefghijklmnopqrstuvwx"],
+      ["abcdefghijklmnopqrstuvwxyz", "runtap-abcdefghijklmnopqrstuvwxyz"],
+      ["Acme Labs Customer Deployments East", "runtap-acme-labs-customer-deployments-east"],
+      ["Acme Labs Customer Deployments West", "runtap-acme-labs-customer-deployments-west"],
       ["", "runtap"],
     ]) {
       await server.fill(label);

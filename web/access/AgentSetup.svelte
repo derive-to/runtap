@@ -18,7 +18,8 @@
   let dialog = $state<HTMLDialogElement>();
   let selected = $state<Agent>();
   let override = $state("");
-  const name = $derived(serverName(session.instance!.name, override));
+  let workspace = $state("");
+  const name = $derived(serverName(workspace, override));
   let existing = $state.raw<Set<string>>();
   const approvals = $derived(existing && grants?.filter(grant => grant.automatic && !existing?.has(grant.id)).length);
 
@@ -47,6 +48,7 @@
       await tick();
     }
     override = "";
+    workspace = session.instance!.name;
     selected = agent;
     await tick();
     dialog?.showModal();
@@ -87,7 +89,7 @@
       <img class="size-6" src={selected.logo} alt=""/>
       <div class="min-w-0 wrap-anywhere">
         <h2 id="setup-title">Connect {agent}</h2>
-        {#if session.instance?.name && session.instance.name !== "Runtap"}<small><bdi>{session.instance.name}</bdi></small>{/if}
+        {#if workspace !== "Runtap"}<small><bdi>{workspace}</bdi></small>{/if}
       </div>
       <Button class="-mr-1 ml-auto" variant="ghost" size="icon" aria-label="Close" onclick={() => dialog?.close()}><X/></Button>
     </div>
