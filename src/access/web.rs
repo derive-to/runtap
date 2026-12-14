@@ -22,6 +22,10 @@ pub(crate) fn routes() -> Router<HostState> {
         .route("/api/accounts", get(list).post(add))
         .route("/api/accounts/{id}", put(update).delete(remove))
         .route(
+            "/api/accounts/{id}/impact",
+            get(super::accounts::impact::read),
+        )
+        .route(
             "/api/apps/{id}/accounts/{slot}",
             get(linked).put(link).post(connect),
         )

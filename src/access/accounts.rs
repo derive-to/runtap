@@ -5,6 +5,7 @@ pub(crate) use deploy_tokens::{
 };
 mod event_access;
 mod health;
+pub(super) mod impact;
 mod vault;
 pub(crate) use health::{AccountHealth, HealthBinding, HealthCheck, HealthState};
 pub use vault::VaultKey;

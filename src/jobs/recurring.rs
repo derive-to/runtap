@@ -92,6 +92,12 @@ pub struct ScheduledStep {
     pub approval_required: bool,
 }
 
+impl ScheduledStep {
+    pub(crate) fn selected_accounts(&self) -> Option<&super::ApprovalBindings> {
+        self.selected_accounts.as_ref()
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct RecurringSchedule {
     pub id: String,
