@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use crate::{
     access::{
         Accounts,
+        oauth::OAuth,
         users::{User, UserError, UserRole, Users, now_secs},
     },
     mcp,
@@ -308,7 +309,8 @@ async fn oidc_provider_and_chromium() {
     let dispatch = Arc::new(mcp::PublishedTools::for_host(&state).unwrap());
     let routes = router(
         state,
-        mcp::routes(accounts.clone(), dispatch, origin.as_str().into()),
+        mcp::routes(accounts.clone(), dispatch, origin.as_str().into())
+            .merge(OAuth::new(accounts.clone()).routes()),
     );
     rusqlite::Connection::open(directory.path().join("host.sqlite"))
         .unwrap()
@@ -432,13 +434,14 @@ async fn begin(
     scenario: &str,
 ) -> Consent {
     select_scenario(http, provider, scenario).await;
-    let (destination, cookie) = sso.start(http, origin, "/apps".into()).await.unwrap();
+    let (destination, state, cookie) = sso.start(http, origin, "/apps".into()).await.unwrap();
     let response = http.client().get(destination).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::FOUND);
     let callback = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
     let values: HashMap<_, _> = callback.query_pairs().collect();
+    assert_eq!(values["state"], state);
     Consent {
-        state: values["state"].to_string(),
+        state,
         code: Zeroizing::new(values["code"].to_string()),
         cookie,
     }

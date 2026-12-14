@@ -12,6 +12,7 @@
   import Release from "./Release.svelte";
 
   const path = location.pathname === "/" ? "/apps" : location.pathname;
+  const authorize = path === "/oauth/authorize";
   const params = new URLSearchParams(location.search);
   const review = path === "/connection" && !params.has("request") && (params.has("approval") || params.get("view") === "approvals");
   const view = review ? "approvals" : params.get("view");
@@ -74,7 +75,7 @@
   let ready = $state(false);
 
   async function connect() {
-    const hash = new URLSearchParams(location.hash.slice(1));
+    const hash = new URLSearchParams(authorize ? "" : location.hash.slice(1));
     if (location.hash) history.replaceState(null, "", location.pathname + location.search);
     if (busy || issued) return;
     busy = true;
@@ -98,16 +99,23 @@
           return;
         }
       }
-      const user = session.user = await api<Identity>("/api/session");
+      const user = await api<Identity>("/api/session");
+      if (authorize) return location.replace(path + location.search);
+      session.user = user;
       session.message = `Signed in as ${user.label}.`;
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
-        session.message = sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
+        session.message = authorize ? "Sign in to review this agent’s request."
+          : sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
       } else report(e);
     } finally {
       ready = true;
       busy = false;
     }
+  }
+
+  function resumePairing() {
+    if (authorize && ready && !document.hidden && !session.instance?.hosted) void connect();
   }
 
   async function authenticate(event: SubmitEvent) {
@@ -184,7 +192,8 @@
 </script>
 
 <svelte:head><title>{title} · Runtap</title></svelte:head>
-<svelte:window onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
+<svelte:document onvisibilitychange={resumePairing}/>
+<svelte:window onfocus={resumePairing} onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
   hint = "";
   if (menu) {
@@ -309,7 +318,11 @@
             <Button type="submit" disabled={busy}>Accept invitation</Button>
           </form>
         {:else}
-          {#if !session.instance?.hosted}<p id="pairing-help">Run <code>runtap pair</code> in your terminal, then open the link it prints here.</p>{/if}
+          {#if !session.instance?.hosted}
+            <p>Invited members sign in with their user ID and key.</p>
+            <p id="pairing-help"><strong>Local operator</strong> · Run <code>runtap pair</code> in your terminal, then
+              {authorize ? "open the link in a new tab and return here." : "open the link it prints here."}</p>
+          {/if}
           {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
             <Label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></Label>

@@ -8,7 +8,7 @@ use std::{
 
 use super::{Connection, Error, Result};
 
-const PROFILE_FORMAT: &str = "runtap/7\n";
+const PROFILE_FORMAT: &str = "runtap/8\n";
 const INITIALIZING: &str = "initializing\n";
 const STORES: [&str; 5] = [
     "host.sqlite",
@@ -290,6 +290,9 @@ impl Profile {
                         "app,slot,subject,account,oauth_grant,oauth_origin",
                     ),
                     ("agent_grants", "id,subject,expires_at"),
+                    ("oauth_clients", "id,owner,registration"),
+                    ("oauth_registrations", "id,name,redirects,touched"),
+                    ("oauth_grant_sessions", "grant_id,client_id,refresh_hash"),
                 ],
             )?;
             crate::access::Accounts::check_provider_registry(&db)?;

@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -15,14 +15,21 @@ use crate::{
 };
 
 use super::{CALLBACK, Error, LIFETIME};
-use crate::access::{hosted, pairing::cookie_value, users::now_secs};
+use crate::access::{
+    hosted,
+    pairing::{cookie_value, secret_syntax},
+    users::now_secs,
+};
 
 const COOKIE: &str = "__Host-runtap-sso";
 
 pub(in crate::access) fn routes() -> Router<HostState> {
     Router::new()
         .route("/api/sso", get(configured))
-        .route("/api/sso/start", post(start))
+        .route(
+            "/api/sso/start",
+            post(start).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(CALLBACK, get(callback).post(finish))
 }
 
@@ -38,7 +45,12 @@ struct Dashboard {
 
 impl Dashboard {
     fn destination(self) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
         let keys: &[&str] = match self.page.as_str() {
+            crate::access::oauth::AUTHORIZE => {
+                query.extend_pairs(&self.selection);
+                &[]
+            }
             "/connection" => &["request", "approval", "grant", "app", "view"],
             "/apps" => &["app", "view", "purpose", "tool", "run", "schedule"],
             "/catalog" => &["review", "install", "tool"],
@@ -47,7 +59,6 @@ impl Dashboard {
             "/accounts" | "/device" => &[],
             _ => return "/apps".into(),
         };
-        let mut query = url::form_urlencoded::Serializer::new(String::new());
         for &key in keys {
             if let Some((_, value)) = self.selection.iter().find(|(name, _)| name == key)
                 && crate::runner::valid_name(value)
@@ -74,14 +85,14 @@ async fn start(
     }
     let users = hosted::check_origin(&state, &headers).map_err(request_error)?;
     let page = dashboard.map_or_else(|| "/apps".into(), |Json(view)| view.destination());
-    let (destination, browser) = users
+    let (destination, login_state, browser) = users
         .company_sso
         .start(&state.public_http, state.origin(), page)
         .await?;
     Ok((
         [(
             header::SET_COOKIE,
-            browser_cookie(&browser, LIFETIME.as_secs()),
+            browser_cookie(&login_state, &browser, LIFETIME.as_secs()),
         )],
         Json(json!({"authorization_url": destination.as_str()})),
     )
@@ -105,7 +116,11 @@ async fn finish(
         return Err(Error::Disabled.into());
     }
     let users = hosted::check_origin(&state, &headers).map_err(request_error)?;
-    let browser = cookie_value(&headers, COOKIE).ok_or(Error::Invalid)?;
+    if !secret_syntax(&response.state) {
+        return Err(Error::Invalid.into());
+    }
+    let browser =
+        cookie_value(&headers, &format!("{COOKIE}-{}", response.state)).ok_or(Error::Invalid)?;
     let (identity, page) = users
         .company_sso
         .finish(
@@ -122,7 +137,7 @@ async fn finish(
     let mut headers = HeaderMap::new();
     for value in [
         hosted::session_cookie(&state, &signed),
-        browser_cookie("", 0),
+        browser_cookie(&response.state, "", 0),
     ] {
         headers.append(
             header::SET_COOKIE,
@@ -132,8 +147,8 @@ async fn finish(
     Ok((headers, Json(json!({"page": page}))).into_response())
 }
 
-fn browser_cookie(browser: &str, seconds: u64) -> String {
-    format!("{COOKIE}={browser}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={seconds}")
+fn browser_cookie(state: &str, browser: &str, seconds: u64) -> String {
+    format!("{COOKIE}-{state}={browser}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age={seconds}")
 }
 
 async fn callback(State(state): State<HostState>) -> Reply<Html<&'static str>> {

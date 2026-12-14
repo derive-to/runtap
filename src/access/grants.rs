@@ -90,9 +90,13 @@ pub(crate) struct GrantSummary {
     transport: String,
     audience: String,
     expires_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approved_at: Option<i64>,
     client: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
     tools: Vec<ToolAccess>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     app_tools: Vec<AppToolScope>,
@@ -513,7 +517,8 @@ impl Accounts {
         }
         let mut query = db.prepare(
             "SELECT g.id,g.transport,g.audience,g.expires_at,t.app,t.tool,
-                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id),c.id,wa.version
+                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id),
+                    CASE WHEN c.registration IS NULL THEN c.id END,wa.version,c.registration IS NOT NULL
              FROM agent_grants g
              LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
              LEFT JOIN oauth_clients c ON c.id=s.client_id
@@ -527,6 +532,8 @@ impl Accounts {
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             if grants.last().is_none_or(|grant| grant.id != id) {
+                let expires_at = row.get(3)?;
+                let client: Option<String> = row.get(9)?;
                 grants.push(GrantSummary {
                     versions: Default::default(),
                     needs_review: Default::default(),
@@ -540,9 +547,11 @@ impl Accounts {
                     id,
                     transport: row.get(1)?,
                     audience: row.get(2)?,
-                    expires_at: row.get(3)?,
-                    client: row.get(9)?,
+                    expires_at,
+                    approved_at: client.as_ref().map(|_| expires_at - renewal::CONNECTION_TTL_MS),
+                    client,
                     client_id: row.get(12)?,
+                    automatic: row.get(14)?,
                     tools: Vec::new(),
                     app_tools: Vec::new(),
                     permissions: AgentPermissions {

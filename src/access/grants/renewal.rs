@@ -10,10 +10,12 @@ use super::{
     AccountError, Accounts, GrantScope, IssuedGrant, Principal, Result, Transport, digest, now,
     random_secret, require_current_principal, write_agent_grant,
 };
-use crate::access::{account_policy::ConnectionAccountsView, oauth::scope::Scope};
+use crate::access::oauth::Policy;
+#[cfg(test)]
+use crate::access::oauth::scope::Scope;
 
 const ACCESS_TTL_MS: i64 = 60 * 60 * 1000;
-const CONNECTION_TTL_MS: i64 = 30 * 24 * ACCESS_TTL_MS;
+pub(super) const CONNECTION_TTL_MS: i64 = 30 * 24 * ACCESS_TTL_MS;
 const MAX_ROTATIONS: u32 = 16_384;
 const RETRY_WINDOW_MS: i64 = 10_000;
 
@@ -39,7 +41,11 @@ struct RefreshGrant {
     consumed_at: Option<i64>,
 }
 
-pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_clients (
+pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_registrations (
+                id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, redirects TEXT NOT NULL,
+                touched INTEGER NOT NULL DEFAULT (unixepoch())
+             );
+             CREATE TABLE IF NOT EXISTS oauth_clients (
                 id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL,
                 redirect_uri TEXT NOT NULL, tools TEXT NOT NULL,
                 schedule INTEGER NOT NULL CHECK(schedule IN (0,1)),
@@ -47,15 +53,19 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_clients (
                 subscribe INTEGER NOT NULL CHECK(subscribe IN (0,1)),
                 selection TEXT CHECK(selection IS NULL OR (subscribe=1 AND json_type(selection)='array')),
                 workspace INTEGER NOT NULL CHECK(workspace IN (0,1)),
+                registration TEXT CHECK(registration IS NULL OR workspace=1),
                 epoch INTEGER NOT NULL DEFAULT 0,
                 CHECK(workspace=0 OR (tools='[]' AND schedule=0 AND read=0 AND subscribe=0))
              ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS oauth_clients_by_registration ON oauth_clients(registration);
              CREATE TABLE IF NOT EXISTS oauth_grant_sessions (
                 grant_id TEXT PRIMARY KEY NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
                 client_id TEXT NOT NULL REFERENCES oauth_clients(id), access_expires_at INTEGER NOT NULL,
                 access_hash BLOB UNIQUE NOT NULL, refresh_hash BLOB UNIQUE NOT NULL,
                 rotations INTEGER NOT NULL DEFAULT 0, previous_refresh_hash BLOB
              ) WITHOUT ROWID;
+             CREATE TRIGGER IF NOT EXISTS remove_automatic_client AFTER DELETE ON oauth_grant_sessions
+                BEGIN DELETE FROM oauth_clients WHERE id=OLD.client_id AND registration IS NOT NULL; END;
              CREATE INDEX IF NOT EXISTS oauth_sessions_by_client ON oauth_grant_sessions(client_id);
              CREATE TABLE IF NOT EXISTS oauth_refresh_history (
                 token_hash BLOB PRIMARY KEY NOT NULL, consumed_at INTEGER NOT NULL,
@@ -81,31 +91,25 @@ impl Accounts {
         };
         self.issue_oauth_grant(
             caller,
-            client,
+            &Policy::Saved {
+                id: client.to_owned(),
+                accounts: snapshot,
+                scope: scope_snapshot,
+            },
             audience,
             connector_revisions,
-            &snapshot,
-            &scope_snapshot,
         )
     }
 
-    pub(crate) fn issue_oauth_grant(
+    pub(in crate::access) fn issue_oauth_grant(
         &self,
         caller: &Principal,
-        client: &str,
+        policy: &Policy,
         audience: &str,
         connector_revisions: &[(String, i64)],
-        account_snapshot: &[u8; 32],
-        scope_snapshot: &[u8; 32],
     ) -> Result<OAuthTokens> {
         self.write(|tx| {
-            let scope = Scope::read(tx, caller, client)?;
-            if scope.fingerprint()? != *scope_snapshot
-                || ConnectionAccountsView::read(tx, caller, client)?.consent_snapshot()?
-                    != *account_snapshot
-            {
-                return Err(AccountError::PolicyChanged);
-            }
+            let scope = policy.reviewed_scope(tx, caller)?;
             let now = now();
             tx.execute("DELETE FROM agent_grants WHERE expires_at<=?1", [now])?;
             let access = write_agent_grant(
@@ -125,6 +129,7 @@ impl Accounts {
                 id: access.id,
                 token: token()?,
             };
+            let client = policy.bind(tx, caller, &access.id)?;
             let refresh = token()?;
             tx.execute(
                 "INSERT INTO oauth_grant_sessions(grant_id,client_id,access_expires_at,access_hash,refresh_hash)
@@ -167,7 +172,7 @@ impl Accounts {
                 SELECT grant_id FROM oauth_grant_sessions WHERE refresh_hash=?1
                 UNION ALL
                 SELECT grant_id FROM oauth_refresh_history WHERE token_hash=?1
-             ) AND s.client_id=?2 AND g.audience=?3 AND g.expires_at>?4",
+             ) AND coalesce(c.registration,c.id)=?2 AND g.audience=?3 AND g.expires_at>?4",
                 params![hash, client, audience, now],
                 |row| {
                     Ok(RefreshGrant {
@@ -243,14 +248,15 @@ impl Accounts {
             require_current_principal(tx, actor)?;
             tx.execute(
                 "DELETE FROM agent_grants WHERE subject=?1 AND id IN
-             (SELECT grant_id FROM oauth_grant_sessions WHERE client_id=?2)",
+                (SELECT s.grant_id FROM oauth_grant_sessions s JOIN oauth_clients c ON s.client_id=c.id
+                 WHERE c.id=?2 AND c.registration IS NULL)",
                 params![actor.subject(), client],
             )?;
             let deleted = tx.execute(
-                "DELETE FROM oauth_clients WHERE id=?1 AND owner=?2",
+                "DELETE FROM oauth_clients WHERE id=?1 AND owner=?2 AND registration IS NULL",
                 params![client, actor.subject()],
             )?;
-            if deleted != 1 {
+            if deleted == 0 {
                 return Err(AccountError::Forbidden);
             }
             Ok(())
@@ -356,6 +362,20 @@ mod tests {
         else {
             panic!("expected token rotation")
         };
+        let RefreshOutcome::Issued(retry) = accounts
+            .rotate_oauth_grant(&client, AUDIENCE, &first.refresh)
+            .unwrap()
+        else {
+            panic!("expected retry in the same process")
+        };
+        assert!(retry.access.token() == next.access.token());
+        assert!(retry.refresh == next.refresh);
+        drop(accounts);
+        let accounts = Accounts::open(home.path()).unwrap();
+        assert!(matches!(
+            accounts.rotate_oauth_grant(&client, AUDIENCE, &first.refresh),
+            Ok(RefreshOutcome::Retry)
+        ));
         let current = accounts
             .authenticate_agent(next.access.token(), AUDIENCE, Transport::Http)
             .unwrap();

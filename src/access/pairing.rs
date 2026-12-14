@@ -30,6 +30,10 @@ pub(crate) fn random_secret() -> Result<String> {
     Ok(hex::encode(bytes))
 }
 
+pub(super) fn secret_syntax(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) struct Pairing {
     pending: Mutex<HashMap<[u8; 32], Instant>>,
     name: String,

@@ -19,7 +19,7 @@ use super::{digest, random_secret};
 use oidc::{Configuration, Discovery};
 
 const CALLBACK: &str = "/api/sso/callback";
-const LIFETIME: Duration = Duration::from_secs(600);
+pub(super) const LIFETIME: Duration = Duration::from_secs(600);
 
 #[derive(Debug)]
 enum Error {
@@ -80,7 +80,7 @@ impl CompanySso {
         http: &PublicHttp,
         origin: &str,
         page: String,
-    ) -> Result<(Url, Zeroizing<String>)> {
+    ) -> Result<(Url, String, Zeroizing<String>)> {
         let configuration = self.configuration.as_ref().ok_or(Error::Disabled)?;
         let _permit = self.starts.try_acquire().map_err(|_| Error::Busy)?;
         let discovery = self
@@ -129,7 +129,7 @@ impl CompanySso {
                 started: Instant::now(),
             },
         );
-        Ok((destination, browser))
+        Ok((destination, state, browser))
     }
 
     async fn finish(

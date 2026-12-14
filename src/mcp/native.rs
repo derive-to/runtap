@@ -395,7 +395,7 @@ pub(super) fn invocation_error(
         ),
         InvocationError::Account(AccountError::OutsideConnection) => (
             "account_outside_connection",
-            "This agent cannot use the selected account. The user can review it under Manage access → Personal accounts.",
+            "This agent cannot use the selected account. Review Personal accounts on the connection. If you see Manage access, choose it first.",
             true,
         ),
         InvocationError::Account(AccountError::Reconnect) => (

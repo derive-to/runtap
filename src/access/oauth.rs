@@ -1,8 +1,8 @@
+mod registration;
 pub(super) mod scope;
 
 use std::{
     collections::HashMap,
-    net::IpAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -16,7 +16,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -27,21 +27,22 @@ use super::{
     accounts::can_use,
     digest,
     grants::{OAuthTokens, RefreshOutcome},
+    pairing::secret_syntax,
     random_secret,
 };
 use crate::{service::HostState, service::api::ApiError};
+use registration::REGISTER;
 use scope::{Events, Scope};
 
 pub(crate) const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource/mcp";
 pub(crate) const SCOPE: &str = "mcp";
 const ISSUER_METADATA: &str = "/.well-known/oauth-authorization-server";
-const AUTHORIZE: &str = "/oauth/authorize";
+pub(super) const AUTHORIZE: &str = "/oauth/authorize";
 const TOKEN: &str = "/oauth/token";
-const LOOPBACK_CALLBACK: &str = "http://127.0.0.1/callback";
 const CONSENT_TTL: Duration = Duration::from_secs(5 * 60);
 const CODE_TTL: Duration = Duration::from_secs(60);
 const MAX_PENDING: usize = 128;
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct ClientRegistration {
     pub name: String,
     pub redirect_uri: String,
@@ -62,7 +63,8 @@ struct Registration {
 }
 
 struct Client {
-    owner: String,
+    policy: Policy,
+    account_summary: String,
     name: String,
     redirect_uri: String,
     scope: Scope,
@@ -88,8 +90,27 @@ struct Authorization {
     subject: Principal,
     connector_revisions: Vec<(String, i64)>,
     request: AuthorizationRequest,
-    account_snapshot: [u8; 32],
-    scope_snapshot: [u8; 32],
+    policy: Policy,
+}
+
+#[derive(Clone)]
+pub(super) enum PublicId {
+    Dynamic(String),
+    Document(url::Url),
+}
+
+#[derive(Clone)]
+pub(super) enum Policy {
+    Saved {
+        id: String,
+        accounts: [u8; 32],
+        scope: [u8; 32],
+    },
+    Automatic {
+        registration: PublicId,
+        name: String,
+        redirect: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -118,11 +139,20 @@ struct AccountPolicyUpdate {
 }
 
 #[derive(Deserialize)]
+struct TokenRequest {
+    client_secret: Option<serde::de::IgnoredAny>,
+    client_assertion: Option<serde::de::IgnoredAny>,
+    client_assertion_type: Option<serde::de::IgnoredAny>,
+    #[serde(flatten)]
+    grant: TokenGrant,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "grant_type", rename_all = "snake_case")]
-enum TokenRequest {
+enum TokenGrant {
     AuthorizationCode {
         client_id: String,
-        redirect_uri: String,
+        redirect_uri: Option<String>,
         resource: String,
         code: String,
         code_verifier: String,
@@ -138,6 +168,10 @@ enum TokenRequest {
 #[derive(Debug)]
 enum OAuthError {
     BadRequest,
+    Redirect,
+    Metadata,
+    Client,
+    HttpAuth(HeaderValue),
     Grant,
     Target,
     Blocked,
@@ -151,6 +185,17 @@ impl IntoResponse for OAuthError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::Redirect => (StatusCode::BAD_REQUEST, "invalid_redirect_uri"),
+            Self::Metadata => (StatusCode::BAD_REQUEST, "invalid_client_metadata"),
+            Self::Client => (StatusCode::BAD_REQUEST, "invalid_client"),
+            Self::HttpAuth(challenge) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, challenge)],
+                    Json(json!({ "error": "invalid_client" })),
+                )
+                    .into_response();
+            }
             Self::Grant => (StatusCode::BAD_REQUEST, "invalid_grant"),
             Self::Target => (StatusCode::BAD_REQUEST, "invalid_target"),
             Self::Blocked => (StatusCode::FORBIDDEN, "access_denied"),
@@ -177,6 +222,11 @@ impl OAuth {
         Router::new()
             .route(ISSUER_METADATA, get(issuer_metadata))
             .route(RESOURCE_METADATA, get(resource_metadata))
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(resource_metadata),
+            )
+            .route(REGISTER, post(registration::register))
             .route("/api/oauth/clients", get(clients).post(register))
             .route("/api/oauth/clients/{id}", delete(revoke_client))
             .route(
@@ -253,44 +303,67 @@ impl OAuth {
             }
         }
         let id = random_secret().map_err(|_| AccountError::Store)?;
-        let tools = serde_json::to_string(&client.tools).map_err(|_| AccountError::Store)?;
-        tx.execute(
-            "INSERT INTO oauth_clients(id,owner,name,redirect_uri,tools,schedule,read,subscribe,workspace) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                id,
-                principal.subject(),
-                client.name,
-                client.redirect_uri,
-                tools, permissions.schedule, permissions.read, permissions.subscribe, workspace
-            ],
-        )?;
-        if workspace {
-            tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [&id])?;
-        } else {
-            scope::save_app_tools(&tx, &id, &client.app_tools)?;
-        }
+        save_client(&tx, principal, &id, &client, workspace, None)?;
         tx.commit()?;
         Ok(id)
     }
 
-    fn client(&self, id: &str) -> FlowResult<Client> {
-        if !secret_syntax(id) {
-            return Err(OAuthError::BadRequest);
+    async fn client(
+        &self,
+        host: &HostState,
+        actor: &Principal,
+        request: &AuthorizationRequest,
+    ) -> FlowResult<Client> {
+        let id = request.client_id.clone();
+        let (source, public) = if secret_syntax(&id) {
+            let db = self.accounts.db().map_err(|_| OAuthError::Store)?;
+            (
+                PublicId::Dynamic(id.clone()),
+                registration::registered(&db, &id)?,
+            )
+        } else {
+            let url = registration::document_url(&id).ok_or(OAuthError::BadRequest)?;
+            let metadata = registration::document(&host.public_http, &url).await?;
+            (PublicId::Document(url), Some(metadata))
+        };
+        let redirect_uri = request.redirect_uri.clone();
+        if let Some((name, redirects)) = public {
+            let redirect = registration::destination(&redirects, &redirect_uri)?;
+            return Ok(Client {
+                policy: Policy::Automatic {
+                    registration: source,
+                    name: name.clone(),
+                    redirect,
+                },
+                name,
+                redirect_uri,
+                scope: Scope::workspace(),
+                account_summary: BLOCKED_ACCOUNTS.to_string(),
+            });
         }
         let db = self.accounts.db().map_err(|_| OAuthError::Store)?;
-        let (owner, name, redirect_uri): (String, String, String) = db
+        let (owner, name, redirect): (String, String, String) = db
             .query_row(
-                "SELECT owner,name,redirect_uri FROM oauth_clients WHERE id=?1",
-                [id],
+                "SELECT owner,name,redirect_uri FROM oauth_clients WHERE id=?1 AND registration IS NULL",
+                [&id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|_| OAuthError::Store)?
             .ok_or(OAuthError::BadRequest)?;
-        let scope =
-            Scope::read(&db, &Principal::new(owner.clone()), id).map_err(|_| OAuthError::Store)?;
+        if owner != actor.subject() || !redirect_matches(&redirect, &redirect_uri) {
+            return Err(OAuthError::Blocked);
+        }
+        let scope = Scope::read(&db, actor, &id).map_err(account_consent_error)?;
+        let accounts =
+            ConnectionAccountsView::read(&db, actor, &id).map_err(account_consent_error)?;
         Ok(Client {
-            owner,
+            policy: Policy::Saved {
+                id,
+                accounts: accounts.consent_snapshot().map_err(account_consent_error)?,
+                scope: scope.fingerprint().map_err(account_consent_error)?,
+            },
+            account_summary: consent_account_summary(&accounts),
             name,
             redirect_uri,
             scope,
@@ -298,63 +371,100 @@ impl OAuth {
     }
 }
 
+fn save_client(
+    tx: &Connection,
+    principal: &Principal,
+    id: &str,
+    client: &ClientRegistration,
+    workspace: bool,
+    registration: Option<&str>,
+) -> Result<(), AccountError> {
+    let permissions = client.permissions;
+    let tools = serde_json::to_string(&client.tools).map_err(|_| AccountError::Store)?;
+    tx.execute(
+        "INSERT INTO oauth_clients(id,owner,name,redirect_uri,tools,schedule,read,subscribe,workspace,registration)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![
+            id, principal.subject(), client.name, client.redirect_uri, tools,
+            permissions.schedule, permissions.read, permissions.subscribe, workspace, registration
+        ],
+    )?;
+    if workspace {
+        tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [id])?;
+    } else {
+        scope::save_app_tools(tx, id, &client.app_tools)?;
+    }
+    Ok(())
+}
+
+impl Policy {
+    pub(super) fn reviewed_scope(
+        &self,
+        db: &Connection,
+        actor: &Principal,
+    ) -> Result<Scope, AccountError> {
+        let Self::Saved {
+            id,
+            scope,
+            accounts,
+        } = self
+        else {
+            return Ok(Scope::workspace());
+        };
+        let current = Scope::read(db, actor, id)?;
+        if current.fingerprint()? != *scope {
+            return Err(AccountError::PolicyChanged);
+        }
+        if ConnectionAccountsView::read(db, actor, id)?.consent_snapshot()? != *accounts {
+            return Err(AccountError::StaleApproval);
+        }
+        Ok(current)
+    }
+
+    pub(super) fn bind<'a>(
+        &'a self,
+        tx: &rusqlite::Transaction<'_>,
+        actor: &Principal,
+        grant: &'a str,
+    ) -> Result<&'a str, AccountError> {
+        match self {
+            Self::Saved { id, .. } => Ok(id),
+            Self::Automatic {
+                registration,
+                name,
+                redirect,
+            } => {
+                let client = ClientRegistration {
+                    name: name.clone(),
+                    redirect_uri: redirect.clone(),
+                    ..Default::default()
+                };
+                let id = match registration {
+                    PublicId::Document(url) => url.as_str(),
+                    PublicId::Dynamic(id) => {
+                        if !tx
+                            .prepare_cached("SELECT 1 FROM oauth_registrations WHERE id=?1")?
+                            .exists([id])?
+                        {
+                            return Err(AccountError::PolicyChanged);
+                        }
+                        id
+                    }
+                };
+                save_client(tx, actor, grant, &client, true, Some(id))?;
+                Ok(grant)
+            }
+        }
+    }
+}
+
 fn valid_redirect(value: &str) -> bool {
-    if matches!(value, LOOPBACK_CALLBACK | "http://localhost:36297/callback") {
-        return true;
-    }
-    if value.len() > 512 || value.contains(['#', '\\']) {
-        return false;
-    }
-    let Ok(uri) = value.parse::<Uri>() else {
-        return false;
-    };
-    let Some(authority) = uri.authority() else {
-        return false;
-    };
-    if uri.query().is_some()
-        || authority.as_str().contains('@')
-        || authority.port().is_some() && authority.port_u16().is_none()
-        || uri.path().is_empty()
-    {
-        return false;
-    }
-    match uri.scheme_str() {
-        Some("https") => {
-            authority
-                .host()
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok()
-                || authority
-                    .host()
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-.".contains(&byte))
-        }
-        Some("http") => {
-            authority.port_u16().is_some()
-                && authority
-                    .host()
-                    .trim_matches(['[', ']'])
-                    .parse::<IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }
-        _ => false,
-    }
+    registration::destination_key(value, false).is_some()
 }
 
 fn redirect_matches(registered: &str, requested: &str) -> bool {
-    if registered != LOOPBACK_CALLBACK {
-        return registered == requested;
-    }
-    requested
-        .parse::<Uri>()
-        .ok()
-        .and_then(|uri| uri.port_u16())
-        .is_some_and(|port| port != 0 && requested == format!("http://127.0.0.1:{port}/callback"))
-}
-
-fn secret_syntax(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    registration::destination_key(requested, true)
+        .is_some_and(|key| registered == requested || registered == key)
 }
 
 fn valid_challenge(value: &str) -> bool {
@@ -413,6 +523,8 @@ async fn issuer_metadata(State(host): State<HostState>) -> Json<Value> {
         "issuer": host.origin(),
         "authorization_endpoint": format!("{}{AUTHORIZE}", host.origin()),
         "token_endpoint": format!("{}{TOKEN}", host.origin()),
+        "registration_endpoint": format!("{}{REGISTER}", host.origin()),
+        "client_id_metadata_document_supported": true,
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "token_endpoint_auth_methods_supported": ["none"],
@@ -453,7 +565,9 @@ async fn clients(
     let db = oauth.accounts.db().map_err(|_| OAuthError::Store)?;
     let mut query = db
         .prepare(
-            "SELECT id,name,redirect_uri,tools,workspace FROM oauth_clients WHERE owner=?1 ORDER BY name,id",
+            "SELECT id,name,redirect_uri,tools,workspace FROM oauth_clients
+             WHERE owner=?1 AND registration IS NULL
+             ORDER BY name,id",
         )
         .map_err(|_| OAuthError::Store)?;
     let rows = query
@@ -554,6 +668,8 @@ fn account_settings_error(error: AccountError) -> ApiError {
 fn account_consent_error(error: AccountError) -> OAuthError {
     match error {
         AccountError::Forbidden => OAuthError::Blocked,
+        AccountError::PolicyChanged => OAuthError::ScopeChanged,
+        AccountError::StaleApproval => OAuthError::ConsentChanged,
         _ => OAuthError::Store,
     }
 }
@@ -561,7 +677,8 @@ fn account_consent_error(error: AccountError) -> OAuthError {
 async fn authorize(
     State(host): State<HostState>,
     Extension(oauth): Extension<Arc<OAuth>>,
-    principal: Principal,
+    headers: HeaderMap,
+    actor: Result<Principal, StatusCode>,
     Query(request): Query<AuthorizationRequest>,
 ) -> FlowResult<Response> {
     if request.resource != resource(&host) {
@@ -578,13 +695,28 @@ async fn authorize(
     {
         return Err(OAuthError::BadRequest);
     }
-    let mut client = oauth.client(&request.client_id)?;
-    if client.owner != principal.subject()
-        || !redirect_matches(&client.redirect_uri, &request.redirect_uri)
-    {
-        return Err(OAuthError::Blocked);
-    }
-    client.redirect_uri.clone_from(&request.redirect_uri);
+    let principal = match actor {
+        Ok(principal) => principal,
+        Err(StatusCode::UNAUTHORIZED)
+            if headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|accept| accept.split(',').any(|kind| kind.trim() == "text/html")) =>
+        {
+            if secret_syntax(&request.client_id) {
+                let db = oauth.accounts.db().map_err(|_| OAuthError::Store)?;
+                registration::registered(&db, &request.client_id)?;
+            }
+            return Ok(crate::service::web::dashboard().await.into_response());
+        }
+        Err(status) => return Ok(status.into_response()),
+    };
+    let client = oauth.client(&host, &principal, &request).await?;
+    let identity = host
+        .users()
+        .display_name(principal.subject())
+        .map_err(|_| OAuthError::Store)?
+        .ok_or(OAuthError::Blocked)?;
     if !client.scope.workspace && client.scope.tools.is_empty() && client.scope.app_tools.is_empty()
     {
         return Err(OAuthError::Blocked);
@@ -593,15 +725,6 @@ async fn authorize(
         .remote
         .scope_revisions(&client.scope.tools, &client.scope.app_tools)
         .map_err(|_| OAuthError::Blocked)?;
-    let account_settings = oauth
-        .accounts
-        .oauth_account_settings(&principal, &request.client_id)
-        .map_err(account_consent_error)?;
-    let account_summary = consent_account_summary(&account_settings);
-    let account_snapshot = account_settings
-        .consent_snapshot()
-        .map_err(account_consent_error)?;
-    let scope_snapshot = client.scope.fingerprint().map_err(|_| OAuthError::Store)?;
     let ticket = insert_pending(
         &mut oauth.state.lock().map_err(|_| OAuthError::Store)?.consents,
         CONSENT_TTL,
@@ -609,13 +732,12 @@ async fn authorize(
             subject: principal,
             connector_revisions,
             request,
-            account_snapshot,
-            scope_snapshot,
+            policy: client.policy.clone(),
         },
     )?;
     Ok((
         [(header::REFERRER_POLICY, "same-origin")],
-        Html(consent_page(&client, &ticket, &account_summary)),
+        Html(consent_page(&client, &ticket, &identity, host.origin())),
     )
         .into_response())
 }
@@ -633,39 +755,24 @@ async fn consent(
 
     let ticket = digest(consent.request.as_bytes());
     if consent.decision == "allow" {
-        let (client, account_snapshot, scope_snapshot) = {
+        let policy = {
             let pending = oauth.state.lock().map_err(|_| OAuthError::Store)?;
-            let entry = pending_consent(&pending, &ticket, &principal)?;
-            (
-                entry.request.client_id.clone(),
-                entry.account_snapshot,
-                entry.scope_snapshot,
-            )
+            pending_consent(&pending, &ticket, &principal)?
+                .policy
+                .clone()
         };
-        let current = oauth
-            .accounts
-            .oauth_account_settings(&principal, &client)
-            .map_err(account_consent_error)?;
-        let current_scope = oauth
-            .client(&client)?
-            .scope
-            .fingerprint()
-            .map_err(|_| OAuthError::Store)?;
-        let error = if current_scope != scope_snapshot {
-            Some(OAuthError::ScopeChanged)
-        } else if current.consent_snapshot().map_err(account_consent_error)? != account_snapshot {
-            Some(OAuthError::ConsentChanged)
-        } else {
-            None
+        let checked = {
+            let db = oauth.accounts.db().map_err(|_| OAuthError::Store)?;
+            policy.reviewed_scope(&db, &principal)
         };
-        if let Some(error) = error {
+        if let Err(error) = checked {
             oauth
                 .state
                 .lock()
                 .map_err(|_| OAuthError::Store)?
                 .consents
                 .remove(&ticket);
-            return Err(error);
+            return Err(account_consent_error(error));
         }
     }
     let mut pending = oauth.state.lock().map_err(|_| OAuthError::Store)?;
@@ -724,12 +831,37 @@ fn pending_consent<'a>(
 async fn token(
     State(host): State<HostState>,
     Extension(oauth): Extension<Arc<OAuth>>,
+    headers: HeaderMap,
     form: Result<Form<TokenRequest>, FormRejection>,
 ) -> FlowResult<Json<Value>> {
+    if let Some(auth) = headers.get(header::AUTHORIZATION) {
+        let (scheme, _) = auth
+            .to_str()
+            .ok()
+            .and_then(|v| v.split_once(' '))
+            .ok_or(OAuthError::Client)?;
+        if scheme.is_empty()
+            || scheme.len() > 32
+            || !scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(OAuthError::Client);
+        }
+        let challenge = HeaderValue::from_str(&format!("{scheme} realm=\"Runtap\""))
+            .map_err(|_| OAuthError::Client)?;
+        return Err(OAuthError::HttpAuth(challenge));
+    }
     let Form(request) = form.map_err(|_| OAuthError::BadRequest)?;
+    if request.client_secret.is_some()
+        || request.client_assertion.is_some()
+        || request.client_assertion_type.is_some()
+    {
+        return Err(OAuthError::Client);
+    }
     let expected_resource = resource(&host);
-    let (client_id, redirect_uri, code, code_verifier) = match request {
-        TokenRequest::RefreshToken {
+    let (client_id, redirect_uri, code, code_verifier) = match request.grant {
+        TokenGrant::RefreshToken {
             client_id,
             resource,
             scope,
@@ -740,7 +872,7 @@ async fn token(
                 return Err(OAuthError::Target);
             }
             if scope.is_some_and(|scope| scope != SCOPE)
-                || !secret_syntax(&client_id)
+                || (!secret_syntax(&client_id) && registration::document_url(&client_id).is_none())
                 || !secret_syntax(&refresh_token)
             {
                 return Err(OAuthError::Grant);
@@ -758,7 +890,7 @@ async fn token(
                 RefreshOutcome::Retry => Err(OAuthError::Busy),
             };
         }
-        TokenRequest::AuthorizationCode {
+        TokenGrant::AuthorizationCode {
             client_id,
             redirect_uri,
             resource,
@@ -786,7 +918,9 @@ async fn token(
                 entry.deadline > Instant::now()
                     && prior.resource == expected_resource
                     && prior.client_id == client_id
-                    && prior.redirect_uri == redirect_uri
+                    && redirect_uri
+                        .as_ref()
+                        .is_none_or(|uri| uri == &prior.redirect_uri)
                     && bool::from(prior.code_challenge.as_bytes().ct_eq(challenge.as_bytes()))
             })
             .ok_or(OAuthError::Grant)?;
@@ -796,15 +930,13 @@ async fn token(
         .accounts
         .issue_oauth_grant(
             &authorization.subject,
-            &client_id,
+            &authorization.policy,
             &expected_resource,
             &authorization.connector_revisions,
-            &authorization.account_snapshot,
-            &authorization.scope_snapshot,
         )
         .map_err(|err| match err {
             AccountError::Forbidden => OAuthError::Blocked,
-            AccountError::PolicyChanged => OAuthError::Grant,
+            AccountError::PolicyChanged | AccountError::StaleApproval => OAuthError::Grant,
             _ => OAuthError::Store,
         })?;
     Ok(token_response(tokens))
@@ -829,7 +961,7 @@ async fn sensitive_headers(request: Request, next: Next) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         ),
     ] {
         response
@@ -855,13 +987,15 @@ fn escaped(value: &str) -> String {
     result
 }
 
+const BLOCKED_ACCOUNTS: &str = "<p>Personal account access is blocked for this client.</p>";
+
 fn consent_account_summary(settings: &ConnectionAccountsView) -> String {
     match &settings.policy {
         PersonalAccountPolicy::Linked {} => {
             "<p>Use linked personal accounts for these apps.</p>".into()
         }
         PersonalAccountPolicy::Selected { accounts } if accounts.is_empty() => {
-            "<p>Personal account access is blocked for this client.</p>".into()
+            BLOCKED_ACCOUNTS.into()
         }
         PersonalAccountPolicy::Selected { accounts } => {
             let selected = settings.selected_choices();
@@ -891,7 +1025,20 @@ fn consent_account_summary(settings: &ConnectionAccountsView) -> String {
     }
 }
 
-fn consent_page(client: &Client, ticket: &str, account_summary: &str) -> String {
+fn consent_page(client: &Client, ticket: &str, identity: &str, origin: &str) -> String {
+    let identity = escaped(identity);
+    let origin = escaped(origin);
+    let source = match &client.policy {
+        Policy::Automatic { registration, .. } => match registration {
+            PublicId::Document(url) => format!(
+                "Client details from <code>{}</code>",
+                escaped(&url.origin().ascii_serialization())
+            ),
+            PublicId::Dynamic(_) => "This client supplied its own name.".to_owned(),
+        },
+        Policy::Saved { .. } => "You registered this client in Runtap.".to_owned(),
+    };
+    let account_summary = &client.account_summary;
     let tools = client
         .scope
         .tools
@@ -914,10 +1061,10 @@ fn consent_page(client: &Client, ticket: &str, account_summary: &str) -> String 
         }))
         .collect::<String>();
     let access = if client.scope.workspace {
-        "<p>This agent can search the catalog, inspect tool descriptions and see installed app names. It can view your personal schedules, including timing, tools and status. It starts without tools or app data.</p>
-         <p>You review each request for tool access, installation, deployment, maintenance or scheduled work. Approved work can continue after you disconnect.</p>".to_owned()
+        "<h2>Workspace access</h2><p>This agent can find integrations, tools and installed app names. It can view your personal schedules, including timing, tools and status. It starts without tools or app data.</p>
+         <p>You review tool access, installations, deployments, maintenance and scheduled work. Approved work can continue after you disconnect.</p>".to_owned()
     } else {
-        format!("<p>Tools this client can call</p><ul>{tools}</ul>")
+        format!("<h2>Tools this client can call</h2><ul>{tools}</ul>")
     };
     let mut runs = String::new();
     if client.scope.schedule {
@@ -942,14 +1089,18 @@ fn consent_page(client: &Client, ticket: &str, account_summary: &str) -> String 
     let runs = if runs.is_empty() {
         runs
     } else {
-        format!("<p>Background permissions</p><ul>{runs}</ul>")
+        format!("<h2>Background permissions</h2><ul>{runs}</ul>")
     };
     let content = format!(
-        r#"<h1>Authorize {name}</h1>{access}{runs}
-        <section><h2>Personal account access</h2>{account_summary}
-        <p>These limits apply to your personal accounts. Allowed tools can also use shared accounts linked by an app editor.</p></section>
-        <p>Approving gives this connection up to 30 days of access. You can revoke it from Connection.</p>
-        <p>After your decision, your browser will return to <code>{redirect}</code>.</p>
+        r#"<h1>Authorize {name}</h1>
+        <p class="muted">{source}</p>
+        <p>Signed in as <bdi>{identity}</bdi> at <code id="workspace-origin">{origin}</code></p>
+        {access}{runs}
+        <h2>Accounts</h2>{account_summary}
+        <p>Allowed tools can also use shared accounts linked to their apps.</p>
+        <p class="muted">Access lasts up to 30 days. Revoke it anytime in Connections → Agents.</p>
+        <div class="return-address"><strong>Only allow access if you started this connection.</strong>
+        <p>Return to <code>{redirect}</code></p></div>
         <form method="post" action="{AUTHORIZE}"><input type="hidden" name="request" value="{ticket}">
         <button name="decision" value="allow">Allow</button> <button name="decision" value="deny">Deny</button>
         </form><p id="consent-status" role="status"></p><noscript>Enable JavaScript to complete browser authorization.</noscript>"#,
@@ -988,6 +1139,7 @@ mod tests {
 
     #[test]
     fn only_a_portless_loopback_registration_accepts_an_ephemeral_listener() {
+        const LOOPBACK_CALLBACK: &str = "http://127.0.0.1/callback";
         assert!(valid_redirect(LOOPBACK_CALLBACK));
         let local = "http://127.0.0.1:53101/callback";
         assert!(redirect_matches(LOOPBACK_CALLBACK, local));

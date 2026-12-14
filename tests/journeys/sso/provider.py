@@ -89,6 +89,17 @@ class Provider(BaseHTTPRequestHandler):
                     "code_challenge_methods_supported": ["S256"],
                     "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
                 })
+            elif url.path == "/client.json/redirect":
+                self.reply({}, 302, origin + "/client.json")
+            elif url.path.startswith("/client.json"):
+                self.reply({
+                    "client_id": origin + ("/other" if url.path.endswith("/mismatch") else url.path),
+                    "client_name": "Team assistant",
+                    "redirect_uris": [f"https://runtap.test:{self.server.server_port}/apps"],
+                    "token_endpoint_auth_method": "private_key_jwt",
+                    "token_endpoint_auth_methods_supported": ["private_key_jwt"] if url.path.endswith("/confidential") else ["none", "private_key_jwt"],
+                    "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+                })
             elif url.path == "/jwks":
                 self.reply({"keys": [{
                     "kty": "RSA", "n": b64url(bytes.fromhex(MODULUS.strip().split("=", 1)[1])),

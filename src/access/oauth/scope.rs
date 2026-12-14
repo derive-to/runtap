@@ -107,6 +107,17 @@ impl ScopeUpdate {
 }
 
 impl Scope {
+    pub(super) fn workspace() -> Self {
+        Self {
+            workspace: true,
+            tools: Vec::new(),
+            app_tools: Vec::new(),
+            events: Events::Disabled,
+            schedule: false,
+            read_runs: false,
+        }
+    }
+
     pub(super) fn sort_app_tools<'a>(
         tools: impl Iterator<Item = &'a str>,
         app_tools: &mut [AppToolScope],
@@ -130,7 +141,7 @@ impl Scope {
                 "SELECT c.tools,c.schedule,c.read,c.subscribe,c.selection,
                   (SELECT json_group_array(json_object('app',a.app,'mode',a.mode) ORDER BY a.app)
                    FROM oauth_client_app_scope a WHERE a.client_id=c.id), c.workspace FROM oauth_clients c
-             WHERE c.id=?1 AND c.owner=?2",
+             WHERE c.id=?1 AND c.owner=?2 AND c.registration IS NULL",
                 params![client, actor.subject()],
                 |row| {
                     Ok((
