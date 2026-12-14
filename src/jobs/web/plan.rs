@@ -1146,7 +1146,7 @@ mod tests {
             |id: &str| review_workflow(&host, &agent, app, json!({"schedule":id,"name":"Changed"}));
         assert!(propose(&shared.id).await.is_err());
         host.accounts
-            .grant_workspace_tools(&agent, &actor, app, &[], &version, true)
+            .grant_workspace_tools(&agent, &actor, (app, &version), &[], true, None)
             .unwrap();
         assert!(propose(&declared.id).await.is_err());
         let allowed = propose(&shared.id).await.ok().unwrap();
