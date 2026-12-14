@@ -625,7 +625,10 @@ async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
         .map_err(job_error)?;
         if retired || rule.version_unavailable || rule.account_changed {
             let db = scope.store.connect(false).map_err(job_error)?;
-            let plan = access.plan(&db).map_err(job_error)?.schedule_plan(&rule);
+            let plan = access
+                .plan(&db, &rule)
+                .map_err(job_error)?
+                .schedule_plan(&rule);
             let plan_json =
                 serde_json::to_string_pretty(&plan).map_err(|_| ApiError::internal())?;
             return Ok(Json(json!({"plan":plan,"plan_json":plan_json})));
@@ -656,7 +659,7 @@ pub(crate) async fn workspace_schedule(
             return Err(ApiError::not_found());
         }
         let retired = describe_schedule(scope.state, &mut BTreeMap::new(), &mut rule, None).map_err(job_error)?;
-        let mut review = json!({"action": command, "schedule":rule, "retired":retired});
+        let mut review = json!({"action": command, "schedule":rule, "retired":retired, "revision":rule.revision});
         if matches!(command.as_str(), "run" | "resume") {
             if rule.version_unavailable {
                 return Err(SCHEDULE_UNAVAILABLE);
@@ -683,6 +686,7 @@ pub(crate) async fn workspace_schedule(
 struct WorkspaceControl {
     agent: AuthorizedAgent,
     execution: Value,
+    revision: Option<String>,
 }
 
 pub(crate) async fn workspace_control(
@@ -700,6 +704,7 @@ pub(crate) async fn workspace_control(
     let workspace = WorkspaceControl {
         agent: agent.clone(),
         execution: reviewed["execution"].clone(),
+        revision: reviewed["revision"].as_str().map(str::to_owned),
     };
     let request = JobRequest::new(state, actor, (app.into(), id.into()));
     let mut receipt = json!({"id":id,"action":action});
@@ -878,6 +883,15 @@ async fn schedule_control<T: Send + 'static>(
         {
             return Err(ApiError::not_found());
         }
+        if workspace
+            .as_ref()
+            .is_some_and(|w| w.revision != rule.revision)
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The schedule changed. Review it again.",
+            ));
+        }
         if stopping {
             let apps =
                 std::iter::once(app).chain(rule.steps.iter().map(|step| step.app_id.as_str()));
@@ -888,7 +902,10 @@ async fn schedule_control<T: Send + 'static>(
                     actor,
                     editing,
                     agent,
-                    |_| control(store, access),
+                    |_| {
+                        rule.check_revision(store)?;
+                        control(store, access)
+                    },
                 )?
                 .map_err(job_error);
         }
@@ -949,11 +966,7 @@ fn with_schedule_execution<T>(
         ScheduleUse::Agent(agent) => (Some(agent), true),
     };
     let editing = rule.run_as == RunMode::App;
-    let pins = rule
-        .steps
-        .iter()
-        .map(|s| (s.app_id.clone(), s.version.clone()))
-        .chain([(scope.app.into(), rule.version.clone())]);
+    let pins = rule.pins();
     let mut steps: Vec<_> = rule
         .steps
         .iter()
@@ -981,22 +994,21 @@ fn with_schedule_execution<T>(
     let slots = plan::workflow_slots(&targets, &steps, !editing);
     scope.with_pins(pins, editing, &slots, agent, Some(rule), |links| {
         if !preview {
+            rule.check_revision(scope.store).map_err(job_error)?;
             return apply(Value::Null);
         }
-        if links.selected
-            && !rule.restricted()
-            && slots.values().flatten().any(|slot| slot.scope == SlotScope::Personal)
-        {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "This schedule follows all linked personal accounts. Run it in Automations or request one limited to selected accounts.",
-            ));
-        }
         let db = scope.store.connect(false).map_err(job_error)?;
-        let request = access.plan(&db).map_err(job_error)?;
-        let review = request.review(
-            &request.schedule_plan(rule), agent.map(AuthorizedAgent::principal), &targets, &slots, links.accounts,
+        let request = access.plan(&db, rule).map_err(job_error)?;
+        let mut review = request.review(
+            &request.schedule_plan(rule),
+            agent.map(AuthorizedAgent::principal),
+            &targets,
+            &slots,
+            links.accounts,
         )?;
+        if agent.is_some() && rule.last_job.is_some() {
+            review["last_job"] = json!(rule.last_job);
+        }
         apply(review)
     })
 }
@@ -1520,7 +1532,18 @@ impl JobScope<'_> {
                 });
             self.state
                 .accounts
-                .with_job_access(apps, self.actor, editing, workspace, action)
+                .with_job_access(apps, self.actor, editing, workspace, |links| {
+                    if links.selected
+                        && rule.is_some_and(|r| !r.restricted())
+                        && slots.values().flatten().any(|slot| slot.scope == SlotScope::Personal)
+                    {
+                        return Err(ApiError(
+                            StatusCode::FORBIDDEN,
+                            "This schedule follows all linked personal accounts. Run it in Automations or request one limited to selected accounts.",
+                        ));
+                    }
+                    action(links)
+                })
         };
         let targets = pins.iter().cloned();
         if rule.is_some() {

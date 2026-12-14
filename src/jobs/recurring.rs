@@ -44,6 +44,13 @@ const SCHEMA: &str = "
         created_by TEXT,
         created_via TEXT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS schedule_receipts (
+        work_id TEXT PRIMARY KEY NOT NULL,
+        schedule TEXT NOT NULL REFERENCES recurring_schedules(id),
+        name TEXT,
+        next_due INTEGER
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS schedule_receipts_by_schedule ON schedule_receipts(schedule);
     CREATE UNIQUE INDEX IF NOT EXISTS active_declaration ON recurring_schedules(app_id,declaration,ifnull(subject,''))
     WHERE cancelled_at IS NULL AND declaration IS NOT NULL;
     CREATE INDEX IF NOT EXISTS recurring_schedules_due ON recurring_schedules(next_due,id)
@@ -74,7 +81,8 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
     last.state,last.failure,coalesce(plan.personal,series.subject IS NOT NULL),series.manually_paused,
     coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration),
     CASE WHEN series.declaration IS NOT NULL AND series.subject IS NOT NULL THEN series.automatic END,
-    series.subject IS NOT NULL AND plan.personal IS 0";
+    series.subject IS NOT NULL AND plan.personal IS 0,
+    (SELECT work_id FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1)";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -101,6 +109,8 @@ impl ScheduledStep {
 #[derive(Debug, Serialize)]
 pub struct RecurringSchedule {
     pub id: String,
+    #[serde(skip)]
+    pub(super) revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub app_id: String,
@@ -148,6 +158,42 @@ fn schedule_cursor(cursor: &str) -> Option<(bool, i64, &str)> {
 }
 
 impl RecurringSchedule {
+    pub(super) fn check_revision(&self, store: &JobStore) -> Result<()> {
+        if revision(&store.connect(false)?, &self.id)? != self.revision {
+            return Err(JobError::ScheduleConflict(
+                "The schedule changed. Review it again.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn pins(&self) -> impl Iterator<Item = (String, String)> + Clone {
+        self.steps
+            .iter()
+            .map(|s| (s.app_id.clone(), s.version.clone()))
+            .chain([(self.app_id.clone(), self.version.clone())])
+    }
+
+    pub(super) fn check_editable(&self) -> Result<()> {
+        if self.cancelled_at.is_some() {
+            return Err(JobError::NotFound);
+        }
+        if self.declaration.is_some() {
+            return Err(JobError::ScheduleConflict(
+                "This schedule is defined by the app. Change it in the app source.",
+            ));
+        }
+        match self.last_state {
+            None | Some(State::Completed | State::Cancelled | State::Failed) => Ok(()),
+            Some(State::Uncertain) => Err(JobError::ScheduleConflict(
+                "The last run may have taken effect. Check the destination before replacing this schedule.",
+            )),
+            _ => Err(JobError::ScheduleConflict(
+                "Finish or cancel the current run before editing the schedule.",
+            )),
+        }
+    }
+
     pub(super) fn cursor(&self) -> String {
         format!(
             "{}.{}.{}",
@@ -205,6 +251,7 @@ impl RecurringSchedule {
         let steps: Vec<ScheduledStep> = crate::sqlite::json(row, 14)?;
         Ok(Self {
             id: row.get(0)?,
+            revision: row.get(20)?,
             app_id: row.get(1)?,
             version: row.get(2)?,
             tool: row.get(3)?,
@@ -247,6 +294,34 @@ pub(super) enum ScheduleName<'a> {
     Declared { name: &'a str, automatic: bool },
 }
 
+impl WorkflowRequest {
+    fn recurring_effect(&self) -> Effect {
+        if self
+            .steps
+            .iter()
+            .any(|s| s.target.effect == Effect::External)
+        {
+            Effect::External
+        } else {
+            Effect::Local
+        }
+    }
+}
+
+fn save_receipt(
+    db: &Connection,
+    work_id: &str,
+    schedule: &str,
+    name: Option<&str>,
+    due: Option<i64>,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO schedule_receipts(work_id,schedule,name,next_due) VALUES (?1,?2,?3,?4)",
+        params![work_id, schedule, name, due],
+    )?;
+    Ok(())
+}
+
 impl JobStore {
     pub(super) fn schedule_workflow(
         &self,
@@ -260,18 +335,11 @@ impl JobStore {
         validate_plan(&request, version, now)?;
         let due = cadence.initial_due(request.steps[0].target.due_at, now)?;
         let approval_required = request.steps.iter().any(|s| s.approval_required);
-        let external = request
-            .steps
-            .iter()
-            .any(|s| s.target.effect == Effect::External);
+        let effect = request.recurring_effect();
         let owner = request.owner.as_ref();
         let (created_by, created_via) = origin.unzip();
+        let approved = request.approved_id.is_some();
         let id = request.approved_id.map_or_else(random_id::<16>, Ok)?;
-        let effect = if external {
-            Effect::External
-        } else {
-            Effect::Local
-        };
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO recurring_schedules
@@ -286,7 +354,94 @@ impl JobStore {
                 "INSERT INTO recurring_workflows (id,steps,personal,created_by,created_via) VALUES (?1,?2,?3,?4,?5)",
                 params![id, serde_json::to_string(&request.steps)?, owner.is_some_and(|o| o.personal), created_by, created_via],
             )?;
+            if approved {
+                save_receipt(tx, &id, &id, name, Some(due))?;
+            }
             read_created(tx, &id)
+        })
+        .inspect(|_| self.notify())
+    }
+
+    pub(super) fn edit_workflow(
+        &self,
+        before: &RecurringSchedule,
+        request: WorkflowRequest,
+        mut cadence: Cadence,
+        name: Option<&str>,
+        now: i64,
+    ) -> Result<RecurringSchedule> {
+        before.check_editable()?;
+        let work_id = request.approved_id.as_deref().ok_or(JobError::Conflict)?;
+        validate_plan(&request, &before.version, now)?;
+        let first = &request.steps[0].target;
+        let due = cadence.initial_due(first.due_at, now)?;
+        let approval_required = request.steps.iter().any(|s| s.approval_required);
+        let standalone =
+            before.steps.is_empty() && request.steps.len() == 1 && first.app_id == before.app_id;
+        let (tool, input) = if standalone {
+            (first.tool.as_str(), serde_json::to_string(&first.input)?)
+        } else {
+            ("workflow", "{}".into())
+        };
+        self.write(|tx| {
+            let current = read_created(tx, &before.id)?;
+            if current.revision != before.revision
+                || current.last_job != before.last_job
+                || current.manually_paused != before.manually_paused
+                || current.saved_due != before.saved_due
+                || current.cancelled_at.is_some()
+                || current.version != before.version
+                || due <= now
+            {
+                return Err(JobError::ScheduleConflict(
+                    "The schedule or its last run changed. Review it again.",
+                ));
+            }
+            if before.revision.is_none() {
+                save_receipt(
+                    tx,
+                    &before.id,
+                    &before.id,
+                    before.name.as_deref(),
+                    before.saved_due,
+                )?;
+            }
+            tx.execute(
+                "UPDATE recurring_schedules SET
+                    name=?2,cadence=?3,next_due=?4,tool=?5,input=?6,effect=?7,approval_required=?8,
+                    last_job=CASE WHEN ?9 THEN NULL ELSE last_job END
+                 WHERE id=?1",
+                params![
+                    before.id,
+                    name,
+                    serde_json::to_string(&cadence)?,
+                    due,
+                    tool,
+                    input,
+                    request.recurring_effect().database(),
+                    approval_required,
+                    before.suspended
+                ],
+            )?;
+            if !standalone {
+                tx.execute(
+                    "INSERT INTO recurring_workflows(id,steps,personal) VALUES (?1,?2,?3)
+                     ON CONFLICT(id) DO UPDATE SET steps=excluded.steps",
+                    params![
+                        before.id,
+                        serde_json::to_string(&request.steps)?,
+                        before.run_as == RunMode::Personal
+                    ],
+                )?;
+            }
+            save_receipt(
+                tx,
+                work_id,
+                &before.id,
+                name,
+                (!before.manually_paused).then_some(due),
+            )?;
+            read_created(tx, &before.id)
         })
         .inspect(|_| self.notify())
     }
@@ -638,15 +793,21 @@ impl ScheduleAccess<'_> {
         .ok_or(JobError::NotFound)
     }
 
-    pub(super) fn plan(&self, db: &Connection) -> Result<WorkflowRequest> {
+    pub(super) fn plan(
+        &self,
+        db: &Connection,
+        rule: &RecurringSchedule,
+    ) -> Result<WorkflowRequest> {
         let row = db
             .query_row(
                 &format!(
                     "SELECT {OCCURRENCE} FROM {JOIN}
                 WHERE series.app_id=?1 AND series.id=?2 AND {VISIBLE}
-                AND series.cancelled_at IS NULL AND series.next_due IS NOT NULL"
+                AND series.cancelled_at IS NULL AND series.next_due IS NOT NULL
+                AND (SELECT work_id FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1) IS ?5
+                AND last.id IS ?6"
                 ),
-                params![self.app, self.id, self.subject, self.shared],
+                params![self.app, self.id, self.subject, self.shared, rule.revision, rule.last_job],
                 Occurrence::from_row,
             )
             .optional()?
@@ -692,6 +853,26 @@ pub(super) fn next_due(db: &Connection, after: Option<i64>) -> Result<Option<i64
 pub(super) struct DueTarget<T> {
     pub id: String,
     pub pin: Vec<T>,
+    revision: Option<String>,
+}
+
+fn revision(db: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT work_id FROM schedule_receipts WHERE schedule=?1 ORDER BY rowid DESC LIMIT 1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+impl<T> DueTarget<T> {
+    pub(super) fn materialize(&self, db: &Connection, now: i64) -> Result<()> {
+        if revision(db, &self.id)? == self.revision {
+            materialize_due(db, now, Some(&self.id))?;
+        }
+        Ok(())
+    }
 }
 
 fn validate_plan(
@@ -765,8 +946,10 @@ pub(super) fn due_target<T>(
             .map(|(app, version)| try_pin(app, version))
             .collect::<Option<Vec<_>>>()
         {
+            let id: String = row.get(0)?;
             selected = Some(DueTarget {
-                id: row.get(0)?,
+                revision: revision(db, &id)?,
+                id,
                 pin,
             });
             break;

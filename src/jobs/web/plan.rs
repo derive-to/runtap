@@ -155,6 +155,7 @@ pub(crate) async fn review_workflow(
         agent: agent.clone(),
         plan,
         expected: None,
+        edit: None,
     }
     .submit(state, agent.principal(), app)
     .await
@@ -172,6 +173,7 @@ pub(crate) async fn activate_workflow(
         agent: agent.clone(),
         plan: review["plan"].clone(),
         expected: Some((id, review)),
+        edit: None,
     }
     .submit(state, actor, app)
     .await
@@ -181,23 +183,119 @@ struct WorkflowReview {
     agent: AuthorizedAgent,
     plan: Value,
     expected: Option<(String, Value)>,
+    edit: Option<ScheduleEdit>,
+}
+
+struct ScheduleEdit {
+    previous: RecurringSchedule,
+    steps_replaced: bool,
 }
 
 impl WorkflowReview {
-    async fn submit(self, state: &HostState, actor: &Principal, app: &str) -> Reply<Value> {
+    async fn resolve_edit(&mut self, job: &JobRequest) -> Reply<()> {
+        let Some(fields) = self.plan.as_object_mut() else {
+            return Ok(());
+        };
+        let Some(schedule) = fields.remove("schedule") else {
+            return Ok(());
+        };
+        let Some(id) = schedule.as_str().map(str::to_owned) else {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "Provide a schedule ID."));
+        };
+        if !["name", "cron", "every_seconds", "due_at", "steps"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Change the name, timing or steps of the schedule.",
+            ));
+        }
+        let agent = self.agent.clone();
+        let (previous, steps) = job_scope(job.clone(), move |scope| {
+            let (access, rule) = scope.schedule(&id)?;
+            let shared = scope.state.accounts.workspace_editor(&agent, scope.app)?;
+            if !visible_schedule(&scope, &rule, shared).map_err(job_error)? {
+                return Err(ApiError::not_found());
+            }
+            rule.check_editable().map_err(job_error)?;
+            let db = scope.store.connect(false).map_err(job_error)?;
+            let request = access.plan(&db, &rule).map_err(job_error)?;
+            Ok((rule, request.plan_steps()))
+        })
+        .await?;
+        let steps_replaced = self.expected.as_ref().map_or_else(
+            || fields.contains_key("steps"),
+            |(_, review)| review["steps_replaced"] == true,
+        );
+        if previous.suspended && !steps_replaced {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Review the failed run and provide corrected steps to repair this schedule.",
+            ));
+        }
+        fields.entry("name").or_insert_with(|| json!(previous.name));
+        fields
+            .entry("run_as")
+            .or_insert_with(|| json!(previous.run_as));
+        fields.entry("steps").or_insert(steps);
+        if !fields.contains_key("cron") && !fields.contains_key("every_seconds") {
+            match &previous.cadence {
+                Cadence::Calendar { cron } => fields.insert("cron".into(), json!(cron)),
+                Cadence::Interval { every_seconds } => {
+                    fields.insert("every_seconds".into(), json!(every_seconds))
+                }
+            };
+        }
+        if fields.contains_key("every_seconds") {
+            fields
+                .entry("due_at")
+                .or_insert_with(|| json!(previous.saved_due));
+        }
+        self.edit = Some(ScheduleEdit {
+            previous,
+            steps_replaced,
+        });
+        Ok(())
+    }
+
+    async fn submit(mut self, state: &HostState, actor: &Principal, app: &str) -> Reply<Value> {
+        let job = JobRequest::new(state, actor, app.into());
+        self.resolve_edit(&job).await?;
         if !matches!(self.plan["run_as"].as_str(), Some("personal" | "app")) {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Set run_as to personal or app.",
             ));
         }
-        let body = WorkflowBody::deserialize(&self.plan).map_err(|_| {
+        let mut body = WorkflowBody::deserialize(&self.plan).map_err(|_| {
             ApiError(
                 StatusCode::BAD_REQUEST,
                 "Provide a workflow with a run time and one to sixteen tool steps.",
             )
         })?;
-        submit_workflow(JobRequest::new(state, actor, app.into()), body, Some(self)).await
+        if let Some(edit) = &self.edit {
+            let rule = &edit.previous;
+            if body.run_as != rule.run_as || (body.every_seconds.is_none() && body.cron.is_none()) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Keep the schedule recurring and use its existing run identity.",
+                ));
+            }
+            if edit.steps_replaced {
+                for (index, step) in body.steps.iter_mut().enumerate() {
+                    let app = step.app_id.as_deref().unwrap_or(&rule.app_id);
+                    step.approval_required |= rule.steps.is_empty()
+                        && index == 0
+                        && rule.approval_required
+                        || rule.steps.iter().enumerate().any(|(prior, old)| {
+                            old.approval_required
+                                && (prior == index || (old.app_id == app && old.tool == step.tool))
+                        });
+                }
+            }
+        }
+        submit_workflow(job, body, Some(self)).await
     }
 }
 
@@ -236,9 +334,21 @@ async fn submit_workflow(
             "A workflow needs one to sixteen steps.",
         ));
     }
+    let editing = review.as_ref().and_then(|r| r.edit.as_ref());
     let (cadence, due_at) = if body.every_seconds.is_some() || body.cron.is_some() {
         validate_schedule_name(body.name.as_deref())?;
-        let (cadence, due) = recurrence(body.every_seconds, body.cron, body.due_at)?;
+        let (mut cadence, mut due) = recurrence(body.every_seconds, body.cron, body.due_at)?;
+        if editing.is_some() {
+            if due < 0 {
+                return Err(job_error(JobError::Invalid("timestamp")));
+            }
+            let now = now_millis();
+            let first = cadence.initial_due(due, now).map_err(job_error)?;
+            due = cadence
+                .advance(first, now)
+                .map_err(job_error)?
+                .ok_or_else(|| job_error(JobError::Invalid("timestamp")))?;
+        }
         (Some(cadence), due)
     } else {
         if body.name.is_some() {
@@ -254,6 +364,7 @@ async fn submit_workflow(
         )
     };
     let personal = body.run_as == RunMode::Personal;
+    let existing_owner = editing.map(|edit| personal || edit.previous.requires_owner_access);
     let (mut request, targets, policies) = job_scope(
         job.clone(),
         move |scope| {
@@ -309,7 +420,7 @@ async fn submit_workflow(
                     from_previous: step.from_previous,
                 });
             }
-            let owner = scoped.then(|| WorkflowOwner {
+            let owner = existing_owner.unwrap_or(scoped).then(|| WorkflowOwner {
                 subject: actor.subject().into(),
                 personal,
             });
@@ -357,7 +468,9 @@ fn save_workflow(
         ..
     } = scope;
     let personal = request.owner.as_ref().is_some_and(|owner| owner.personal);
-    if review.is_some() && !targets.contains_key(app) {
+    let edit = review.as_ref().and_then(|proposal| proposal.edit.as_ref());
+    let previous = edit.map(|edit| &edit.previous);
+    if review.is_some() && edit.is_none() && !targets.contains_key(app) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Choose an app used in the workflow as its owner.",
@@ -391,18 +504,35 @@ fn save_workflow(
     };
     let pins = targets
         .iter()
-        .map(|(app, (version, _))| (app.clone(), version.clone()));
+        .map(|(app, (version, _))| (app.clone(), version.clone()))
+        .chain(previous.into_iter().flat_map(RecurringSchedule::pins));
     let workspace = review.as_ref().map(|r| &r.agent);
-    scope.with_pins(pins, !personal, &slots, workspace, None, |links| {
+    scope.with_pins(pins, !personal, &slots, workspace, previous, |links| {
         if let Some(proposal) = &review {
-            request.select_accounts(&targets, &slots, &links)?;
-            let current = request.review(
-                &proposal.plan,
-                Some(actor),
-                &targets,
-                &slots,
-                links.accounts,
-            )?;
+            if previous.map_or(links.selected, RecurringSchedule::restricted) {
+                request.select_accounts(&targets, &slots, &links)?;
+            }
+            let mut resolved;
+            let plan = if let Some(rule) = previous {
+                resolved = request.recurring_plan(
+                    cadence.as_ref().ok_or_else(ApiError::internal)?,
+                    Some(request.steps[0].target.due_at),
+                    name.as_deref(),
+                    rule.run_as,
+                );
+                resolved["schedule"] = json!(rule.id);
+                &resolved
+            } else {
+                &proposal.plan
+            };
+            let mut current =
+                request.review(plan, Some(actor), &targets, &slots, links.accounts)?;
+            if let Some(edit) = edit {
+                current["previous"] = json!(edit.previous);
+                current["previous"]["revision"] = json!(edit.previous.revision);
+                current["previous"]["saved_due"] = json!(edit.previous.saved_due);
+                current["steps_replaced"] = json!(edit.steps_replaced);
+            }
             let Some((id, approved)) = &proposal.expected else {
                 return Ok(current);
             };
@@ -416,6 +546,12 @@ fn save_workflow(
         }
         let now = now_millis();
         let saved = if let Some((cadence, version)) = cadence.zip(root) {
+            if let Some(rule) = previous {
+                let saved = store
+                    .edit_workflow(rule, request, cadence, name.as_deref(), now)
+                    .map_err(job_error)?;
+                return serde_json::to_value(saved).map_err(|_| ApiError::internal());
+            }
             let cli = actor.cli.as_ref().map(|session| session.grant());
             let origin = workspace
                 .map(|agent| agent.grant_id())
@@ -434,7 +570,7 @@ fn save_workflow(
 }
 
 impl WorkflowRequest {
-    pub(super) fn schedule_plan(&self, rule: &RecurringSchedule) -> Value {
+    fn plan_steps(&self) -> Value {
         let steps = self
             .steps
             .iter()
@@ -445,13 +581,32 @@ impl WorkflowRequest {
                 })
             })
             .collect::<Vec<_>>();
-        let mut plan = json!(rule.cadence);
-        if matches!(rule.cadence, Cadence::Interval { .. }) {
-            plan["due_at"] = json!(rule.saved_due);
+        Value::Array(steps)
+    }
+
+    pub(super) fn schedule_plan(&self, rule: &RecurringSchedule) -> Value {
+        self.recurring_plan(
+            &rule.cadence,
+            rule.saved_due,
+            rule.name.as_deref(),
+            rule.run_as,
+        )
+    }
+
+    fn recurring_plan(
+        &self,
+        cadence: &Cadence,
+        due: Option<i64>,
+        name: Option<&str>,
+        run_as: RunMode,
+    ) -> Value {
+        let mut plan = json!(cadence);
+        if matches!(cadence, Cadence::Interval { .. }) {
+            plan["due_at"] = json!(due);
         }
-        plan["name"] = json!(rule.name);
-        plan["run_as"] = json!(rule.run_as);
-        plan["steps"] = Value::Array(steps);
+        plan["name"] = json!(name);
+        plan["run_as"] = json!(run_as);
+        plan["steps"] = self.plan_steps();
         plan
     }
 
@@ -527,9 +682,6 @@ impl WorkflowRequest {
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
         links: &JobLinks<'_>,
     ) -> Reply<()> {
-        if !links.selected {
-            return Ok(());
-        }
         for step in &mut self.steps {
             let app = step.target.app_id.as_str();
             let tool = tool_definition(&targets[app].1, &step.target.tool)?;
@@ -620,9 +772,7 @@ mod tests {
         version.digest
     }
 
-    #[tokio::test]
-    #[ignore = "Requires approved runner assets"]
-    async fn review_pins_identity_versions_links_and_payload_before_scheduling() {
+    fn review_host() -> (tempfile::TempDir, HostState, Principal, Principal) {
         let dir = tempfile::tempdir().unwrap();
         let profile = Profile::open(Some(dir.path().join("profile"))).unwrap();
         let accounts = Arc::new(Accounts::open(profile.dir()).unwrap());
@@ -648,6 +798,308 @@ mod tests {
             host.apps.create(id).unwrap();
             deploy(&host, id, "release one");
         }
+        (dir, host, actor, owner)
+    }
+
+    fn issue(host: &HostState, actor: &Principal) -> AuthorizedAgent {
+        let audience = "https://runtap.test/mcp";
+        let grant = host
+            .accounts
+            .issue_workspace(actor, audience, Transport::Http, Duration::from_secs(60))
+            .unwrap();
+        host.accounts
+            .authenticate_agent(grant.token(), audience, Transport::Http)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn reviewed_edits_keep_the_same_schedule_and_earlier_receipts() {
+        let (_dir, host, actor, _) = review_host();
+        let accounts = &host.accounts;
+        let store = host.jobs.as_ref().unwrap();
+        let app = "tracker";
+        let first = issue(&host, &actor);
+        let next = issue(&host, &actor);
+        let due = now_millis() + 3_600_000;
+        let plan = json!({"run_as":"personal","name":"Earlier","every_seconds":600,"due_at":due,
+            "steps":[{"tool":"record","input":{"source":"private"}}]});
+        let review = review_workflow(&host, &first, app, plan)
+            .await
+            .ok()
+            .unwrap();
+        let id = work_id();
+        let saved = activate_workflow(&host, &actor, &first, app, review, id.clone())
+            .await
+            .ok()
+            .unwrap();
+        let propose = |plan| review_workflow(&host, &next, app, plan);
+        let apply = |review, work| activate_workflow(&host, &actor, &next, app, review, work);
+        let control = |action| workspace_control(&host, &actor, &next, app, &id, action);
+        for invalid in [
+            json!({"schedule":id}),
+            json!({"schedule":id,"run_as":"app","name":"Changed owner"}),
+            json!({"schedule":id,"steps":[]}),
+            json!({"schedule":id,"every_seconds":59}),
+            json!({"schedule":id,"due_at":-1}),
+            json!({"schedule":id,"steps":[{"app_id":"outbox","tool":"record","input":{}}]}),
+        ] {
+            assert!(propose(invalid).await.is_err());
+        }
+        let edit = json!({"schedule":id,"name":"Later","cron":{"expression":"0 13 * * MON","timezone":"UTC"}});
+        let stale = propose(edit.clone()).await.ok().unwrap();
+        assert_eq!(stale["previous"]["next_due"], due);
+        assert_eq!(stale["previous"]["name"], "Earlier");
+        assert_eq!(stale["steps_replaced"], false);
+        assert_eq!(stale["plan"]["run_as"], "personal");
+        assert_eq!(stale["plan"]["steps"][0]["input"]["source"], "private");
+        assert!(stale["plan"].get("every_seconds").is_none());
+        assert!(stale["plan"].get("due_at").is_none());
+        assert_eq!(
+            store.list_recurring(app, 10).unwrap()[0].name.as_deref(),
+            Some("Earlier")
+        );
+        control("pause").await.ok().unwrap();
+        assert!(apply(stale, work_id()).await.is_err());
+        let pending_stop = workspace_schedule(&host, &next, app, &id, "cancel")
+            .await
+            .ok()
+            .unwrap();
+        let approved = propose(edit).await.ok().unwrap();
+        let change = work_id();
+        let changed = apply(approved.clone(), change.clone()).await.ok().unwrap();
+        assert_eq!(changed["id"], id);
+        assert_eq!(changed["created_at"], saved["created_at"]);
+        assert_eq!(changed["paused"], true);
+        assert_eq!(changed["next_due"], Value::Null);
+        assert_eq!(changed["cron"]["expression"], "0 13 * * MON");
+        assert_eq!(changed["steps"][0]["approval_required"], true);
+        assert!(apply(approved, work_id()).await.is_err());
+        assert!(
+            crate::jobs::workspace_control(&host, &actor, &next, app, &pending_stop, work_id())
+                .await
+                .is_err()
+        );
+        let replacement = json!({"schedule":id,"every_seconds":120,
+            "steps":[{"tool":"record","input":{"source":"new"}}]});
+        let review = propose(replacement.clone()).await.ok().unwrap();
+        assert_eq!(review["steps_replaced"], true);
+        assert_eq!(review["plan"]["name"], "Later");
+        assert_eq!(review["plan"]["every_seconds"], 120);
+        assert!(review["plan"].get("cron").is_none());
+        let conflict = propose(json!({"schedule":id,"name":"Competing"}))
+            .await
+            .ok()
+            .unwrap();
+        let update = work_id();
+        let changed = apply(review, update.clone()).await.ok().unwrap();
+        assert!(apply(conflict, work_id()).await.is_err());
+        assert_eq!(changed["id"], id);
+        assert_eq!(changed["paused"], true);
+        let rows = workspace_schedules(&host, &next, app).await.ok().unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(!rows.to_string().contains("private"));
+        let created_via = |agent: &AuthorizedAgent| {
+            let mut ids = Vec::new();
+            store
+                .visit_active_schedules(actor.subject(), "", None, Some(agent.grant_id()), |rule| {
+                    ids.push(rule.id);
+                    Ok(ControlFlow::Continue(()))
+                })
+                .unwrap();
+            ids
+        };
+        assert_eq!(created_via(&first), std::slice::from_ref(&id));
+        assert!(created_via(&next).is_empty());
+        let reopened = JobStore::open(host.profile_dir().join("jobs.sqlite")).unwrap();
+        for (work, name, due) in [
+            (&id, "Earlier", Some(due)),
+            (&change, "Later", None),
+            (&update, "Later", None),
+        ] {
+            assert_eq!(
+                reopened.saved_plan(app, work).unwrap().unwrap(),
+                json!({"id":id,"name":name,"next_due":due})
+            );
+            assert!(reopened.saved_plan("other", work).unwrap().is_none());
+        }
+        control("resume").await.ok().unwrap();
+        let before_run = propose(json!({"schedule":id,"name":"Won't apply"}))
+            .await
+            .ok()
+            .unwrap();
+        let pending_run = workspace_schedule(&host, &next, app, &id, "run")
+            .await
+            .ok()
+            .unwrap();
+        let job = control("run").await.ok().unwrap();
+        let job = store.get(job["job"]["id"].as_str().unwrap()).unwrap();
+        assert_eq!(job.input, json!({"source":"new"}));
+        assert!(apply(before_run, work_id()).await.is_err());
+        assert!(propose(replacement).await.is_err());
+        store.cancel(&job.summary.id, now_millis()).unwrap();
+        assert!(
+            crate::jobs::workspace_control(&host, &actor, &next, app, &pending_run, work_id())
+                .await
+                .is_err()
+        );
+        assert!(!accounts.workspace_editor(&next, app).unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn repairs_keep_selected_accounts_and_never_adopt_relinked_credentials() {
+        let (_dir, host, actor, other) = review_host();
+        let accounts = &host.accounts;
+        let store = host.jobs.as_ref().unwrap();
+        let app = "tracker";
+        let agent = issue(&host, &actor);
+        let slot = Slot {
+            name: "work",
+            scope: SlotScope::Personal,
+            oauth_origin: None,
+            provider: "https://work.example",
+            many: false,
+        };
+        let link = |label| {
+            let account = accounts
+                .create_account(&actor, slot.provider, label, b"fixture")
+                .unwrap();
+            accounts
+                .link(app, &actor, &slot, Some(&account.id))
+                .unwrap();
+            account.id
+        };
+        let selected = link("Selected");
+        let key = accounts
+            .workflow_approval_key(app, crate::access::Caller::User(&actor), &slot, &selected)
+            .unwrap();
+        let pins = BTreeMap::from([(slot.name.to_owned(), key)]);
+        let version = host.apps.active_digest(app).unwrap().unwrap();
+        let now = now_millis();
+        let request = WorkflowRequest::new(
+            app.into(),
+            vec![WorkflowStep {
+                selected_accounts: Some(pins.clone()),
+                approval_required: false,
+                from_previous: Default::default(),
+                target: Schedule {
+                    app_id: app.into(),
+                    tool: "record".into(),
+                    input: json!({"query":"old"}),
+                    version: version.clone(),
+                    due_at: now,
+                    effect: Effect::External,
+                },
+            }],
+            Some(WorkflowOwner {
+                subject: actor.subject().into(),
+                personal: true,
+            }),
+        );
+        let cadence = Cadence::Interval { every_seconds: 600 };
+        let original = store
+            .schedule_workflow(request, &version, cadence, None, None, now)
+            .unwrap();
+        let first = store.claim_due(now).unwrap().unwrap();
+        store
+            .fail_known(&first, crate::jobs::Failure::AccessDenied, now + 1)
+            .unwrap();
+        let rename = json!({"schedule":original.id,"name":"Renamed"});
+        let repair =
+            json!({"schedule":original.id,"steps":[{"tool":"record","input":{"query":"new"}}]});
+        let propose = |plan| review_workflow(&host, &agent, app, plan);
+        let apply = |review| activate_workflow(&host, &actor, &agent, app, review, work_id());
+        assert!(propose(rename.clone()).await.is_err());
+        accounts
+            .set_role(app, &actor, &other, Some(AppRole::Editor))
+            .unwrap();
+        let other_agent = issue(&host, &other);
+        assert!(
+            review_workflow(&host, &other_agent, app, repair.clone())
+                .await
+                .is_err()
+        );
+        let review = propose(repair.clone()).await.ok().unwrap();
+        assert_eq!(review["previous"]["last_failure"], "access_denied");
+        assert_eq!(review["apps"][app]["accounts"][0]["label"], "Selected");
+        assert_eq!(review["selected_accounts"], true);
+        let saved = apply(review).await.ok().unwrap();
+        assert_eq!(saved["id"], original.id);
+        assert_eq!(saved["suspended"], false);
+        assert_eq!(saved["next_due"], now + 600_000);
+        let run = workspace_control(&host, &actor, &agent, app, &original.id, "run")
+            .await
+            .ok()
+            .unwrap();
+        let job = store.get(run["job"]["id"].as_str().unwrap()).unwrap();
+        assert_eq!(job.selected_accounts, Some(pins));
+        assert_eq!(job.input, json!({"query":"new"}));
+        store.cancel(&job.summary.id, now_millis()).unwrap();
+        let stale = propose(rename).await.ok().unwrap();
+        link("Different");
+        assert!(apply(stale).await.is_err());
+        assert!(propose(repair).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn shared_edits_require_maintenance_and_exclude_declared_schedules() {
+        use crate::jobs::recurring::ScheduleName;
+        let (_dir, host, actor, _) = review_host();
+        let app = "tracker";
+        let store = host.jobs.as_ref().unwrap();
+        let agent = issue(&host, &actor);
+        let version = host.apps.active_digest(app).unwrap().unwrap();
+        let now = now_millis();
+        let target = Schedule {
+            app_id: app.into(),
+            tool: "record".into(),
+            input: json!({}),
+            version: version.clone(),
+            due_at: now + 60_000,
+            effect: Effect::Local,
+        };
+        let shared = store
+            .create_recurring(target.clone(), 60, true, now)
+            .unwrap();
+        let declared = store
+            .create_recurring_as(
+                target,
+                Cadence::Interval { every_seconds: 60 },
+                true,
+                now,
+                RunIdentity::App,
+                Some(ScheduleName::Declared {
+                    name: "configured",
+                    automatic: false,
+                }),
+            )
+            .unwrap();
+        let propose =
+            |id: &str| review_workflow(&host, &agent, app, json!({"schedule":id,"name":"Changed"}));
+        assert!(propose(&shared.id).await.is_err());
+        host.accounts
+            .grant_workspace_tools(&agent, &actor, app, &[], &version, true)
+            .unwrap();
+        assert!(propose(&declared.id).await.is_err());
+        let allowed = propose(&shared.id).await.ok().unwrap();
+        let changed = activate_workflow(&host, &actor, &agent, app, allowed, work_id())
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(changed["run_as"], "app");
+        assert_eq!(changed["tool"], "record");
+        assert_eq!(changed["name"], "Changed");
+        assert_eq!(changed["id"], shared.id);
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn review_pins_identity_versions_links_and_payload_before_scheduling() {
+        let (_dir, host, actor, owner) = review_host();
+        let accounts = &host.accounts;
+        let store = host.jobs.as_ref().unwrap();
         let role = |role| accounts.set_role("outbox", &owner, &actor, role).unwrap();
         role(Some(AppRole::User));
         let slot = Slot {

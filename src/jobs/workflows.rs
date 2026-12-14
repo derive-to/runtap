@@ -151,12 +151,17 @@ impl JobStore {
         let db = crate::sqlite::connect(&self.database, false)?;
         if let Some(schedule) = db
             .query_row(
-                "SELECT name,next_due FROM recurring_schedules WHERE id=?1 AND app_id=?2",
+                "SELECT r.schedule,r.name,r.next_due FROM schedule_receipts r
+                 JOIN recurring_schedules s ON s.id=r.schedule
+                 WHERE r.work_id=?1 AND s.app_id=?2
+                 UNION ALL
+                 SELECT id,name,next_due FROM recurring_schedules WHERE id=?1 AND app_id=?2
+                 AND NOT EXISTS (SELECT 1 FROM schedule_receipts WHERE work_id=?1)",
                 [id, app],
                 |row| {
                     Ok(json!({
-                        "id": id, "name": row.get::<_, Option<String>>(0)?,
-                        "next_due": row.get::<_, Option<i64>>(1)?
+                        "id": row.get::<_,String>(0)?, "name": row.get::<_, Option<String>>(1)?,
+                        "next_due": row.get::<_, Option<i64>>(2)?
                     }))
                 },
             )

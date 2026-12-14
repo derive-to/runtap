@@ -185,9 +185,7 @@ fn claim_recurring(
     now: i64,
     target: recurring::DueTarget<impl Sized>,
 ) -> Result<Option<ClaimedJob>> {
-    let result = JobStore::claim_due_on(db, now, |db| {
-        recurring::materialize_due(db, now, Some(&target.id))
-    });
+    let result = JobStore::claim_due_on(db, now, |db| target.materialize(db, now));
     drop(target.pin);
     result
 }
