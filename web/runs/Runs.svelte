@@ -382,7 +382,7 @@
             </div>
             {@render plan(s)}
             {#if s.steps && (s.last_workflow || openPlan !== s.id)}
-              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} {standalone} runs={workflows} refresh={refreshRuns}/>
+              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} edited={s.edited_since_last_run} {standalone} runs={workflows} refresh={refreshRuns}/>
             {/if}
           </li>
         {/each}

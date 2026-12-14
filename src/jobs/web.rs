@@ -321,10 +321,12 @@ pub(crate) fn visit_automations(
             _ if retired => Some("Version changed"),
             _ if rule.account_changed => Some("Account changed"),
             Some(AwaitingApproval) => Some("Review required"),
-            _ if rule.last_failure == Some(Failure::AccessDenied) => Some("Check access"),
-            _ if rule.last_failure == Some(Failure::InvalidInput) => Some("Check inputs"),
-            _ if rule.suspended => Some("Suspended"),
-            Some(Failed) => Some("Last run failed"),
+            _ if rule.suspended => Some(match rule.last_failure {
+                Some(Failure::AccessDenied) => "Check access",
+                Some(Failure::InvalidInput) => "Check inputs",
+                _ => "Suspended",
+            }),
+            Some(Failed) if !rule.edited_since_last_run => Some("Last run failed"),
             _ => None,
         };
         Ok(visit(Automation {
@@ -530,6 +532,9 @@ impl Automation {
         }
         if let Some(failure) = rule.last_failure {
             item["last_failure"] = json!(failure);
+        }
+        if rule.edited_since_last_run {
+            item["edited_since_last_run"] = json!(true);
         }
         item
     }

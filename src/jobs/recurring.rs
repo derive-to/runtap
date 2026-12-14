@@ -50,6 +50,10 @@ const SCHEMA: &str = "
         name TEXT,
         next_due INTEGER
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS schedule_edits (
+        schedule TEXT PRIMARY KEY NOT NULL REFERENCES recurring_schedules(id),
+        previous_job TEXT NOT NULL REFERENCES scheduled_jobs(id)
+    ) STRICT;
     CREATE INDEX IF NOT EXISTS schedule_receipts_by_schedule ON schedule_receipts(schedule);
     CREATE UNIQUE INDEX IF NOT EXISTS active_declaration ON recurring_schedules(app_id,declaration,ifnull(subject,''))
     WHERE cancelled_at IS NULL AND declaration IS NOT NULL;
@@ -69,12 +73,13 @@ pub(super) const JOIN: &str = "recurring_schedules AS series
      LEFT JOIN scheduled_jobs AS last ON last.id=coalesce((
         SELECT id FROM scheduled_jobs
         WHERE workflow=anchor.workflow AND state<>'completed' ORDER BY ordinal LIMIT 1
-     ), anchor.id)";
+     ), anchor.id)
+     LEFT JOIN schedule_edits AS edit ON edit.schedule=series.id AND edit.previous_job=last.id";
 const VISIBLE: &str = "(?3 IS NULL OR coalesce(
     series.subject=?3, ?4))";
 pub(super) const RESUMABLE: &str = "series.cancelled_at IS NULL AND series.next_due IS NOT NULL
      AND (last.id IS NULL OR (last.state<>'uncertain'
-         AND coalesce(last.failure,'') NOT IN ('access_denied','invalid_input')))";
+         AND (edit.schedule IS NOT NULL OR coalesce(last.failure,'') NOT IN ('access_denied','invalid_input'))))";
 const READY: &str = "series.manually_paused=0 AND (last.id IS NULL OR last.state IN ('completed','cancelled','failed'))";
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
@@ -82,7 +87,8 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
     coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration),
     CASE WHEN series.declaration IS NOT NULL AND series.subject IS NOT NULL THEN series.automatic END,
     series.subject IS NOT NULL AND plan.personal IS 0,
-    (SELECT work_id FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1)";
+    (SELECT work_id FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1),
+    edit.schedule IS NOT NULL";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -135,6 +141,8 @@ pub struct RecurringSchedule {
     pub(super) declaration: Option<String>,
     pub last_state: Option<State>,
     pub last_failure: Option<Failure>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited_since_last_run: bool,
     pub run_as: RunMode,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub requires_owner_access: bool,
@@ -240,13 +248,15 @@ impl RecurringSchedule {
         let cancelled_at: Option<i64> = row.get(8)?;
         let next_due: Option<i64> = row.get(6)?;
         let manually_paused = row.get(13)?;
+        let edited_since_last_run: bool = row.get(21)?;
         let suspended = cancelled_at.is_none()
             && (next_due.is_none()
                 || last_state == Some(State::Uncertain)
-                || matches!(
-                    last_failure,
-                    Some(Failure::AccessDenied | Failure::InvalidInput)
-                ));
+                || !edited_since_last_run
+                    && matches!(
+                        last_failure,
+                        Some(Failure::AccessDenied | Failure::InvalidInput)
+                    ));
         let paused = cancelled_at.is_none() && (manually_paused || suspended);
         let steps: Vec<ScheduledStep> = crate::sqlite::json(row, 14)?;
         Ok(Self {
@@ -277,6 +287,7 @@ impl RecurringSchedule {
             requires_owner_access: row.get(19)?,
             last_state,
             last_failure,
+            edited_since_last_run,
             run_as: if row.get(12)? {
                 RunMode::Personal
             } else {
@@ -410,8 +421,7 @@ impl JobStore {
             }
             tx.execute(
                 "UPDATE recurring_schedules SET
-                    name=?2,cadence=?3,next_due=?4,tool=?5,input=?6,effect=?7,approval_required=?8,
-                    last_job=CASE WHEN ?9 THEN NULL ELSE last_job END
+                    name=?2,cadence=?3,next_due=?4,tool=?5,input=?6,effect=?7,approval_required=?8
                  WHERE id=?1",
                 params![
                     before.id,
@@ -421,10 +431,16 @@ impl JobStore {
                     tool,
                     input,
                     request.recurring_effect().database(),
-                    approval_required,
-                    before.suspended
+                    approval_required
                 ],
             )?;
+            if let Some(job) = &before.last_job {
+                tx.execute(
+                    "INSERT INTO schedule_edits(schedule,previous_job) VALUES (?1,?2)
+                     ON CONFLICT(schedule) DO UPDATE SET previous_job=excluded.previous_job",
+                    params![before.id, job],
+                )?;
+            }
             if !standalone {
                 tx.execute(
                     "INSERT INTO recurring_workflows(id,steps,personal) VALUES (?1,?2,?3)

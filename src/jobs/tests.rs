@@ -1791,6 +1791,7 @@ fn reviewed_repair_keeps_failed_results_and_fences_old_occurrences() {
     let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
     let restored = reopened.list_recurring("digest", 1).unwrap().pop().unwrap();
     assert_eq!(restored.last_workflow, broken.last_workflow);
+    assert!(restored.edited_since_last_run);
     assert!(!restored.suspended);
     assert_eq!(
         reopened.saved_plan("digest", "repair").unwrap().unwrap(),
@@ -1816,6 +1817,7 @@ fn reviewed_repair_keeps_failed_results_and_fences_old_occurrences() {
     let uncertain = access.read(&db).unwrap();
     assert_eq!(uncertain.last_state, Some(State::Uncertain));
     assert!(uncertain.suspended);
+    assert!(!uncertain.edited_since_last_run);
     assert_ne!(uncertain.last_workflow, restored.last_workflow);
     assert!(matches!(
         replacement(&uncertain, access.plan(&db, &uncertain).unwrap(), "unsafe"),

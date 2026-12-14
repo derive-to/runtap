@@ -6,8 +6,8 @@
   import { displayName } from "../apps/model";
   import { accountUrl, recovery, type PlanStep, type Workflow, type workflowRuns } from "./workflows";
 
-  let { base, steps, last, occurrence, standalone, runs, refresh }: {
-    base: string; steps?: PlanStep[]; last?: string; occurrence?: Workflow; standalone: Set<string>;
+  let { base, steps, last, edited, occurrence, standalone, runs, refresh }: {
+    base: string; steps?: PlanStep[]; last?: string; edited?: boolean; occurrence?: Workflow; standalone: Set<string>;
     runs: ReturnType<typeof workflowRuns>; refresh: () => Promise<void>;
   } = $props();
 
@@ -53,26 +53,11 @@
   </Button>
 {/snippet}
 
-<div class={steps ? "workflow-plan mt-3 rounded-lg bg-secondary/60 px-4 py-3" : ""}>
-  <p class="muted">
-    {#if run}
-      {#if steps}{active ? "Current run" : "Last run"} · {/if}
-      <time datetime={new Date(run.created_at).toISOString()}>{new Date(run.created_at).toLocaleString()}</time>
-    {:else if last}
-      {#if runs.loading || loading}
-        Loading latest run…
-      {:else}
-        {error}
-        <Button variant="outline" type="button" onclick={loadOlder}>View last run</Button>
-      {/if}
-    {:else}
-      Waiting for the first run
-    {/if}
-  </p>
-  <ol class="mt-2 space-y-2 marker:text-muted-foreground" aria-label="Workflow steps">
-    {#each steps ?? run?.steps ?? [] as item, index}
-      {@const step = steps?.[index]}
-      {@const job = run?.steps[index]}
+{#snippet stepList(plan: PlanStep[] | undefined, execution: Workflow | undefined)}
+  <ol class="mt-2 space-y-2 marker:text-muted-foreground" aria-label={edited ? plan ? "Scheduled steps" : "Last run steps" : "Workflow steps"}>
+    {#each plan ?? execution?.steps ?? [] as item, index}
+      {@const step = plan?.[index]}
+      {@const job = execution?.steps[index]}
       {@const waiting = active && index > current}
       {@const changed = job?.version_unavailable || job?.account_change || step?.accounts?.some(account => account.change)}
       <li id={job?.state === "awaiting_approval" && !standalone.has(job.id) ? "run-" + job.id : undefined}>
@@ -135,5 +120,30 @@
       </li>
     {/each}
   </ol>
+{/snippet}
+
+<div class={steps ? "workflow-plan mt-3 rounded-lg bg-secondary/60 px-4 py-3" : ""}>
+  {#if edited}
+    <p class="muted">Scheduled steps</p>
+    {@render stepList(steps, undefined)}
+  {/if}
+  {#if !edited || last}
+    <p class={edited ? "muted mt-3 border-t pt-3" : "muted"}>
+      {#if run}
+        {#if steps}{active ? "Current run" : "Last run"} · {/if}
+        <time datetime={new Date(run.created_at).toISOString()}>{new Date(run.created_at).toLocaleString()}</time>
+      {:else if last}
+        {#if runs.loading || loading}
+          Loading latest run…
+        {:else}
+          {error}
+          <Button variant="outline" type="button" onclick={loadOlder}>View last run</Button>
+        {/if}
+      {:else}
+        Waiting for the first run
+      {/if}
+    </p>
+    {@render stepList(edited ? undefined : steps, run)}
+  {/if}
   {#if occurrence && active && !reviewing}{@render skipButton(occurrence.id)}{/if}
 </div>

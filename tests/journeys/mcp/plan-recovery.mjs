@@ -124,7 +124,10 @@ export async function planRecovery({ page, origin, call }) {
     await page.goto(receipt.runs_url);
     const row = page.locator("#schedule-" + suspended.id);
     await row.getByText(/Last run ·|Waiting for the first run/).first().waitFor();
-    await row.locator(`[title="${app}.${tool}"]`).first().waitFor();
+    assert.equal(await row.getByText("Waiting for the first run").count(), 0);
+    const planned = row.getByRole("list", { name: "Scheduled steps" });
+    await planned.locator(`[title="${app}.${tool}"]`).waitFor();
+    assert.doesNotMatch(await planned.innerText(), /Completed|Failed|View result|View details/i);
     return row.getByRole("link", { name: /^View (result|details)$/ }).evaluateAll(links =>
       links.map(link => [link.closest("li").querySelector("span[title]").title, link.getAttribute("href")]));
   };
@@ -150,6 +153,8 @@ export async function planRecovery({ page, origin, call }) {
     repaired: results(failedRun), edited: results(completedRun), history: before.last_run,
   });
   assert.equal(after.last_failure, "invalid_input");
+  assert.equal(after.edited_since_last_run, true);
+  assert.equal(completed.edited_since_last_run, undefined);
   assert.equal(after.issue, undefined);
   console.log("PASS Repairs preserved earlier results in Runs and MCP. Changing a completed schedule kept the old result on the tool that ran.");
   await api(saved, "DELETE");
