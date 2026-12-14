@@ -151,6 +151,19 @@ pub(crate) struct LinkedAccount {
     pub(crate) alternative: bool,
 }
 
+#[derive(Serialize)]
+pub(crate) struct AccountOptions {
+    pub revision: String,
+    pub choices: Vec<LinkedAccount>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountSelection {
+    pub revision: String,
+    pub ids: Vec<String>,
+}
+
 impl From<Binding> for LinkedAccount {
     fn from(binding: Binding) -> Self {
         Self {
@@ -871,6 +884,92 @@ impl Accounts {
         Ok(
             Self::matching_bindings(&db, app, Caller::User(principal), slot, None)?
                 .into_iter()
+                .map(LinkedAccount::from)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn workspace_account_options(
+        &self,
+        agent: &AuthorizedAgent,
+        app: &str,
+        manifest: &crate::runner::Manifest,
+    ) -> Result<Option<AccountOptions>> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        Self::account_options(&tx, agent, app, manifest)
+    }
+
+    pub(super) fn account_options(
+        db: &Connection,
+        agent: &AuthorizedAgent,
+        app: &str,
+        manifest: &crate::runner::Manifest,
+    ) -> Result<Option<AccountOptions>> {
+        if !db
+            .prepare_cached(
+                "SELECT 1 FROM oauth_clients WHERE id=?1 AND owner=?2 AND registration IS NOT NULL",
+            )?
+            .exists(params![agent.grant_id(), agent.principal().subject()])?
+        {
+            return Ok(None);
+        }
+        let policy = account_policy::agent_policy(db, agent)?;
+        if !matches!(
+            policy,
+            account_policy::PersonalAccountPolicy::Selected { .. }
+        ) {
+            return Ok(None);
+        }
+        let mut choices = BTreeMap::new();
+        let mut keys = Vec::new();
+        for (name, declaration) in &manifest.accounts {
+            let slot = Slot::for_account(name, declaration);
+            if slot.scope != SlotScope::Personal {
+                continue;
+            }
+            for binding in
+                Self::matching_bindings(db, app, Caller::User(agent.principal()), &slot, None)?
+            {
+                if !policy.allows(app, &binding.account, binding.alternative) {
+                    keys.push((name, binding.approval_key()));
+                    choices.insert(binding.account.clone(), LinkedAccount::from(binding));
+                }
+            }
+        }
+        if choices.is_empty() {
+            return Ok(None);
+        }
+        let choices = choices.into_values().collect::<Vec<_>>();
+        let snapshot = serde_json::to_vec(&(agent.grant_id(), app, policy, keys, &choices))
+            .map_err(|_| AccountError::Store)?;
+        Ok(Some(AccountOptions {
+            revision: hex::encode(super::digest(&snapshot)),
+            choices,
+        }))
+    }
+
+    pub(crate) fn agent_account_choices(
+        &self,
+        agent: &AuthorizedAgent,
+        app: &str,
+        slot: &Slot<'_>,
+    ) -> Result<Vec<LinkedAccount>> {
+        let db = self.db()?;
+        let read = db.unchecked_transaction()?;
+        let policy = account_policy::agent_policy(&read, agent)?;
+        if slot.scope != SlotScope::Personal
+            || !matches!(
+                policy,
+                account_policy::PersonalAccountPolicy::Selected { .. }
+            )
+        {
+            return Ok(vec![]);
+        }
+        Ok(
+            Self::matching_bindings(&read, app, Caller::Agent(agent), slot, None)?
+                .into_iter()
+                .filter(|row| row.permitted(&policy, app, None))
                 .map(LinkedAccount::from)
                 .collect(),
         )

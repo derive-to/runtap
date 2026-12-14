@@ -16,12 +16,13 @@ export function dashboardSession(page, origin) {
   const authorize = async (name, scope, selected) => {
     const redirect_uri = "http://127.0.0.1:39147/callback";
     const resource = origin + "/mcp";
-    const { client_id } = await api("oauth/clients", "POST", {
-      name,
-      ...scope,
-      tools: [],
-      redirect_uri,
-    });
+    const registration = scope
+      ? await api("oauth/clients", "POST", { name, ...scope, tools: [], redirect_uri })
+      : await (await page.request.post(origin + "/oauth/register", {
+          data: { client_name: name, redirect_uris: [redirect_uri], token_endpoint_auth_method: "none" },
+        })).json();
+    const { client_id } = registration;
+    assert.ok(client_id);
     const policyPath = "oauth/clients/" + client_id + "/accounts";
     const select = async (...accounts) => {
       const { revision } = await api(policyPath);

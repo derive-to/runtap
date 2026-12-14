@@ -506,7 +506,8 @@ impl ServerHandler for Mcp {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let actor = self.actor(&context)?;
+        let mut actor = self.actor(&context)?;
+        let selected;
         let query = request.name == workspace::QUERY;
         let wrapped = query || request.name == workspace::CALL;
         if wrapped {
@@ -519,6 +520,17 @@ impl ServerHandler for Mcp {
                             None,
                         )
                     })?;
+            if let Some(account) = call.account {
+                let (app, _) = call.tool.split_once('.').ok_or_else(outside_grant)?;
+                if crate::remote::connector_id(app) {
+                    return Err(ErrorData::invalid_params(
+                        "Remote tools use the connection’s linked account. Omit account.",
+                        None,
+                    ));
+                }
+                selected = actor.select_account(app, &account);
+                actor = &selected;
+            }
             request.name = call.tool.into();
             request.arguments = Some(call.input);
         }

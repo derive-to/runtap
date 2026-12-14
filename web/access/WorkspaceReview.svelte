@@ -5,6 +5,9 @@
   import Card from "../ui/card.svelte";
   import DatabaseChanges from "../apps/DatabaseChanges.svelte";
   import Button from "../ui/button.svelte";
+  import Label from "../ui/label.svelte";
+  import Checkbox from "../ui/checkbox.svelte";
+  import { accountNames, type AccountLink } from "../apps/account";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
   import { refreshAt, session, type DecisionTime } from "../session.svelte";
@@ -20,6 +23,7 @@
     tools: string[];
     edit?: boolean;
     linked?: Record<string, string[]>;
+    account_options?: {revision: string; choices: AccountLink[]};
     entry?: string;
     feed?: string;
     manifest?: Omit<Manifest, "tools" | "accounts"> & {
@@ -53,6 +57,7 @@
   let { id }: { id: string } = $props();
   let request = $state.raw<Request>();
   let busy = $state(false);
+  let selected = $state<string[]>([]);
   let result = $state<HTMLElement>();
   let failure = $state("");
   let stale = $state<DecisionTime>();
@@ -81,7 +86,10 @@
     deadline = undefined;
     try {
       const path = "/api/mcp/requests/" + id;
-      request = approve === undefined ? await api<Request>(path) : await api<Request>(path, "POST", { approve });
+      const revision = request?.review.account_options?.revision;
+      const accounts = approve && revision && selected.length ? { revision, ids: selected } : undefined;
+      request = approve === undefined ? await api<Request>(path) : await api<Request>(path, "POST", { approve, accounts });
+      if (request.review.account_options?.revision !== revision) selected = [];
     } catch (error) {
       request = undefined;
       if (error instanceof RequestError && error.status === 401) {
@@ -259,16 +267,28 @@
           <p><strong>This agent can read the app’s source and schedule details.</strong> It can propose updates and schedule changes for your review.</p>
         {/if}
       </section>
+      {#if review.account_options}
+        {@const choices = review.account_options.choices}
+        {@const label = accountNames(choices)}
+        <section>
+          <h3>Personal accounts</h3>
+          <p>Allow this connection to use the accounts you choose with all permitted tools in <bdi>{manifest?.name || review.app}</bdi>.</p>
+          {#each choices as choice (choice.id)}
+            <Label class="cursor-pointer py-1"><Checkbox disabled={busy} value={choice.id} bind:group={selected} /><bdi>{label(choice)}</bdi></Label>
+          {/each}
+          <p class="muted text-sm">{selected.length ? "Your default account won’t change." : "Leave unchecked to grant tool access only."}</p>
+        </section>
+      {/if}
       {#if manifest}
         <section>
           <h3>{review.action === "access" && !review.edit ? "Tool permissions" : "App permissions"}</h3>
-          {#if Object.keys(manifest.accounts ?? {}).length}
+          {#if !review.account_options && Object.keys(manifest.accounts ?? {}).length}
             <p>Calls use the app’s linked accounts, subject to connection permissions. Changing a link can change which account an agent uses.</p>
           {/if}
           {#each Object.entries(manifest.accounts ?? {}) as [name, account]}
             <div>
               <strong>{account.scope === "app" ? "Shared" : "Personal"} account · {name}</strong>
-              {#if review.linked?.[name]}
+              {#if review.linked?.[name] && (!review.account_options || account.scope === "app" || review.linked[name].length)}
                 <p>Eligible for permitted tools · <bdi>{review.linked[name].join(", ") || "No account available"}</bdi></p>
               {/if}
               <p><bdi>{account.origin}</bdi>{#if account.authorization} · {account.authorization}{/if}</p>

@@ -658,13 +658,18 @@ async fn approve(
     } else if entry.grant.is_empty() {
         InvokeAs::User(owner.clone())
     } else {
-        InvokeAs::Agent(
-            store
-                .accounts
-                .resume_agent(&owner, &entry.grant, &entry.app, &entry.tool)
-                .map_err(super::grants::error_status)
-                .map_err(grant_rejection)?,
-        )
+        let mut agent = store
+            .accounts
+            .resume_agent(&owner, &entry.grant, &entry.app, &entry.tool)
+            .map_err(super::grants::error_status)
+            .map_err(grant_rejection)?;
+        if let Some(snapshot) = &entry.destinations
+            && let Some(account) =
+                serde_json::from_str::<Value>(snapshot).map_err(internal)?["account"].as_str()
+        {
+            agent = agent.select_account(&entry.app, account);
+        }
+        InvokeAs::Agent(agent)
     };
     let input = match decision.input {
         Some(input) => Value::Object(input),

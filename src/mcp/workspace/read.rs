@@ -227,6 +227,22 @@ impl Workspace {
             (state, _) => state,
         };
         response["account"] = json!(state);
+        if matches!(state, Connected | Choose | Reconnect)
+            && let Some(slot) = requirements.personal_slot(&name)
+        {
+            let choices = accounts.agent_account_choices(actor, app, &slot)?;
+            if !choices.is_empty() {
+                if choices.len() > 1 {
+                    response["next"] = json!(
+                        "Set account to the requested personal account ID beside tool and input. Ask which one to use if unclear."
+                    );
+                }
+                response["accounts"] = choices
+                    .iter()
+                    .map(|link| json!({"id":link.id, "label":link.label}))
+                    .collect();
+            }
+        }
         if matches!(state, NoAccount | Connected | Choose | Shared) {
             return Ok(());
         }

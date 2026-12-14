@@ -35,6 +35,7 @@ enum Progress {
 }
 
 struct Exchange {
+    account: Option<String>,
     subject: String,
     grant: String,
     tool: String,
@@ -68,6 +69,10 @@ impl Exchange {
         self.subject == actor.principal().subject()
             && self.grant == actor.grant_id()
             && self.tool == tool
+            && self.account.as_deref()
+                == tool
+                    .split_once('.')
+                    .and_then(|(app, _)| actor.selected_account(app))
             && &self.input == input
             && self.created.elapsed() < STATE_TTL
     }
@@ -106,6 +111,7 @@ impl HttpForms {
     ) -> Result<CallToolResponse, ErrorData> {
         let id = random_secret().map_err(|_| unavailable())?;
         let exchange = Arc::new(Exchange {
+            account: actor.selected_account(&access.app).map(str::to_owned),
             subject: actor.principal().subject().into(),
             grant: actor.grant_id().into(),
             tool: format!("{}.{}", access.app, access.tool),

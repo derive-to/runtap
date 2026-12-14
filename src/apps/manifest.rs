@@ -66,7 +66,24 @@ pub(crate) struct Requirements {
     tools: Vec<ToolDefinition>,
 }
 
+pub(super) fn personal_slot<'a>(
+    accounts: &'a BTreeMap<String, AccountSlot>,
+    tool: &ToolDefinition,
+) -> Option<Slot<'a>> {
+    let mut slots = accounts
+        .iter()
+        .filter(|(name, _)| tool.permits_account(name))
+        .map(|(name, declaration)| Slot::for_account(name, declaration))
+        .filter(|slot| slot.scope == SlotScope::Personal && !slot.many);
+    let slot = slots.next()?;
+    slots.next().is_none().then_some(slot)
+}
+
 impl Requirements {
+    pub(crate) fn personal_slot(&self, name: &str) -> Option<Slot<'_>> {
+        personal_slot(&self.accounts, self.tools.iter().find(|t| t.name == name)?)
+    }
+
     pub(crate) fn account_free_reads(&self) -> Vec<&str> {
         self.tools
             .iter()

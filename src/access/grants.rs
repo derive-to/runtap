@@ -294,17 +294,27 @@ impl Accounts {
         &self,
         actor: &AuthorizedAgent,
         reviewer: &Principal,
-        app: &str,
+        target: (&str, &str),
         tools: &[String],
-        version: &str,
         edit: bool,
+        personal: Option<(&crate::runner::Manifest, &super::AccountSelection)>,
     ) -> Result<()> {
+        let (app, version) = target;
         self.write(|tx| {
             require_current_principal(tx, reviewer)?;
             if actor.principal().subject() != reviewer.subject() || !workspace_current(tx, actor)? {
                 return Err(AccountError::Forbidden);
             }
             if !super::accounts::can_use(tx,app,reviewer.subject(),edit)? {return Err(AccountError::Forbidden);}
+            if let Some((manifest, selection)) = personal {
+                let options = Self::account_options(tx, actor, app, manifest)?
+                    .ok_or(AccountError::StaleApproval)?;
+                if selection.revision != options.revision || !selection.ids.iter().all(|id| options.choices.iter().any(|option| &option.id == id)) {
+                    return Err(AccountError::StaleApproval);
+                }
+                let additions = selection.ids.iter().map(|account| super::ConnectionAccount { app:app.to_owned(), account:account.clone() }).collect::<Vec<_>>();
+                super::account_policy::add_selection(tx, reviewer, actor.grant_id(), &additions)?;
+            }
             tx.execute("DELETE FROM tool_access WHERE grant_id=?1 AND app=?2 AND EXISTS(SELECT 1 FROM workspace_apps
                 WHERE grant_id=?1 AND app=?2 AND version<>?3)",params![actor.grant_id(),app,version])?;
             tx.execute("INSERT INTO workspace_apps VALUES (?1,?2,?3,?4)
@@ -698,8 +708,15 @@ mod tests {
                 .unwrap()
         };
         let approve = |version: &str, name: &str, edit: bool| {
-            db.grant_workspace_tools(&agent, &user, "journal", &[name.to_owned()], version, edit)
-                .unwrap()
+            db.grant_workspace_tools(
+                &agent,
+                &user,
+                ("journal", version),
+                &[name.to_owned()],
+                edit,
+                None,
+            )
+            .unwrap()
         };
         assert!(!covers("one", &["record"], false));
         approve("one", "record", false);

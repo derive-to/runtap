@@ -402,6 +402,11 @@ pub(super) fn invocation_error(
             "This tool needs an account. The user can connect one or select an existing account.",
             true,
         ),
+        InvocationError::Account(AccountError::ChooseAccount) => (
+            "choose_account",
+            "Choose a personal account. Read this tool with runtap_read topic app and pass its account ID as account, alongside tool and input. Ask which identity to use if unclear.",
+            true,
+        ),
         InvocationError::Account(AccountError::OutsideConnection) => (
             "account_outside_connection",
             "This agent cannot use the selected account. Review Personal accounts on the connection. If you see Manage access, choose it first.",

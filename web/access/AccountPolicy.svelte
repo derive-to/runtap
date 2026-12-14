@@ -72,7 +72,7 @@
       <Label>
         Personal account access
         <NativeSelect aria-label="Personal account access" bind:value={mode} disabled={pending}>
-          <option value="linked">Use linked personal accounts</option><option value="selected">Choose personal accounts</option>
+          <option value="linked">Use app defaults</option><option value="selected">Choose personal accounts</option>
         </NativeSelect>
       </Label>
       <fieldset hidden={mode === "linked"} disabled={pending}>

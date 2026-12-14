@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::{
-    access::{AuthorizedAgent, Principal, random_secret},
+    access::{AccountSelection, AuthorizedAgent, Principal, random_secret},
     apps::manifest,
     catalog::{self, web::Install},
     service::{
@@ -466,6 +466,7 @@ impl Workspace {
         actor: &AuthorizedAgent,
         change: Change,
         review: &Value,
+        accounts: Option<&AccountSelection>,
     ) -> Reply<Value> {
         let host = &self.host;
         let app = review["app"].as_str().ok_or_else(ApiError::internal)?;
@@ -533,16 +534,17 @@ impl Workspace {
                 return Ok(self.plan_receipt(app, &run));
             }
         };
+        let scope = accounts.map(|_| account_scope(review)).transpose()?;
         let linked = host
             .runtime()?
             .pin_job_target(app.to_owned(), version.clone(), || {
                 host.accounts.grant_workspace_tools(
                     actor,
                     reviewer,
-                    app,
+                    (app, &version),
                     &tools,
-                    &version,
                     review["edit"] == true,
+                    scope.as_ref().zip(accounts),
                 )
             });
         if !matches!(linked, Ok(Ok(()))) {
@@ -687,6 +689,13 @@ fn display(request: &Request) -> Value {
     result
 }
 
+fn account_scope(review: &Value) -> Reply<crate::runner::Manifest> {
+    if review["action"] != "access" || review["edit"] == true {
+        return Err(invalid("Choose accounts when reviewing tool access."));
+    }
+    serde_json::from_value(review["manifest"].clone()).map_err(|_| ApiError::internal())
+}
+
 async fn get_request(
     Extension(ws): Extension<Arc<Workspace>>,
     user: Principal,
@@ -710,7 +719,10 @@ async fn get_request(
         )
         .await;
         let message = match current {
-            Ok(now) if now["execution"] == control["execution"] => {
+            Ok(now)
+                if now["execution"] == control["execution"]
+                    && now["revision"] == control["revision"] =>
+            {
                 review["control"] = now;
                 None
             }
@@ -739,26 +751,28 @@ async fn get_request(
             let declaration =
                 serde_json::from_value(entry.clone()).map_err(|_| ApiError::internal())?;
             let slot = crate::access::Slot::for_account(name, &declaration);
-            match ws.host.accounts.linked_accounts(app, &user, &slot) {
+            match ws.host.accounts.authorized_accounts(
+                app,
+                crate::access::Caller::Agent(&agent),
+                &slot,
+            ) {
                 Ok(links) => {
-                    let available = match ws.host.accounts.linked_account_ids(
-                        app,
-                        crate::access::Caller::Agent(&agent),
-                        &slot,
-                    ) {
-                        Err(crate::access::AccountError::OutsideConnection) => Vec::new(),
-                        other => other?,
-                    };
-                    let names = links
-                        .into_iter()
-                        .filter(|link| available.contains(&link.id))
-                        .map(|link| link.label)
-                        .collect::<Vec<_>>();
+                    let names = links.into_iter().map(|link| link.label).collect::<Vec<_>>();
                     labels.insert(name.clone(), json!(names));
                 }
                 Err(crate::access::AccountError::Forbidden) => continue,
                 Err(error) => return Err(error.into()),
             }
+        }
+        if pending
+            && review["action"] == "access"
+            && review["edit"] != true
+            && let Some(options) =
+                ws.host
+                    .accounts
+                    .workspace_account_options(&agent, app, &account_scope(review)?)?
+        {
+            review["account_options"] = json!(options);
         }
         review["linked"] = Value::Object(labels);
     }
@@ -769,6 +783,7 @@ async fn get_request(
 #[serde(deny_unknown_fields)]
 struct Decision {
     approve: bool,
+    accounts: Option<AccountSelection>,
 }
 
 async fn decide(
@@ -779,6 +794,9 @@ async fn decide(
 ) -> Reply<Json<Value>> {
     let request = ws.request(&id, &user)?;
     let change = request.change.ok_or_else(already_decided)?;
+    if decision.accounts.is_some() && !matches!(change, Change::Access(_)) {
+        return Err(invalid("Choose accounts when reviewing tool access."));
+    }
     ws.claim(&id, decision.approve)?;
     if !decision.approve {
         return Ok(Json(display(&ws.request(&id, &user)?)));
@@ -786,7 +804,14 @@ async fn decide(
     tokio::spawn(async move {
         let reviewer = user.clone().reviewing(&request.actor);
         let receipt = ws
-            .apply(&id, &reviewer, &request.actor, change, &request.review)
+            .apply(
+                &id,
+                &reviewer,
+                &request.actor,
+                change,
+                &request.review,
+                decision.accounts.as_ref(),
+            )
             .await
             .unwrap_or_else(|e| json!({"status":"failed","error":e.1}));
         let changed = ws
@@ -922,7 +947,10 @@ mod tests {
                 Extension(ws.clone()),
                 owner.clone(),
                 Path(id.to_owned()),
-                Json(Decision { approve: true }),
+                Json(Decision {
+                    approve: true,
+                    accounts: None,
+                }),
             ));
             let wait_for = |state: &'static str| {
                 let (agent, ws) = (agent.clone(), ws.clone());

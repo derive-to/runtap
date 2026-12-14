@@ -979,7 +979,7 @@ mod tests {
                 .is_err()
         );
         accounts
-            .grant_workspace_tools(&other, &owner, "outbox", &[], &shared.version, true)
+            .grant_workspace_tools(&other, &owner, ("outbox", &shared.version), &[], true, None)
             .unwrap();
         assert_eq!(
             workspace_schedules(&host, &other, "outbox")

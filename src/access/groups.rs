@@ -612,7 +612,14 @@ mod tests {
             .authenticate_agent(issued.token(), audience, Transport::Http)
             .unwrap();
         accounts
-            .grant_workspace_tools(&agent, &member, "ledger", &["record".into()], "one", true)
+            .grant_workspace_tools(
+                &agent,
+                &member,
+                ("ledger", "one"),
+                &["record".into()],
+                true,
+                None,
+            )
             .unwrap();
         let maintenance = || accounts.workspace_editor(&agent, "ledger").unwrap();
         let record = || {

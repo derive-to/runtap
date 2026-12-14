@@ -398,7 +398,7 @@ fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
     assert_eq!(settings().choices[0].account, linked.id);
     assert!(accounts.agent_tools(&first).unwrap().is_empty());
     accounts
-        .grant_workspace_tools(&first, &owner, APP, &["lookup".into()], "v1", true)
+        .grant_workspace_tools(&first, &owner, (APP, "v1"), &["lookup".into()], true, None)
         .unwrap();
     assert_eq!(settings().choices[0].account, linked.id);
     let tools = accounts.agent_tools(&first).unwrap();
@@ -573,7 +573,7 @@ fn separate_agents_keep_reviewed_single_accounts_and_scheduled_pins() {
             .authenticate_agent(grant.access.token(), AUDIENCE, Transport::Http)
             .unwrap();
         accounts
-            .grant_workspace_tools(&actor, &owner, APP, &["lookup".into()], "v1", false)
+            .grant_workspace_tools(&actor, &owner, (APP, "v1"), &["lookup".into()], false, None)
             .unwrap();
         (client, actor)
     };

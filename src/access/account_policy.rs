@@ -218,10 +218,24 @@ fn save_selection(
     client: &str,
     accounts: &[ConnectionAccount],
 ) -> Result<()> {
-    if accounts.len() > 128 {
+    tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [client])?;
+    add_selection(tx, actor, client, accounts)
+}
+
+pub(super) fn add_selection(
+    tx: &Connection,
+    actor: &Principal,
+    client: &str,
+    accounts: &[ConnectionAccount],
+) -> Result<()> {
+    let existing: i64 = tx.query_row(
+        "SELECT count(*) FROM oauth_account_access WHERE client_id=?1",
+        [client],
+        |row| row.get(0),
+    )?;
+    if accounts.len() as i64 + existing > 128 {
         return Err(AccountError::Invalid);
     }
-    tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [client])?;
     for item in accounts {
         if !can_use(tx, &item.app, actor.subject(), false)? {
             return Err(AccountError::Invalid);

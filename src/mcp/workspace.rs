@@ -30,6 +30,7 @@ pub(super) const READ: &str = "runtap_read";
 pub(super) const SEARCH: &str = "runtap_search";
 
 pub(super) fn definitions() -> Vec<Tool> {
+    let call = json!({"tool":{"type":"string"},"input":{"type":"object"},"account":{"type":"string","description":"Personal account ID from the tool's accounts. If several are allowed, use the requested identity or ask. Never guess."}});
     let describe = |name: &'static str,
                     text: &'static str,
                     properties: Value,
@@ -86,14 +87,14 @@ pub(super) fn definitions() -> Vec<Tool> {
         describe(
             QUERY,
             "Look up data with a granted read-only app.tool.",
-            json!({"tool":{"type":"string"},"input":{"type":"object"}}),
+            call.clone(),
             vec!["tool"],
             true,
         ),
         describe(
             CALL,
             "Run a granted app.tool write. For reads use runtap_query.",
-            json!({"tool":{"type":"string"},"input":{"type":"object"}}),
+            call,
             vec!["tool"],
             false,
         ),
@@ -104,6 +105,7 @@ pub(super) fn definitions() -> Vec<Tool> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Call {
     pub tool: String,
+    pub account: Option<String>,
     #[serde(default)]
     pub input: JsonObject,
 }

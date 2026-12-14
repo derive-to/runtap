@@ -15,6 +15,7 @@ pub use pairing::Principal;
 pub(crate) use pairing::{Pairing, digest, local_routes, random_secret};
 
 pub use account_policy::ConnectionAccount;
+pub(crate) use accounts::AccountSelection;
 pub use accounts::{
     Account, AccountError, Accounts, AppRole, Caller, ResolvedAccount, Slot, SlotScope, VaultKey,
 };
