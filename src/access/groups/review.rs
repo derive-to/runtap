@@ -69,11 +69,8 @@ impl Accounts {
     ) -> Result<GroupAccess> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        if let Some(subject) = member {
+        if member.is_some() {
             require_group_manager(&tx, actor, group)?;
-            if !users::user_active(&tx, subject)? {
-                return Err(AccountError::Forbidden);
-            }
         } else {
             require_admin(&tx, actor)?;
         }
@@ -129,6 +126,12 @@ pub(super) fn snapshot(
             )
         })
         .transpose()?;
+    if let Some(subject) = member
+        && included == Some(false)
+        && !users::user_active(db, subject)?
+    {
+        return Err(AccountError::Forbidden);
+    }
     let mut access = GroupAccess {
         apps: group_apps(db, actor, group, member)?,
         integrations: group_integrations(db, actor, group, member)?,
@@ -154,12 +157,12 @@ fn group_apps(
     group: &str,
     member: Option<&str>,
 ) -> Result<Vec<GroupApp>> {
-    let mut apps = db.prepare(
+    let mut apps = db.prepare_cached(
         "SELECT a.app,coalesce(a.name,a.app),g.editor
          FROM app_group_access g JOIN apps a USING(app)
          WHERE g.group_id=?1 AND a.owner=?2 ORDER BY 2 COLLATE NOCASE,a.app",
     )?;
-    let mut remaining = db.prepare(
+    let mut remaining = db.prepare_cached(
         "SELECT p.editor,json_group_array(
             CASE WHEN g.name IN ('Everyone','direct access','ownership') THEN 'the ‘'||g.name||'’ group'
                  ELSE coalesce(p.source,g.name) END

@@ -88,7 +88,13 @@ It leaves the address and existing connections alone.
 
 Select a group to review the apps and integration setups you manage.
 Choose **Remove** next to a member to see what they’ll lose or keep before
-you confirm. Other owners’ private grants stay hidden.
+you confirm. Select an app to change this group’s access. Other owners’
+private grants stay hidden. Removing a member from a group doesn’t delete
+their personal accounts.
+
+**Cancel invitation** invalidates the sign-in link. **Renew invitation**
+issues a new link for the same person. To remove someone permanently,
+choose **Revoke** and review the impact on their shared accounts and work.
 
 ## Operate
 

@@ -384,6 +384,9 @@ try {
       const server = settings.getByRole("textbox", { name: "Server name" });
       assert.equal(await server.isVisible(), false);
       await edit.press("Enter");
+      await server.fill("東京");
+      assert.equal(await settings.getByRole("alert").count(), 1);
+      assert.equal(await settings.getByRole("button", { name: "Copy client settings", exact: true }).count(), 0);
       await server.fill("Ops Team");
       assert.equal(await settings.getByRole("status").innerText(), "");
       await settings.getByRole("button", { name: "Copy client settings", exact: true }).click();

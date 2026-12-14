@@ -78,8 +78,16 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   const grants = await (await page.request.get(origin + "/api/mcp/grants")).json();
   const grant = grants.find(item => item.client === name);
   assert.ok(grant);
+  const rename = async name => assert.equal((await page.request.put(origin + "/api/instance", {
+    headers: { origin }, data: { name },
+  })).status(), 204);
+  await rename("Acme Labs");
   await page.goto(approval_url);
   const view = page.getByRole("link", { name: "View connection" });
+  await view.waitFor();
+  assert.equal(await page.getByText(/Reviewing as/).count(), 1);
+  assert.match(await page.getByText(/Reviewing as/).innerText(), /in Acme Labs/);
+  await rename("Runtap");
   assert.equal(await view.getAttribute("href"), "/connection?grant=" + grant.id);
   const tab = page.waitForEvent("popup");
   await view.click();
@@ -142,6 +150,8 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
     const consent = await page.context().newPage();
     await consent.route(redirect + "?*", route => route.fulfill({body:"Callback received"}));
     await consent.goto(authorization.href);
+    assert.ok(await consent.locator("header img").evaluate(img => img.complete && img.naturalWidth > 0),
+      "Consent loads the workspace icon from the packaged dashboard");
     assert.ok(!await consent.getByText(redirect, {exact:true}).isVisible());
     await consent.getByText("Return to an app on this device", { exact:true }).click();
     await consent.getByText(redirect, {exact:false}).waitFor();

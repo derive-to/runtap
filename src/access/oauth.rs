@@ -1129,7 +1129,7 @@ fn consent_page(
         format!("<p>Return to <code>{redirect}</code></p>")
     };
     let content = format!(
-        r#"<header><span class="brand"><img src="{icon}" width="26" height="26" alt=""><bdi>{workspace}</bdi></span></header>
+        r#"<header><span class="brand"><img data-icon="{icon}" width="26" height="26" alt=""><bdi>{workspace}</bdi></span></header>
         <main><h1>Authorize {name}</h1>
         <p class="muted">{source}</p>
         <p>Signed in as <bdi>{identity}</bdi> at <code id="workspace-origin">{origin}</code></p>
@@ -1142,10 +1142,10 @@ fn consent_page(
         <form method="post" action="{AUTHORIZE}"><input type="hidden" name="request" value="{ticket}">
         <button name="decision" value="allow">Allow</button> <button name="decision" value="deny">Deny</button>
         </form><p id="consent-status" role="status"></p><noscript>Enable JavaScript to complete browser authorization.</noscript></main>"#,
-        icon = workspace.icon_version.map_or_else(
-            || "/runtap.svg".into(),
-            |version| format!("/api/instance/icon?v={version}")
-        ),
+        icon = workspace
+            .icon_version
+            .map(|version| format!("/api/instance/icon?v={version}"))
+            .unwrap_or_default(),
         workspace = escaped(&workspace.name),
         name = escaped(&client.name),
     );

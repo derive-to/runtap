@@ -35,6 +35,26 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(member, origin, `/api/groups/${protectedGroup.id}/members/${owner.subject}`, "PUT", undefined, 404);
   await api(member, origin, `/api/groups/${protectedGroup.id}`, "DELETE", undefined, 404);
   await api(member, origin, `/api/groups/${ordinaryGroup.id}/members/${identity.subject}`, "PUT", undefined, 204);
+  const similar = ["team-ledger", "team_ledger"];
+  for (const id of similar) {
+    await api(operator, origin, "/api/apps", "POST", { id }, 201);
+    await api(operator, origin, `/api/apps/${id}/groups/${protectedGroup.id}`, "PUT", { role: "user" }, 204);
+  }
+  const inspect = await operator.context().newPage();
+  await inspect.goto(origin + "/workspace?view=groups&group=" + protectedGroup.id);
+  const links = inspect.locator("#group-list a");
+  await links.first().waitFor();
+  assert.equal(await links.count(), 3);
+  const titles = (await links.allInnerTexts()).map(s => s.trim());
+  assert.equal(new Set(titles).size, 3, "Similar app names stay distinct in a membership review");
+  await links.filter({ hasText: /^ledger\s*$/i }).click();
+  assert.equal(await inspect.locator("#share-group-choice").inputValue(), protectedGroup.id);
+  assert.equal(await inspect.locator("#share-group-role").inputValue(), "editor");
+  await inspect.close();
+  for (const id of similar) {
+    const cleanup = await api(operator, origin, "/api/apps/" + id, "DELETE", undefined, 200);
+    assert.deepEqual(await cleanup.json(), { provider_cleanup: 0 });
+  }
   await member.goto(origin + "/workspace?view=groups&group=" + protectedGroup.id);
   const protectedCard = member.locator(".directory-group").filter({ has: member.getByRole("heading", { name: "Protected release editors", ...exact }) });
   await protectedCard.getByText("Only the operator can change membership in groups that grant access.", exact).waitFor();
@@ -198,6 +218,14 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(operator, origin, "/api/enroll", "POST", {
     subject: cancelled.get("enroll"), key: cancelled.get("invite"),
   }, 401);
+  const withdrawn = operator.getByRole("listitem").filter({ hasText: "Cancelled invite" });
+  assert.match(await withdrawn.innerText(), /No active invitation/);
+  await button(operator, "Renew invitation for Cancelled invite").click();
+  await invite.waitFor();
+  const replaced = new URLSearchParams(new URL(await invite.textContent()).hash.slice(1));
+  assert.equal(replaced.get("enroll"), cancelled.get("enroll"));
+  assert.notEqual(replaced.get("invite"), cancelled.get("invite"));
+  await button(operator, "Cancel invitation for Cancelled invite").waitFor();
   console.log("PASS cancelling an invitation blocks enrollment and cannot revoke a member who already joined");
   await api(newMember, origin, app + "/tools/list", "POST", {});
   await api(newMember, origin, app + "/source", "GET", undefined, 404);

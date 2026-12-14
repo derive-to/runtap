@@ -178,6 +178,31 @@ async fn group_read_only_shows_grants_the_viewer_controls() {
             StatusCode::NOT_FOUND
         );
     }
+    accounts
+        .set_group_member(&operator, &group, member.subject(), true, None)
+        .unwrap();
+    users
+        .reset_member_sign_in(&operator, member.subject(), users::now_secs())
+        .unwrap();
+    let (status, inactive) = request(&routes, &op, Method::GET, &review, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inactive["included"], true);
+    assert_eq!(
+        request(&routes, &op, Method::DELETE, &membership, Some(&inactive))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&routes, &op, Method::GET, &review, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&routes, &op, Method::PUT, &membership, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     users.sign_out(&op).unwrap();
     assert_eq!(
         request(&routes, &op, Method::GET, &review, None).await.0,

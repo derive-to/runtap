@@ -18,7 +18,7 @@
   let everyone = $state<boolean>();
   let savedEveryone = $state(false);
   let members = $state<Member[]>([]);
-  let group = $state("");
+  let group = $state(new URLSearchParams(location.search).get("group") ?? "");
   let groupRole = $state("");
   let user = $state("");
   let userRole = $state("");
@@ -37,7 +37,11 @@
     const current = await api<Group[]>(path + "/groups", "GET", undefined, signal);
     if (signal.aborted) return;
     groups = current;
-    group = current.some(item => item.id === group) ? group : current[0]?.id ?? "";
+    if (!group) group = current[0]?.id ?? "";
+    else if (!current.some(item => item.id === group)) {
+      group = "";
+      groupNote = "This group is no longer available. Choose another group.";
+    }
     groupRole = savedGroupRole;
   }
 
@@ -168,6 +172,7 @@
             groupRole = savedGroupRole;
             groupNote = "";
           }}>
+            {#if !group}<option disabled value="">Choose a group…</option>{/if}
             {#each groups as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
           </NativeSelect>
         </div>

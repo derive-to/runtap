@@ -49,7 +49,7 @@
       members = nextMembers;
       groups = nextGroups;
       const issued = invite && nextMembers.find(member => member.id === invite?.id);
-      if (issued?.active || issued?.revoked) await clearInvite(issued.id);
+      if (issued && !issued.invited) await clearInvite(issued.id);
     } finally {
       if (current === generation) reading = false;
     }
@@ -234,7 +234,7 @@
           {@const assigned = groups.filter(group => group.members.includes(member.id))}
           <li class="directory-row section-heading" tabindex="-1" data-directory-key={`member:${member.id}`}>
             <div class="directory-detail min-w-0 wrap-anywhere">
-              <strong><bdi>{member.label}</bdi></strong><span aria-hidden="true">{" · "}</span><span class="text-muted-foreground">{member.revoked ? "Revoked" : member.active ? "Active" : "Invited"}</span>
+              <strong><bdi>{member.label}</bdi></strong><span aria-hidden="true">{" · "}</span><span class="text-muted-foreground">{member.revoked ? "Revoked" : member.active ? "Active" : member.invited ? "Invited" : "No active invitation"}</span>
               {#if assigned.length}
                 <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
                   {#each assigned as group (group.id)}
@@ -252,13 +252,19 @@
                   <NativeSelect aria-label={`Role for ${member.label}`} value={member.role} disabled={pending[member.id]} onchange={event => changeRole(member, event.currentTarget)}>
                     <option value="member">Member</option><option value="admin">Admin</option>
                   </NativeSelect>
-                  <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>
                 {:else}
                   <Button variant="outline" type="button" aria-label={`Renew invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={event => {
                     const trigger = event.currentTarget;
-                    void action(member.id, async () => showInvite(await api<Invite>(memberPath(member) + "/invite", "POST"), member.label, trigger));
+                    void action(member.id, async () => {
+                      await showInvite(await api<Invite>(memberPath(member) + "/invite", "POST"), member.label, trigger);
+                      await load();
+                    });
                   }}>Renew invitation</Button>
+                {/if}
+                {#if member.invited}
                   <Button variant="outline" type="button" aria-label={`Cancel invitation for ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => cancelInvitation(member))}>Cancel invitation</Button>
+                {:else}
+                  <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>
                 {/if}
               </div>
             {/if}

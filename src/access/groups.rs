@@ -212,7 +212,7 @@ impl Accounts {
         self.write(|tx| {
             require_group_manager(tx, actor, group)?;
             let name = require_group(tx, group)?;
-            if (include || expected.is_some()) && !users::user_active(tx, member)? {
+            if include && !users::user_active(tx, member)? {
                 return Err(AccountError::Forbidden);
             }
             if let Some(revision) = expected {
@@ -585,6 +585,22 @@ mod tests {
         };
         let http = grant(Transport::Http);
         let stdio = grant(Transport::Stdio);
+        let issued = accounts
+            .issue_workspace(&member, audience, Transport::Http, Duration::from_secs(60))
+            .unwrap();
+        let agent = accounts
+            .authenticate_agent(issued.token(), audience, Transport::Http)
+            .unwrap();
+        accounts
+            .grant_workspace_tools(&agent, &member, "ledger", &["record".into()], "one", true)
+            .unwrap();
+        let maintenance = || accounts.workspace_editor(&agent, "ledger").unwrap();
+        let record = || {
+            accounts
+                .workspace_covers(&agent, "ledger", "one", &["record"], false)
+                .unwrap()
+        };
+        assert!(maintenance() && record());
         assert_eq!(
             accounts.agent_tools(&http).unwrap(),
             std::slice::from_ref(&tool)
@@ -631,6 +647,7 @@ mod tests {
             .unwrap();
         assert!(accounts.can_use("ledger", &member).unwrap());
         assert!(!accounts.can_edit("ledger", &member).unwrap());
+        assert!(!maintenance() && record());
         assert!(matches!(
             accounts.resolve("ledger", Caller::Background, &slot),
             Err(AccountError::MissingLink)
@@ -647,6 +664,7 @@ mod tests {
             .unwrap();
         assert!(accounts.visible_apps(&member).unwrap().is_empty());
         assert!(accounts.agent_tools(&http).unwrap().is_empty());
+        assert!(!maintenance() && !record());
         assert!(
             accounts
                 .require_agent_tool(&stdio, "ledger", "record")
@@ -656,6 +674,7 @@ mod tests {
             .set_group_member(&operator, &group.id, member.subject(), true, None)
             .unwrap();
         assert!(accounts.can_edit("ledger", &member).unwrap());
+        assert!(maintenance() && !record());
         assert!(
             accounts
                 .require_agent_tool(&http, "ledger", "record")

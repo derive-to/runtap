@@ -100,25 +100,29 @@
       </div>
     {/if}
     {#if cli}
-      <p>Run this in Terminal on the computer where you use {agent}.
-        {#if agent === "Google Antigravity"}
-          Open <code>/mcp</code>, choose <strong>{name}</strong> and select <strong>Authenticate</strong>.
-        {:else}
-          Review access in the browser, then start a new conversation.
-        {/if}
-      </p>
-      {@render copy("command", cli.command)}
+      {#if name}
+        <p>Run this in Terminal on the computer where you use {agent}.
+          {#if agent === "Google Antigravity"}
+            Open <code>/mcp</code>, choose <strong>{name}</strong> and select <strong>Authenticate</strong>.
+          {:else}
+            Review access in the browser, then start a new conversation.
+          {/if}
+        </p>
+        {@render copy("command", cli.command)}
+      {/if}
       <WorkspaceName {name} bind:override showName={false}/>
       {#if cli.login}
         <details class="border-t pt-2">
           <summary>Already added?</summary>
           <p>If the workspace was renamed, use <strong>Edit name</strong> to match the server already in {agent}.</p>
-          {#if agent === "Claude Code"}
-            <p>Open <code>/mcp</code> and choose <strong>{name}</strong> to sign in, or run this command.</p>
-          {:else}
-            <p>Run this if the browser didn’t open or {agent} asks you to sign in again.</p>
+          {#if name}
+            {#if agent === "Claude Code"}
+              <p>Open <code>/mcp</code> and choose <strong>{name}</strong> to sign in, or run this command.</p>
+            {:else}
+              <p>Run this if the browser didn’t open or {agent} asks you to sign in again.</p>
+            {/if}
+            {@render copy("sign-in command", cli.login)}
           {/if}
-          {@render copy("sign-in command", cli.login)}
         </details>
       {/if}
     {:else if agent === "Claude" && !hosted}
@@ -151,17 +155,19 @@
         <p>Select <strong>Install</strong> in VS Code. When it asks to sign in to this Runtap address, choose <strong>Allow</strong> and review access in your browser.</p>
       {/if}
       <WorkspaceName {name} bind:override/>
-      <Button {href}>Open {agent}<ArrowUpRight/></Button>
-      <details class="border-t pt-2">
-        <summary>Set up manually</summary>
-        {#if cursor}
-          <p>Merge this entry into <code>~/.cursor/mcp.json</code>.</p>
-          {@render copy("settings", JSON.stringify({ mcpServers: { [name]: { url } } }, null, 2))}
-        {:else}
-          <p>Run <strong>MCP: Add Server</strong> from the Command Palette and choose HTTP. Enter this URL and use <strong>{name}</strong> for the server ID. Choose Global if prompted, then <strong>Copilot Global</strong>.</p>
-          {@render copy("Server URL", url)}
-        {/if}
-      </details>
+      {#if name}
+        <Button {href}>Open {agent}<ArrowUpRight/></Button>
+        <details class="border-t pt-2">
+          <summary>Set up manually</summary>
+          {#if cursor}
+            <p>Merge this entry into <code>~/.cursor/mcp.json</code>.</p>
+            {@render copy("settings", JSON.stringify({ mcpServers: { [name]: { url } } }, null, 2))}
+          {:else}
+            <p>Run <strong>MCP: Add Server</strong> from the Command Palette and choose HTTP. Enter this URL and use <strong>{name}</strong> for the server ID. Choose Global if prompted, then <strong>Copilot Global</strong>.</p>
+            {@render copy("Server URL", url)}
+          {/if}
+        </details>
+      {/if}
     {:else}
       <p>Add a Streamable HTTP server with this address. Choose OAuth and let your client register automatically.</p>
       <WorkspaceName {name} bind:override/>

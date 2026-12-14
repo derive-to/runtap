@@ -66,7 +66,6 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
     for (const [label, expected] of [
       ["Design team", "runtap-design-team"],
       [" RUNTAP-Désign__Team #2!", "runtap-design-team-2"],
-      ["! ; ()", "runtap"],
       ["runtap-a' && echo $(hi)", "runtap-a-echo-hi"],
       ["abcdefghijklmnopqrstuvwxyz", "runtap-abcdefghijklmnopqrstuvwxyz"],
       ["Acme Labs Customer Deployments East", "runtap-acme-labs-customer-deployments-east"],
@@ -76,6 +75,12 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
       await server.fill(label);
       await dialog.getByText(command.replaceAll(name, expected), { exact: true }).waitFor();
     }
+    await server.fill("! ; ()");
+    assert.equal(await dialog.getByRole("alert").count(), 1);
+    assert.equal(await dialog.getByRole("button", { name: "Copy command" }).count(), 0);
+    assert.equal(await dialog.locator("code").count(), 0);
+    await server.clear();
+    await dialog.getByText(command, { exact: true }).waitFor();
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
     await page.keyboard.press("Escape");
     assert.ok(await button("Connect " + agent).evaluate(el => el === document.activeElement));
@@ -87,6 +92,8 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   assert.equal(cursor.searchParams.get("name"), name);
   assert.deepEqual(JSON.parse(atob(cursor.searchParams.get("config"))), { url: endpoint });
   await edit.click();
+  await server.fill("東京");
+  assert.equal(await dialog.getByRole("link", { name: "Open Cursor" }).count(), 0);
   await server.fill("Studio");
   const second = new URL(await dialog.getByRole("link", { name: "Open Cursor" }).getAttribute("href"));
   assert.equal(second.searchParams.get("name"), "runtap-studio");

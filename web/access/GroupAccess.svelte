@@ -3,7 +3,7 @@
   import { ArrowUpRight } from "@lucide/svelte";
   import { api, appUrl, errorMessage, RequestError } from "../api";
   import { accountActions } from "../session.svelte";
-  import { displayName } from "../apps/model";
+  import { displayName, labelsFor } from "../apps/model";
   import Button from "../ui/button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
   import { permission, type AppRole, type Group, type Member } from "./members";
@@ -37,6 +37,7 @@
   let notice = $state("");
   const member = $derived(memberById.get(selected));
   const removing = $derived(group.members.includes(selected));
+  const affected = $derived(removal ? Object.values(removal.members) : removing && access ? [access] : []);
 
   $effect(() => {
     const controller = new AbortController();
@@ -62,7 +63,6 @@
   async function change() {
     if (!review?.revision || stale) return;
     const headers = { "If-Match": `"${review.revision}"` };
-    const removingBefore = removing;
     try {
       if (removal) {
         await api(path, "DELETE", undefined, undefined, headers);
@@ -76,6 +76,11 @@
       if (!(error instanceof RequestError && error.status === 412)) throw error;
       notice = "Access changed. Review the updated permissions before continuing.";
     }
+    await refresh();
+  }
+
+  async function refresh() {
+    const removingBefore = removing;
     await load();
     await tick();
     if (selected && removing !== removingBefore) {
@@ -96,10 +101,12 @@
 </script>
 
 {#snippet permissions(access: Access, removing: boolean)}
-  {#each access.apps as app (app.app)}
+  {@const labels = labelsFor(access.apps.map(app => app.app), access.apps.map(app =>
+    app.name === app.app ? displayName(app.name) : app.name))}
+  {#each access.apps as app, index (app.app)}
     <div>
-      <a class="font-medium underline-offset-4 hover:underline" href={appUrl(app.app) + "&view=access"}>
-        <bdi>{app.name === app.app ? displayName(app.name) : app.name}</bdi>
+      <a class="font-medium underline-offset-4 hover:underline" href={appUrl(app.app) + "&view=access&group=" + encodeURIComponent(group.id)}>
+        <bdi>{labels[index]}</bdi>
         <ArrowUpRight size={13} class="inline text-muted-foreground" aria-hidden="true"/>
       </a>
       <p class="muted">{impact(app, removing)}</p>
@@ -121,13 +128,6 @@
         </li>
       {/each}
     </ul>
-    {#if removing}<p>Existing personal accounts stay connected.</p>{/if}
-  {/if}
-  {#if removing && access.apps.some(app => app.remaining === null)}
-    <p>Losing app access removes personal account links and agent grants for that app.</p>
-  {/if}
-  {#if removing && access.apps.some(app => app.role === "editor" && app.remaining?.role !== "editor")}
-    <p>Losing editor access unlinks shared accounts this member supplied and revokes their deployment tokens. Rejoining won’t restore either.</p>
   {/if}
 {/snippet}
 
@@ -173,7 +173,7 @@
       <p class="muted" role="status">Checking access…</p>
     {:else if stale || (selected && access.included !== removing)}
       <p role="alert">Membership changed. Refresh to see who is in this group.</p>
-      <Button variant="outline" onclick={() => action("edit", load)} disabled={pending.edit}>Refresh</Button>
+      <Button variant="outline" onclick={() => action("edit", refresh)} disabled={pending.edit}>Refresh</Button>
     {:else}
       {#if removal && group.members.length}
         {#each group.members as id (id)}
@@ -184,6 +184,14 @@
         {/each}
       {:else}
         {@render permissions(access, removing)}
+      {/if}
+      {#if affected.length && access.integrations.length}<p>Existing personal accounts stay connected.</p>{/if}
+      {#if affected.some(person => person.apps.some(app => app.remaining === null))}
+        <p>Losing app access removes personal account links and agent grants for tools on that app.</p>
+      {/if}
+      {#if affected.some(person => person.apps.some(app => app.role === "editor" && app.remaining?.role !== "editor"))}
+        <p>Losing editor access unlinks shared accounts supplied by that editor and revokes their deployment tokens.
+          Previously approved maintenance can resume if editing returns.</p>
       {/if}
       <small class="block text-muted-foreground">
         {access.apps.length || access.integrations.length ? "Only apps and integration setups you manage appear here." : "No apps or integration setups you manage use this group."}

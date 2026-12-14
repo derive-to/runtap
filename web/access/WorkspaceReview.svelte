@@ -183,7 +183,6 @@
         {:else}
           <span>Agent request</span>
         {/if}
-        <span>Reviewing as <bdi>{session.user?.label}</bdi></span>
       </div>
       <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
       <p class="font-medium"><DecisionDeadline at={request.decision_due_at} {id}/></p>

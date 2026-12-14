@@ -83,6 +83,7 @@ pub(super) struct MemberView {
     pub label: String,
     pub role: UserRole,
     pub active: bool,
+    pub invited: bool,
     pub revoked: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recovery: Vec<departure::Recovery>,
@@ -206,12 +207,13 @@ impl Users {
         require_operator(&tx, actor)?;
         let mut recovery = departure::recoveries(&tx, actor, None)?;
         let mut query = tx.prepare(
-            "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL
+            "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL,
+                EXISTS(SELECT 1 FROM hosted_invites i WHERE i.subject=u.id AND i.expires_at>?1)
              FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id
              ORDER BY u.operator DESC,u.label COLLATE NOCASE,u.id",
         )?;
         Ok(query
-            .query_map([], |row| {
+            .query_map([now_secs()], |row| {
                 let user = User::from_row(row)?;
                 Ok(MemberView {
                     recovery: recovery.remove(&user.id).unwrap_or_default(),
@@ -220,6 +222,7 @@ impl Users {
                     role: user.role,
                     active: row.get(4)?,
                     revoked: row.get(5)?,
+                    invited: row.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -271,12 +274,7 @@ impl Users {
             if !pending_member(tx, subject)? {
                 return Ok(false);
             }
-            tx.execute("DELETE FROM hosted_invites WHERE subject=?1", [subject])?;
-            tx.execute(
-                "UPDATE hosted_users SET revoked_at=?2 WHERE id=?1",
-                params![subject, now_secs()],
-            )?;
-            Ok(true)
+            Ok(tx.execute("DELETE FROM hosted_invites WHERE subject=?1", [subject])? == 1)
         })
     }
 

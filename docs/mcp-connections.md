@@ -10,7 +10,8 @@ The suggested server name is `runtap` by default. A workspace named
 If another workspace already uses that name in your agent, choose
 **Edit name** before copying the command or opening your editor. Some
 clients silently replace an existing connection if you reuse its name.
-Clearing the field restores the suggestion.
+Try a short label such as `studio` for `runtap-studio`. Clear the field to
+restore the suggestion.
 
 Try asking **“Which GitHub tools can I use here?”** in a new conversation.
 **Active access** shows what you approved. The agent’s own tool list tells

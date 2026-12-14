@@ -22,8 +22,8 @@
   let format = $state("MCP JSON");
   let override = $state("");
   const workspace = session.instance!.name;
-  const name = $derived(serverName(workspace, override));
   const client = $derived(desktop ? "Claude" : format);
+  const name = $derived(serverName(workspace, client === "MCP JSON" ? "" : override));
   const usesEnv = $derived(client === "Codex" || client === "Claude Code");
   const base = $derived(url ? "RUNTAP_MCP_HTTP_TOKEN" : launch?.token_env ?? "RUNTAP_MCP_STDIO_TOKEN");
   const variable = $derived(usesEnv ? base.replace("RUNTAP", name.toUpperCase().replaceAll("-", "_")) : base);
@@ -90,19 +90,21 @@
     {:else}
       <p>Add these settings to your MCP client. The token is copied separately.</p>
     {/if}
-    {@render copyField(config, "Client settings", "settings")}
+    {#if name}{@render copyField(config, "Client settings", "settings")}{/if}
     {#if client !== "MCP JSON"}<WorkspaceName {name} bind:override showName={false}/>{/if}
   {:else}
     <p>Run <code>runtap --profile PATH stdio</code> using this daemon's profile path.</p>
   {/if}
-  {#if config && !usesEnv}
-    <p>Replace <code>&lt;scoped token&gt;</code> with the token below in your private client settings. Keep the token out of chat and source control.</p>
-  {:else}
-    <p>Set <code>{variable}</code> to the token in the environment that starts {config ? client : "your client"}. Keep the token out of chat and source control.</p>
+  {#if name}
+    {#if config && !usesEnv}
+      <p>Replace <code>&lt;scoped token&gt;</code> with the token below in your private client settings. Keep the token out of chat and source control.</p>
+    {:else}
+      <p>Set <code>{variable}</code> to the token in the environment that starts {config ? client : "your client"}. Keep the token out of chat and source control.</p>
+    {/if}
+    {@render copyField(token, "Token", "token")}
+    <p class="block min-h-5" role="status">{copied}</p>
+    <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that {client === "MCP JSON" ? "Runtap" : name} appears in your client.</p>
   {/if}
-  {@render copyField(token, "Token", "token")}
-  <p class="block min-h-5" role="status">{copied}</p>
-  <p class="verify text-muted-foreground">{#if client === "MCP JSON"}Restart your client.{:else if client === "Claude"}Quit and reopen Claude Desktop.{:else}Restart {client} and open <code>/mcp</code>.{/if}{" "}Check that {client === "MCP JSON" ? "Runtap" : name} appears in your client.</p>
 </section>
 
 {#snippet copyField(value: string, label: "Client settings" | "Token", field: string)}

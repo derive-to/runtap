@@ -371,6 +371,24 @@ fn revoking_membership_blocks_the_key_session_and_linked_access_across_reopen() 
 }
 
 #[test]
+fn cancelling_an_invitation_only_withdraws_that_sign_in_link() {
+    let (_dir, users) = store();
+    let ops = operator(&users, 0);
+    let alice = member(&users, &ops, "Alice", 1);
+    let actor = ops.user.principal();
+    let subject = &alice.user.id;
+    let reset = users.reset_member_sign_in(&actor, subject, 2).unwrap();
+    assert!(users.cancel_member_invite(&actor, subject).unwrap());
+    assert!(users.enroll(subject, &reset.token, 3).is_err());
+    assert!(users.revoked_ids().unwrap().is_none());
+    let replacement = users.renew_member_invite(&actor, subject, 4).unwrap();
+    let joined = users.enroll(subject, &replacement.token, 5).unwrap();
+    assert_eq!(joined.user, alice.user);
+    assert!(!users.cancel_member_invite(&actor, subject).unwrap());
+    assert_eq!(users.active_user(subject).unwrap(), Some(alice.user));
+}
+
+#[test]
 fn explicit_key_recovery_keeps_subjects_and_invalidates_old_sessions() {
     let (_dir, users) = store();
     let ops = operator(&users, 0);

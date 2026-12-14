@@ -1,3 +1,8 @@
+import mark from "./runtap.svg";
+
+const icon = document.querySelector("header img");
+icon.src = icon.dataset.icon || mark;
+
 const form = document.querySelector("form");
 const status = document.querySelector("#consent-status");
 
