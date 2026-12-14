@@ -992,7 +992,11 @@ fn with_schedule_execution<T>(
         }
     }
     let slots = plan::workflow_slots(&targets, &steps, !editing);
-    scope.with_pins(pins, editing, &slots, agent, Some(rule), |links| {
+    let workspace = agent.map(|agent| WorkspaceReview {
+        agent,
+        choices: None,
+    });
+    scope.with_pins(pins, editing, &slots, workspace, Some(rule), |links| {
         if !preview {
             rule.check_revision(scope.store).map_err(job_error)?;
             return apply(Value::Null);
@@ -1494,6 +1498,11 @@ pub(super) struct JobScope<'a> {
     pub(super) shared: bool,
 }
 
+struct WorkspaceReview<'a> {
+    agent: &'a AuthorizedAgent,
+    choices: Option<&'a serde_json::Map<String, Value>>,
+}
+
 impl JobScope<'_> {
     pub(super) fn enqueue<T>(
         &self,
@@ -1511,12 +1520,15 @@ impl JobScope<'_> {
         pins: impl IntoIterator<Item = (String, String)>,
         editing: bool,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
-        workspace: Option<&AuthorizedAgent>,
+        review: Option<WorkspaceReview<'_>>,
         rule: Option<&RecurringSchedule>,
         action: impl FnOnce(JobLinks<'_>) -> Reply<T>,
     ) -> Reply<T> {
         let pins: Vec<_> = pins.into_iter().collect();
         let submit = || {
+            let workspace = review.as_ref().map(|review| review.agent);
+            let choices = review.and_then(|review| review.choices);
+            let chosen = |app: &str| choices.is_some_and(|choices| choices.contains_key(app));
             let apps = std::iter::once(self.app)
                 .chain(
                     pins.iter()
@@ -1527,7 +1539,7 @@ impl JobScope<'_> {
                     (
                         app,
                         slots.get(app).map_or(&[][..], Vec::as_slice),
-                        rule.and_then(|r| r.selection(app)),
+                        rule.filter(|_| !chosen(app)).and_then(|r| r.selection(app)),
                     )
                 });
             self.state
@@ -1535,7 +1547,9 @@ impl JobScope<'_> {
                 .with_job_access(apps, self.actor, editing, workspace, |links| {
                     if links.selected
                         && rule.is_some_and(|r| !r.restricted())
-                        && slots.values().flatten().any(|slot| slot.scope == SlotScope::Personal)
+                        && slots.iter().any(|(app, slots)| {
+                            !chosen(app) && slots.iter().any(|slot| slot.scope == SlotScope::Personal)
+                        })
                     {
                         return Err(ApiError(
                             StatusCode::FORBIDDEN,

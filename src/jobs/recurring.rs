@@ -376,8 +376,10 @@ impl JobStore {
         let first = &request.steps[0].target;
         let due = cadence.initial_due(first.due_at, now)?;
         let approval_required = request.steps.iter().any(|s| s.approval_required);
-        let standalone =
-            before.steps.is_empty() && request.steps.len() == 1 && first.app_id == before.app_id;
+        let standalone = before.steps.is_empty()
+            && request.steps.len() == 1
+            && first.app_id == before.app_id
+            && request.steps[0].selected_accounts.is_none();
         let (tool, input) = if standalone {
             (first.tool.as_str(), serde_json::to_string(&first.input)?)
         } else {

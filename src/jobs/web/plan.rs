@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     access::ReviewLink,
-    jobs::{WorkflowOwner, WorkflowRequest, WorkflowStep, workflows::MAX_STEPS},
+    jobs::{Failure, WorkflowOwner, WorkflowRequest, WorkflowStep, workflows::MAX_STEPS},
 };
 
 #[derive(Deserialize)]
@@ -202,23 +202,35 @@ impl WorkflowReview {
         let Some(id) = schedule.as_str().map(str::to_owned) else {
             return Err(ApiError(StatusCode::BAD_REQUEST, "Provide a schedule ID."));
         };
-        if !["name", "cron", "every_seconds", "due_at", "steps"]
-            .iter()
-            .any(|key| fields.contains_key(*key))
+        if ![
+            "name",
+            "cron",
+            "every_seconds",
+            "due_at",
+            "steps",
+            "accounts",
+        ]
+        .iter()
+        .any(|key| fields.contains_key(*key))
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "Change the name, timing or steps of the schedule.",
+                "Change the name, timing, steps or accounts of the schedule.",
             ));
         }
         let agent = self.agent.clone();
+        let changes_accounts = fields.contains_key("accounts");
         let (previous, steps) = job_scope(job.clone(), move |scope| {
-            let (access, rule) = scope.schedule(&id)?;
+            let (access, mut rule) = scope.schedule(&id)?;
             let shared = scope.state.accounts.workspace_editor(&agent, scope.app)?;
             if !visible_schedule(&scope, &rule, shared).map_err(job_error)? {
                 return Err(ApiError::not_found());
             }
             rule.check_editable().map_err(job_error)?;
+            if changes_accounts && rule.run_as == RunMode::Personal {
+                rule.show_accounts(&mut Selections::new(scope.state, scope.actor))
+                    .map_err(job_error)?;
+            }
             let db = scope.store.connect(false).map_err(job_error)?;
             let request = access.plan(&db, &rule).map_err(job_error)?;
             Ok((rule, request.plan_steps()))
@@ -228,7 +240,9 @@ impl WorkflowReview {
             || fields.contains_key("steps"),
             |(_, review)| review["steps_replaced"] == true,
         );
-        if previous.suspended && !steps_replaced {
+        let repairs_access =
+            changes_accounts && previous.last_failure == Some(Failure::AccessDenied);
+        if previous.suspended && !steps_replaced && !repairs_access {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Review the failed run and provide corrected steps to repair this schedule.",
@@ -268,12 +282,32 @@ impl WorkflowReview {
                 "Set run_as to personal or app.",
             ));
         }
+        let accounts = self
+            .plan
+            .as_object_mut()
+            .and_then(|fields| fields.remove("accounts"));
         let mut body = WorkflowBody::deserialize(&self.plan).map_err(|_| {
             ApiError(
                 StatusCode::BAD_REQUEST,
                 "Provide a workflow with a run time and one to sixteen tool steps.",
             )
         })?;
+        if let Some(accounts) = accounts {
+            let choices = BTreeMap::<String, String>::deserialize(&accounts).map_err(|_| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Provide one personal account ID per app.",
+                )
+            })?;
+            if body.run_as != RunMode::Personal || !(1..=MAX_STEPS).contains(&choices.len()) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Choose accounts only for personal runs, one per app.",
+                ));
+            }
+            self.agent = self.agent.select_accounts(choices);
+            self.plan["accounts"] = accounts;
+        }
         if let Some(edit) = &self.edit {
             let rule = &edit.previous;
             if body.run_as != rule.run_as || (body.every_seconds.is_none() && body.cron.is_none()) {
@@ -510,9 +544,26 @@ fn save_workflow(
         .map(|(app, (version, _))| (app.clone(), version.clone()))
         .chain(previous.into_iter().flat_map(RecurringSchedule::pins));
     let workspace = review.as_ref().map(|r| &r.agent);
-    scope.with_pins(pins, !personal, &slots, workspace, previous, |links| {
+    let choices = review.as_ref().and_then(|r| r.plan["accounts"].as_object());
+    if let Some(choices) = choices {
+        for app in choices.keys() {
+            let mut personal = slots
+                .get(app.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|slot| slot.scope == SlotScope::Personal);
+            if personal.next().is_none_or(|slot| slot.many) || personal.next().is_some() {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Choose an account only for an app that uses one personal account slot.",
+                ));
+            }
+        }
+    }
+    let access = workspace.map(|agent| WorkspaceReview { agent, choices });
+    scope.with_pins(pins, !personal, &slots, access, previous, |links| {
         if let Some(proposal) = &review {
-            if previous.map_or(links.selected, RecurringSchedule::restricted) {
+            if choices.is_some() || previous.map_or(links.selected, RecurringSchedule::restricted) {
                 request.select_accounts(&targets, &slots, &links)?;
             }
             let mut resolved;
@@ -524,6 +575,9 @@ fn save_workflow(
                     rule.run_as,
                 );
                 resolved["schedule"] = json!(rule.id);
+                if let Some(choices) = choices {
+                    resolved["accounts"] = Value::Object(choices.clone());
+                }
                 &resolved
             } else {
                 &proposal.plan
@@ -815,6 +869,193 @@ mod tests {
         host.accounts
             .authenticate_agent(grant.token(), audience, Transport::Http)
             .unwrap()
+    }
+
+    fn link_work(host: &HostState, actor: &Principal, app: &str, label: &str) -> (String, String) {
+        let slot = Slot {
+            name: "work",
+            scope: SlotScope::Personal,
+            oauth_origin: None,
+            provider: "https://work.example",
+            many: false,
+        };
+        let accounts = &host.accounts;
+        let account = accounts
+            .create_account(actor, slot.provider, label, b"fixture")
+            .unwrap();
+        accounts.link(app, actor, &slot, Some(&account.id)).unwrap();
+        let pin = accounts
+            .workflow_approval_key(app, crate::access::Caller::User(actor), &slot, &account.id)
+            .unwrap();
+        (account.id, pin)
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn personal_workflows_validate_each_choice_and_keep_pins_on_timing_edits() {
+        let (_dir, host, actor, owner) = review_host();
+        let accounts = &host.accounts;
+        accounts
+            .set_role("outbox", &owner, &actor, Some(AppRole::User))
+            .unwrap();
+        let agent = issue(&host, &actor);
+        let propose = |plan| review_workflow(&host, &agent, "tracker", plan);
+        let apply = |review| activate_workflow(&host, &actor, &agent, "tracker", review, work_id());
+        let (source, source_key) = link_work(&host, &actor, "tracker", "Source");
+        let (dest, dest_key) = link_work(&host, &actor, "outbox", "Destination");
+        let due = now_millis() + 60_000;
+        let plan = json!({"run_as":"personal","every_seconds":600,"due_at":due,
+            "accounts":{"tracker":source,"outbox":dest},
+            "steps":[{"tool":"lookup","input":{}},{"app_id":"outbox","tool":"deliver","input":{}}]});
+        for choices in [
+            json!({}),
+            json!({"unused":source}),
+            json!({"tracker":dest,"outbox":dest}),
+            json!({"tracker":source,"outbox":source}),
+        ] {
+            let mut invalid = plan.clone();
+            invalid["accounts"] = choices;
+            assert!(propose(invalid).await.is_err());
+        }
+        let mut shared = plan.clone();
+        shared["run_as"] = json!("app");
+        shared["steps"].as_array_mut().unwrap().truncate(1);
+        shared["accounts"] = json!({"tracker":source});
+        assert!(propose(shared).await.is_err());
+        let once = json!({"run_as":"personal","due_at":due,"accounts":{"tracker":source},
+            "steps":[{"tool":"lookup","input":{}}]});
+        let saved = apply(propose(once).await.ok().unwrap()).await.ok().unwrap();
+        let run = host
+            .jobs
+            .as_ref()
+            .unwrap()
+            .get(saved["steps"][0]["id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(run.selected_accounts.unwrap()["work"], source_key);
+        let review = propose(plan).await.ok().unwrap();
+        assert_eq!(review["apps"]["tracker"]["accounts"][0]["label"], "Source");
+        assert_eq!(
+            review["apps"]["outbox"]["accounts"][0]["label"],
+            "Destination"
+        );
+        assert_eq!(review["selected_accounts"], true);
+        let id = apply(review).await.ok().unwrap()["id"].clone();
+        let edit = json!({"schedule":id,"every_seconds":900});
+        let timing = propose(edit.clone()).await.ok().unwrap();
+        apply(timing).await.ok().unwrap();
+        let store = JobStore::open(host.profile_dir().join("jobs.sqlite")).unwrap();
+        let saved = store.list_recurring("tracker", 1).unwrap().pop().unwrap();
+        assert_eq!(
+            saved.steps[0].selected_accounts().unwrap()["work"],
+            source_key
+        );
+        assert_eq!(
+            saved.steps[1].selected_accounts().unwrap()["work"],
+            dest_key
+        );
+        accounts.reconnect(&actor, &source, b"changed").unwrap();
+        assert!(propose(edit).await.is_err());
+        let selected = agent.select_account("tracker", &source);
+        assert!(
+            workspace_schedule(&host, &selected, "tracker", id.as_str().unwrap(), "run")
+                .await
+                .is_err()
+        );
+        assert!(
+            propose(json!({"schedule":id,"accounts":{"outbox":dest}}))
+                .await
+                .is_err()
+        );
+        let repair = json!({"schedule":id,"accounts":{"tracker":source}});
+        let review = propose(repair.clone()).await.ok().unwrap();
+        assert_eq!(review["plan"]["accounts"], repair["accounts"]);
+        assert_eq!(
+            review["previous"]["steps"][0]["accounts"][0]["change"],
+            "replace"
+        );
+        assert!(!review["previous"].to_string().contains(&source_key));
+        accounts
+            .reconnect(&actor, &source, b"changed again")
+            .unwrap();
+        assert!(apply(review).await.is_err());
+        apply(propose(repair).await.ok().unwrap())
+            .await
+            .ok()
+            .unwrap();
+        let saved = store.list_recurring("tracker", 1).unwrap().pop().unwrap();
+        assert_ne!(
+            saved.steps[0].selected_accounts().unwrap()["work"],
+            source_key
+        );
+        assert_eq!(
+            saved.steps[1].selected_accounts().unwrap()["work"],
+            dest_key
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn a_standalone_schedule_keeps_its_reviewed_identity_after_repair_and_restart() {
+        let (_dir, host, actor, _) = review_host();
+        let app = "tracker";
+        let agent = issue(&host, &actor);
+        let propose = |plan| review_workflow(&host, &agent, app, plan);
+        let apply = |review| activate_workflow(&host, &actor, &agent, app, review, work_id());
+        let now = now_millis();
+        let due = now + 60_000;
+        let rule = host
+            .jobs
+            .as_ref()
+            .unwrap()
+            .create_recurring_as(
+                Schedule {
+                    app_id: app.into(),
+                    version: host.apps.active_digest(app).unwrap().unwrap(),
+                    tool: "deliver".into(),
+                    input: json!({"message":"original"}),
+                    due_at: due,
+                    effect: Effect::External,
+                },
+                Cadence::Interval { every_seconds: 600 },
+                false,
+                now,
+                RunIdentity::personal(&actor),
+                None,
+            )
+            .unwrap();
+        let (first, key) = link_work(&host, &actor, app, "First");
+        let choose = |account: &str| json!({"schedule":rule.id,"accounts":{"tracker":account}});
+        let review = propose(choose(&first)).await.ok().unwrap();
+        assert_eq!(review["steps_replaced"], false);
+        apply(review).await.ok().unwrap();
+        let restart = || JobStore::open(host.profile_dir().join("jobs.sqlite")).unwrap();
+        let store = restart();
+        let run = store.claim_due(due).unwrap().unwrap();
+        assert_eq!(run.job().selected_accounts.as_ref().unwrap()["work"], key);
+        host.accounts.revoke(&actor, &first).unwrap();
+        store
+            .fail_known(&run, crate::jobs::Failure::AccessDenied, due + 1)
+            .unwrap();
+        assert!(propose(choose(&first)).await.is_err());
+        let (second, _) = link_work(&host, &actor, app, "Second");
+        let stale = propose(choose(&second)).await.ok().unwrap();
+        host.accounts.revoke(&actor, &second).unwrap();
+        assert!(apply(stale).await.is_err());
+        let (last, key) = link_work(&host, &actor, app, "Replacement");
+        let review = propose(choose(&last)).await.ok().unwrap();
+        assert_eq!(review["previous"]["last_failure"], "access_denied");
+        assert_eq!(review["apps"][app]["accounts"][0]["label"], "Replacement");
+        let updated = apply(review).await.ok().unwrap();
+        assert_eq!(updated["id"], rule.id);
+        assert_eq!(updated["suspended"], false);
+        let store = restart();
+        let next = store.claim_due(due + 600_000).unwrap().unwrap();
+        assert_eq!(next.job().selected_accounts.as_ref().unwrap()["work"], key);
+        assert_eq!(next.job().input, json!({"message":"original"}));
+        assert_eq!(
+            store.get(&run.job().summary.id).unwrap().summary.state,
+            crate::jobs::State::Failed
+        );
     }
 
     #[tokio::test]
