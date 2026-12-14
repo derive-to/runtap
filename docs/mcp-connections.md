@@ -71,16 +71,17 @@ An interrupted change is never applied a second time automatically.
 Tool access applies to the reviewed version. Maintenance access lets the
 agent read source and propose updates. Each update needs another decision.
 A workflow has its own approval and can run without interactive tool grants.
-It runs under the displayed identity and follows that app’s account links.
+It runs as the displayed owner with the accounts shown during review.
 **Revoke access** stops new calls and pending one-off runs that rely on this connection.
 Apps and approved workflows keep their own permissions. In **Connections →
 Agents**, choose **View automations** for a grant to find and pause its
 recurring work. You can also follow this link immediately after revoking
 the grant. For runs already in progress, check **Activity**.
 
-For an automatic sign-in, personal accounts start blocked. Expand
-**Personal accounts** under the connection in **Active access** to allow
-[particular accounts](mcp-connection-accounts.md). An approved tool can
+For an automatic sign-in, personal accounts start blocked. Choose the
+accounts you want to share when reviewing access to a tool. You can change
+[account access](mcp-connection-accounts.md) under **Active access → Personal accounts**.
+An approved tool can
 also use an app’s shared account. Never paste credentials into chat.
 
 If your client can only use a token, open **Advanced setup → Scoped tokens**.

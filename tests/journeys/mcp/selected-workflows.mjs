@@ -609,7 +609,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   assert.equal(unavailable.steps[0].accounts[0].label, null);
   assert.equal(unavailable.steps[1].accounts[0].label, "Archive");
   await page.goto(dashboard);
-  await digestRow.getByText(/Cancel this schedule and request a replacement/).waitFor();
+  await digestRow.getByText(/Ask your agent to update this schedule with the current account/).waitFor();
   assert.doesNotMatch(await digestRow.innerText(), /Restore the original account link/);
   await digestRow.getByRole("button", { name: "Skip this run" }).waitFor();
   assert.equal(await digestRow.getByRole("button", { name: "Review run input" }).count(), 0);

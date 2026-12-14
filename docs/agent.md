@@ -27,12 +27,18 @@ If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.
 
-- Use `runtap_request` with `action: "access"`, the app ID and the bare names
-  of the tools you need. This includes installation when needed. Use `install`
+- Request only what the task needs. For example, send
+  `{"action":"access","tools":["github.get_public_repository","ledger.record"]}`
+  to `runtap_request`. One link covers up to four apps. Each gets its own
+  decision. This includes installation when needed. Use `install`
   to choose a custom ID or API origin. For a pending review, end your turn
   with the approval link. Once the user replies, check `runtap_status` by
-  request ID. Respect a denial. Use `runtap_query` for declared reads
+  request ID. Check each result and respect a denial. Use `runtap_query` for declared reads
   and `runtap_call` for writes, with `tool: "app.tool"` and an input object. Access approval does not approve an individual write.
+- When a tool offers several accounts, ask which to use unless the user
+  already specified one. Send its ID in `account` alongside `tool` and
+  `input`. In a program use `await tools.call("app.tool", input, accountId)`.
+  Use `runtap_read` with topic `app` and the tool to see choices.
 - To build, read topic `starter` for files or `sdk` for examples by section.
   Use `check` with the complete files and up to eight test calls. Tests
   share disposable storage and cannot use real accounts or the network.
@@ -41,12 +47,24 @@ and installing.
   keep its migration history and send the returned `base` with the updated
   files. If the base changed, read the current source again.
 - To reuse integrations, request `workflow` with a participating app ID and
-  the plan format below. Map outputs to the next tool. Leave credentials
-  and account selection to each app. The plan does not grant interactive
-  access. After deployment, call `runtap_read` with topic `schedules` and
-  the app ID. If the result includes `next_after`, pass it as `after` with
-  the same app to see more schedules. Use `control` to propose a pause,
-  resume, immediate run or cancellation.
+  the plan format below. Map outputs to the next tool. For a personal
+  workflow, use `accounts: { "github": "account ID" }` to pick one approved
+  identity for an app that uses one personal account. Workflow approval
+  grants no interactive access.
+
+## Take over existing work
+
+1. Call `runtap_read` with `{"topic":"schedules"}`. Use `next_after` as
+   `after` for another page. Add `schedule` with an ID to inspect recent
+   outcomes. Check completed and uncertain actions before doing more work.
+2. To move a tracker to Tuesday, send `runtap_request` the participating
+   `app`, `action: "workflow"` and
+   `plan: {schedule: id, cron: {expression: "30 10 * * TUE", timezone: "UTC"}}`.
+   Keep the same schedule ID. Omit unchanged settings. When changing steps,
+   provide the full list. To repair an account, propose the new `accounts`.
+3. Use `action: "control"` with `app`, `schedule` and a `command` of
+   `pause`, `resume`, `run` or `cancel`. Give the user the review link.
+   Check the returned decision and confirm the resulting schedule.
 
 ## Find a tool or integration with the CLI
 
@@ -85,8 +103,8 @@ Check that ID with `__runtap.run` on the same connection. If you lack read
 access, ask the person who scheduled it to check **Runs**. For workflows
 started by an app, use its own status tool or ask the user to check **Runs**.
 
-For recurring work, declare a schedule in an app and have a person enable
-it in **Runs**. Use a durable workflow for steps that must resume after a
+For recurring work, propose a workflow with a schedule. App authors can also
+declare schedules for users to enable. Use a durable workflow for steps that must resume after a
 restart. A running agent program ends when the daemon exits. Report what
 is enabled, what still needs review and where the user can pause it.
 

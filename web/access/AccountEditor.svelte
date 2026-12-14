@@ -123,7 +123,7 @@
               {/each}
             </ul>
             {#if impact.schedules.some(schedule => schedule.pinned)}
-              <p>To keep pinned schedules running, recreate them after this change.</p>
+              <p>Ask your agent to update the affected schedules with the new account. Review each change before work continues.</p>
             {/if}
           {/if}
           {#if impact.partial}
