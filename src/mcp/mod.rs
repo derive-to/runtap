@@ -130,6 +130,14 @@ impl Mcp {
         self.accounts
             .check_agent_tool(actor, app, tool, Some(info.read_only()))
             .map_err(|_| outside_grant())?;
+        if !info.current(&self.accounts, actor, app) {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "The version changed for {app}. Request access to the current tools with runtap_request."
+                ),
+                None,
+            ));
+        }
         Ok((access, info))
     }
 
@@ -254,6 +262,12 @@ impl Mcp {
                 after.is_none_or(|cursor| (app, name) > cursor)
                     && mode.map_or_else(|| names.contains(name), |mode| mode.includes(read_only))
             });
+            if selected
+                .first()
+                .is_some_and(|(_, info)| !info.current(&self.accounts, actor, app))
+            {
+                continue;
+            }
             selected.sort_unstable_by(|(a, _), (b, _)| a.tool.cmp(&b.tool));
             for entry in selected {
                 if matches!(listing, ToolListing::Page { .. }) {
@@ -437,6 +451,9 @@ impl ServerHandler for Mcp {
         {
             let mut tools = workspace::definitions();
             tools.push(approvals::status_tool());
+            if self.dispatch.programs().is_some() {
+                tools.extend(programs::definitions("app.tool"));
+            }
             return Ok(ListToolsResult::with_all_items(tools).with_ttl_ms(0));
         }
         let granted = self.tools(actor, None, ToolListing::Page { after })?;

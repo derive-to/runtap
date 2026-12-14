@@ -90,6 +90,15 @@ impl ToolInfo {
         })
     }
 
+    pub(super) fn current(&self, accounts: &Accounts, actor: &AuthorizedAgent, app: &str) -> bool {
+        match &self.version {
+            ToolVersion::Native(version) => accounts
+                .check_workspace_version(actor, app, version)
+                .is_ok(),
+            ToolVersion::Remote(_) => true,
+        }
+    }
+
     pub(super) fn read_only(&self) -> bool {
         self.definition
             .annotations

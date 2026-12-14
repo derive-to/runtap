@@ -99,6 +99,13 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await approve(next, await next("runtap_request", update), "update");
   assert.deepEqual((await invoke(next,"list")).notes.map(note=>note.message),["preserve this"]);
   await assert.rejects(invoke(call,"list"));
+  await assert.rejects(call("__runtap.execute", {
+    tools: ["teamlog.list"], code: "return true;",
+  }), /version changed/i);
+  const found = await call("__runtap.execute", {
+    code: 'return (await tools.search("teamlog")).map(tool => tool.name);',
+  });
+  assert.deepEqual(found.result, []);
   const old=await next("runtap_status",{request_id:maintenance.request_id});
   const first=await call("runtap_status",{request_id:initial.request_id});
   for (const receipt of [old,first]){

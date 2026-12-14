@@ -79,6 +79,8 @@ try {
   }));
   const names = (await workspace.listTools()).tools.map(tool => tool.name);
   assert.ok(names.includes("runtap_search"));
+  assert.ok(names.includes("__runtap.execute"));
+  assert.ok(names.includes("__runtap.resume"));
   assert.ok(!names.includes("__runtap.schedule"));
   const catalog = async query => (await workspace.callTool({ name: "runtap_search", arguments: { query } })).structuredContent.integrations;
   const overview = await catalog();
@@ -234,6 +236,14 @@ try {
   assert.equal((await decide(proposed.request_id, true)).status(), 409);
   assert.equal((await call("runtap_status", { request_id: proposed.request_id })).status, "approved");
   assert.deepEqual(await call("runtap_call", { tool: "journal.list" }), { notes: [] });
+  const program = await call("__runtap.execute", {
+    tools: ["journal.list"],
+    code: 'return (await tools.call("journal.list", {})).notes.length;',
+  });
+  assert.equal(program.result, 0);
+  await assert.rejects(call("__runtap.execute", {
+    tools: ["journal.list", "journal.record"], code: "return true;",
+  }), /outside the agent grant/);
   await assert.rejects(call("runtap_call", { tool: "journal.record", input: { message: "no" } }), /outside the agent grant/);
   console.log("PASS denied install left zero apps. Approved installation granted only the reviewed tool on the original connection.");
   let secondGrant;

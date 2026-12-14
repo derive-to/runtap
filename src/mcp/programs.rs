@@ -80,7 +80,7 @@ pub(super) fn definitions(example: &str) -> [Tool; 2] {
     [
         Tool::new(
             EXECUTE,
-            "Combine several granted tools in bounded JavaScript. For one operation, call the listed tool directly. Do not run code just to rediscover listed tools. Supply tools as an optional list of full tool names to check before running and restrict this program to those tools. Use await tools.call(name, input), await tools.search(query), or await tools.describe(name). Return the result to keep. Resume a paused program with __runtap.resume. Check call outcomes before retrying.",
+            "Combine up to 16 granted calls in JavaScript. Pass tools to check and restrict access before the first call. Use await tools.call('app.tool', input), tools.search(query) or tools.describe(name). Return only the data you need. Resume approvals with __runtap.resume. Earlier writes may have committed.",
             Arc::new(json!({
                 "type":"object", "required":["code"], "additionalProperties":false,
                 "properties":{
@@ -108,8 +108,12 @@ fn declared_tools(
     actor: &AuthorizedAgent,
     input: Value,
 ) -> Result<Vec<String>, ErrorData> {
-    let invalid =
-        || ErrorData::invalid_params("Provide 1–16 distinct tool names from tools/list.", None);
+    let invalid = || {
+        ErrorData::invalid_params(
+            "Provide 1–16 distinct tool names granted to this connection.",
+            None,
+        )
+    };
     let tools: Vec<String> = serde_json::from_value(input).map_err(|_| invalid())?;
     if !(1..=MAX_CALLS).contains(&tools.len()) {
         return Err(invalid());
@@ -155,6 +159,12 @@ pub(super) async fn handle(
     let (registry, runner) = mcp.dispatch.programs().ok_or_else(unavailable)?;
     let scope = Arc::new(mcp.accounts.agent_scope(actor).map_err(|_| unavailable())?);
     if scope.0.is_empty() && scope.1.is_empty() {
+        if name == EXECUTE && mcp.workspace(actor).is_ok() {
+            return Err(ErrorData::invalid_params(
+                "No granted tools. Find tools with runtap_search and request access with runtap_request.",
+                None,
+            ));
+        }
         return Err(unavailable());
     }
     let mut launch = PendingLaunch::default();
