@@ -52,6 +52,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const work = await connect("Work", "inbox");
   const home = await connect("Personal", "inbox");
   const team = await connect("Team", "board");
+  const impact = id => api("accounts/" + id + "/impact");
   const { client, client_id, select } = await authorize("My work agent", { workspace: true }, { app, account: work });
   const schedule = async (plan) =>
     (await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } })).structuredContent;
@@ -124,6 +125,8 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
         { tool: "gate", input: {} },
       ],
     });
+    assert.deepEqual((await impact(work)).schedules, [], "Shared schedules exclude personal accounts");
+    assert.deepEqual((await impact(team)).schedules, [], "None of these tools can use the shared board");
     const sharedPath = path + "/schedules/" + shared.id;
     const inspect = await api(sharedPath);
     assert.equal(inspect.plan.run_as, "app");
@@ -221,6 +224,43 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
         arguments: { action: "control", app, schedule: rule.id, command },
       });
     series = await approve(await schedule(plan), "selected-accounts");
+    const personal = await impact(home);
+    assert.deepEqual(personal.schedules, [
+      { app, id: broad.id, name: "All personal accounts", shared: false, pinned: false },
+    ]);
+    const shared = await impact(team);
+    assert.deepEqual(shared.integrations.map(item => [item.app, item.personal, item.shared]), [[app, [], ["board"]]]);
+    assert.deepEqual(shared.schedules.map(item => [item.name, item.pinned]).sort(), [
+      ["All personal accounts", false], ["Work report", false],
+    ]);
+    await page.goto(origin + "/accounts");
+    await page.route("**/api/accounts/" + work + "/impact", route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.getByRole("button", { name: "Replace token for Work", exact: true }).click();
+    const preview = page.getByRole("dialog");
+    const retry = preview.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    assert.ok(await preview.getByRole("button", { name: "Replace token", exact: true }).isDisabled());
+    await retry.click();
+    await preview.getByText("Work report", { exact: true }).waitFor();
+    assert.match(await preview.innerText(), /All personal accounts/);
+    assert.match(await preview.innerText(), /Pinned/);
+    assert.doesNotMatch(await preview.innerText(), /Team|Monday report/);
+    assert.ok(await preview.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
+    if (evidence) await preview.screenshot({path: evidence + "/replace-token-impact.png"});
+    await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Disconnect Team", exact: true }).click();
+    await preview.getByText("Shared · board", { exact: true }).waitFor();
+    assert.match(await preview.innerText(), /everyone who uses/);
+    await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Replace token for Personal", exact: true }).click();
+    await preview.getByText("All personal accounts", { exact: true }).waitFor();
+    assert.doesNotMatch(await preview.innerText(), /Work report|Pinned/);
+    await preview.getByLabel("New access token").fill(randomBytes(32).toString("hex"));
+    const replaced = page.waitForResponse(response => response.url().endsWith("/accounts/" + home) && response.request().method() === "PUT");
+    await preview.getByRole("button", { name: "Replace token", exact: true }).click();
+    assert.equal((await replaced).status(), 204);
+    await preview.waitFor({ state: "hidden" });
+    console.log("PASS account preview distinguishes pinned schedules, shared links and schedules following current accounts.");
     await api(path + "/accounts/archive", "PUT", { account: home });
     const sameScopeRun = await requestControl(series, "run");
     await review(sameScopeRun.structuredContent);
@@ -367,9 +407,11 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const request = command => call("runtap_request", { action: "control", app: "weekly", schedule: handoff.id, command });
   const pause = await request("pause");
   const runNow = await request("run");
+  assert.ok((await impact(work)).schedules.some(item => item.app === "weekly" && item.id === handoff.id));
   const storage = profileDatabase("apps/inbox.sqlite3");
   storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable");
   try {
+    assert.deepEqual(await impact(work), {integrations: [], schedules: [], partial: true});
     const stop = async proposal => {
       const { review } = await read(proposal);
       assert.equal(review.control.schedule.id, handoff.id);
@@ -559,6 +601,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   console.log("PASS the repair link opened the affected purpose, restored the pending review and ran no additional steps.");
   await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
   await changedAccount("replace");
+  assert.deepEqual((await impact(work)).schedules, [], "Old pins do not follow the replacement token");
   const unavailable = (await api("automations?id=" + digest.id))[0];
   assert.equal(unavailable.issue, "Account changed");
   assert.equal(unavailable.account_changed, true);

@@ -237,8 +237,32 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await button(alice, "Copy setup link").waitFor();
   await whoami(alice, "first-fixture-user");
   await alice.goto(origin + "/accounts");
+  const schedule = (page, name) => page.evaluate(async name => {
+    const response = await fetch("/api/apps/team-inbox/schedules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, tool: "whoami", input: { note: "private input" },
+        every_seconds: 3600, due_at: Date.now() + 3600000, run_as: "personal" }),
+    });
+    if (!response.ok) throw Error(await response.text());
+    return response.json();
+  }, name);
+  const own = await schedule(alice, "My inbox check");
+  await schedule(morgan, "Morgan only");
+  const current = await read(alice, "accounts/" + first + "/impact");
+  assert.deepEqual(current.schedules, [
+    { app: "team-inbox", id: own.id, name: "My inbox check", shared: false, pinned: false },
+  ]);
+  assert.doesNotMatch(JSON.stringify(current), /Morgan only|private input|work:read/);
+  const impact = "/api/accounts/" + first + "/impact";
+  assert.equal(await morgan.evaluate(async path => (await fetch(path)).status, impact), 404);
   await button(alice, "Disconnect Team Inbox").click();
-  await button(alice.getByRole("dialog"), "Disconnect").click();
+  const preview = alice.getByRole("dialog");
+  await text(preview, "team-report").waitFor();
+  await text(preview, "team-inbox").waitFor();
+  await text(preview, "My inbox check").waitFor();
+  assert.match(await preview.innerText(), /Personal/);
+  assert.doesNotMatch(await preview.innerText(), /first-fixture-user|second-fixture-user|work:read/);
+  await button(preview, "Disconnect").click();
   await button(alice, "Disconnect Team Inbox").waitFor({ state: "detached" });
   assert.deepEqual(await read(alice, "accounts"), []);
   for (const app of ["team-report", "team-inbox"]) {
