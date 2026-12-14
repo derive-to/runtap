@@ -152,6 +152,23 @@ fn operator_provisioning_is_unique_and_pending_invitation_reissuable() {
 }
 
 #[test]
+fn directory_labels_distinguish_a_member_name_from_another_members_qualifier() {
+    let (_dir, users) = store();
+    let actor = operator(&users, 0).user.principal();
+    let original = users.invite_member(&actor, "Lee", 1).unwrap();
+    users.invite_member(&actor, "Lee", 2).unwrap();
+    let name = format!("Lee · {}", &original.subject[..8]);
+    users.invite_member(&actor, &name, 3).unwrap();
+    let members = users.members(&actor).unwrap();
+    let names = members
+        .iter()
+        .map(|m| &m.label)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names.len(), members.len());
+    assert!(names.contains(&name));
+}
+
+#[test]
 fn member_invitation_binds_a_subject_survives_reopen_and_consumes_once() {
     let (dir, users) = store();
     let ops = operator(&users, 0).user.principal();

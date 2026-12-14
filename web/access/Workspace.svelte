@@ -32,24 +32,29 @@
   let selected = $state(params.get("group"));
   let successors = $state<Record<string, string>>({});
   const { action, fail, pending } = accountActions();
-  let invite = $state<Invite & { label: string }>();
+  let invite = $state<Invite>();
+  const inviteLabel = $derived(invite && memberById.get(invite.id)?.label);
   let inviteStatus = $state("");
   let inviteCopy = $state<HTMLButtonElement>();
   let inviteOutput = $state<HTMLOutputElement>();
   let inviteNotice = $state<HTMLParagraphElement>();
-  let loading = $state.raw<Promise<void>>();
-  const reading = $derived(!!loading);
+  let latest: Promise<void>;
+  let reading = $state(false);
 
   function load(): Promise<void> {
-    const request: Promise<void> = Promise.all([listMembers(), api<Group[]>("/api/groups")]).then(([nextMembers, nextGroups]) => {
-      if (loading !== request) return loading;
-      members = nextMembers;
-      groups = nextGroups;
+    reading = true;
+    const request: Promise<void> = Promise.allSettled([listMembers(), api<Group[]>("/api/groups")]).then(([people, roster]) => {
+      if (latest !== request) return latest;
+      if (people.status === "rejected") throw people.reason;
+      members = people.value;
+      if (roster.status === "fulfilled") groups = roster.value;
+      else if (current === "groups") throw roster.reason;
+      else fail(roster.reason);
       if (invite && !currentInvite(invite)) return clearInvite(invite.id);
     }).finally(() => {
-      if (loading === request) loading = undefined;
+      if (latest === request) reading = false;
     });
-    loading = request;
+    latest = request;
     return request;
   }
 
@@ -60,13 +65,13 @@
     return member?.invited && member.invite_revision === issued.revision;
   }
 
-  async function showInvite(issued: Invite, name: string, trigger: HTMLElement) {
+  async function showInvite(issued: Invite, trigger: HTMLElement) {
     await load();
     if (!currentInvite(issued)) {
       session.message = "This invitation has changed. Renew it to get a new link.";
       return;
     }
-    invite = { ...issued, label: name };
+    invite = issued;
     inviteStatus = "Invitation ready to copy.";
     const focusCopy = trigger.contains(document.activeElement) || document.activeElement === document.body;
     await tick();
@@ -92,7 +97,7 @@
     await action("invite", async () => {
       const issued = await api<Invite>("/api/members", "POST", { label: name, role });
       label = "";
-      await showInvite(issued, name, trigger);
+      await showInvite(issued, trigger);
     });
   }
 
@@ -134,12 +139,13 @@
   function updateInvitation(member: Member, mode: "renew" | "cancel", trigger: HTMLElement) {
     const path = memberPath(member) + "/invite";
     const headers = member.invite_revision ? { "If-Match": `"${member.invite_revision}"` } : undefined;
-    return action(member.id, async () => {
+    return action("invite", async () => {
       if (mode === "cancel" && !confirm(`Cancel the invitation for ${member.label}?`)) return;
+      if (invite?.id === member.id) await clearInvite(member.id);
       try {
         if (mode === "renew") {
           const issued = await api<Invite>(path, "POST", undefined, undefined, headers);
-          return showInvite(issued, member.label, trigger);
+          return showInvite(issued, trigger);
         }
         await api(path, "DELETE", undefined, undefined, headers);
         session.message = "Invitation cancelled.";
@@ -230,14 +236,14 @@
         </div>
         <Button type="submit" disabled={pending.invite}>Create invitation</Button>
       </div>
-      {#if invite}
+      {#if invite && inviteLabel}
         <div id="invite-result" class="stack">
-          <p><strong>Invitation for {invite.label}</strong></p>
+          <p><strong>Invitation for <bdi>{inviteLabel}</bdi></strong></p>
           <output id="invite-link" class="select-all" tabindex="-1" aria-live="off" bind:this={inviteOutput}>{invite.link}</output>
           {#if invite.link}
             {@const expiry = new Date(invite.expires_at * 1000)}
             <time datetime={expiry.toISOString()}>Expires {expiry.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
-            <Button variant="outline" type="button" id="invite-copy" bind:ref={inviteCopy} aria-label={`Copy invitation for ${invite.label}`} aria-describedby="invite-status" onclick={copyInvitation}>Copy invitation</Button>
+            <Button variant="outline" type="button" id="invite-copy" bind:ref={inviteCopy} aria-label={`Copy invitation for ${inviteLabel}`} aria-describedby="invite-status" onclick={copyInvitation}>Copy invitation</Button>
           {/if}
           <p id="invite-status" role="status" tabindex="-1" bind:this={inviteNotice}>{inviteStatus}</p>
         </div>
@@ -269,14 +275,15 @@
                     <option value="member">Member</option><option value="admin">Admin</option>
                   </NativeSelect>
                 {:else}
-                  <Button variant="outline" type="button" aria-label={`Renew invitation for ${member.label}`} aria-disabled={pending[member.id]}
+                  <Button variant="outline" type="button" aria-label={`Renew invitation for ${member.label}`} aria-disabled={pending.invite}
                     onclick={event => updateInvitation(member, "renew", event.currentTarget)}>Renew invitation</Button>
                 {/if}
                 {#if member.invite_revision}
-                  <Button variant="outline" type="button" aria-label={`Cancel invitation for ${member.label}`} aria-disabled={pending[member.id]}
+                  <Button variant="outline" type="button" aria-label={`Cancel invitation for ${member.label}`} aria-disabled={pending.invite}
                     onclick={event => updateInvitation(member, "cancel", event.currentTarget)}>Cancel invitation</Button>
                 {:else}
-                  <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[member.id]} onclick={() => action(member.id, () => revoke(member))}>Revoke</Button>
+                  {@const key = member.active ? member.id : "invite"}
+                  <Button variant="outline" type="button" aria-label={`Revoke ${member.label}`} aria-disabled={pending[key]} onclick={() => action(key, () => revoke(member))}>Revoke</Button>
                 {/if}
               </div>
             {/if}

@@ -393,7 +393,10 @@ try {
   const renewal = operator.waitForResponse(response => response.url().endsWith(`/api/members/${subject}/invite`));
   await operator.getByRole("button", { name: "Renew invitation for Expired fixture member" }).click();
   assert.equal((await renewal).status(), 201);
-  await operator.waitForFunction(old => document.querySelector("#invite-link").textContent !== old, expiredLink);
+  await operator.waitForFunction(old => {
+    const link = document.querySelector("#invite-link")?.textContent;
+    return link?.startsWith("https://") && link !== old;
+  }, expiredLink);
   const editor = await signUp(await operator.locator("#invite-link").textContent());
   console.log("PASS expired invitation no longer offers Accept and an operator-issued replacement signs in");
 

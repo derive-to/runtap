@@ -74,7 +74,13 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await inspect.getByText(staleNotice, exact).waitFor();
   await inspect.locator('#share-group-role option[value="editor"]:checked').waitFor({ state: "attached" });
   await memberAccess.getByText("Can edit and deploy via Ordinary fixture group.", exact).waitFor();
+  await roleField.selectOption("user");
+  await preview.getByText("Profile fixture", exact).waitFor();
   await api(operator, origin, unassigned, "PUT", { role: null }, 204);
+  await button(inspect, "Update group access").click();
+  await memberAccess.getByText("No access to this app.", exact).waitFor();
+  assert.equal(await roleField.inputValue(), "");
+  assert.equal(await inspect.locator("#group-share-status").innerText(), staleNotice);
   for (const id of [identity.subject, editor]) await api(operator, origin, membership + id, "PUT", undefined, 204);
   await inspect.locator("#share-group-choice").selectOption(protectedGroup.id);
   await roleField.selectOption("");
@@ -94,6 +100,17 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(teammate, origin, "/api/apps/ledger/source", "GET", undefined, 404);
   await api(operator, origin, grant, "PUT", { role: null }, 204);
   for (const id of [identity.subject, editor]) await api(operator, origin, membership + id, "DELETE", undefined, 204);
+  await api(operator, origin, membership + editor, "PUT", undefined, 204);
+  await inspect.locator("#share-member").selectOption(editor);
+  await memberAccess.getByText("Can run tools via Protected release editors.", exact).waitFor();
+  await roleField.selectOption("");
+  await preview.getByText("App editor · " + editor.slice(0, 8), exact).waitFor();
+  await api(operator, origin, "/api/members/" + editor, "DELETE", undefined, 204);
+  await button(inspect, "Update group access").click();
+  await inspect.getByText(staleNotice, exact).waitFor();
+  await inspect.locator('#share-member:enabled').waitFor();
+  assert.equal(await inspect.locator("#share-member").inputValue(), "");
+  assert.equal(await memberAccess.innerText(), "");
   await api(operator, origin, "/api/apps/ledger/groups/" + protectedGroup.id, "PUT", { role: "editor" }, 204);
   console.log("PASS group role review distinguishes overlapping grants, rejects stale changes and applies a reviewed downgrade");
   await inspect.close();
@@ -261,10 +278,11 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   operator.once("dialog", dialog => dialog.accept());
   await button(operator, "Cancel invitation for Cancelled invite").click();
   await invite.waitFor({ state: "detached" });
+  const withdrawn = operator.getByRole("listitem").filter({ hasText: "Cancelled invite" });
+  await withdrawn.getByText("No active invitation", exact).waitFor();
   await api(operator, origin, "/api/enroll", "POST", {
     subject: cancelled.get("enroll"), key: cancelled.get("invite"),
   }, 401);
-  const withdrawn = operator.getByRole("listitem").filter({ hasText: "Cancelled invite" });
   assert.match(await withdrawn.innerText(), /No active invitation/);
   await button(operator, "Renew invitation for Cancelled invite").click();
   await invite.waitFor();
@@ -311,6 +329,14 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await button(operator, "Renew invitation for Cancelled invite").click();
   await operator.getByText("This invitation has changed. Renew it to get a new link.", exact).waitFor();
   assert.equal(await invite.count(), 0, "A superseded invitation must never appear after a delayed response");
+  await button(operator, "Renew invitation for Cancelled invite").click();
+  await invite.waitFor();
+  await operator.route("**/api/groups", route => route.fulfill({ status: 500 }), { times: 1 });
+  operator.once("dialog", dialog => dialog.accept());
+  const cancelledLink = operator.waitForResponse(response => response.url().endsWith(reissue) && response.request().method() === "DELETE");
+  await button(operator, "Cancel invitation for Cancelled invite").click();
+  assert.equal((await cancelledLink).status(), 204);
+  await invite.waitFor({ state: "detached" });
   await second.close();
   console.log("PASS cancelling an invitation blocks enrollment and cannot revoke a member who already joined");
   await api(newMember, origin, app + "/tools/list", "POST", {});
@@ -344,6 +370,10 @@ async function overlappingDirectoryReads(page, label, role) {
   });
   await button(page, "Renew invitation for " + label).click();
   await page.waitForFunction(() => window.reads.length === 1);
+  const renewals = page.getByRole("button", { name: /^Renew invitation for / });
+  assert.ok(await renewals.count() > 1);
+  for (const renewal of await renewals.all()) assert.ok(await renewal.isDisabled(), "One invitation can use the copy field at a time");
+  assert.ok(await button(page, "Create invitation").isDisabled());
   await role.selectOption("admin");
   await page.waitForFunction(() => window.reads.length === 2);
   await page.evaluate(() => window.reads[0]());

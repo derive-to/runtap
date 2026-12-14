@@ -17,7 +17,7 @@ pub(in crate::access) const SCHEMA: &str = "CREATE VIEW IF NOT EXISTS hosted_act
             );
          CREATE VIEW IF NOT EXISTS member_directory AS
             SELECT u.id,
-                CASE WHEN count(*) OVER (PARTITION BY u.label)>1
+                CASE WHEN count(*) OVER (PARTITION BY u.label)>1 OR u.label GLOB '* · ????????'
                      THEN u.label || ' · ' || substr(u.id,1,8) ELSE u.label END AS label,
                 u.operator,u.administrator,a.id IS NOT NULL AS active,u.revoked_at IS NOT NULL AS revoked
             FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id;

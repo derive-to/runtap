@@ -78,6 +78,10 @@
       if (signal.aborted) return;
       everyone = savedEveryone = workspace.enabled;
       members = people.filter(item => item.active && item.id !== session.user?.subject);
+      if (session.operator && user && !members.some(item => item.id === user)) {
+        user = userRole = "";
+        access = undefined;
+      }
     }).catch(error => {
       if (signal.aborted) return;
       loadError = errorMessage(error);
@@ -97,7 +101,7 @@
     try {
       await api(groupPath, "PUT", { role: groupRole || null }, signal, headers);
     } catch (error) {
-      if (!(error instanceof RequestError && error.status === 412)) throw error;
+      if (!(error instanceof RequestError && (error.status === 412 || error.status === 404))) throw error;
       await load();
       groupNote = "Access changed. Review the updated permissions before continuing.";
       return;
@@ -123,7 +127,8 @@
         await api(memberPath, "PUT", { role: userRole || null }, signal);
         memberNote = userRole ? "Direct access updated." : "Direct access removed.";
       }
-      if (inspect && !signal.aborted) {
+      if (inspect && user && !signal.aborted) {
+        pending = "inspect";
         access = undefined;
         const current = await api<Access>(memberPath, "GET", undefined, signal);
         if (signal.aborted) return;
@@ -132,9 +137,9 @@
       }
     } catch (error) {
       if (signal.aborted) return;
-      if (section === "group") groupNote = errorMessage(error);
-      if (section === "everyone") everyoneNote = errorMessage(error);
-      if (!access) memberNote = errorMessage(error);
+      if (pending === "group") groupNote = errorMessage(error);
+      else if (pending === "everyone") everyoneNote = errorMessage(error);
+      else memberNote = errorMessage(error);
       onError(error);
     } finally { pending = ""; }
   }

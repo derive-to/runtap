@@ -430,7 +430,7 @@ impl Users {
     pub(super) fn display_name(&self, subject: &str) -> Result<Option<String>> {
         self.connect(false)?
             .query_row(
-                "SELECT CASE WHEN EXISTS (
+                "SELECT CASE WHEN u.label GLOB '* · ????????' OR EXISTS (
                     SELECT 1 FROM hosted_active_users other WHERE other.label=u.label AND other.id<>u.id
                  ) THEN u.label || ' · ' || substr(u.id,1,8) ELSE u.label END
                  FROM hosted_active_users u WHERE u.id=?1",
