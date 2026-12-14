@@ -101,7 +101,7 @@ try {
   await until(() => evaluate(`document.activeElement.id === "approval-${approval}" && document.activeElement.innerText.includes("company-ledger.record")`), "Sign-in did not focus the requested approval");
   await signOut();
 
-  const access = "/apps?app=company-ledger&view=access&purpose=work&tool=record";
+  const access = "/apps?app=company-ledger&view=access&purpose=work&tool=record&group=" + "a".repeat(64);
   await signIn(access + "&extra=ignore#unused", access);
   await until(() => evaluate("document.querySelector('#app-detail-title')?.textContent === 'company-ledger' && document.querySelector('[data-app-pane=access]')?.checkVisibility()"), "Sign-in did not open the requested app’s access settings");
   const redirect = origin + "/apps";

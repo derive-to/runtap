@@ -53,7 +53,7 @@ impl Dashboard {
             }
             "/connection" => &["request", "approval", "grant", "app", "view"],
             "/workspace" => &["view", "group"],
-            "/apps" => &["app", "view", "purpose", "tool", "run", "schedule"],
+            "/apps" => &["app", "view", "purpose", "tool", "run", "schedule", "group"],
             "/catalog" => &["review", "install", "tool"],
             "/activity" => &["view"],
             "/automations" => &["connection"],

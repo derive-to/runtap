@@ -279,7 +279,7 @@
   <main id="workspace" tabindex="-1">
     <h1 id="heading" class="page-title w-fit max-w-full wrap-anywhere">{title}</h1>
     {#if session.user && (request || (review && workspace !== "Runtap"))}
-      <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi>{#if workspace !== "Runtap"} in <bdi>{workspace}</bdi>{/if}</p>
+      <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi>{#if workspace !== "Runtap"}{" in "}<bdi>{workspace}</bdi>{/if}</p>
     {/if}
     {#if session.user?.restoring}
       <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">

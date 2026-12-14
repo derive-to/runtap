@@ -114,7 +114,7 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     assert.equal(await server.inputValue(), saved);
     assert.equal(await command.textContent(),
       `claude mcp add --scope user --transport http ${saved} '${origin}/mcp' && claude mcp login ${saved}`);
-    for (const value of ["東京", "a".repeat(41)]) {
+    for (const value of ["東京", "runtap-東京", "runtap-", "東京-runtap", "a".repeat(41)]) {
       await server.fill(value);
       assert.equal(await dialog.getByRole("alert").count(), 1);
       assert.equal(await button("Copy command").count(), 0);

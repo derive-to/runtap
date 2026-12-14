@@ -86,7 +86,8 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   const view = page.getByRole("link", { name: "View connection" });
   await view.waitFor();
   assert.equal(await page.getByText(/Reviewing as/).count(), 1);
-  assert.match(await page.getByText(/Reviewing as/).innerText(), /in Acme Labs/);
+  const reviewer = await (await page.request.get(origin + "/api/session")).json();
+  assert.equal(await page.getByText(/Reviewing as/).innerText(), "Reviewing as " + reviewer.label + " in Acme Labs");
   await rename("Runtap");
   assert.equal(await view.getAttribute("href"), "/connection?grant=" + grant.id);
   const tab = page.waitForEvent("popup");

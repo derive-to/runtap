@@ -28,9 +28,10 @@ export function serverName(workspace: string, override: string) {
   const custom = override.trim();
   const normalized = (custom || workspace)
     .normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
-    .replace(/^(runtap-)+/, "");
-  if (custom && (!normalized || normalized.length > 40)) return "";
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-/, "")
+    .replace(/^(runtap-)+/, "").replace(/-$/, "");
+  if (custom && (!normalized || normalized.length > 40 ||
+    (normalized === "runtap" && custom.toLowerCase() !== "runtap"))) return "";
   const suffix = normalized.slice(0, 40).replace(/-$/, "");
   return suffix && suffix !== "runtap" ? "runtap-" + suffix : "runtap";
 }
