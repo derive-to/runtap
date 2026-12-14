@@ -204,14 +204,16 @@ try {
   await privateCatalogInstall(operator, member);
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await link(operator, "Apps").click();
-  await button(operator, "ledger").click();
+  await link(operator, "Open ledger").waitFor();
+  await button(operator, "Details for ledger").click();
   await button(operator, "Access").click();
   await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
   await operator.getByLabel("Group role").selectOption("user");
   await button(operator, "Update group access").click();
   await operator.getByText("Group access updated.").waitFor();
   await link(member, "Apps").click();
-  await button(member, "ledger").click();
+  await link(member, "Open ledger").waitFor();
+  await button(member, "Details for ledger").click();
   await member.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
   assert.equal(await button(member, "Access").isVisible(), false);
   await api(member, "/api/apps/ledger/groups", "GET", undefined, 404);
