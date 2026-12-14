@@ -269,7 +269,7 @@ async fn link(
             .list_for_origin(&actor, target.oauth_origin)
             .is_ok_and(|accounts| {
                 accounts.iter().any(|account| {
-                    &account.id == id
+                    account.id == id
                         && (account.provider == target.provider
                             || account.grants.iter().any(|grant| grant == target.provider))
                 })
