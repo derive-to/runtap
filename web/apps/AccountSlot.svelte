@@ -15,7 +15,7 @@
   import AppOAuth from "./AppOAuth.svelte";
 
   let { path, version, name, service, request, definition, resumed, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
+    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => Promise<void>; onError: Failure; children: Snippet;
   } = $props();
 
   let editor: AccountEditor;
@@ -113,7 +113,7 @@
     target = "";
     await load(check);
     adding = false;
-    if (!signal.aborted) onChanged();
+    if (!signal.aborted) await onChanged();
   }
 
   function linkError(error: unknown) {
@@ -121,7 +121,7 @@
     if (error instanceof RequestError && error.status === 409) {
       failed = stale = true;
       oauth = undefined;
-      onChanged();
+      void onChanged();
     }
     status = errorMessage(error);
     onError(error);

@@ -10,7 +10,7 @@
 
   let { app, manifest, resumed, setup, selected, requestedTool, onSelect, onReset, onExplore, onChanged, onError }: {
     app: App; manifest?: Manifest; resumed: number; setup?: string; selected: string; requestedTool: string;
-    onSelect: (purpose: string) => void; onReset: () => void; onExplore?: (name:string) => void; onChanged: () => void; onError: Failure;
+    onSelect: (purpose: string) => void; onReset: () => void; onExplore?: (name:string) => void; onChanged: () => Promise<void>; onError: Failure;
   } = $props();
   let locked = $state(false);
   let sharing = $state(false);

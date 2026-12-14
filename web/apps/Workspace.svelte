@@ -180,7 +180,7 @@
   {:else if pane === "access" && (manifest || !version)}
     {#await import("./Access.svelte") then { default: Access }}
       <Access {app} {manifest} {resumed} {requestedTool} selected={purpose} onSelect={connect}
-        onReset={browseAccounts} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={() => void loadManifest()} onError={failure} />
+        onReset={browseAccounts} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={loadManifest} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte") then { default: Deployments }}

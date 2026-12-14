@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { dashboardSession } from "./dashboard.mjs";
 
 export async function firstLink(page, origin) {
@@ -45,6 +46,10 @@ export async function firstLink(page, origin) {
       await tab.getByLabel("Account name", { exact: true }).fill(app + " team");
       assert.deepEqual(Object.fromEntries(new URL(tab.url()).searchParams), { app, view: "access", tool: "profile" });
       await tab.getByLabel("Provider access token").fill(randomUUID());
+      await tab.route("**/manifest", async route => {
+        await delay(350);
+        await route.continue();
+      }, { times: 1 });
       await tab.getByRole("button", { name: "Connect account" }).click();
       await tab.getByText("Personal account connected.", { exact: true }).waitFor();
       await tab.close();
