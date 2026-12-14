@@ -52,8 +52,8 @@ export async function personalIdentities(page, origin) {
   const access = (call) => call("runtap_request", {action:"access",app,tools:["info","public","record","count"]});
   const inspect = (call) => call("runtap_read",{topic:"app",app,tool:"info"});
   async function combinedReview() {
-    const mailroom = "apps/mailroom";
-    await api("apps", "POST", {id:"mailroom"});
+    const teamdigest = "apps/teamdigest";
+    await api("apps", "POST", {id:"teamdigest"});
     const mail = `import {defineApp} from "@runtap/sdk";
       const read = {readOnly:true, input:{type:"object"}, run:()=>({ready:true})};
       const personal = {scope:"personal",origin:"${provider}"} as const;
@@ -62,18 +62,18 @@ export async function personalIdentities(page, origin) {
         accounts:{profile:personal,compose:personal},
         tools:{info:{...read,network:{accounts:["profile"]}},draft:{...read,network:{accounts:["compose"]}}}
       });`;
-    const source = await api(mailroom+"/source", "PUT", {
+    const source = await api(teamdigest+"/source", "PUT", {
       files:[{path:"app.ts",base64:Buffer.from(mail).toString("base64")}],
     });
-    const installed = await api(mailroom+"/deploy","POST",source);
-    await api(mailroom+"/accounts/profile","PUT",{account:home,version:installed.digest,expected_link:""});
+    const installed = await api(teamdigest+"/deploy","POST",source);
+    await api(teamdigest+"/accounts/profile","PUT",{account:home,version:installed.digest,expected_link:""});
     const daily = await agent("Daily report");
-    const proposal = await daily("runtap_request",{action:"access",tools:["mailroom.info","tracker.info"]});
+    const proposal = await daily("runtap_request",{action:"access",tools:["teamdigest.info","tracker.info"]});
     await page.goto(proposal.approval_url);
     const panel = id => page.getByLabel("Agent request",{exact:true}).filter({hasText:id+".info"});
-    await panel("mailroom").getByRole("checkbox",{name:"Personal GitHub"}).check();
+    await panel("teamdigest").getByRole("checkbox",{name:"Personal GitHub"}).check();
     await panel("tracker").getByRole("checkbox",{name:"Work GitHub"}).check();
-    for (const [index,id] of ["mailroom","tracker"].entries()) {
+    for (const [index,id] of ["teamdigest","tracker"].entries()) {
       await panel(id).getByRole("button",{name:"Approve request"}).click();
       const decision = page.getByRole("status").filter({hasText:/Request (approved|failed)/}).nth(index);
       await decision.waitFor();
@@ -82,23 +82,23 @@ export async function personalIdentities(page, origin) {
     const status = await daily("runtap_status",{request_id:proposal.request_id});
     assert.equal(status.status,"approved");
     assert.deepEqual((await inspect(daily)).accounts,[{id:work,label:"Work GitHub"}]);
-    const linked = await daily("runtap_read",{topic:"app",app:"mailroom",tool:"info"});
+    const linked = await daily("runtap_read",{topic:"app",app:"teamdigest",tool:"info"});
     assert.deepEqual(linked.accounts,[{id:home,label:"Personal GitHub"}]);
     console.log("PASS Selecting accounts on two review cards kept a separate identity for each integration.");
-    const schedule = () => daily("runtap_request", {action:"workflow",app:"mailroom",plan:{
+    const schedule = () => daily("runtap_request", {action:"workflow",app:"teamdigest",plan:{
       name:"Mail digest",run_as:"personal",every_seconds:3600,due_at:Date.now()+3600000,
-      accounts:{mailroom:home},steps:[{tool:"info",input:{}},{tool:"draft",input:{}}],
+      accounts:{teamdigest:home},steps:[{tool:"info",input:{}},{tool:"draft",input:{}}],
     }});
     await assert.rejects(schedule(),/account/i);
-    await api(mailroom+"/accounts/compose","PUT",{account:home,version:installed.digest,expected_link:""});
+    await api(teamdigest+"/accounts/compose","PUT",{account:home,version:installed.digest,expected_link:""});
     const check = await schedule();
     const preview = await api("mcp/requests/"+check.request_id);
-    assert.deepEqual(preview.review.workflow.apps.mailroom.accounts.map(a=>[a.slot,a.label]),
+    assert.deepEqual(preview.review.workflow.apps.teamdigest.accounts.map(a=>[a.slot,a.label]),
       [["compose","Personal GitHub"],["profile","Personal GitHub"]]);
     await api("mcp/requests/"+check.request_id,"POST",{approve:true});
     const accepted = await daily("runtap_status",{request_id:check.request_id});
     assert.equal(accepted.status,"approved");
-    const repair = await daily("runtap_request",{action:"workflow",app:"mailroom",plan:{schedule:accepted.id,accounts:{mailroom:home}}});
+    const repair = await daily("runtap_request",{action:"workflow",app:"teamdigest",plan:{schedule:accepted.id,accounts:{teamdigest:home}}});
     await api("mcp/requests/"+repair.request_id,"POST",{approve:true});
     assert.equal((await daily("runtap_status",{request_id:repair.request_id})).id,accepted.id);
     console.log("PASS A single identity for read and compose required both links and retained the schedule through account repair.");
