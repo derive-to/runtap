@@ -285,13 +285,16 @@ impl WorkflowReview {
             if edit.steps_replaced {
                 for (index, step) in body.steps.iter_mut().enumerate() {
                     let app = step.app_id.as_deref().unwrap_or(&rule.app_id);
-                    step.approval_required |= rule.steps.is_empty()
-                        && index == 0
-                        && rule.approval_required
-                        || rule.steps.iter().enumerate().any(|(prior, old)| {
-                            old.approval_required
-                                && (prior == index || (old.app_id == app && old.tool == step.tool))
-                        });
+                    let replaces = |prior, old_app: &str, old_tool: &str| {
+                        prior == index || (old_app == app && old_tool == step.tool)
+                    };
+                    step.approval_required |= if rule.steps.is_empty() {
+                        rule.approval_required && replaces(0, &rule.app_id, &rule.tool)
+                    } else {
+                        rule.steps.iter().enumerate().any(|(prior, old)| {
+                            old.approval_required && replaces(prior, &old.app_id, &old.tool)
+                        })
+                    };
                 }
             }
         }
@@ -764,7 +767,9 @@ mod tests {
                     artifact: content.into(),
                     manifest: json!({"migrations":[],"skills":{},"publicOrigins":[],
                 "accounts":{"work":{"scope":"personal","origin":"https://work.example"}},
-                "tools":[{"name":"record","input":{"type":"object"},"approval":true}]}),
+                "tools":[{"name":"record","input":{"type":"object"},"approval":true},
+                    {"name":"lookup","input":{"type":"object"},"readOnly":true},
+                    {"name":"deliver","input":{"type":"object"}}]}),
                 },
             )
             .unwrap();
@@ -1040,6 +1045,67 @@ mod tests {
         link("Different");
         assert!(apply(stale).await.is_err());
         assert!(propose(repair).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires approved runner assets"]
+    async fn moving_a_standalone_action_keeps_its_approval_after_restart() {
+        let (_dir, host, actor, _) = review_host();
+        let app = "tracker";
+        let agent = issue(&host, &actor);
+        let now = now_millis();
+        let due = now + 60_000;
+        let target = Schedule {
+            app_id: app.into(),
+            version: host.apps.active_digest(app).unwrap().unwrap(),
+            tool: "deliver".into(),
+            input: json!({"message":"original"}),
+            due_at: due,
+            effect: Effect::External,
+        };
+        let rule = host
+            .jobs
+            .as_ref()
+            .unwrap()
+            .create_recurring_as(
+                target,
+                Cadence::Interval { every_seconds: 600 },
+                true,
+                now,
+                RunIdentity::personal(&actor),
+                None,
+            )
+            .unwrap();
+        let change = json!({"schedule":rule.id,"steps":[
+            {"tool":"lookup","input":{},"approval_required":true},
+            {"tool":"deliver","input":{},"approval_required":false,"from_previous":{"message":"/text"}}
+        ]});
+        let review = review_workflow(&host, &agent, app, change)
+            .await
+            .ok()
+            .unwrap();
+        activate_workflow(&host, &actor, &agent, app, review.clone(), work_id())
+            .await
+            .ok()
+            .unwrap();
+        let store = JobStore::open(host.profile_dir().join("jobs.sqlite")).unwrap();
+        assert!(store.claim_due(due).unwrap().is_none());
+        let workflow = store.list_workflows(app, 1).unwrap().pop().unwrap();
+        store.approve(app, &workflow.steps[0].id).unwrap();
+        let lookup = store.claim_due(due).unwrap().unwrap();
+        assert_eq!(lookup.job().summary.tool, "lookup");
+        store.mark_dispatched(&lookup, due).unwrap();
+        store
+            .complete(&lookup, &json!({"text":"resolved"}), due + 1)
+            .unwrap();
+        let delivery = store.get(&workflow.steps[1].id).unwrap();
+        assert_eq!(delivery.summary.state, crate::jobs::State::AwaitingApproval);
+        assert_eq!(
+            store.approval_input(app, &delivery.summary.id).unwrap(),
+            json!({"message":"resolved"})
+        );
+        assert!(store.claim_due(due + 2).unwrap().is_none());
+        assert_eq!(review["plan"]["steps"][1]["approval_required"], true);
     }
 
     #[tokio::test]
