@@ -244,13 +244,17 @@ impl Workspace {
         self.submit(actor, review, change)
     }
 
-    fn pending_receipt(&self, id: &str) -> Value {
-        json!({
+    fn pending_receipt(&self, id: &str, scopes: Vec<Value>) -> Value {
+        let mut receipt = json!({
             "status":"pending",
             "request_id":id,
             "approval_url":format!("{}/connection?request={id}",self.host.origin()),
             "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. The user must decide within 15 minutes of the original request and before the connection expires."
-        })
+        });
+        if !scopes.is_empty() {
+            receipt["pending"] = Value::Array(scopes);
+        }
+        receipt
     }
 
     pub(super) fn receipts(&self, mut results: Vec<Value>) -> Value {
@@ -272,10 +276,7 @@ impl Workspace {
             true
         });
         if !pending.is_empty() {
-            let mut receipt = self.pending_receipt(&pending.join("."));
-            if !scopes.is_empty() {
-                receipt["pending"] = Value::Array(scopes);
-            }
+            let mut receipt = self.pending_receipt(&pending.join("."), scopes);
             if !results.is_empty() {
                 receipt["results"] = json!(results);
             }
@@ -292,17 +293,6 @@ impl Workspace {
     fn submit(&self, actor: &AuthorizedAgent, review: Value, change: Change) -> Reply<Value> {
         let id = random_secret().map_err(|_| ApiError::internal())?;
         let now = now_millis();
-        let mut receipt = self.pending_receipt(&id);
-        if matches!(change, Change::Install(_) | Change::Access(_)) {
-            let mut scope =
-                json!({"app":review["app"], "action":review["action"], "tools":review["tools"]});
-            for field in ["entry", "origin", "edit"] {
-                if !review[field].is_null() && review[field] != false {
-                    scope[field] = review[field].clone();
-                }
-            }
-            receipt["pending"] = json!([scope]);
-        }
         let mut db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -311,13 +301,15 @@ impl Workspace {
         let change_json = serde_json::to_string(&change).map_err(|_| ApiError::internal())?;
         let review_json = review.to_string();
         let existing: Option<String> = tx.query_row(
-            "SELECT r.receipt FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
+            "SELECT r.id FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
              WHERE r.grant_id=?1 AND r.pending=?2 AND r.review=?3 AND g.subject=?4 AND g.expires_at>?5",
             params![actor.grant_id(),change_json,review_json,actor.principal().subject(),now], |row| row.get(0)
         ).optional().map_err(internal)?;
-        if let Some(value) = existing {
+        let receipt =
+            |id: &str| self.pending_receipt(id, request_scope(&review).into_iter().collect());
+        if let Some(id) = existing {
             tx.commit().map_err(internal)?;
-            return serde_json::from_str(&value).map_err(|_| ApiError::internal());
+            return Ok(receipt(&id));
         }
         let allowed: bool = tx
             .query_row(
@@ -340,15 +332,15 @@ impl Workspace {
         }
         let inserted = tx.execute(
             "INSERT INTO workspace_requests(id,grant_id,expires_at,review,pending,receipt)
-             SELECT ?1,w.grant_id,?3,?4,?5,?6 FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
-             WHERE w.grant_id=?2 AND g.subject=?7 AND g.expires_at>?8",
-            params![id,actor.grant_id(),now+900_000,review_json,change_json,receipt.to_string(),actor.principal().subject(),now]
+             SELECT ?1,w.grant_id,?3,?4,?5,json_object('status','pending') FROM workspace_grants w JOIN agent_grants g ON g.id=w.grant_id
+             WHERE w.grant_id=?2 AND g.subject=?6 AND g.expires_at>?7",
+            params![id,actor.grant_id(),now+900_000,review_json,change_json,actor.principal().subject(),now]
         ).map_err(internal)?;
         if inserted == 0 {
             return Err(missing());
         }
         tx.commit().map_err(internal)?;
-        Ok(receipt)
+        Ok(receipt(&id))
     }
 
     pub(super) fn statuses(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
@@ -376,11 +368,13 @@ impl Workspace {
 
     fn status(&self, actor: &AuthorizedAgent, id: &str) -> Reply<Value> {
         let db = self.approvals.db.lock().map_err(|_| ApiError::internal())?;
-        let (value, reviewed): (String, Option<String>) = db
+        let (value, review): (String, Option<String>) = db
             .query_row(
-                "SELECT CASE WHEN expires_at<=?3 THEN json_set(receipt->'$.pending[0]','$.status','expired')
+                "SELECT CASE WHEN expires_at<=?3 THEN json_object('status','expired')
                          WHEN pending IS NULL THEN json_set(receipt,'$.app',review->>'app') ELSE receipt END,
-                         coalesce(review->>'reviewed',review->>'$.manifest.reviewed')
+                         CASE WHEN review->>'action' IN ('access','install') AND receipt->>'status' IN ('pending','expired','denied')
+                            THEN json_set(json_remove(review,'$.manifest'),'$.reviewed',
+                                coalesce(review->>'reviewed',review->>'$.manifest.reviewed')) END
                  FROM workspace_requests
                  WHERE id=?1 AND grant_id=?2 AND (expires_at IS NULL OR expires_at>?3
                      OR (expires_at>?3-86400000 AND review->>'action' IN ('access','install')
@@ -393,13 +387,25 @@ impl Workspace {
             .ok_or_else(missing)?;
         drop(db);
         let mut result: Value = serde_json::from_str(&value).map_err(|_| ApiError::internal())?;
+        let review: Value = review
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| ApiError::internal())?
+            .unwrap_or_default();
+        let scope = request_scope(&review);
+        if result["status"] == "pending" {
+            return Ok(self.pending_receipt(id, scope.into_iter().collect()));
+        }
+        if let Some(mut scope) = scope {
+            scope["status"] = result["status"].take();
+            result = scope;
+        }
         if result["status"] == "approved" {
             self.describe_access(actor, &mut result);
         } else if result["status"] == "expired" {
-            result["next"] =
-                json!(self.remaining_access(actor, &mut result, reviewed.as_deref()).unwrap_or(
-                "Couldn't verify current access. Check this app before requesting access again."
-            ));
+            result["next"] = json!(self.remaining_access(actor, &mut result, review["reviewed"].as_str())
+                .unwrap_or("Couldn't verify current access. Check this app before requesting access again."));
         }
         Ok(result)
     }
@@ -528,11 +534,11 @@ impl Workspace {
         let claimed = db
             .execute(
                 "UPDATE workspace_requests SET pending=NULL,
-                    receipt=CASE WHEN ?2='denied' AND receipt->'$.pending[0]' IS NOT NULL
-                        THEN json_set(receipt->'$.pending[0]','$.status',?2)
-                        ELSE json_object('status',?2) END,
+                    receipt=json_object('status',?2),
                     expires_at=CASE WHEN ?2='denied' THEN ?3+86400000 END,
-                    review=CASE WHEN ?2='applying' AND review->>'$.control.action'='run' THEN
+                    review=CASE WHEN ?2='denied' AND review->>'action' IN ('access','install')
+                        THEN json_remove(review,'$.manifest','$.reviewed')
+                    WHEN ?2='applying' AND review->>'$.control.action'='run' THEN
                         json_object('action','control','app',review->>'app','run',json_object(
                           'schedule',review->>'$.control.schedule.id','command','run',
                           'name',review->>'$.control.schedule.name'))
@@ -890,6 +896,22 @@ fn display(ws: &Workspace, request: &Request) -> Value {
         decision_deadline(&mut result, deadline);
     }
     result
+}
+
+fn request_scope(review: &Value) -> Option<Value> {
+    if !matches!(review["action"].as_str(), Some("access" | "install"))
+        || !review["tools"].is_array()
+    {
+        return None;
+    }
+    let mut scope =
+        json!({"app":review["app"], "action":review["action"], "tools":review["tools"]});
+    for field in ["entry", "origin", "edit"] {
+        if !review[field].is_null() && review[field] != false {
+            scope[field] = review[field].clone();
+        }
+    }
+    Some(scope)
 }
 
 fn account_scope(review: &Value) -> Reply<crate::runner::Manifest> {
