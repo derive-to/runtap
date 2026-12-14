@@ -236,6 +236,12 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   assert.equal(await member.getByRole("link", { name: "Workspace", ...exact }).count(), 0);
   await member.getByRole("link", { name: "Fixture Research", ...exact }).waitFor();
   await member.locator("#instance-icon").waitFor();
+  await member.route("**/api/instance/icon?*", route => route.fulfill({ status: 404 }));
+  await member.reload();
+  await member.getByRole("link", { name: "Fixture Research", ...exact }).locator("svg[aria-hidden=true]").waitFor();
+  await member.unroute("**/api/instance/icon?*");
+  await member.reload();
+  await member.locator("#instance-icon").evaluate(icon => icon.decode());
   const invalidIcon = await operator.request.put(origin + "/api/instance/icon", {
     headers: { Origin: origin, "Content-Type": "image/png" },
     data: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe", "base64").subarray(0, 24),

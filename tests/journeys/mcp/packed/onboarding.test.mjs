@@ -2,6 +2,57 @@ import assert from "node:assert/strict";
 import { workspace } from "./workspace.mjs";
 import { writeFileSync } from "node:fs";
 
+workspace("Icon fallbacks", async ({ page, url, button, install }) => {
+  const checkIcon = async (container, size) => {
+    const icon = container.locator("span[aria-hidden=true] svg, :scope.brand > svg[aria-hidden=true]").first();
+    await icon.waitFor({ timeout: 5000 });
+    assert(await icon.evaluate(node => node.getBBox().width > 0 && node.getBBox().height > 0));
+    assert.equal((await icon.boundingBox()).width, size);
+  };
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  await page.route("**/assets/codex-color-*.svg", route => route.abort());
+  await page.goto(url.origin + "/connection");
+  const codex = button("Connect Codex");
+  await checkIcon(codex, 24);
+  await codex.click();
+  await checkIcon(page.getByRole("dialog"), 24);
+
+  const feed = "**/api/catalog?feed=local";
+  await page.route(feed, async route => {
+    const response = await route.fetch();
+    const entries = await response.json();
+    delete entries.find(entry => entry.id === "github").icon;
+    entries.find(entry => entry.id === "gmail").icon.paths = [{ fill: "#111111", d: "M0 0" }];
+    await route.fulfill({ response, json: entries });
+  });
+  await page.goto(url.origin + "/catalog");
+  for (const name of ["GitHub", "Gmail"]) {
+    const item = page.locator(".catalog-item").filter({ has: page.getByRole("heading", { name, exact: true }) });
+    await checkIcon(item, 20);
+  }
+  install("github");
+  await page.route(feed, route => route.fulfill({ json: [] }));
+  await page.goto(url.origin + "/accounts");
+  const github = page.getByRole("link", { name: /github/i });
+  await checkIcon(github, 16);
+  await github.click();
+  await checkIcon(page.locator(".app-heading .switcher"), 16);
+
+  await page.unroute(feed);
+  await page.route("**/api/catalog", async route => {
+    const response = await route.fetch();
+    const entries = await response.json();
+    delete entries.find(entry => entry.onboarding).icon;
+    await route.fulfill({ response, json: entries });
+  });
+  await page.goto(url.origin + "/apps");
+  await checkIcon(page.getByRole("region", { name: "Sample app" }), 20);
+  await button("Install Ledger").click();
+  await page.getByRole("link", { name: "Open app page" }).click();
+  await checkIcon(page.getByRole("link", { name: "Runtap apps" }), 24);
+});
+
 workspace("Find a service", async ({ page, url, button, capture }) => {
   const requests = [];
   page.on("request", (r) => requests.push([r.method(), new URL(r.url()).pathname]));
