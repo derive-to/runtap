@@ -247,8 +247,7 @@
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
         <li class="flex items-center gap-2 py-1"><Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left" aria-label={name} aria-describedby={item.page ? undefined : "status-" + item.id} onclick={() => open(item.id)}>
-          {#if entry}<Mark {entry}/>{:else}
-          <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-card font-semibold shadow-xs" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
+          <Mark {entry} app/>
           <span class="min-w-0 flex-1 wrap-anywhere">
             <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span>{name}</span>

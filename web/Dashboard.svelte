@@ -1,6 +1,7 @@
 <script lang="ts">
   import Label from "./ui/label.svelte";
   import mark from "./runtap.svg";
+  import Logo from "./ui/logo.svelte";
   import Card from "./ui/card.svelte";
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
@@ -35,6 +36,7 @@
   let key = $state("");
   let issued = $state("");
   const workspace = $derived(session.instance?.name ?? "Runtap");
+  const iconVersion = $derived(session.instance?.icon_version);
   const title = $derived(invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
     : !session.user ? session.instance?.hosted || subject ? `Sign in to ${workspace}` : "Connect your browser"
     : path === "/activity" && session.operator && view === "workspace" ? "Workspace activity"
@@ -216,11 +218,8 @@
   <header class="bar"><div class="rail">
     <div class="workspace-brand">
       <a class="brand" href="/" aria-label={workspace} title={workspace}>
-        {#if session.instance?.icon_version != null}
-          <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="30" height="30">
-        {:else}
-          <img id="brand-mark" src={mark} width="30" height="30" alt="">
-        {/if}
+        <Logo id={iconVersion != null ? "instance-icon" : "brand-mark"} class="size-[30px] max-[961px]:size-[26px]"
+          src={iconVersion != null ? `/api/instance/icon?v=${iconVersion}` : mark}/>
         <span class="brand-copy">
           <span id="instance-name" dir="auto">{workspace}</span>
         </span>

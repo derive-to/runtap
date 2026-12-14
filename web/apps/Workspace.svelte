@@ -109,7 +109,7 @@
 <div id="app-workspace" class="app-workspace">
   <div class="app-heading">
     <div class="switcher relative flex min-h-(--control) min-w-0 items-center gap-2 rounded-md focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 [&_[data-slot=native-select-wrapper]]:absolute [&_[data-slot=native-select-wrapper]]:inset-0 [&_[data-slot=native-select-wrapper]]:opacity-0 [&_select]:h-full">
-      {#if entry?.icon}<Mark {entry} compact/>{/if}
+      <Mark {entry} compact app={!app.integration}/>
       <h2 id="app-detail-title" class="text-xl font-semibold tracking-tight" tabindex="-1">{title}</h2>
       {#if title.toLowerCase().replace(/ +/g, "-") !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}

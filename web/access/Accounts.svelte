@@ -128,7 +128,7 @@
           <div class="section-heading">
             {#if app?.integration}
               <a class="row min-h-11 font-medium" href={appUrl(id)} aria-describedby="installed-integrations">
-                {#if entry}<Mark {entry} compact/>{/if}
+                <Mark {entry} compact/>
                 <bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}
               </a>
             {:else}

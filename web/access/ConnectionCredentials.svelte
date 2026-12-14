@@ -4,6 +4,7 @@
   import WorkspaceName from "./WorkspaceName.svelte";
   import Textarea from "../ui/textarea.svelte";
   import Button from "../ui/button.svelte";
+  import Logo from "../ui/logo.svelte";
   import { onMount } from "svelte";
   import { Copy } from "@lucide/svelte";
 
@@ -76,7 +77,7 @@
       <div role="group" aria-label="Settings format" class="formats flex max-w-full flex-wrap sm:w-fit gap-1 rounded-lg bg-secondary p-1">
         {#each Object.entries(clientLogos).filter(([name]) => !url || name !== "Claude") as [option, logo]}
           <Button variant="ghost" size="sm" class="max-sm:flex-[1_0_9.25rem] max-sm:justify-start text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs" type="button" aria-pressed={client === option} onclick={() => format = option}>
-            <img class="size-4 shrink-0" src={logo} alt=""/>{option}
+            <Logo agent class="size-4" src={logo}/>{option}
           </Button>
         {/each}
       </div>

@@ -25,6 +25,7 @@
   import Input from "./ui/input.svelte";
   import { tick } from "svelte";
   import mark from "./runtap.svg";
+  import Logo from "./ui/logo.svelte";
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPath, appUrl, errorMessage, RequestError } from "./api";
   import { session } from "./session.svelte";
@@ -244,7 +245,7 @@
         {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
         <Button variant="ghost" title={alternate} class="px-2 text-muted-foreground max-sm:text-[13px] max-[380px]:size-11"
           aria-disabled={pending} onclick={() => { if (!pending) void load(feed ? undefined : "local"); }}>
-          {#if feed}<PackageOpen class="min-[380px]:hidden"/>{:else}<img src={mark} class="size-4 min-[380px]:hidden" alt=""/>{/if}
+          {#if feed}<PackageOpen class="min-[380px]:hidden"/>{:else}<Logo src={mark} class="size-4 min-[380px]:hidden"/>{/if}
           <span class="max-[380px]:sr-only">{alternate}</span>
         </Button>
       {/if}
@@ -349,7 +350,7 @@
     <Button variant="ghost" disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</Button>
     <Card as="section" class="stack">
       <small class="row">
-        {#if feed === "local"}<img src={mark} class="size-4" alt=""/>{:else}<PackageOpen size={16}/>{/if}
+        {#if feed === "local"}<Logo src={mark} class="size-4"/>{:else}<PackageOpen size={16}/>{/if}
         {feed === "local" || !feed ? titleOf(feed) : feed}
       </small>
       <h2 class="flex w-fit flex-wrap items-center gap-2 rounded-md text-xl" bind:this={title} tabindex="-1">

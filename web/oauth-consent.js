@@ -1,6 +1,8 @@
 import mark from "./runtap.svg";
+import { brandIcon } from "./brand";
 
 const icon = document.querySelector("header img");
+icon.onerror = () => icon.replaceWith(brandIcon("26"));
 icon.src = icon.dataset.icon || mark;
 
 const form = document.querySelector("form");

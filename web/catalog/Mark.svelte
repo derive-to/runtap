@@ -1,18 +1,30 @@
 <script lang="ts">
+  import { AppWindow, Blocks } from "@lucide/svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
-  let { entry, compact = false }: {entry: CatalogEntry; compact?: boolean} = $props();
-  const icon = $derived(entry.icon);
+
+  let { entry, compact = false, app = false }: { entry?: CatalogEntry; compact?: boolean; app?: boolean } = $props();
+  const icon = $derived(entry?.icon);
+  let visible = $derived(icon && icon.width > 0 && icon.height > 0 && icon.paths?.length &&
+    icon.paths.every(path => path.d && /^#[0-9a-f]{6}$/i.test(path.fill)));
+
+  function checkBounds(svg: SVGSVGElement) {
+    const { width, height } = svg.getBBox();
+    if (!width || !height) visible = false;
+  }
 </script>
 
-<span class={["grid shrink-0 place-items-center rounded-md bg-secondary font-semibold has-[svg]:bg-transparent",
-  compact ? "size-6 text-sm" : "size-9 text-lg"]} aria-hidden="true">
-  {#if icon?.paths.length && icon.paths.every(path => /^#[0-9a-f]{6}$/i.test(path.fill))}
-    <svg viewBox={`0 0 ${icon.width} ${icon.height}`} class={compact ? "size-6" : "size-7"}>
-      {#each icon.paths as path}
-        <path fill={path.fill} d={path.d} />
-      {/each}
-    </svg>
+<span class={["grid shrink-0 place-items-center rounded-md", compact ? "size-6" : "size-9",
+  !visible && "bg-secondary text-muted-foreground"]} aria-hidden="true">
+  {#if visible && icon}
+    {#key icon}
+      <svg viewBox={`0 0 ${icon.width} ${icon.height}`} class={compact ? "size-6" : "size-7"} {@attach checkBounds}>
+        {#each icon.paths as path}
+          <path fill={path.fill} d={path.d} />
+        {/each}
+      </svg>
+    {/key}
   {:else}
-    {entry.title.slice(0,1)}
+    {@const Placeholder = app || entry?.onboarding ? AppWindow : Blocks}
+    <Placeholder size={compact ? 16 : 20} strokeWidth={1.75}/>
   {/if}
 </span>

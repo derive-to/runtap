@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { ArrowUpRight, ChevronRight, X } from "@lucide/svelte";
   import Button from "../ui/button.svelte";
+  import Logo from "../ui/logo.svelte";
   import Dialog from "../ui/dialog.svelte";
   import CopyButton from "../ui/copy-button.svelte";
   import { session } from "../session.svelte";
@@ -70,7 +71,7 @@
       <Button variant="outline" aria-haspopup="dialog" aria-label={"Connect " + agent.name}
         id={agent.name === "Claude" ? "connect-desktop" : undefined} aria-describedby={"method-" + i}
         class="w-full justify-start gap-3 rounded-lg py-3 text-left" onclick={() => choose(agent)} disabled={issuing}>
-        <img class="size-6 shrink-0" src={agent.logo} alt=""/>
+        <Logo agent class="size-6" src={agent.logo}/>
         <span class="min-w-0">
           {agent.name}
           <small class="block font-normal" id={"method-" + i}>{agent.detail}</small>
@@ -86,7 +87,7 @@
     {@const agent = selected.name}
     {@const cli = terminal(agent, name, url)}
     <div class="flex items-center gap-3">
-      <img class="size-6" src={selected.logo} alt=""/>
+      <Logo agent class="size-6" src={selected.logo}/>
       <div class="min-w-0 wrap-anywhere">
         <h2 id="setup-title">Connect {agent}</h2>
         {#if workspace !== "Runtap"}<small><bdi>{workspace}</bdi></small>{/if}

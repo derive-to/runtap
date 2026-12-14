@@ -199,7 +199,6 @@
     .shell:not(.guest) .rail {display:grid;grid-template-columns:minmax(0,1fr) auto 44px}
     #release-notice {grid-column:1/-1}
     .workspace-brand small {display:none}
-    .workspace-brand img {width:26px;height:26px}
     #navigation {display:contents}
     .destinations {grid-area:2/1/3/-1;padding-bottom:6px;display:flex;justify-content:space-between}
     #navigation a {min-height:44px;padding:0 4px;justify-content:center;gap:4px;font-size:clamp(12px,3.55vw,14px)}

@@ -3,6 +3,7 @@
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import mark from "../runtap.svg";
+  import Logo from "../ui/logo.svelte";
   import { api, errorMessage } from "../api";
   import { session, type Instance } from "../session.svelte";
 
@@ -101,7 +102,7 @@
   <div class="grid gap-3 border-t pt-4">
     <h2 class="text-sm font-medium">Workspace icon</h2>
     <div class="flex flex-wrap items-center gap-3">
-      <img class="size-12 rounded-lg border object-contain p-1" alt=""
+      <Logo class="size-12 rounded-lg border object-contain p-1"
         src={session.instance?.icon_version ? `/api/instance/icon?v=${session.instance.icon_version}` : mark}/>
       <input type="file" aria-label="Upload icon" hidden accept="image/png,image/jpeg,image/webp" bind:this={picker} onchange={upload} />
       <Button variant="outline" disabled={uploading} onclick={() => picker.click()}>
