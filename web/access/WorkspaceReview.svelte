@@ -184,6 +184,7 @@
     {@const manifest = review.manifest}
     {@const workflow = review.workflow ?? review.control?.execution}
     {@const plan = workflow?.plan}
+    {@const previous = workflow?.previous}
     <header class="grid gap-2">
       <div class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         {#if request.grant?.client}
@@ -192,7 +193,7 @@
           <span>Agent request</span>
         {/if}
       </div>
-      <h2>{review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
+      <h2>{previous ? "Change schedule in" : review.action === "control" ? controls[review.control!.action] : heading[review.action]} <bdi>{review.app}</bdi>?</h2>
       <p class="font-medium"><DecisionDeadline at={request.decision_due_at} {id}/></p>
       {#if request.grant}
         <p class="text-[13px] text-muted-foreground">Connection expires {new Date(request.grant.expires_at).toLocaleString()} ·
@@ -230,11 +231,24 @@
       </section>
     {:else if workflow && plan}
       <section>
+        {#if previous}
+          <div class="grid gap-1">
+            <span class="text-sm text-muted-foreground">Current schedule</span>
+            <p>{#if previous.name}<bdi>{previous.name}</bdi>{" · "}{/if}{cadence(previous)}</p>
+          </div>
+          <span class="mt-1 text-sm text-muted-foreground">Proposed change</span>
+        {/if}
         <h3>{#if plan.name}<bdi>{plan.name}</bdi>{" · "}{/if}{plan.cron ? cadence({ cron: plan.cron }) : plan.every_seconds ? cadence({ every_seconds: plan.every_seconds }) : "One run"}</h3>
-        {#if plan.due_at != null}<p>Starts {new Date(plan.due_at).toLocaleString()}</p>{/if}
-        {#if plan.every_seconds}<p>If the start time has passed, one run is due on approval.</p>{/if}
-        <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal account" : "Shared app account"}</p>
-        <p>This workflow can run after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>
+        {#if previous}
+          <p>{workflow.steps_replaced ? "The steps below replace the current steps." : "The steps stay the same."} Run history is kept.</p>
+          {#if previous.manually_paused}<p class="font-medium">This schedule stays paused.</p>
+          {:else if previous.suspended}<p class="font-medium">Approving restarts future runs.</p>{/if}
+        {/if}
+        {#if plan.due_at != null && !previous?.manually_paused}<p>{previous ? "Next run" : "Starts"} {new Date(plan.due_at).toLocaleString()}</p>{/if}
+        {#if plan.every_seconds && !previous}<p>If the start time has passed, one run is due on approval.</p>{/if}
+        <p>Owned by <bdi>{workflow.owner === session.user?.subject ? session.user.label : workflow.owner}</bdi> · {plan.run_as === "personal" ? "Personal run" : "Shared run"}</p>
+        <p>This work continues after your agent disconnects. Manage it in {plan.cron || plan.every_seconds ? "Automations" : "Runs"}.</p>
+        {#if session.user?.local_profile}<p class="text-sm text-muted-foreground">Local runs need this computer awake and Runtap running.</p>{/if}
       </section>
     {/if}
     {#if workflow && plan}

@@ -426,7 +426,8 @@ impl Workspace {
                                  CASE WHEN json_array_length(r.review,'$.workflow.steps')=1 THEN r.review->>'$.workflow.steps[0].tool' END,
                                  CASE WHEN json_array_length(r.review,'$.control.schedule.steps')=1 THEN r.review->>'$.control.schedule.steps[0].tool' END,
                                  CASE WHEN json_array_length(r.review,'$.tools')=1 THEN r.review->>'$.tools[0]' END),
-                        r.review->>'$.control.action', json_array_length(r.review,'$.tools'),
+                        CASE WHEN r.review->>'$.workflow.previous.id' IS NOT NULL THEN 'change'
+                             ELSE r.review->>'$.control.action' END, json_array_length(r.review,'$.tools'),
                         r.review->>'action'='access' AND coalesce(r.review->>'edit',0)
                  FROM workspace_requests r JOIN agent_grants g ON g.id=r.grant_id
                  WHERE g.subject=?1 AND g.expires_at>?2 AND r.expires_at>?2

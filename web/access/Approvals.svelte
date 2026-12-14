@@ -25,7 +25,7 @@
   let active = $state<string>();
   const actions: Record<string, string> = {
     install: "Install", access: "Change access to", deploy: "Deploy", workflow: "Schedule work in", control: "Update automation in",
-    pause: "Pause schedule in", resume: "Resume schedule in", cancel: "Cancel schedule in", run: "Run schedule in",
+    change: "Change schedule in", pause: "Pause schedule in", resume: "Resume schedule in", cancel: "Cancel schedule in", run: "Run schedule in",
   };
   const requested = new URLSearchParams(location.search).get("approval");
   let generation = 0;

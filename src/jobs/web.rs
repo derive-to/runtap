@@ -570,7 +570,7 @@ pub(crate) async fn workspace_automations(
         }
         let mut page = json!({
             "runs_url": format!("{}/automations", state.origin()),
-            "next": "Use runtap_read with topic schedules and schedule for the last run. Use runtap_request control with app, schedule and command to pause, resume, run or cancel.",
+            "next": "Inspect with topic schedules and schedule. To edit in place use runtap_request action workflow with app, plan.schedule and only changed fields. For pause, resume, run or cancel use action control with app, schedule and command.",
         });
         if rows.len() > PAGE {
             page["next_after"] = json!(rows[PAGE - 1].rule.id);
