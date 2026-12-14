@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use super::{Accounts, Caller, Principal, Slot, SlotScope};
+use super::{Accounts, Principal, Slot, SlotScope};
 use crate::{
     jobs::{ApprovalBindings, RecurringSchedule, RunMode, web::visit_automations},
     runner::Manifest,
@@ -154,9 +154,9 @@ fn preview(state: &HostState, actor: &Principal, id: &str) -> Reply<Impact> {
                 continue;
             }
             let linked = accounts.linked_accounts(&app.id, actor, &slot)?;
-            if !linked.iter().any(|link| link.id == id) {
+            let Some(account) = linked.iter().find(|link| link.id == id) else {
                 continue;
-            }
+            };
             let link = match slot.scope {
                 SlotScope::App => {
                     integration.shared.push(name.clone());
@@ -164,14 +164,9 @@ fn preview(state: &HostState, actor: &Principal, id: &str) -> Reply<Impact> {
                 }
                 SlotScope::Personal => {
                     integration.personal.push(name.clone());
-                    let current = slot.many
-                        || accounts
-                            .linked_account_ids(&app.id, Caller::User(actor), &slot)?
-                            .iter()
-                            .any(|linked| linked == id);
                     Link::Personal {
                         key: slot.binding_key(id),
-                        current,
+                        current: !account.alternative,
                     }
                 }
             };

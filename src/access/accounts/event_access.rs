@@ -205,9 +205,8 @@ fn can_read_sources(
             let subject = if *personal { member } else { "" };
             let linked = db
                 .query_row(
-                    "SELECT a.owner, alt.account IS NOT NULL
+                    "SELECT a.owner, l.alternative
                      FROM account_links l JOIN provider_accounts a ON a.id=l.account
-                     LEFT JOIN personal_alternatives alt USING(app,slot,subject,account)
                      WHERE l.app=?1 AND l.slot=?2 AND l.account=?3 AND l.subject=?4",
                     params![source, slot, account, subject],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),

@@ -303,17 +303,11 @@ pub(super) const SCHEMAS: &[&str] = &[
                  slot TEXT NOT NULL, subject TEXT NOT NULL,
                  account TEXT NOT NULL REFERENCES provider_accounts(id) ON DELETE CASCADE,
                  oauth_grant TEXT, oauth_origin TEXT,
+                 alternative INTEGER NOT NULL CHECK(alternative=0 OR (alternative=1 AND subject<>'')),
                  CHECK ((oauth_grant IS NULL) = (oauth_origin IS NULL)),
                  FOREIGN KEY(account,oauth_grant)
                      REFERENCES provider_oauth_grants(account,provider) ON DELETE CASCADE,
                  PRIMARY KEY(app,slot,subject,account)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS personal_alternatives (
-                 app TEXT NOT NULL, slot TEXT NOT NULL,
-                 subject TEXT NOT NULL CHECK(subject <> ''), account TEXT NOT NULL,
-                 PRIMARY KEY(app,slot,subject,account),
-                 FOREIGN KEY(app,slot,subject,account)
-                     REFERENCES account_links(app,slot,subject,account) ON DELETE CASCADE
              ) WITHOUT ROWID;",
     app_lifecycle::SCHEMA,
     deploy_tokens::SCHEMA,
@@ -941,9 +935,7 @@ impl Accounts {
     fn occupied(db: &Connection, app: &str, user: &Principal, slot: &Slot<'_>) -> Result<bool> {
         Ok(db
             .prepare_cached(
-                "SELECT 1 FROM account_links l
-                LEFT JOIN personal_alternatives alt USING(app,slot,subject,account)
-                WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND alt.account IS NULL",
+                "SELECT 1 FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3 AND alternative=0",
             )?
             .exists(params![
                 app,
@@ -1017,11 +1009,8 @@ impl Accounts {
                 LinkChange::Default(id) if personal => {
                     let links = Self::matching_bindings(tx, app, Caller::User(principal), slot, None)?;
                     allowed(links.iter().any(|link| link.account == *id))?;
-                    if let Some(previous) = links.iter().find(|link| !link.alternative && link.account != *id) {
-                        mark_alternative(tx, app, slot.name, subject, &previous.account)?;
-                    }
                     tx.execute(
-                        "DELETE FROM personal_alternatives WHERE app=?1 AND slot=?2 AND subject=?3 AND account=?4",
+                        "UPDATE account_links SET alternative=account<>?4 WHERE app=?1 AND slot=?2 AND subject=?3",
                         params![app, slot.name, subject, id],
                     )?;
                     Ok(())
@@ -1357,9 +1346,8 @@ impl Accounts {
         };
         let mut statement = db.prepare(
             "SELECT a.id,a.owner,COALESCE(g.nonce,a.nonce),COALESCE(g.ciphertext,a.ciphertext),
-             a.label,g.account IS NOT NULL,alt.account IS NOT NULL
+             a.label,g.account IS NOT NULL,l.alternative
              FROM account_links l JOIN provider_accounts a ON a.id=l.account
-             LEFT JOIN personal_alternatives alt USING(app,slot,subject,account)
              LEFT JOIN provider_oauth_grants g ON g.account=l.account AND g.provider=l.oauth_grant
              WHERE l.app=?1 AND l.slot=?2 AND l.subject=?3 AND l.oauth_origin IS ?6
              AND (g.provider=?4 OR (a.provider=?4 AND NOT EXISTS (
@@ -1367,7 +1355,7 @@ impl Accounts {
              )))
              AND (?3='' OR a.owner=?3)
              AND (?5 IS NULL OR l.account=?5)
-             ORDER BY alt.account IS NOT NULL,l.account",
+             ORDER BY l.alternative,l.account",
         )?;
         let rows = statement.query_map(
             params![
@@ -1641,23 +1629,8 @@ const MAX_LINKS: i64 = 32;
 
 fn clear_default(db: &Connection, app: &str, slot: &str, subject: &str) -> Result<()> {
     db.execute(
-        "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3
-         AND account NOT IN (SELECT account FROM personal_alternatives WHERE app=?1 AND slot=?2 AND subject=?3)",
+        "DELETE FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3 AND alternative=0",
         params![app, slot, subject],
-    )?;
-    Ok(())
-}
-
-fn mark_alternative(
-    db: &Connection,
-    app: &str,
-    slot: &str,
-    subject: &str,
-    account: &str,
-) -> Result<()> {
-    db.execute(
-        "INSERT INTO personal_alternatives VALUES (?1,?2,?3,?4)",
-        params![app, slot, subject, account],
     )?;
     Ok(())
 }
@@ -1709,10 +1682,10 @@ fn write_link(
             return Err(AccountError::Invalid);
         }
     }
-    let written = db.execute(
-        "INSERT INTO account_links VALUES (?1,?2,?3,?4,?5,?6)
+    db.execute(
+        "INSERT INTO account_links VALUES (?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(app,slot,subject,account) DO UPDATE SET
-            oauth_grant=excluded.oauth_grant,oauth_origin=excluded.oauth_origin WHERE NOT ?7",
+            oauth_grant=excluded.oauth_grant,oauth_origin=excluded.oauth_origin,alternative=0 WHERE NOT ?7",
         params![
             app,
             slot.name,
@@ -1723,16 +1696,6 @@ fn write_link(
             alternative,
         ],
     )?;
-    if alternative {
-        if written > 0 {
-            mark_alternative(db, app, slot.name, subject, account)?;
-        }
-    } else if slot.scope == SlotScope::Personal {
-        db.execute(
-            "DELETE FROM personal_alternatives WHERE app=?1 AND slot=?2 AND subject=?3 AND account=?4",
-            params![app, slot.name, subject, account],
-        )?;
-    }
     Ok(())
 }
 
