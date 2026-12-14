@@ -53,7 +53,26 @@ pub(super) struct GroupRemoval {
     pub(super) revision: String,
 }
 
+#[derive(Serialize)]
+pub(super) struct RoleReview {
+    name: String,
+    role: AppRole,
+    members: BTreeMap<String, Option<Remaining>>,
+    pub(super) revision: String,
+}
+
 impl Accounts {
+    pub(super) fn group_role_review(
+        &self,
+        actor: &Principal,
+        app: &str,
+        group: &str,
+    ) -> Result<RoleReview> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        role_review(&tx, actor, app, group)
+    }
+
     pub(super) fn group_removal(&self, actor: &Principal, group: &str) -> Result<GroupRemoval> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
@@ -84,16 +103,52 @@ fn fingerprint(value: impl Serialize) -> Result<String> {
     Ok(hex::encode(digest(&bytes)))
 }
 
-pub(super) fn removal(db: &Connection, actor: &Principal, group: &str) -> Result<GroupRemoval> {
-    let name = require_group(db, group)?;
-    let access = snapshot(db, actor, group, &name, None)?;
+fn member_impacts<T>(
+    db: &Connection,
+    group: &str,
+    assess: impl Fn(&str) -> Result<T>,
+) -> Result<BTreeMap<String, T>> {
     let mut members = BTreeMap::new();
     let mut query = db.prepare("SELECT subject FROM group_members WHERE group_id=?1")?;
     for row in query.query_map([group], |row| row.get::<_, String>(0))? {
         let subject = row?;
-        let impact = snapshot(db, actor, group, &name, Some(&subject))?;
+        let impact = assess(&subject)?;
         members.insert(subject, impact);
     }
+    Ok(members)
+}
+
+pub(super) fn role_review(
+    db: &Connection,
+    actor: &Principal,
+    app: &str,
+    group: &str,
+) -> Result<RoleReview> {
+    require_admin(db, actor)?;
+    super::require_owner(db, app, actor.subject())?;
+    let (name, role): (String, AppRole) = db
+        .query_row(
+            "SELECT g.name,a.editor FROM app_group_access a JOIN access_groups g ON g.id=a.group_id
+             WHERE a.app=?1 AND g.id=?2",
+            params![app, group],
+            |row| Ok((row.get(0)?, role(row.get(1)?))),
+        )
+        .optional()?
+        .ok_or(AccountError::Forbidden)?;
+    let members = member_impacts(db, group, |subject| Ok(remaining(db, app, subject, group)?))?;
+    let revision = fingerprint((actor.subject(), app, group, &name, role, &members))?;
+    Ok(RoleReview {
+        name,
+        role,
+        members,
+        revision,
+    })
+}
+
+pub(super) fn removal(db: &Connection, actor: &Principal, group: &str) -> Result<GroupRemoval> {
+    let name = require_group(db, group)?;
+    let access = grants(db, actor, group, None)?;
+    let members = member_impacts(db, group, |subject| grants(db, actor, group, Some(subject)))?;
     let revision = fingerprint((
         actor.subject(),
         group,
@@ -132,12 +187,8 @@ pub(super) fn snapshot(
     {
         return Err(AccountError::Forbidden);
     }
-    let mut access = GroupAccess {
-        apps: group_apps(db, actor, group, member)?,
-        integrations: group_integrations(db, actor, group, member)?,
-        included,
-        revision: None,
-    };
+    let mut access = grants(db, actor, group, member)?;
+    access.included = included;
     if let Some(subject) = member {
         access.revision = Some(fingerprint((
             actor.subject(),
@@ -151,39 +202,21 @@ pub(super) fn snapshot(
     Ok(access)
 }
 
-fn group_apps(
+fn grants(
     db: &Connection,
     actor: &Principal,
     group: &str,
     member: Option<&str>,
-) -> Result<Vec<GroupApp>> {
+) -> Result<GroupAccess> {
     let mut apps = db.prepare_cached(
         "SELECT a.app,coalesce(a.name,a.app),g.editor
          FROM app_group_access g JOIN apps a USING(app)
          WHERE g.group_id=?1 AND a.owner=?2 ORDER BY 2 COLLATE NOCASE,a.app",
     )?;
-    let mut remaining = db.prepare_cached(
-        "SELECT p.editor,json_group_array(
-            CASE WHEN g.name IN ('Everyone','direct access','ownership') THEN 'the ‘'||g.name||'’ group'
-                 ELSE coalesce(p.source,g.name) END
-            ORDER BY p.group_id IS NOT NULL,p.source,g.name)
-         FROM app_permissions p LEFT JOIN access_groups g ON g.id=p.group_id
-         WHERE p.app=?1 AND p.subject=?2 AND p.group_id IS NOT ?3
-         GROUP BY p.editor ORDER BY p.editor DESC LIMIT 1",
-    )?;
     let rows = apps.query_map(params![group, actor.subject()], |row| {
         let app: String = row.get(0)?;
         let remaining = member
-            .map(|subject| {
-                remaining
-                    .query_row(params![app, subject, group], |row| {
-                        Ok(Remaining {
-                            role: role(row.get(0)?),
-                            via: crate::sqlite::json(row, 1)?,
-                        })
-                    })
-                    .optional()
-            })
+            .map(|subject| remaining(db, &app, subject, group))
             .transpose()?;
         Ok(GroupApp {
             app,
@@ -192,5 +225,31 @@ fn group_apps(
             remaining,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(GroupAccess {
+        apps: rows.collect::<rusqlite::Result<_>>()?,
+        integrations: group_integrations(db, actor, group, member)?,
+        included: None,
+        revision: None,
+    })
+}
+
+fn remaining(
+    db: &Connection,
+    app: &str,
+    subject: &str,
+    group: &str,
+) -> rusqlite::Result<Option<Remaining>> {
+    db.prepare_cached(
+        "SELECT p.editor,json_group_array(
+            CASE WHEN g.name IN ('Everyone','direct access','ownership') THEN 'the ‘'||g.name||'’ group'
+                 ELSE coalesce(p.source,g.name) END
+            ORDER BY p.group_id IS NOT NULL,p.source,g.name)
+         FROM app_permissions p LEFT JOIN access_groups g ON g.id=p.group_id
+         WHERE p.app=?1 AND p.subject=?2 AND p.group_id IS NOT ?3
+         GROUP BY p.editor ORDER BY p.editor DESC LIMIT 1",
+    )?
+        .query_row(params![app, subject, group], |row| {
+            Ok(Remaining { role: role(row.get(0)?), via: crate::sqlite::json(row, 1)? })
+        })
+        .optional()
 }

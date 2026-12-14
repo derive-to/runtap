@@ -132,7 +132,7 @@ async fn group_read_only_shows_grants_the_viewer_controls() {
     ] {
         accounts.register_app(app, owner).unwrap();
         accounts
-            .set_group_role(owner, app, &group, Some(AppRole::User))
+            .set_group_role(owner, app, &group, Some(AppRole::User), None)
             .unwrap();
     }
     accounts
@@ -145,6 +145,12 @@ async fn group_read_only_shows_grants_the_viewer_controls() {
         (&op, "ledger", "Our Ledger"),
         (&admin_token, "notes", "notes"),
     ] {
+        let endpoint = format!("/api/apps/{app}/groups/{group}");
+        let (status, review) = request(&routes, cookie, Method::GET, &endpoint, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(review["members"], json!({}));
+        assert_eq!(review["role"], "user");
+        assert_eq!(review["revision"].as_str().unwrap().len(), 64);
         assert_eq!(
             request(&routes, cookie, Method::GET, &path, None).await,
             (
@@ -168,6 +174,9 @@ async fn group_read_only_shows_grants_the_viewer_controls() {
     );
     for (cookie, target) in [
         (&member_token, path.as_str()),
+        (&member_token, &format!("/api/apps/personal/groups/{group}")),
+        (&op, &format!("/api/apps/personal/groups/{group}")),
+        (&admin_token, &format!("/api/apps/ledger/groups/{group}")),
         (&member_token, &review),
         (&admin_token, &review),
         (&op, &format!("{path}?member=unknown")),
@@ -247,7 +256,7 @@ async fn group_removal_during_recovery_preserves_personal_links_to_everyone_apps
         }
         if app != "everyone" {
             accounts
-                .set_group_role(&operator, app, &group, Some(AppRole::User))
+                .set_group_role(&operator, app, &group, Some(AppRole::User), None)
                 .unwrap();
         }
         accounts
@@ -320,14 +329,14 @@ async fn membership_review_predicts_only_the_strongest_remaining_grants_and_guar
     for app in ["drop", "keep", "lose"] {
         accounts.register_app(app, &operator).unwrap();
         accounts
-            .set_group_role(&operator, app, &group, Some(AppRole::Editor))
+            .set_group_role(&operator, app, &group, Some(AppRole::Editor), None)
             .unwrap();
     }
     accounts
         .share_with_everyone(&operator, "drop", true)
         .unwrap();
     accounts
-        .set_group_role(&operator, "drop", &other, Some(AppRole::User))
+        .set_group_role(&operator, "drop", &other, Some(AppRole::User), None)
         .unwrap();
     accounts
         .set_role("keep", &operator, &member, Some(AppRole::Editor))
@@ -359,7 +368,7 @@ async fn membership_review_predicts_only_the_strongest_remaining_grants_and_guar
 
     accounts.register_app("private", &member).unwrap();
     accounts
-        .set_group_role(&member, "private", &group, Some(AppRole::Editor))
+        .set_group_role(&member, "private", &group, Some(AppRole::Editor), None)
         .unwrap();
     assert_eq!(read().await.1, before);
     let wrong = format!("/api/groups/{group}/members/{}", operator.subject());
@@ -418,7 +427,13 @@ async fn membership_review_predicts_only_the_strongest_remaining_grants_and_guar
         .set_group_member(&operator, &named_everyone, subject, true, None)
         .unwrap();
     accounts
-        .set_group_role(&operator, "keep", &named_everyone, Some(AppRole::User))
+        .set_group_role(
+            &operator,
+            "keep",
+            &named_everyone,
+            Some(AppRole::User),
+            None,
+        )
         .unwrap();
     assert_eq!(
         read().await.1["apps"][1]["remaining"],
@@ -580,7 +595,7 @@ async fn deleting_a_group_checks_the_reviewed_roster_and_remaining_access() {
     } = host(&dir);
     accounts.register_app("calendar", &operator).unwrap();
     accounts
-        .set_group_role(&operator, "calendar", &group, Some(AppRole::Editor))
+        .set_group_role(&operator, "calendar", &group, Some(AppRole::Editor), None)
         .unwrap();
     let path = format!("/api/groups/{group}");
     let preview = format!("{path}/removal");

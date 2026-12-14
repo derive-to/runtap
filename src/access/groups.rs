@@ -308,11 +308,17 @@ impl Accounts {
         app: &str,
         group: &str,
         role: Option<AppRole>,
+        expected: Option<&str>,
     ) -> Result<()> {
         self.write(|tx| {
             require_current_browser_session(tx, actor)?;
             require_owner(tx, app, actor.subject())?;
             require_group(tx, group)?;
+            if let Some(revision) = expected
+                && review::role_review(tx, actor, app, group)?.revision != revision
+            {
+                return Err(AccountError::StaleApproval);
+            }
             if let Some(role) = role {
                 tx.execute(
                     "INSERT INTO app_group_access VALUES (?1,?2,?3)
@@ -495,7 +501,7 @@ mod tests {
                 .set_role(app, actor, &member, Some(AppRole::User))
                 .unwrap();
             accounts
-                .set_group_role(actor, app, &group.id, Some(AppRole::Editor))
+                .set_group_role(actor, app, &group.id, Some(AppRole::Editor), None)
                 .unwrap();
             accounts.share_with_everyone(actor, app, true).unwrap();
             let access = inspect();
@@ -510,7 +516,7 @@ mod tests {
             assert_eq!(inspect().effective, Some(AppRole::Editor));
             assert!(accounts.can_edit(app, &member).unwrap());
             accounts
-                .set_group_role(actor, app, &group.id, None)
+                .set_group_role(actor, app, &group.id, None, None)
                 .unwrap();
             assert!(inspect().everyone);
             assert_eq!(inspect().effective, Some(AppRole::User));
@@ -549,13 +555,13 @@ mod tests {
             .set_group_member(&operator, &group.id, member.subject(), true, None)
             .unwrap();
         accounts
-            .set_group_role(&operator, "ledger", &group.id, Some(AppRole::Editor))
+            .set_group_role(&operator, "ledger", &group.id, Some(AppRole::Editor), None)
             .unwrap();
         assert!(accounts.can_edit("ledger", &member).unwrap());
         assert_eq!(accounts.visible_apps(&member).unwrap(), ["ledger"]);
         assert!(
             accounts
-                .set_group_role(&member, "ledger", &group.id, Some(AppRole::User))
+                .set_group_role(&member, "ledger", &group.id, Some(AppRole::User), None)
                 .is_err()
         );
 
@@ -637,7 +643,7 @@ mod tests {
         );
 
         accounts
-            .set_group_role(&operator, "ledger", &readers.id, Some(AppRole::User))
+            .set_group_role(&operator, "ledger", &readers.id, Some(AppRole::User), None)
             .unwrap();
         accounts
             .set_group_member(&operator, &readers.id, member.subject(), true, None)

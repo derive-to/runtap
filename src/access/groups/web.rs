@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     AppGroup, Group,
-    review::{GroupAccess, GroupRemoval},
+    review::{GroupAccess, GroupRemoval, RoleReview},
 };
 
 pub(crate) fn routes() -> Router<HostState> {
@@ -30,7 +30,10 @@ pub(crate) fn routes() -> Router<HostState> {
             put(change_membership).delete(change_membership),
         )
         .route("/api/apps/{app}/groups", get(app_groups))
-        .route("/api/apps/{app}/groups/{group}", put(share))
+        .route(
+            "/api/apps/{app}/groups/{group}",
+            get(role_review).put(share),
+        )
         .route(
             "/api/apps/{app}/everyone",
             get(everyone).put(share_everyone),
@@ -195,16 +198,32 @@ async fn app_groups(
     run(move || Ok(Json(state.accounts.app_groups(&actor, &app)?))).await
 }
 
+async fn role_review(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path((app, group)): Path<(String, String)>,
+) -> Reply<Json<RoleReview>> {
+    run(move || {
+        state
+            .accounts
+            .group_role_review(&actor, &app, &group)
+            .map(Json)
+    })
+    .await
+}
+
 async fn share(
     State(state): State<HostState>,
     actor: Principal,
     Path((app, group)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(input): Json<Grant>,
 ) -> Reply<StatusCode> {
+    let revision = reviewed_revision(&headers)?;
     run(move || {
         state
             .accounts
-            .set_group_role(&actor, &app, &group, input.role)?;
+            .set_group_role(&actor, &app, &group, input.role, revision.as_deref())?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

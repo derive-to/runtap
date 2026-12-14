@@ -14,3 +14,17 @@ export async function listMembers(signal?: AbortSignal) {
     ...member, label: member.label + " · " + member.id.slice(0, 8),
   });
 }
+
+export type Remaining = { role: AppRole; via: string[] };
+export type GrantChange = { role: AppRole; remaining?: Remaining | null };
+export const lostAccess = "Losing app access removes personal account links and agent grants for tools on that app.";
+export const lostEditing = "Losing editor access unlinks shared accounts supplied by that editor and revokes their deployment tokens. Previously approved maintenance can resume if editing returns.";
+
+export function impact({ role, remaining }: GrantChange, removing: boolean) {
+  if (remaining === undefined) return permission(role);
+  if (!remaining) return removing ? "Loses access" : permission(role, "Gains permission to");
+  const via = new Intl.ListFormat("en").format(remaining.via);
+  const kept = permission(remaining.role, removing ? "Can still" : "Can already") + " via " + via;
+  if (role !== "editor" || remaining.role === "editor") return kept;
+  return (removing ? "Loses editing" : "Gains editing") + " · " + kept;
+}

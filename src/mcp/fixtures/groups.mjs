@@ -537,6 +537,9 @@ try {
   assert.deepEqual(sourceJobs.map(job => job.id), [(await scheduled.json()).id]);
   const copyGroups = await (await api(member, origin, "/api/apps/member-ledger/groups", "GET")).json();
   assert.deepEqual(copyGroups.map(({ name, role }) => [name, role]), [["Reviewers", null]]);
+  const teamReview = "/api/apps/member-ledger/groups/" + copyGroups[0].id;
+  await api(member, origin, teamReview, "GET", undefined, 404);
+  await api(operator, origin, teamReview, "GET", undefined, 404);
   await api(operator, origin, "/api/apps/member-ledger/source", "GET", undefined, 404);
   const { subject: operatorId } = await (await api(operator, origin, "/api/session", "GET")).json();
   await api(member, origin, "/api/apps/member-ledger/members/" + operatorId, "PUT", { role: "user" }, 204);

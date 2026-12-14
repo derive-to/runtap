@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, errorMessage } from "../api";
+  import { api, errorMessage, RequestError } from "../api";
   import { session } from "../session.svelte";
-  import { listMembers, permission, type AppRole as Role, type Member } from "../access/members";
+  import { impact, listMembers, lostAccess, lostEditing, permission, type AppRole as Role, type Member, type Remaining } from "../access/members";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Checkbox from "../ui/checkbox.svelte";
@@ -12,12 +12,14 @@
   import type { Failure } from "./model";
 
   type Group = { id: string; name: string; role: Role | null };
+  type RoleReview = { name: string; role: Role; members: Record<string, Remaining | null>; revision: string };
   type Access = { direct: Role | null; effective: Role | null; everyone: boolean; groups: { name: string | null; role: Role }[] };
   let { path, onError }: { path: string; onError: Failure } = $props();
   let groups = $state<Group[]>([]);
   let everyone = $state<boolean>();
   let savedEveryone = $state(false);
-  let members = $state<Member[]>([]);
+  let directory = $state<Member[]>([]);
+  const members = $derived(directory.filter(item => item.active && item.id !== session.user?.subject));
   let group = $state(new URLSearchParams(location.search).get("group") ?? "");
   let groupRole = $state("");
   let user = $state("");
@@ -31,7 +33,34 @@
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const memberPath = $derived(path + "/members/" + encodeURIComponent(user.trim()));
-  const savedGroupRole = $derived(groups.find(item => item.id === group)?.role ?? "");
+  const selectedGroup = $derived(groups.find(item => item.id === group));
+  const savedGroupRole = $derived(selectedGroup?.role ?? "");
+  const groupPath = $derived(path + "/groups/" + encodeURIComponent(group));
+  const reducing = $derived(!!savedGroupRole && savedGroupRole !== groupRole && groupRole !== "editor");
+  const reviewing = $derived(reducing && session.operator);
+  let review = $state<RoleReview>();
+  let reviewError = $state("");
+  const changes = $derived(review && Object.entries(review.members));
+  const labels = $derived(new Map(directory.map(member => [member.id, member.label])));
+  const stale = $derived(review && (review.name !== selectedGroup?.name || review.role !== savedGroupRole ||
+    changes?.some(([id]) => !labels.has(id))));
+
+  $effect(() => {
+    review = undefined;
+    reviewError = "";
+    if (!reviewing) return;
+    const request = new AbortController();
+    api<RoleReview>(groupPath, "GET", undefined, request.signal).then(async result => {
+      if (Object.keys(result.members).some(id => !labels.has(id))) {
+        const people = await listMembers(request.signal);
+        if (!request.signal.aborted) directory = people;
+      }
+      if (!request.signal.aborted) review = result;
+    }).catch(error => {
+      if (!request.signal.aborted) reviewError = errorMessage(error);
+    });
+    return () => request.abort();
+  });
 
   async function loadGroups() {
     const current = await api<Group[]>(path + "/groups", "GET", undefined, signal);
@@ -47,14 +76,14 @@
 
   function load() {
     loadError = "";
-    void Promise.all([
+    return Promise.all([
       loadGroups(),
       api<{ enabled: boolean }>(path + "/everyone", "GET", undefined, signal),
       session.operator ? listMembers(signal) : [],
-    ]).then(([, instance, directory]) => {
+    ]).then(([, workspace, people]) => {
       if (signal.aborted) return;
-      everyone = savedEveryone = instance.enabled;
-      members = directory.filter(item => item.active && item.id !== session.user?.subject);
+      everyone = savedEveryone = workspace.enabled;
+      directory = people;
     }).catch(error => {
       if (signal.aborted) return;
       loadError = errorMessage(error);
@@ -74,7 +103,9 @@
     memberNote = groupNote = everyoneNote = "";
     try {
       if (section === "group") {
-        await api(path + "/groups/" + encodeURIComponent(group), "PUT", { role: groupRole || null }, signal);
+        if (reviewing && (!review || stale)) return;
+        const headers = reviewing && review ? { "If-Match": `"${review.revision}"` } : undefined;
+        await api(groupPath, "PUT", { role: groupRole || null }, signal, headers);
         await loadGroups();
         groupNote = "Group access updated.";
       } else if (section === "everyone") {
@@ -94,6 +125,11 @@
       }
     } catch (error) {
       if (signal.aborted) return;
+      if (section === "group" && error instanceof RequestError && error.status === 412) {
+        groupNote = "Access changed. Review the updated permissions before continuing.";
+        await load();
+        return;
+      }
       if (section === "group") groupNote = errorMessage(error);
       if (section === "everyone") everyoneNote = errorMessage(error);
       if (!access) memberNote = errorMessage(error);
@@ -125,7 +161,7 @@
     {#if session.operator && !members.length}
       <p class="muted"><a href="/workspace">Invite a member</a> to share this app.</p>
     {:else}
-      <form class="max-w-none md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_11rem] md:items-end" id="share-app" method="post" onsubmit={event => {
+      <form class="max-w-none md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_12rem] md:items-end" id="share-app" method="post" onsubmit={event => {
         event.preventDefault();
         void update(access ? "member" : "inspect");
       }}>
@@ -164,7 +200,7 @@
       </form>
     {/if}
     {#if groups.length}
-      <form id="group-share" class="max-w-none border-t pt-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_11rem] md:items-end" method="post" onsubmit={event => {event.preventDefault(); void update("group");}}>
+      <form id="group-share" class="max-w-none border-t pt-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_12rem] md:items-end" method="post" onsubmit={event => {event.preventDefault(); void update("group");}}>
         <div>
           <Label for="share-group-choice">Group</Label>
           <NativeSelect id="share-group-choice" required value={group} disabled={!!pending} onchange={event => {
@@ -179,14 +215,39 @@
         <div>
           <Label for="share-group-role">Group role</Label>
           <NativeSelect id="share-group-role" bind:value={groupRole} disabled={!!pending}>
-            <option value="">No access</option><option value="user">Run tools</option><option value="editor">Edit and deploy</option>
+            <option value="">No group access</option><option value="user">Run tools</option><option value="editor">Edit and deploy</option>
           </NativeSelect>
         </div>
-        <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || savedGroupRole === groupRole}>Update group access</Button>
+        {#if reducing}
+          <div id="group-impact" class="grid gap-2 rounded-lg bg-muted/50 p-3 text-sm wrap-anywhere md:col-span-full" aria-live="polite">
+            {#if stale || reviewError}
+              <p>{reviewError || "Group access changed."}</p>
+              <Button class="justify-self-start" variant="outline" onclick={load}>Refresh</Button>
+            {:else if reviewing && !review}
+              <p>Checking access…</p>
+            {:else}
+              {#if review && changes}
+                {#each changes as [id, other] (id)}
+                  {@const remaining = other ?? (groupRole === "user" ? { role: "user" as const, via: [review.name] } : null)}
+                  <div><bdi class="font-medium">{labels.get(id)}</bdi>
+                    <p class="muted">{impact({role: review.role, remaining}, true)}</p>
+                  </div>
+                {:else}
+                  <p>This group has no members.</p>
+                {/each}
+              {:else}
+                <p>Members keep permissions granted directly or through other groups.</p>
+              {/if}
+              {#if !groupRole && (!changes || changes.some(([, other]) => !other))}<p>{lostAccess}</p>{/if}
+              {#if savedGroupRole === "editor" && (!changes || changes.some(([, other]) => other?.role !== "editor"))}<p>{lostEditing}</p>{/if}
+            {/if}
+          </div>
+        {/if}
+        <Button class="md:col-start-3 md:row-start-1 md:w-full" variant="outline" type="submit" disabled={!!pending || savedGroupRole === groupRole || (reviewing && (!review || stale))}>Update group access</Button>
         <p id="group-share-status" class="md:col-span-full text-sm muted" role="status">{groupNote}</p>
       </form>
     {/if}
-    <form id="everyone-share" class="max-w-none border-t pt-4 md:grid-cols-[1fr_11rem] md:items-center" method="post" onsubmit={event => {event.preventDefault(); void update("everyone");}}>
+    <form id="everyone-share" class="max-w-none border-t pt-4 md:grid-cols-[1fr_12rem] md:items-center" method="post" onsubmit={event => {event.preventDefault(); void update("everyone");}}>
       <Label><Checkbox id="everyone-access" bind:checked={everyone} disabled={!!pending}/> Everyone in this workspace can run tools</Label>
       <Button class="md:w-full" variant="outline" type="submit" disabled={!!pending || savedEveryone === everyone}>Save workspace access</Button>
       <p id="everyone-status" class="md:col-span-full text-sm muted" role="status">{everyoneNote}</p>

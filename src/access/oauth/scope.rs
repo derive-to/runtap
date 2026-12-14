@@ -602,7 +602,7 @@ mod tests {
         accounts.register_app("ledger", &operator).unwrap();
         let finance = accounts.create_group(&operator, "Finance").unwrap();
         accounts
-            .set_group_role(&operator, "ledger", &finance.id, Some(AppRole::User))
+            .set_group_role(&operator, "ledger", &finance.id, Some(AppRole::User), None)
             .unwrap();
         let set_member = |included| {
             accounts

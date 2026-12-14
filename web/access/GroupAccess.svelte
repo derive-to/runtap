@@ -6,12 +6,9 @@
   import { displayName, labelsFor } from "../apps/model";
   import Button from "../ui/button.svelte";
   import NativeSelect from "../ui/native-select.svelte";
-  import { permission, type AppRole, type Group, type Member } from "./members";
+  import { impact, lostAccess, lostEditing, type GrantChange, type Group, type Member } from "./members";
 
-  type App = {
-    app: string; name: string; role: AppRole;
-    remaining?: { role: AppRole; via: string[] } | null;
-  };
+  type App = GrantChange & { app: string; name: string };
   type Setup = {
     label: string; resource: string; scopes: string[]; profile_origin?: string; retained?: boolean;
   };
@@ -88,15 +85,6 @@
       notice = "Membership already changed. The list is up to date.";
     }
     if (document.activeElement === document.body) document.getElementById(deleting ? "group-name" : "group-select")?.focus();
-  }
-
-  function impact({ role, remaining }: App, removing: boolean) {
-    if (remaining === undefined) return permission(role);
-    if (!remaining) return removing ? "Loses access" : permission(role, "Gains permission to");
-    const via = new Intl.ListFormat("en").format(remaining.via);
-    const kept = permission(remaining.role, removing ? "Can still" : "Can already") + " via " + via;
-    if (role !== "editor" || remaining.role === "editor") return kept;
-    return (removing ? "Loses editing" : "Gains editing") + " · " + kept;
   }
 </script>
 
@@ -187,11 +175,10 @@
       {/if}
       {#if affected.length && access.integrations.length}<p>Existing personal accounts stay connected.</p>{/if}
       {#if affected.some(person => person.apps.some(app => app.remaining === null))}
-        <p>Losing app access removes personal account links and agent grants for tools on that app.</p>
+        <p>{lostAccess}</p>
       {/if}
       {#if affected.some(person => person.apps.some(app => app.role === "editor" && app.remaining?.role !== "editor"))}
-        <p>Losing editor access unlinks shared accounts supplied by that editor and revokes their deployment tokens.
-          Previously approved maintenance can resume if editing returns.</p>
+        <p>{lostEditing}</p>
       {/if}
       <small class="block text-muted-foreground">
         {access.apps.length || access.integrations.length ? "Only apps and integration setups you manage appear here." : "No apps or integration setups you manage use this group."}

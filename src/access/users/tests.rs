@@ -84,7 +84,7 @@ fn local_pairing_uses_shared_operator_permissions_and_preserves_owned_credential
         .set_group_member(&operator, &group.id, reader.subject(), true, None)
         .unwrap();
     accounts
-        .set_group_role(&operator, "ledger", &group.id, Some(AppRole::User))
+        .set_group_role(&operator, "ledger", &group.id, Some(AppRole::User), None)
         .unwrap();
     assert!(accounts.can_run_personal_job("ledger", &reader).unwrap());
     assert!(matches!(
@@ -503,7 +503,7 @@ fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
         .unwrap();
     accounts.register_app("ledger", &owner).unwrap();
     accounts
-        .set_group_role(&owner, "ledger", &group.id, Some(AppRole::Editor))
+        .set_group_role(&owner, "ledger", &group.id, Some(AppRole::Editor), None)
         .unwrap();
     let account = accounts
         .create_account(&owner, "fixture", "First account", b"fixture marker")
