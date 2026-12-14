@@ -105,6 +105,7 @@ pub(super) enum PublicId {
 
 #[derive(Clone)]
 pub(super) enum Policy {
+    Desktop,
     Saved {
         id: String,
         accounts: [u8; 32],
@@ -437,6 +438,21 @@ impl Policy {
     ) -> Result<&'a str, AccountError> {
         match self {
             Self::Saved { id, .. } => Ok(id),
+            Self::Desktop => {
+                let client = ClientRegistration {
+                    name: "Claude Desktop".into(),
+                    ..Default::default()
+                };
+                save_client(
+                    tx,
+                    actor,
+                    grant,
+                    &client,
+                    true,
+                    Some(crate::mcp::STDIO_AUDIENCE),
+                )?;
+                Ok(grant)
+            }
             Self::Automatic {
                 registration,
                 name,
@@ -1066,6 +1082,7 @@ fn consent_page(
             PublicId::Dynamic(_) => "This client supplied its own name.".to_owned(),
         },
         Policy::Saved { .. } => "You registered this client in Runtap.".to_owned(),
+        Policy::Desktop => "Local desktop connection.".to_owned(),
     };
     let account_summary = &client.account_summary;
     let tools = client

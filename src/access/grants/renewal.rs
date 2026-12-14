@@ -15,7 +15,7 @@ use crate::access::oauth::Policy;
 use crate::access::oauth::scope::Scope;
 
 const ACCESS_TTL_MS: i64 = 60 * 60 * 1000;
-pub(super) const CONNECTION_TTL_MS: i64 = 30 * 24 * ACCESS_TTL_MS;
+pub(crate) const CONNECTION_TTL_MS: i64 = 30 * 24 * ACCESS_TTL_MS;
 const MAX_ROTATIONS: u32 = 16_384;
 const RETRY_WINDOW_MS: i64 = 10_000;
 
@@ -74,6 +74,12 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_registrations 
              CREATE INDEX IF NOT EXISTS oauth_refresh_by_grant ON oauth_refresh_history(grant_id);";
 
 impl Accounts {
+    pub(crate) fn issue_desktop(&self, caller: &Principal) -> Result<IssuedGrant> {
+        Ok(self
+            .issue_oauth_grant(caller, &Policy::Desktop, crate::mcp::STDIO_AUDIENCE, &[])?
+            .access)
+    }
+
     #[cfg(test)]
     pub(crate) fn issue_oauth_fixture_grant(
         &self,
@@ -110,13 +116,17 @@ impl Accounts {
     ) -> Result<OAuthTokens> {
         self.write(|tx| {
             let scope = policy.reviewed_scope(tx, caller)?;
+            let (transport, lifetime) = match policy {
+                Policy::Desktop => (Transport::Stdio, CONNECTION_TTL_MS),
+                _ => (Transport::Http, ACCESS_TTL_MS),
+            };
             let now = now();
             tx.execute("DELETE FROM agent_grants WHERE expires_at<=?1", [now])?;
             let access = write_agent_grant(
                 tx,
                 caller,
                 audience,
-                Transport::Http,
+                transport,
                 (!scope.workspace).then_some(GrantScope {
                     tools: &scope.tools,
                     app_tools: &scope.app_tools,
@@ -137,7 +147,7 @@ impl Accounts {
                 params![
                     access.id,
                     client,
-                    now + ACCESS_TTL_MS,
+                    now + lifetime,
                     digest(access.token.as_bytes()),
                     digest(refresh.as_bytes())
                 ],
@@ -145,7 +155,7 @@ impl Accounts {
             Ok(OAuthTokens {
                 access,
                 refresh,
-                expires_in: seconds(ACCESS_TTL_MS),
+                expires_in: seconds(lifetime),
             })
         })
     }

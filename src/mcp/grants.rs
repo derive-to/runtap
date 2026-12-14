@@ -30,7 +30,34 @@ pub(super) fn routes() -> Router<HostState> {
 pub fn stdio_grant_routes(accounts: Arc<Accounts>) -> Router<HostState> {
     Router::new()
         .route("/api/mcp/stdio-grants", post(issue_stdio))
+        .route("/api/mcp/desktop", post(issue_desktop))
         .layer(Extension(accounts))
+}
+
+async fn issue_desktop(
+    State(host): State<HostState>,
+    caller: Principal,
+) -> Result<Response, StatusCode> {
+    let launch =
+        super::stdio::client_launch(host.profile_dir()).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let secret = zeroize::Zeroizing::new(
+        crate::access::random_secret().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    let grant = host.accounts.issue_desktop(&caller).map_err(error_status)?;
+    let id = &grant.id;
+    if super::stdio::seal_desktop(&host.profile, id, &secret, grant.token()).is_err() {
+        let _ = host.accounts.revoke_agent(&caller, id);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(
+            json!({"id": id, "token": format!("{id}.{}", secret.as_str()),
+            "launch": launch, "expires_in": crate::access::CONNECTION_TTL_MS / 1000}),
+        ),
+    )
+        .into_response())
 }
 
 pub(super) fn error_status(error: AccountError) -> StatusCode {
@@ -64,11 +91,17 @@ async fn list(State(state): State<HostState>, caller: Principal) -> Result<Respo
 }
 
 async fn revoke(
-    Extension(accounts): Extension<Arc<Accounts>>,
+    State(state): State<HostState>,
     caller: Principal,
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
-    accounts.revoke_agent(&caller, &id).map_err(error_status)?;
+    state
+        .accounts
+        .revoke_agent(&caller, &id)
+        .map_err(error_status)?;
+    if !state.is_hosted() && crate::access::secret_syntax(&id) {
+        let _ = std::fs::remove_file(state.profile_dir().join(format!("stdio-{id}")));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

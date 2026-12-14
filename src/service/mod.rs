@@ -45,7 +45,7 @@ const HTTP_DRAIN: Duration = Duration::from_secs(3);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(20);
 
 pub struct Host {
-    profile: Profile,
+    pub(crate) profile: Profile,
     authority: String,
     origin: String,
     stop: Notify,

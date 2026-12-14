@@ -33,11 +33,20 @@ you whether it finished connecting.
 
 Local Runtap listens on this computer. Use a client running here.
 For [Claude Desktop Chat](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop),
-choose **Claude → Create 12-hour connection**. In Claude Desktop open
-**Settings → Developer → Edit Config**. Merge the Runtap entry into
-`mcpServers`, replace the placeholder privately, then quit and reopen Claude.
-This temporary connection uses a local process. Approved tools use the
-accounts linked to their apps. Keep Runtap running.
+choose **Claude → Connect for 30 days → Copy client settings**. In Claude Desktop
+open **Settings → Developer → Edit Config**. Paste the settings into an empty
+file, or add just the Runtap entry to your existing `mcpServers`. Quit and
+reopen Claude. Keep Runtap running on this Mac.
+
+The settings include a private key for this connection. Keep them out of
+chat and source control. Claude can discover apps and request access. You
+choose the tools and personal accounts. Claude reuses this connection on this Mac
+until the original 30 days end. After expiration, connect again and
+replace just the Runtap entry. To stop earlier, revoke it in **Active access**.
+
+For a temporary session, **Temporary connection** offers a 12-hour token.
+Replace the placeholder in that configuration with the separate token.
+Approved tools on this path use the accounts linked to their apps.
 
 Claude’s cloud connector and ChatGPT cannot connect directly to a loopback
 address. Use a [hosted workspace](../SELF-HOST.md) they can reach. ChatGPT
@@ -118,7 +127,7 @@ For HTTP, use the displayed MCP URL and send the token as
 `Authorization: Bearer TOKEN`. The Local HTTP URL uses loopback. Hosted
 workspaces use their HTTPS address.
 
-The dashboard issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active access**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
+**Scoped tokens** issues 12-hour stdio grants and seven-day HTTP tokens. You can revoke either from **Active access**. The browser API also accepts a relative lifetime, in seconds, up to 30 days for HTTP tokens. Script tokens and scoped stdio grants use specific tool names. Runtap checks the owner's current permissions and app approval requirements on each call.
 
 ### Codex example
 

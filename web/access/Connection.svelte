@@ -26,7 +26,7 @@
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
-    desktop: boolean;
+    desktop?: "private" | "temporary";
     workspace?: boolean;
     id: string; token: string; permissions: Permissions; expires: Date; url?: string; launch?: IssuedGrant["launch"];
   };
@@ -182,15 +182,18 @@
     });
   }
 
-  async function issue(transport: "http" | "stdio", target: "tools" | "workspace" | "desktop" = "tools") {
+  async function issue(transport: "http" | "stdio", target: "tools" | "workspace" | "private" | "temporary" = "tools") {
     if (grantResult) return;
     await action("issue", async () => {
       const scope = target !== "tools"
         ? { workspace: true, tools: [], permissions: { schedule: false, read: false, subscribe: false } }
         : { tools: toolSelection(tokenTools), permissions: $state.snapshot(tokenPermissions) };
-      const issued = await api<IssuedGrant>(`/api/mcp/${transport === "http" ? "http-tokens" : "stdio-grants"}`, "POST", scope);
+      const issued = target === "private"
+        ? await api<IssuedGrant>("/api/mcp/desktop", "POST")
+        : await api<IssuedGrant>(`/api/mcp/${transport === "http" ? "http-tokens" : "stdio-grants"}`, "POST", scope);
       grantResult = {
-        ...scope, desktop: target === "desktop", id: issued.id, token: issued.token, expires: new Date(Date.now() + issued.expires_in * 1000),
+        ...scope, desktop: target === "private" || target === "temporary" ? target : undefined,
+        id: issued.id, token: issued.token, expires: new Date(Date.now() + issued.expires_in * 1000),
         ...(transport === "http" ? { url: mcpUrl } : { launch: issued.launch }),
       };
       void loadGrants().catch(fail);
@@ -334,7 +337,7 @@
       {/if}
       {#if !grantResult}
         <AgentSetup grants={grantsLoaded && !grantsStale ? workspace : undefined} refresh={() => loadGrants().catch(fail)}
-          connectDesktop={() => issue("stdio", "desktop")} issuing={!!pending.issue} {hosted} url={mcpUrl} />
+          connectDesktop={mode => issue("stdio", mode)} issuing={!!pending.issue} {hosted} url={mcpUrl} />
       {/if}
       <details class="border-t pt-2" bind:open={advanced}>
         <summary class="text-muted-foreground hover:text-foreground">Advanced setup</summary>
@@ -346,7 +349,7 @@
         {#if inventoryFailed}
           <Button variant="outline" type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and integrations</Button>
         {/if}
-        <form hidden={!tokensOpen || grantResult?.desktop} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
+        <form hidden={!tokensOpen || !!grantResult?.desktop} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
             <p>Let an agent see your apps, integrations and personal schedules. Approved tools use the accounts linked to their apps.</p>

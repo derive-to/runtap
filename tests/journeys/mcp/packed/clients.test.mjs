@@ -1,5 +1,105 @@
 import assert from "node:assert/strict";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { workspace } from "./workspace.mjs";
+
+workspace("Reconnect a desktop agent", async ({ page, home, button, url, cli, api, capture }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  await page.goto(url.origin + "/connection");
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async settings => { window.settings = settings; } },
+  }));
+  const connect = async (first) => {
+    await button("Connect Claude").click();
+    const approve = button("Connect for 30 days");
+    await approve.waitFor();
+    if (first) {
+      assert.deepEqual(await api("mcp/grants", undefined, "GET"), []);
+      await capture("desktop");
+    }
+    await approve.press("Enter");
+    await page.getByRole("heading", { name: "Claude Desktop settings" }).waitFor();
+    assert.equal(await button("Copy token").count(), 0);
+    if (first) await capture("settings");
+    await button("Copy client settings").click();
+    await page.getByText("Client settings copied.").waitFor();
+    const text = await page.evaluate(() => window.settings);
+    assert(!text.includes("<scoped token>"));
+    const config = JSON.parse(text).mcpServers.runtap;
+    assert(config.env.RUNTAP_MCP_STDIO_TOKEN);
+    assert(!config.args.some(arg => arg.includes(config.env.RUNTAP_MCP_STDIO_TOKEN)));
+    await button("Dismiss credentials").click();
+    return config;
+  };
+  const a = await connect(true);
+  const [first] = await api("mcp/grants", undefined, "GET");
+  const b = await connect(false);
+  const grants = await api("mcp/grants", undefined, "GET");
+  assert.equal(grants.length, 2);
+  for (const grant of grants) {
+    assert.equal(grant.client, "Claude Desktop");
+    assert.equal(grant.transport, "stdio");
+    assert(grant.expires_at - Date.now() > 29 * 86400000);
+    assert.deepEqual(grant.tools, []);
+    const access = await api("oauth/clients/" + grant.id + "/accounts", undefined, "GET");
+    assert.deepEqual(access.policy, { mode: "selected", accounts: [] });
+  }
+  const open = async config => {
+    const client = new Client({ name: "Desktop test", version: "1" });
+    const transport = new StdioClientTransport({ ...config, env: { ...config.env, HOME: home }, stderr: "ignore" });
+    await client.connect(transport);
+    return client;
+  };
+  const search = client => client.callTool({ name: "runtap_search", arguments: { query: "notes" } });
+  const discover = async config => {
+    const client = await open(config);
+    try {
+      assert((await search(client)).structuredContent.integrations.some(item => item.id === "ledger"));
+    } finally {
+      await client.close();
+    }
+  };
+  const sealed = join(a.args[1], "stdio-" + first.id);
+  const original = readFileSync(sealed);
+  assert.equal(statSync(sealed).mode & 0o777, 0o600);
+  const [, key] = a.env.RUNTAP_MCP_STDIO_TOKEN.split(".");
+  assert(key && !original.includes(key));
+  const wrongKey = first.id + "." + b.env.RUNTAP_MCP_STDIO_TOKEN.split(".")[1];
+  await assert.rejects(open({ ...a, env: { RUNTAP_MCP_STDIO_TOKEN: wrongKey } }));
+  await assert.rejects(open({ ...a, env: { RUNTAP_MCP_STDIO_TOKEN: key } }));
+  await Promise.all([discover(a), discover(b)]);
+  const initial = await open(a);
+  const request = await initial.callTool({
+    name: "runtap_request", arguments: { action: "access", app: "ledger", tools: ["list"] },
+  });
+  await page.goto(request.structuredContent.approval_url);
+  await button("Approve request").click();
+  await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+  await initial.close();
+  cli("stop");
+  cli("start");
+  await Promise.all([discover(a), discover(a), discover(b)]);
+  assert(readFileSync(sealed).equals(original));
+  const running = await open(a);
+  const other = await open(b);
+  try {
+    const query = { name: "runtap_query", arguments: { tool: "ledger.list" } };
+    assert.deepEqual((await running.callTool(query)).structuredContent, { notes: [] });
+    assert.deepEqual((await search(other)).structuredContent.granted, []);
+    await api("mcp/grants/" + first.id, undefined, "DELETE");
+    const revoked = await search(running).catch(error => ({ isError: !!error }));
+    assert(revoked.isError);
+    await assert.rejects(open(a));
+    await discover(b);
+  } finally {
+    await running.close();
+    await other.close();
+  }
+  console.log("PASS Two private settings, no ambient accounts, concurrent relaunch, restart and independent live revocation");
+});
 
 workspace("Register a custom agent", async ({ page, button, url, api }) => {
   await page.goto(url.href);

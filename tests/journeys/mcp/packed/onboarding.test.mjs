@@ -427,6 +427,7 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   await page.goto(url.origin + "/connection");
   await button("Connect Claude").click();
   await page.getByRole("heading", { name: "Connect Claude", exact: true }).waitFor();
+  await page.getByText("Temporary connection", { exact: true }).press("Enter");
   await page.getByRole("dialog", { name: "Connect Claude", exact: true })
     .getByText("Approved tools use the accounts linked to their apps.", { exact: false }).waitFor();
   await capture("desktop");

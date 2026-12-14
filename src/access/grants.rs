@@ -1,5 +1,6 @@
 mod renewal;
 mod summary;
+pub(crate) use renewal::CONNECTION_TTL_MS;
 pub(super) use renewal::{OAuthTokens, RefreshOutcome};
 
 use std::{

@@ -75,6 +75,7 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     await dialog.getByText(origin + "/mcp", { exact: true }).waitFor();
     assert.equal(await button("Copy Client ID").count(), 0);
     assert.equal(await page.getByRole("button", { name: "Create 12-hour connection" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Connect for 30 days" }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     await page.keyboard.press("Escape");
     assert.equal(await page.getByRole("heading", { name: "CLI sign-ins" }).count(), 0, "Skip empty CLI settings");

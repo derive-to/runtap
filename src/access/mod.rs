@@ -29,6 +29,7 @@ pub(crate) use accounts::{
 };
 pub(crate) use provider_oauth::server::OAuthAccount;
 
+pub(crate) use grants::CONNECTION_TTL_MS;
 pub use grants::{
     AgentPermission, AgentPermissions, AuthorizedAgent, GrantScope, IssuedGrant, ToolAccess,
     Transport,
