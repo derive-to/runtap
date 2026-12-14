@@ -48,11 +48,8 @@ const SCHEMA: &str = "
         work_id TEXT PRIMARY KEY NOT NULL,
         schedule TEXT NOT NULL REFERENCES recurring_schedules(id),
         name TEXT,
-        next_due INTEGER
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS schedule_edits (
-        schedule TEXT PRIMARY KEY NOT NULL REFERENCES recurring_schedules(id),
-        previous_job TEXT NOT NULL REFERENCES scheduled_jobs(id)
+        next_due INTEGER,
+        previous_job TEXT REFERENCES scheduled_jobs(id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS schedule_receipts_by_schedule ON schedule_receipts(schedule);
     CREATE UNIQUE INDEX IF NOT EXISTS active_declaration ON recurring_schedules(app_id,declaration,ifnull(subject,''))
@@ -74,12 +71,14 @@ pub(super) const JOIN: &str = "recurring_schedules AS series
         SELECT id FROM scheduled_jobs
         WHERE workflow=anchor.workflow AND state<>'completed' ORDER BY ordinal LIMIT 1
      ), anchor.id)
-     LEFT JOIN schedule_edits AS edit ON edit.schedule=series.id AND edit.previous_job=last.id";
+     LEFT JOIN schedule_receipts AS revision ON revision.rowid=(
+         SELECT rowid FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1
+     )";
 const VISIBLE: &str = "(?3 IS NULL OR coalesce(
     series.subject=?3, ?4))";
 pub(super) const RESUMABLE: &str = "series.cancelled_at IS NULL AND series.next_due IS NOT NULL
      AND (last.id IS NULL OR (last.state<>'uncertain'
-         AND (edit.schedule IS NOT NULL OR coalesce(last.failure,'') NOT IN ('access_denied','invalid_input'))))";
+         AND (revision.previous_job=last.id OR coalesce(last.failure,'') NOT IN ('access_denied','invalid_input'))))";
 const READY: &str = "series.manually_paused=0 AND (last.id IS NULL OR last.state IN ('completed','cancelled','failed'))";
 const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.cadence,
     series.approval_required,series.next_due,series.created_at,series.cancelled_at,last.id,
@@ -87,8 +86,7 @@ const FIELDS: &str = "series.id,series.app_id,series.version,series.tool,series.
     coalesce(plan.steps,'[]'),anchor.workflow,series.declaration,coalesce(series.name,series.declaration),
     CASE WHEN series.declaration IS NOT NULL AND series.subject IS NOT NULL THEN series.automatic END,
     series.subject IS NOT NULL AND plan.personal IS 0,
-    (SELECT work_id FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1),
-    edit.schedule IS NOT NULL";
+    revision.work_id,coalesce(revision.previous_job=last.id,0)";
 
 #[derive(Debug, serde::Deserialize, Serialize)]
 pub struct ScheduledStep {
@@ -325,10 +323,11 @@ fn save_receipt(
     schedule: &str,
     name: Option<&str>,
     due: Option<i64>,
+    previous_job: Option<&str>,
 ) -> Result<()> {
     db.execute(
-        "INSERT INTO schedule_receipts(work_id,schedule,name,next_due) VALUES (?1,?2,?3,?4)",
-        params![work_id, schedule, name, due],
+        "INSERT INTO schedule_receipts(work_id,schedule,name,next_due,previous_job) VALUES (?1,?2,?3,?4,?5)",
+        params![work_id, schedule, name, due, previous_job],
     )?;
     Ok(())
 }
@@ -366,7 +365,7 @@ impl JobStore {
                 params![id, serde_json::to_string(&request.steps)?, owner.is_some_and(|o| o.personal), created_by, created_via],
             )?;
             if approved {
-                save_receipt(tx, &id, &id, name, Some(due))?;
+                save_receipt(tx, &id, &id, name, Some(due), None)?;
             }
             read_created(tx, &id)
         })
@@ -417,6 +416,7 @@ impl JobStore {
                     &before.id,
                     before.name.as_deref(),
                     before.saved_due,
+                    None,
                 )?;
             }
             tx.execute(
@@ -434,13 +434,6 @@ impl JobStore {
                     approval_required
                 ],
             )?;
-            if let Some(job) = &before.last_job {
-                tx.execute(
-                    "INSERT INTO schedule_edits(schedule,previous_job) VALUES (?1,?2)
-                     ON CONFLICT(schedule) DO UPDATE SET previous_job=excluded.previous_job",
-                    params![before.id, job],
-                )?;
-            }
             if !standalone {
                 tx.execute(
                     "INSERT INTO recurring_workflows(id,steps,personal) VALUES (?1,?2,?3)
@@ -458,6 +451,7 @@ impl JobStore {
                 &before.id,
                 name,
                 (!before.manually_paused).then_some(due),
+                before.last_job.as_deref(),
             )?;
             read_created(tx, &before.id)
         })
@@ -822,10 +816,17 @@ impl ScheduleAccess<'_> {
                     "SELECT {OCCURRENCE} FROM {JOIN}
                 WHERE series.app_id=?1 AND series.id=?2 AND {VISIBLE}
                 AND series.cancelled_at IS NULL AND series.next_due IS NOT NULL
-                AND (SELECT work_id FROM schedule_receipts WHERE schedule=series.id ORDER BY rowid DESC LIMIT 1) IS ?5
+                AND revision.work_id IS ?5
                 AND last.id IS ?6"
                 ),
-                params![self.app, self.id, self.subject, self.shared, rule.revision, rule.last_job],
+                params![
+                    self.app,
+                    self.id,
+                    self.subject,
+                    self.shared,
+                    rule.revision,
+                    rule.last_job
+                ],
                 Occurrence::from_row,
             )
             .optional()?
