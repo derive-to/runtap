@@ -58,25 +58,28 @@ impl JobStore {
     ) -> Result<bool> {
         let db = self.connect(false)?;
         let mut query = db.prepare(
-            "SELECT job.id FROM scheduled_jobs job
+            "SELECT job.id, authored.job IS NOT NULL AND job.state='pending' AND job.approval_bindings IS NULL
+             FROM scheduled_jobs job
              LEFT JOIN workflows flow ON flow.id=job.workflow
              LEFT JOIN authored_workflow_runs authored ON authored.job=job.id
              WHERE job.finished_at IS NULL AND job.state IN ('pending','awaiting_approval')
                AND coalesce(job.subject,flow.subject)=?1
-               AND (EXISTS (
-                 SELECT 1 FROM json_each(coalesce(job.approval_bindings,job.selected_accounts))
-                 WHERE value=?2
-               ) OR (job.selected_accounts IS NULL AND EXISTS (
-                 SELECT 1 FROM json_each(authored.bindings) WHERE value=?3
-               )))",
+               AND (
+                 EXISTS (SELECT 1 FROM json_each(job.selected_accounts) WHERE value=?2)
+                 OR EXISTS (SELECT 1 FROM json_each(job.approval_bindings) WHERE value=?2)
+                 OR (job.selected_accounts IS NULL AND EXISTS (
+                   SELECT 1 FROM json_each(authored.bindings) WHERE value=?3
+                 ))
+               )",
         )?;
         let mut rows = query.query([actor.subject(), approval_key, account_id(approval_key)])?;
         while let Some(row) = rows.next()? {
             let job = self.get_from(&db, &row.get::<_, String>(0)?)?;
+            let runs_on_retained_build: bool = row.get(1)?;
             let app = &job.summary.app_id;
             if !accounts.app_access(actor, Some(app))?.is_empty()
                 && job.identity.visible_to(accounts, actor, false)?
-                && current(app, &job.summary.version)
+                && (runs_on_retained_build || current(app, &job.summary.version))
             {
                 return Ok(true);
             }

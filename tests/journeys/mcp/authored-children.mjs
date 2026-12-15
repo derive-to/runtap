@@ -12,7 +12,10 @@ const read=async({accounts})=>({text:(await accounts("inbox"))[0].id});
 export default defineApp({
   accounts:{inbox:{origin:'${service}',scope:"personal",many:true}},
   workflows:{
-    report:workflow({input},async({step})=>step.do("read",read)),
+    report:workflow({input},async({step},args)=>{
+      if(args.wake) await step.sleepUntil("wait",args.wake);
+      return step.do("read",read);
+    }),
     daily:workflow({input},async({step})=>step.runMutation("save","publish",{}))
   },
   tools:{
@@ -160,7 +163,7 @@ async function checkResultPolicy({ api, authorize, owner, page }, work, home) {
   }
 }
 
-async function reviewPersonalWorkflow({ api, page, origin }, work) {
+async function reviewPersonalWorkflow({ api, page, origin, owner }, work) {
   const base = "apps/" + sourceApp;
   const direct = await api(base + "/workflow-runs", "POST", { workflow: "daily", input: {} });
   const path = base + "/workflow-runs/" + direct.id;
@@ -186,6 +189,21 @@ async function reviewPersonalWorkflow({ api, page, origin }, work) {
   await api(path, "DELETE");
   assert.equal((await api(impact)).pending_runs, undefined);
   console.log("PASS a personal workflow waiting for step approval warns on unlink and recovers its original review on relink.");
+
+  const delayed = await api(base + "/workflow-runs", "POST", { workflow: "report", input: { wake: Date.now() + 7000 } });
+  const report = base + "/workflow-runs/" + delayed.id;
+  await waitFor(api, report, row => row.status === "waiting");
+  const files = await owner(base + "/source");
+  files.files[0].base64 = Buffer.from(source.replace("saved:true", "published:true")).toString("base64");
+  const next = await owner(base + "/source", "PUT", files);
+  const activation = await owner(base + "/deploy", "POST", next);
+  if (activation.review) await owner(base + "/activation-review", "POST", { token: activation.review.token });
+  const pending = await api(impact);
+  const finished = await waitFor(api, report, row => row.status === "complete");
+  assert.equal(finished.output.text, work);
+  assert.equal(pending.pending_runs, true, "The original workflow runs after a compatible deployment");
+  assert.equal((await api(impact)).pending_runs, undefined);
+  console.log("PASS a waiting workflow still needs its original account across compatible deployments, until it completes.");
 }
 
 async function checkLineage(session, subject) {
@@ -283,9 +301,14 @@ async function blockedChild(page, { api, authorize, owner, subject }, origin, pr
     const input={type:"object"};
     export default defineApp({
       accounts:{work:{origin:'${service}',scope:"personal"}},
-      workflows:{send:workflow({input},async({step})=>step.runMutation("save","deliver",{}))},
+      workflows:{
+        send:workflow({input},async({step})=>step.runMutation("save","deliver",{})),
+        draft:workflow({input},async({step})=>step.runMutation("save","stage",{}))
+      },
       tools:{
         start:{input,run:({workflows})=>workflows.start({workflow:"send",input:{},key:"mail"})},
+        draft:{input,run:({workflows})=>workflows.start({workflow:"draft",input:{},key:"draft"})},
+        stage:{input,approval:true,network:{},run:()=>({saved:true})},
         deliver:{input,approval:true,run:()=>({saved:true})},
         read:{input,readOnly:true,run:()=>({ok:true})},
         gate:{input,readOnly:true,network:{},run:()=>({ok:true})}
@@ -301,6 +324,29 @@ async function blockedChild(page, { api, authorize, owner, subject }, origin, pr
   await api(base + "/accounts/work", "PUT", { account: id });
   const { client } = await authorize("Draft agent", { workspace: true }, { app, account: id });
   try {
+    const impact = "accounts/" + id + "/impact";
+    const draft = await client.callTool({ name: "runtap_request", arguments: {
+      action: "workflow", app, plan: { run_as: "personal", due_at: Date.now(), steps: [{ tool: "draft", input: {} }] },
+    } });
+    const start = await api("mcp/requests/" + draft.structuredContent.request_id, "POST", { approve: true });
+    const started = await waitFor(api, base + "/workflows/" + start.id, row => row.steps[0].state === "completed");
+    const receipt = await api(base + "/jobs/" + started.steps[0].id);
+    const childPath = base + "/workflow-runs/" + receipt.result.id;
+    const waiting = await waitFor(api, childPath, row => row.review);
+    const stage = base + "/jobs/" + waiting.review.id;
+    const local = await api(stage + "/approval");
+    assert.deepEqual(local.accounts, []);
+    const jobs = profileDatabase("jobs.sqlite");
+    try {
+      const delay = jobs.prepare("UPDATE scheduled_jobs SET due_at=? WHERE id=? AND state='awaiting_approval'");
+      assert.equal(delay.run(Date.now() + 3600000, receipt.result.id).changes, 1);
+    } finally { jobs.close(); }
+    assert.equal((await api(impact)).pending_runs, true);
+    await api(stage + "/approve", "POST", { token: local.token }, 204);
+    assert.equal((await api(impact)).pending_runs, true, "A local step still needs the workflow's selected account");
+    await api(childPath, "DELETE");
+    assert.equal((await api(impact)).pending_runs, undefined);
+    console.log("PASS approving a local step keeps the workflow's selected account in the removal review.");
     const plan = {
       run_as: "personal",
       due_at: Date.now(),
@@ -321,7 +367,6 @@ async function blockedChild(page, { api, authorize, owner, subject }, origin, pr
     const action = base + "/jobs/" + review.id;
     assert.notEqual(review.id, child.id);
     const decision = await api(action + "/approval");
-    const impact = "accounts/" + id + "/impact";
     const destination = "apps/" + targetApp + "/members/" + subject;
     await owner(impact, "GET", undefined, 404);
     assert.equal((await api(impact)).pending_runs, true);
