@@ -470,12 +470,18 @@ impl AppClient {
                         ),
                     }
                 }
-                let search = runtap::catalog::search::Query::new(
+                let search = runtap::catalog::search::Query::catalog(
                     query.as_deref().unwrap_or_default(),
-                    entries.iter().filter_map(|entry| entry["id"].as_str()),
+                    entries.iter().filter_map(|entry| {
+                        Some((
+                            entry["id"].as_str()?,
+                            entry["title"].as_str()?,
+                            entry["category"].as_str(),
+                        ))
+                    }),
                 );
                 let mut hits = Vec::new();
-                for mut entry in entries {
+                for entry in &mut entries {
                     let names = |field: &str| {
                         entry[field]
                             .as_array()
@@ -494,8 +500,22 @@ impl AppClient {
                     };
                     if let Some(fields) = entry.as_object_mut() {
                         fields.remove("icon");
+                        if search.is_category() {
+                            fields.remove("capabilities");
+                            fields.remove("without_account");
+                        }
                     }
-                    hits.push((rank, entry));
+                    hits.push((rank, entry.take()));
+                }
+                if hits.is_empty()
+                    && let Some((id, _)) = search.suggestion(entries.iter().filter_map(|entry| {
+                        Some((entry["id"].as_str()?, entry["title"].as_str()?))
+                    }))
+                    && runtap::apps::valid_app_id(id)
+                {
+                    eprintln!(
+                        "No action matched. Search this catalog for '{id}' to see its tools."
+                    );
                 }
                 Ok(Value::Array(search.ranked(hits)))
             }

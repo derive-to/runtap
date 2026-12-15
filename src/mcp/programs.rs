@@ -608,10 +608,9 @@ impl ProgramCalls {
         } else if search.unknown_app {
             return Ok(json!([]));
         } else if !search.browse() {
-            tools.retain(|(_, tool)| {
-                let name = &tool.definition.name;
+            tools.retain(|(access, tool)| {
                 let description = tool.definition.description.as_deref().unwrap_or_default();
-                search.matches(&format!("{name} {description}"))
+                search.matches(&access.app, &format!("{} {description}", access.tool))
             });
             tools.sort_by_key(|(access, _)| {
                 (

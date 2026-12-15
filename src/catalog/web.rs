@@ -132,6 +132,9 @@ async fn list(
                     "description": entry.description, "index_digest": catalog.digest(),
                     "release": entry.release.to_string(), "setup":entry.setup, "configuration":entry.configuration,
                 });
+                if let Some(category) = &entry.category {
+                    listing["category"] = json!(category);
+                }
                 if let Some(icon) = &entry.icon {
                     listing["icon"] = json!(icon);
                 }

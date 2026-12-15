@@ -339,13 +339,25 @@ impl Mcp {
             .accounts
             .native_apps(actor.principal())
             .map_err(|_| outside_grant())?;
-        let search = catalog::search::Query::new(
+        let listings = || catalogs.iter().flat_map(|index| index.entries());
+        let search = catalog::search::Query::catalog(
             &query,
-            accessible.iter().map(|app| app.id.as_str()).chain(
-                catalogs
-                    .iter()
-                    .flat_map(|index| index.entries().iter().map(|entry| entry.id.as_str())),
-            ),
+            accessible
+                .iter()
+                .map(|app| {
+                    (
+                        app.id.as_str(),
+                        app.name.as_deref().unwrap_or_default(),
+                        None,
+                    )
+                })
+                .chain(listings().map(|entry| {
+                    (
+                        entry.id.as_str(),
+                        entry.title.as_str(),
+                        entry.category.as_deref(),
+                    )
+                })),
         );
         let dotted = query.trim().split_once('.');
         let qualified = search.qualified;
@@ -353,14 +365,9 @@ impl Mcp {
         let exact = qualified
             .is_some_and(|(id, _)| accessible.iter().any(|app| app.id.eq_ignore_ascii_case(id)));
         let entries = if browse
-            || qualified.is_some_and(|(id, _)| {
-                !catalogs.iter().any(|index| {
-                    index
-                        .entries()
-                        .iter()
-                        .any(|entry| entry.id.eq_ignore_ascii_case(id))
-                })
-            }) {
+            || qualified
+                .is_some_and(|(id, _)| !listings().any(|entry| entry.id.eq_ignore_ascii_case(id)))
+        {
             BTreeMap::new()
         } else {
             workspace
@@ -378,7 +385,7 @@ impl Mcp {
                 })
         };
         let mut results = Vec::new();
-        for index in catalogs {
+        for index in &catalogs {
             for entry in index.entries() {
                 if qualified.is_some() && entries.get(&entry.id) == Some(&entry.id) {
                     continue;
@@ -395,7 +402,10 @@ impl Mcp {
                 let mut result = json!({
                     "id": entry.id, "title": entry.title, "description": entry.description
                 });
-                if !browse {
+                if search.is_category() {
+                    result["category"] = json!(entry.category);
+                    result["tools"] = json!([]);
+                } else if !browse {
                     if !search.unknown_app && entries.get(&entry.id) != Some(&entry.id) {
                         let same_id = accessible.iter().any(|app| app.id == entry.id);
                         match installations(&entries, &entry.id).as_slice() {
@@ -433,7 +443,14 @@ impl Mcp {
             if !include(&app.id) {
                 continue;
             }
-            if !browse {
+            if search.is_category() {
+                if !entries
+                    .get(&app.id)
+                    .is_some_and(|id| search.category_ids.contains(id))
+                {
+                    continue;
+                }
+            } else if !browse {
                 let name = format!(
                     "{} {} {}",
                     app.id,
@@ -466,7 +483,7 @@ impl Mcp {
                         for tool in definitions {
                             let description =
                                 tool.definition["description"].as_str().unwrap_or_default();
-                            if search.matches(&format!("{name} {} {description}", tool.name)) {
+                            if search.matches(&name, &format!("{} {description}", tool.name)) {
                                 tools.push(tool.name.to_owned());
                             }
                         }
@@ -477,7 +494,7 @@ impl Mcp {
                 }
                 if tools.is_empty()
                     && !ids.contains(&app.id)
-                    && (qualified.is_some() || !search.matches(&name))
+                    && (qualified.is_some() || !search.matches(&name, ""))
                 {
                     continue;
                 }
@@ -496,7 +513,7 @@ impl Mcp {
             .agent_scope(actor)
             .map_err(|_| outside_grant())?;
         let mut needs_review = BTreeSet::new();
-        granted.retain(|tool| installed.binary_search(&tool.app).is_ok());
+        granted.retain(|tool| !search.is_category() && installed.binary_search(&tool.app).is_ok());
         let mut unverified = unreadable
             .iter()
             .filter(|id| installed.binary_search(id).is_ok())
@@ -542,7 +559,9 @@ impl Mcp {
         let multiple = results
             .iter()
             .any(|entry| entry.get("installations").is_some());
-        let next = if multiple {
+        let next = if search.is_category() {
+            "A category identifies services only. Use runtap_search with a service name to inspect its tools."
+        } else if multiple {
             "Choose one ID from installations. Use runtap_request with action access and that app ID."
         } else if collision {
             "The installed app and catalog entry with the same ID are different. For the catalog entry, use runtap_request with its request fields and the tools you need."
@@ -591,6 +610,16 @@ impl Mcp {
                         .map_err(|e| ErrorData::internal_error(e.1, None))?;
                 }
             }
+        }
+        if ids.is_empty()
+            && after.is_empty()
+            && let Some((id, title)) =
+                search.suggestion(listings().map(|entry| (entry.id.as_str(), entry.title.as_str())))
+        {
+            response["suggestion"] = json!({"id":id, "title":title});
+            response["next"] = json!(
+                "No action matched. Use runtap_search with suggestion.id as the query to see available tools."
+            );
         }
         if !unverified.is_empty() {
             response["unverified"] = json!(unverified);

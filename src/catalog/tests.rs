@@ -14,7 +14,7 @@ fn file(path: &str, source: &str, bytes: &[u8]) -> Value {
 
 fn index(files: Vec<Value>) -> Value {
     json!({
-        "version": CATALOG_VERSION,
+        "version": 1,
         "apps": [{
             "id": "sample", "title": "Sample app", "description": "A test app.",
             "release": "1.0.0", "native_format": NATIVE_FORMAT, "files": files,
@@ -238,6 +238,35 @@ fn remote_feeds_keep_their_origin_and_cannot_claim_bundled_ids() {
         decode_index(&manifest),
         Err(CatalogError::Invalid("app title or description"))
     ));
+}
+
+#[test]
+fn categories_are_optional_bounded_labels_for_listed_apps() {
+    let mut feed = index(vec![file("app.ts", "app.ts", CODE)]);
+    let original = decode_index(&feed).unwrap();
+    assert!(original.get("sample").unwrap().category.is_none());
+    feed["categories"] = json!({"sample":"Team chat"});
+    assert!(matches!(
+        decode_index(&feed),
+        Err(CatalogError::UnsupportedCatalogVersion(1))
+    ));
+    feed["version"] = json!(2);
+    let catalog = decode_index(&feed).unwrap();
+    assert_eq!(
+        catalog.get("sample").unwrap().category.as_deref(),
+        Some("Team chat")
+    );
+    for categories in [
+        json!({"other":"Chat"}),
+        json!({"sample":" "}),
+        json!({"sample":"Bad\nname"}),
+        json!({"sample":"Bad\u{202e}name"}),
+        json!({"sample":"a".repeat(65)}),
+        json!({"sample":["Chat"]}),
+    ] {
+        feed["categories"] = categories;
+        assert!(decode_index(&feed).is_err());
+    }
 }
 
 #[test]
