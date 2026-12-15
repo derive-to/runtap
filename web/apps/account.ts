@@ -23,7 +23,8 @@ export type OAuth = {
   grant: string;
   scopes: string[];
   accounts: Account[];
-  bots?: {installation: string; account: string; grants: string[]; clients: string[]}[];
+  bots?: {installation: string; registration: string; account: string; grants: string[]; clients: string[]}[];
+  registration?: string;
   token_endpoint?: string;
   server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
   discovered?: boolean;

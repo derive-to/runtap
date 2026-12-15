@@ -158,4 +158,36 @@ export async function slackConsent(origin, page, member) {
   assert.notEqual(teamBot.id, original.bot);
   assert.equal(teamBot.grants.length, 3);
   console.log("PASS single and combined setup links preserve review across refresh without connecting the administrator’s account");
+
+  await page.goto(origin + "/accounts");
+  await page.getByText("Provider setup", {exact:true}).click();
+  await button(page, "Edit slack.com").click();
+  const replacement = "slack-browser-" + randomBytes(8).toString("hex");
+  await form.getByLabel("Client ID", {exact:true}).fill(replacement);
+  await form.getByLabel("Client secret", {exact:true}).fill("fixture");
+  await button(form, "Save OAuth client").click();
+  await page.getByText("OAuth client saved.", {exact:true}).waitFor();
+  const unrelated = await read(page, "provider-oauth/clients");
+  assert.equal(unrelated.clients[0].client_id, replacement);
+  await page.goto(access);
+  await button(page, "More actions").click();
+  await button(page, "Reconnect").click();
+  await button(page, "Review bot setup").click();
+  await button(form, "Save setup").waitFor();
+  assert.equal(await form.getByLabel("Provider setup", {exact:true}).count(), 0);
+  await form.getByLabel("Client ID", {exact:true}).waitFor();
+  await button(form, "Cancel").click();
+  await member.goto(origin + "/apps?app=team-slack&view=access");
+  await button(member, "More actions").click();
+  await button(member, "Reconnect").click();
+  await page.goto(await setup.getAttribute("href"));
+  await review.waitFor();
+  await form.getByLabel("Client ID", {exact:true}).waitFor();
+  assert.equal(await form.getByLabel("Provider setup", {exact:true}).count(), 0);
+  await form.getByLabel("Client ID", {exact:true}).fill(replacement);
+  await form.getByLabel("Client secret", {exact:true}).fill("fixture");
+  await button(form, "Save setup").click();
+  await form.getByText(/Use the Slack app that issued/).waitFor();
+  assert.deepEqual(await read(page, "provider-oauth/clients"), unrelated);
+  console.log("PASS bot renewal and administrator handoff exclude an unrelated Slack app with an identical callback");
 }

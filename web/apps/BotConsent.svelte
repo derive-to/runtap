@@ -39,8 +39,10 @@
   const include = $derived([...new Set([...checked, ...(bot?.retained ?? [])])].filter(name => name !== primary).sort());
   const query = $derived(include.join(","));
   const review = $derived(endpoint + (query ? "?include=" + encodeURIComponent(query) : ""));
-  const request = $derived(new URL("/apps?" + new URLSearchParams({app, view:"access", purpose:primary, permissions:query}), location.origin).href);
-  const options = $derived(oauth && bot ? {...oauth, clients:oauth.clients?.filter(client => bot.clients.includes(client.id))} : oauth);
+  const request = $derived(new URL("/apps?" + new URLSearchParams({app, view:"access", purpose:primary,
+    permissions:query, ...(bot && { registration:bot.registration })}), location.origin).href);
+  const options = $derived(oauth && bot ? {...oauth, registration:bot.registration,
+    clients:oauth.clients?.filter(client => bot.clients.includes(client.id))} : oauth);
   const pending = $derived(reviewed !== review);
   let lookup: AbortController | undefined;
 

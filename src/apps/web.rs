@@ -299,7 +299,9 @@ fn visible_listing(
             crate::access::Caller::User(actor),
             &summary.id,
             &active.digest,
-            access.editable,
+            super::manifest::ConnectionView::Summary {
+                editable: access.editable,
+            },
         )?)
     } else {
         None
@@ -641,7 +643,9 @@ async fn manifest(
             crate::access::Caller::User(&actor),
             &id,
             &digest,
-            state.accounts.can_edit(&id, &actor)?,
+            super::manifest::ConnectionView::Detail {
+                editable: state.accounts.can_edit(&id, &actor)?,
+            },
         )?;
         if let Some(fields) = manifest.as_object_mut() {
             fields.insert("connections".into(), json!(connections.tools));

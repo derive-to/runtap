@@ -14,6 +14,10 @@ pub(in crate::access) fn installation(account: &str, client: &str) -> String {
     hex::encode(digest(format!("{account}\0{client}").as_bytes()))
 }
 
+pub(in crate::access) fn registration(client: &str) -> String {
+    hex::encode(digest(client.as_bytes()))
+}
+
 #[derive(Serialize)]
 pub(crate) struct LinkedBot {
     pub(crate) account: LinkedAccount,

@@ -22,7 +22,8 @@
   let status = $state("");
   let removing = $state("");
   const heading = $derived(session.operator ? "Provider setup" : "Advanced connection settings");
-  const matches = $derived(clients.filter(c => !c.automatic && c.redirect_uri === guide?.redirect_uri));
+  const matches = $derived(clients.filter(c => !c.automatic && c.redirect_uri === guide?.redirect_uri
+    && (!guide?.registration || guide.registration === c.registration)));
 
   async function load() {
     failure = false;

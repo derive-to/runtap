@@ -98,7 +98,7 @@
       if (initial) {
         await api(registry + "/" + encodeURIComponent(initial.id), "PATCH", { ...client, revision: initial.revision });
       } else {
-        await api(registry, "POST", { server: declaration(), reviewed_callback: redirect, client });
+        await api(registry, "POST", { server: declaration(), reviewed_callback: redirect, registration: preset?.registration, client });
       }
       await onSaved();
     } catch (error) {
@@ -114,8 +114,10 @@
         <Label for="provider-client-reuse">Provider setup</Label>
         <NativeSelect id="provider-client-reuse" value={initial?.id ?? ""} onchange={event => onSelect(matches.find(client => client.id === event.currentTarget.value))}>
           {#each matches as match (match.id)}<option value={match.id}>{match.label} · {match.client_id}</option>{/each}
-          <option value="">Use a new provider app</option>
+          {#if !preset.registration}<option value="">Use a new provider app</option>{/if}
         </NativeSelect>
+      {:else if preset.registration}
+        <p class="text-sm">Use the same Slack app you used to connect this bot.</p>
       {/if}
       <div class="grid gap-1 text-sm wrap-anywhere">
         <p>Sign in at <bdi class="font-medium">{new URL(server.authorizationEndpoint).host}</bdi>. Runtap sends credentials to <bdi class="font-medium">{new URL(server.tokenEndpoint).host}</bdi>.</p>

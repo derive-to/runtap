@@ -39,7 +39,8 @@
     return appPath(app.id) + "/accounts/" + encodeURIComponent(target) + "/authorize"
       + (include ? "?include=" + encodeURIComponent(include) : "");
   });
-  const requested = $derived(setupPath && api<OAuth>(setupPath, "GET", undefined, signal));
+  const requested = $derived(setupPath && api<OAuth>(setupPath, "GET", undefined, signal)
+    .then(guide => ({...guide, registration: new URLSearchParams(location.search).get("registration") ?? undefined})));
   const slot = $derived(target || requestedTool ? slots.find(([name]) => name === target) : slots[0]);
   const available = $derived(manifest?.tools.filter(tool => tool.readOnly && manifest?.connections?.[tool.name] === "no_account") ?? []);
   const purpose = $derived(manifest?.tools.filter(tool => slot && tool.network?.accounts.includes(slot[0])) ?? []);

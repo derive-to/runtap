@@ -337,6 +337,18 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
     let manifest = api(MANIFEST).await;
     let reading = installation(&manifest, "slack");
     let publishing = installation(&manifest, "publishing");
+    host.accounts.lock().unwrap();
+    let inventory = api("/api/apps?connections=true").await;
+    assert!(
+        inventory
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "chat" && entry["connection"]["linked"] == 2)
+    );
+    host.accounts
+        .unlock(VaultKey::new(Zeroizing::new(KEY)))
+        .unwrap();
     assert_ne!(reading, publishing);
     assert!(!reading.contains(read));
     assert!(!publishing.contains(post));

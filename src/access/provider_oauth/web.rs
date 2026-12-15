@@ -16,6 +16,7 @@ use crate::{
 
 use crate::access::{
     AccountError,
+    accounts::bot::registration,
     accounts::provider_clients::{ClientAccess, ClientSummary, CreateClient, EditClient},
 };
 
@@ -48,8 +49,10 @@ async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json
                 return json!({"id":client.id,"label":client.label,"can_manage":false});
             }
             let callback = client.server.callback(state.origin());
+            let key = registration(&client.client_id);
             let mut client = json!(client);
             client["redirect_uri"] = json!(callback);
+            client["registration"] = json!(key);
             client
         })
         .collect();
@@ -62,6 +65,7 @@ struct Registration {
     server: ServerDeclaration,
     client: CreateClient,
     reviewed_callback: Option<String>,
+    registration: Option<String>,
 }
 
 fn normalize_access(access: &mut [ClientAccess]) -> Reply<()> {
@@ -81,6 +85,15 @@ async fn register(
 ) -> Reply<(StatusCode, Json<ClientSummary>)> {
     if actor.browser_session.is_none() {
         return Err(AccountError::Forbidden.into());
+    }
+    if input
+        .registration
+        .is_some_and(|key| key != registration(&input.client.client_id))
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Use the Slack app that issued this bot’s permissions. To use a different app, switch bots.",
+        ));
     }
     normalize_access(&mut input.client.access)?;
     let server = state

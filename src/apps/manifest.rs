@@ -76,6 +76,12 @@ pub(crate) struct BotPermission {
     reconnect: bool,
 }
 
+pub(crate) enum ConnectionView {
+    Member,
+    Summary { editable: bool },
+    Detail { editable: bool },
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Requirements {
     accounts: BTreeMap<String, AccountSlot>,
@@ -142,13 +148,17 @@ impl Requirements {
         caller: Caller<'_>,
         app: &str,
         version: &str,
-        editable: bool,
+        view: ConnectionView,
     ) -> Result<Connections, AccountError> {
         use Connection::*;
         let actor = match caller {
             Caller::User(user) => user,
             Caller::Agent(agent) => agent.principal(),
             Caller::Background | Caller::Selected(..) => return Err(AccountError::Forbidden),
+        };
+        let editable = match view {
+            ConnectionView::Member => false,
+            ConnectionView::Summary { editable } | ConnectionView::Detail { editable } => editable,
         };
         let mut result = Connections {
             optional: editable
@@ -157,6 +167,7 @@ impl Requirements {
             ..Default::default()
         };
         let mut states = BTreeMap::new();
+        let show_bot = matches!(view, ConnectionView::Detail { .. }) && result.optional;
         for (name, declaration) in &self.accounts {
             let slot = Slot::for_account(name, declaration);
             if slot.scope == SlotScope::App && !editable {
@@ -166,7 +177,7 @@ impl Requirements {
             result.total += 1;
             let mut linked = None;
             let mut identity = None;
-            let ids = if result.optional {
+            let ids = if show_bot {
                 linked = accounts.linked_bot(app, actor, &slot)?;
                 linked.iter().map(|link| link.account.id.clone()).collect()
             } else {
@@ -198,7 +209,7 @@ impl Requirements {
                         };
                         match accounts.account_health(&check) {
                             Ok(Some(health))
-                                if result.optional && health.state == HealthState::Healthy =>
+                                if show_bot && health.state == HealthState::Healthy =>
                             {
                                 identity = health.display_name;
                             }
@@ -224,7 +235,7 @@ impl Requirements {
                     Connected
                 }
             };
-            if result.optional {
+            if show_bot {
                 result.bot.push(BotPermission {
                     name: name.clone(),
                     linked,

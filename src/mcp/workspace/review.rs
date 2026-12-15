@@ -860,7 +860,13 @@ fn account_hint(host: &HostState, request: &Request) -> Option<Value> {
     }
     let caller = crate::access::Caller::Agent(actor);
     let states = requirements
-        .resolve(accounts, caller, app, version?, false)
+        .resolve(
+            accounts,
+            caller,
+            app,
+            version?,
+            manifest::ConnectionView::Member,
+        )
         .ok()?
         .tools;
     let tool = tools

@@ -18,7 +18,7 @@ use crate::{
         Account, AccountError, Principal,
         accounts::{
             OAuthConsent,
-            bot::{BotEdit, installation},
+            bot::{BotEdit, installation, registration},
             provider_clients::{Audience, Authentication, CreateClient, validate_client_id},
         },
         web::{change_bot, slot_for},
@@ -90,6 +90,7 @@ struct Automatic {
 struct Bot {
     account: String,
     installation: String,
+    registration: String,
     grants: Vec<String>,
     clients: Vec<String>,
 }
@@ -188,6 +189,7 @@ pub(super) async fn options<'a>(
                     bots.push(Bot {
                         account: existing.id.clone(),
                         installation: installation(&existing.id, &id),
+                        registration: registration(&id),
                         grants,
                         clients: clients
                             .iter()

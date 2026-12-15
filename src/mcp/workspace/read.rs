@@ -225,7 +225,7 @@ impl Workspace {
                     crate::access::Caller::Agent(actor),
                     app,
                     version,
-                    false,
+                    manifest::ConnectionView::Member,
                 )?;
                 *states.tools.get(&name).ok_or_else(ApiError::internal)?
             }

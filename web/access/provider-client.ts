@@ -14,6 +14,7 @@ export type ProviderClient = {
   can_manage: boolean;
   automatic: boolean;
   client_id: string;
+  registration: string;
   authentication: string;
   revision: number;
 };
