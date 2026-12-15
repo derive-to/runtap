@@ -54,6 +54,16 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const team = await connect("Team", "board");
   const impact = id => api("accounts/" + id + "/impact");
   const { client, client_id, select } = await authorize("My work agent", { workspace: true }, { app, account: work });
+  const toolInfo = async tool =>
+    (await client.callTool({ name: "runtap_read", arguments: { topic: "app", app, tool } })).structuredContent;
+  const unrestricted = await toolInfo("inspect");
+  assert.equal(unrestricted.account, "may_use");
+  assert.deepEqual(unrestricted.requested_permissions, {
+    archive: { access: "personal" }, board: { access: "shared" }, inbox: { access: "personal" },
+  });
+  assert.deepEqual((await toolInfo("readInbox")).requested_permissions, { inbox: { access: "personal" } });
+  assert.equal((await toolInfo("gate")).requested_permissions, undefined);
+  console.log("PASS agent permission summaries follow host account access for unrestricted, scoped and offline tools.");
   const schedule = async (plan) =>
     (await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } })).structuredContent;
   const read = (proposal) => api("mcp/requests/" + proposal.request_id);

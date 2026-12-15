@@ -114,6 +114,13 @@ impl Requirements {
             .collect()
     }
 
+    pub(crate) fn permitted_accounts(&self, name: &str) -> impl Iterator<Item = &str> {
+        let tool = self.tools.iter().find(|t| t.name == name);
+        self.accounts
+            .keys()
+            .filter_map(move |slot| tool?.permits_account(slot).then_some(slot.as_str()))
+    }
+
     pub(crate) fn preview(&self, name: &str) -> Connection {
         self.tools
             .iter()

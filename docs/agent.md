@@ -26,7 +26,8 @@ an optional tool name to inspect its schema. For example, use
 list valid names. When the overview fits in 8 KiB, `capabilities` describes
 each tool and its declared read-only and approval flags. Use it to compare
 tools without fetching each schema. For a single tool, `requested_permissions`
-summarizes its declared personal or shared access when the list fits.
+summarizes the personal and shared accounts the tool can use when the list fits.
+For `may_use`, these are possible permissions. The tool may need fewer for a given input.
 Explain the purpose and requested scopes to the user. Check `granted`
 separately before using the tool.
 If configuration is
