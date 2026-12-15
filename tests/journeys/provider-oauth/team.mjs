@@ -226,15 +226,68 @@ export async function teamConsent(origin, admin, alice, morgan) {
   assert.equal((await read(alice, "apps/team-report/accounts/work")).id, first);
   await whoami(alice, "first-fixture-user");
   assert.equal(await read(morgan, "apps/team-report/accounts/work"), null);
-  const denied = await morgan.evaluate(async id => {
+  const linkReport = page => page.evaluate(async id => {
     const response = await fetch("/api/apps/team-report/accounts/work", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ account: id }),
     });
     return response.status;
   }, first);
-  assert.equal(denied, 404);
+  assert.equal(await linkReport(morgan), 404);
   assert.equal(await read(morgan, "apps/team-report/accounts/work"), null);
   console.log("PASS two independent consents, two provider identities, explicit custom app reuse and cross-user linking denied");
+
+  const savedAccount = button(alice, "Review saved account");
+  const unlink = async url => {
+    await alice.goto(url);
+    await alice.locator("#account-health").waitFor();
+    await picker.selectOption("");
+    await button(alice, "Unlink account").click();
+    await text(alice, "Account unlinked. It’s still saved in Runtap.").waitFor();
+    assert.equal(new URL(alice.url()).searchParams.get("purpose"), "work");
+  };
+  const impact = "/api/accounts/" + first + "/impact";
+  const partial = alice.waitForResponse(response => response.url().endsWith(impact)).then(response => response.json());
+  await unlink(report);
+  assert.equal((await partial).unlinked, undefined);
+  assert.equal(await savedAccount.count(), 0);
+  assert.equal((await read(alice, "apps/team-inbox/accounts/work")).id, first);
+  await unlink(inbox);
+  await savedAccount.waitFor();
+  await capture(alice, "last-unlink", 390);
+  await savedAccount.click();
+  const removal = alice.getByRole("dialog", { name: "Remove Team Inbox from Runtap?" });
+  await text(removal, "No current app links found.").waitFor();
+  await button(removal, "Cancel").click();
+  await savedAccount.click();
+  await text(removal, "No current app links found.").waitFor();
+  assert.equal(await linkReport(alice), 204);
+  await button(removal, "Remove account").click();
+  await text(removal, "This account is linked again. Review it in Connections.").waitFor();
+  assert.ok(await button(removal, "Remove account").isDisabled());
+  await button(removal, "Cancel").click();
+  assert.equal(await savedAccount.count(), 0);
+  await unlink(report);
+  await alice.goto(origin + "/accounts");
+  await button(alice, "Remove account Team Inbox").click();
+  await text(removal, "No current app links found.").waitFor();
+  assert.equal(await linkReport(alice), 204);
+  const deletion = alice.waitForResponse(response => response.request().method() === "DELETE" && response.url().includes(first));
+  await button(removal, "Remove account").click();
+  assert.equal((await deletion).status(), 409);
+  await text(removal, "This account is linked again. Review it in Connections.").waitFor();
+  assert.ok(await button(removal, "Remove account").isDisabled());
+  await button(removal, "Retry").click();
+  await text(removal, "team-report").waitFor();
+  assert.ok(await button(removal, "Remove account").isEnabled());
+  await button(removal, "Cancel").click();
+  console.log("PASS removing an unused account in Connections stops for a restored link and refreshes the review");
+  await alice.goto(inbox);
+  await picker.selectOption(first);
+  await button(alice, "Save account link").click();
+  await alice.locator("#account-health").waitFor();
+  assert.equal((await read(alice, "apps/team-inbox/accounts/work")).id, first);
+  assert.equal((await read(alice, "apps/team-report/accounts/work")).id, first);
+  console.log("PASS only the last personal unlink offers review, cancel allows reuse and a new link stops removal");
 
   await button(admin, "Remove Member from Finance").click();
   await admin.getByText("Can no longer request these permissions", { exact: true }).waitFor();
@@ -262,7 +315,6 @@ export async function teamConsent(origin, admin, alice, morgan) {
     { app: "team-inbox", id: own.id, name: "My inbox check", shared: false, pinned: false },
   ]);
   assert.doesNotMatch(JSON.stringify(current), /Morgan only|private input|work:read/);
-  const impact = "/api/accounts/" + first + "/impact";
   assert.equal(await morgan.evaluate(async path => (await fetch(path)).status, impact), 404);
   await button(alice, "Remove account Team Inbox").click();
   const preview = alice.getByRole("dialog");

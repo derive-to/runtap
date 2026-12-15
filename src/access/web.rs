@@ -135,10 +135,17 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Removal {
+    unlinked: bool,
+}
+
 async fn remove(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
+    Query(review): Query<Removal>,
 ) -> Reply<StatusCode> {
     if !state
         .accounts
@@ -148,8 +155,28 @@ async fn remove(
     {
         return Err(ApiError::not_found());
     }
-    crate::jobs::managed_hooks::web::before_account_revoke(&state, &id).await?;
-    state.accounts.revoke(&actor, &id)?;
+    if review.unlinked {
+        if let Some(jobs) = &state.jobs
+            && !jobs
+                .managed_for_lifecycle(None, Some(&id))
+                .map_err(|_| ApiError::internal())?
+                .is_empty()
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "A webhook still uses this account. Review it in Connections.",
+            ));
+        }
+        if !state.accounts.remove_owned(&actor, &id, true)? {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "This account is linked again. Review it in Connections.",
+            ));
+        }
+    } else {
+        crate::jobs::managed_hooks::web::before_account_revoke(&state, &id).await?;
+        state.accounts.revoke(&actor, &id)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -12,9 +12,9 @@
   import AccountHealth from "./AccountHealth.svelte";
   import BotConsent from "./BotConsent.svelte";
 
-  let { app, service, manifest, permissions, target, resumed, locked = $bindable(false), onChanged, onReset, onError }: {
+  let { app, service, manifest, permissions, target, resumed, locked = $bindable(false), unlinked = $bindable(), onChanged, onReset, onError }: {
     app: string; service: string; manifest: Manifest; permissions: BotPermission[]; target?: string;
-    resumed: number; locked?: boolean; onChanged: () => Promise<void>; onReset: () => void; onError: Failure;
+    resumed: number; locked?: boolean; unlinked?: string; onChanged: () => Promise<void>; onReset: () => void; onError: Failure;
   } = $props();
 
   type Action = "manage" | "connect" | "switch" | "reconnect" | "unlink" | "check";
@@ -85,8 +85,9 @@
     try {
       await api(path, "PUT", { version: manifest.digest, account_id: account, bot }, signal);
       if (signal.aborted) return;
+      unlinked = !checked.length && current?.owned ? current.account.id : undefined;
       session.message = checked.length ? "Slack permissions saved." : "Account unlinked. It’s still saved in Runtap.";
-      if (target && removing.some(p => p.name === target)) onReset();
+      if (checked.length && target && removing.some(p => p.name === target)) onReset();
       await onChanged();
     } catch (error) { failed(error); }
     finally { locked = false; }

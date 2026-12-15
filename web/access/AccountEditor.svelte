@@ -6,15 +6,19 @@
   import { tick } from "svelte";
   import { api, errorMessage, RequestError, runsUrl } from "../api";
   import { pageSignal, session } from "../session.svelte";
-  import type { Account } from "../apps/account";
+  import { accountNames, type Account } from "../apps/account";
 
   type Impact = {
+    unlinked?: true;
+    pending_runs?: true;
     integrations: { app: string; name: string | null; personal: string[]; shared: string[] }[];
     schedules: { app: string; id: string; name: string; shared: boolean; pinned: boolean }[];
     partial: boolean;
   };
 
-  let { onSaved, onError }: { onSaved: (item: Account) => Promise<void>; onError: (error: unknown) => void } = $props();
+  let { unlinked, locked, onSaved, onError }: {
+    unlinked?: string; locked?: boolean; onSaved: (item: Account) => Promise<void>; onError: (error: unknown) => void;
+  } = $props();
   let dialog = $state<HTMLDialogElement>();
   let account = $state<Account>();
   let name = $state("");
@@ -23,19 +27,41 @@
   let error = $state("");
   let busy = $state(false);
   let impact = $state<Impact>();
+  const pinnedSchedules = $derived(impact?.schedules.some(schedule => schedule.pinned));
+  let saved = $derived(unlinked && savedAccount(unlinked));
+  let afterUnlink = $state(false);
   const path = $derived("/api/accounts/" + encodeURIComponent(account?.id ?? ""));
-  const disabled = $derived(busy || (edit === "Rename" ? !value.trim() || value.trim() === account?.label : !impact));
+  const disabled = $derived(busy || (edit === "Rename"
+    ? !value.trim() || value.trim() === account?.label
+    : !impact || (afterUnlink && !impact.unlinked)));
 
   let revision = 0;
   const signal = pageSignal();
+  async function savedAccount(id: string) {
+    const read = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+    try {
+      const result = await api<Impact>("/api/accounts/" + encodeURIComponent(id) + "/impact", "GET", undefined, read);
+      if (!result.unlinked || id !== unlinked) return;
+      const accounts = await api<Account[]>("/api/accounts", "GET", undefined, read);
+      const item = accounts.find(account => account.id === id);
+      if (item) return { item, title: accountNames(accounts)(item) };
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof RequestError && cause.status === 401) onError(cause);
+    }
+  }
+
   async function loadImpact() {
     const current = ++revision;
     error = "";
+    impact = undefined;
     try {
       const result = await api<Impact>(path + "/impact", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
-      if (current === revision) impact = result;
+      if (current !== revision || signal.aborted) return;
+      impact = result;
+      if (afterUnlink && !result.unlinked) saved = undefined;
     } catch (cause) {
       if (signal.aborted || current !== revision) return;
+      if (afterUnlink) saved = undefined;
       error = "Couldn’t load linked apps and schedules.";
       if (cause instanceof RequestError && cause.status === 401) onError(cause);
     }
@@ -52,9 +78,9 @@
     account = item;
     name = title;
     edit = operation;
+    afterUnlink = edit === "Remove account" && item.id === unlinked;
     value = edit === "Rename" ? item.label : "";
     error = "";
-    impact = undefined;
     if (edit !== "Rename") void loadImpact();
     await tick();
     if (!signal.aborted) dialog?.showModal();
@@ -65,9 +91,11 @@
     if (disabled || !account) return;
     busy = true;
     error = "";
+    const unlinkedReview = edit === "Remove account" && impact?.unlinked;
     try {
-      if (edit === "Remove account") await api(path, "DELETE");
-      else if (edit === "Rename") await api(path, "PUT", { label: value.trim() });
+      if (edit === "Remove account") {
+        await api(path + (unlinkedReview ? "?unlinked=true" : ""), "DELETE");
+      } else if (edit === "Rename") await api(path, "PUT", { label: value.trim() });
       else {
         const token = value;
         value = "";
@@ -79,10 +107,26 @@
     } catch (cause) {
       if (signal.aborted) return;
       error = errorMessage(cause);
+      if (unlinkedReview && cause instanceof RequestError && cause.status === 409) {
+        saved = undefined;
+        impact = undefined;
+        return;
+      }
       onError(cause);
     } finally { busy = false; }
   }
 </script>
+
+{#if saved}
+  {#await saved then result}
+    {#if result && result.item.id === unlinked}
+      <p class="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground wrap-anywhere">
+        <span>No apps are linked to “<bdi>{result.title}</bdi>”.</span>
+        <Button variant="link" class="px-0 underline" disabled={locked} onclick={() => open(result.item, result.title, "Remove account")}>Review saved account</Button>
+      </p>
+    {/if}
+  {/await}
+{/if}
 
 <Dialog bind:ref={dialog} aria-labelledby="account-edit-title" oncancel={e => { if (busy) e.preventDefault(); }} onclose={closed}>
   {#if account}
@@ -95,7 +139,13 @@
         <Label>New account name<Input required maxlength={160} bind:value /></Label>
       {:else}
         {#if edit === "Remove account"}
-          <p>All linked apps and integrations will lose access to this account. Automations that use it may stop.</p>
+          {#if impact?.unlinked && (impact.pending_runs || pinnedSchedules)}
+            <p>Keep this account to relink it later. If you remove it, reconnecting won’t restore the original approvals. You’ll need a new review.</p>
+          {:else if impact?.unlinked || afterUnlink}
+            <p>If you remove this account, you’ll need to connect it again to use it in Runtap.</p>
+          {:else}
+            <p>All linked apps and integrations will lose access to this account. Automations that use it may stop.</p>
+          {/if}
           {#if account.oauth}<p class="muted">To revoke consent as well, use the provider’s settings.</p>{/if}
         {:else}
           <p>Use a token for the same identity at <strong>{account.provider.split("#")[0]}</strong>. All linked apps will use it. Scheduled runs may need approval again.</p>
@@ -116,11 +166,16 @@
             {#if impact.integrations.some(item => item.shared.length)}
               <p>Shared links affect everyone who uses them. Other people’s private schedules aren’t shown.</p>
             {/if}
-          {:else if !impact.partial}
+          {:else if impact.unlinked}
             <p class="muted">No current app links found.</p>
+          {:else if !impact.partial}
+            <p class="muted">Some account links aren’t visible here.</p>
+          {/if}
+          {#if impact.pending_runs}
+            <p>At least one pending run needs this account.</p>
           {/if}
           {#if impact.schedules.length}
-            <h3>Schedules with access</h3>
+            <h3>Affected schedules</h3>
             <ul class="space-y-2">
               {#each impact.schedules as schedule (schedule.id)}
                 <li>
@@ -129,12 +184,14 @@
                 </li>
               {/each}
             </ul>
-            {#if impact.schedules.some(schedule => schedule.pinned)}
+            {#if pinnedSchedules && !(edit === "Remove account" && impact.unlinked)}
               <p>Ask your agent to update the affected schedules with the new account. Review each change before work continues.</p>
             {/if}
           {/if}
           {#if impact.partial}
-            <p role="alert">Some apps or schedules couldn’t be checked.</p>
+            <p role="alert">Some apps, schedules or runs couldn’t be checked.</p>
+          {:else if afterUnlink && !impact.unlinked}
+            <p role="alert">This account is linked again. Review it in Connections.</p>
           {:else if impact.integrations.length}
             <small>Only current app versions and schedules you can see are listed.</small>
           {/if}

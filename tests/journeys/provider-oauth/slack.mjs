@@ -20,6 +20,7 @@ export async function slackConsent(origin, page, member) {
   const access = origin + "/apps?app=chat&view=access";
   const client = "slack-browser-" + randomBytes(8).toString("hex");
   const permissions = page.getByRole("list", { name: "Slack permissions" });
+  const savedAccount = button(page, "Review saved account");
   const choose = name => permissions.getByRole("checkbox", { name, exact: true }).check();
   const scopes = ["channels:history", "channels:read", "chat:write", "groups:history",
     "groups:read", "im:history", "im:read", "users:read"];
@@ -74,6 +75,7 @@ export async function slackConsent(origin, page, member) {
   await form.getByLabel("Client ID", { exact: true }).fill(client);
   await form.getByLabel("Client secret", { exact: true }).fill("fixture");
   await button(form, "Save setup").click();
+  assert.equal(await page.getByText("Slack requires HTTPS.", { exact: true }).count(), 0);
   await connect(scopes, "Connect Slack", "review");
   const original = await linked(initial);
   await capture(page, "connected");
@@ -93,6 +95,7 @@ export async function slackConsent(origin, page, member) {
   await capture(page, "edit");
   await button(page, "Save permissions").click();
   assert.deepEqual(await linked(initial, 3), original);
+  assert.equal(await savedAccount.count(), 0);
   await button(page, "Manage permissions").click();
   await choose("Add reactions");
   await button(page, "Save permissions").click();
@@ -128,10 +131,14 @@ export async function slackConsent(origin, page, member) {
 
   const all = [...initial, "Add reactions"];
   async function unlink() {
+    const purpose = new URL(page.url()).searchParams.get("purpose");
     await button(page, "More actions").click();
     await button(page, "Unlink account").click();
     await page.getByRole("heading", { name: "Unlink account?", exact: true }).waitFor();
     await button(page, "Unlink account").click();
+    await page.getByRole("heading", { name: "Shared Slack connection" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("purpose"), purpose);
+    assert.deepEqual(await permissions.locator(":checked").evaluateAll(items => items.map(item => item.value)), purpose ? [purpose] : []);
     for (const title of all) await choose(title);
     for (const slot of ["slack", "publishing", "reactions"]) {
       assert.equal(await read(page, "apps/chat/accounts/" + slot), null);
@@ -143,12 +150,21 @@ export async function slackConsent(origin, page, member) {
   await use.waitFor();
   await page.getByText("Acme Labs", { exact: true }).waitFor();
   assert.equal(await page.locator("#link-account").getByRole("combobox").count(), 0);
+  await savedAccount.waitFor();
   await capture(page, "saved");
+  await savedAccount.click();
+  const removal = page.getByRole("dialog", { name: "Remove Slack from Runtap?" });
+  await removal.getByText("No current app links found.").waitFor();
+  await removal.getByText("To revoke consent as well, use the provider’s settings.").waitFor();
+  await capture(page, "saved-review");
+  await button(removal, "Cancel").click();
+  assert.deepEqual((await read(page, "accounts")).map(account => account.id), [original.bot]);
   await button(page, "Connect another").click();
   await page.getByLabel("Connection name", { exact: true }).waitFor();
   await button(page, "Change").click();
   await use.press("Enter");
   assert.deepEqual(await linked(all), original);
+  assert.equal(await savedAccount.count(), 0);
   console.log("PASS restored the named Slack connection with one keyboard action and no new provider authorization");
 
   await member.goto(origin + "/apps?app=team-slack&view=access");
@@ -220,7 +236,7 @@ export async function slackConsent(origin, page, member) {
   assert.deepEqual(await read(page, "provider-oauth/clients"), unrelated);
   console.log("PASS bot renewal and administrator handoff exclude an unrelated Slack app with an identical callback");
 
-  await page.goto(access);
+  await page.goto(access + "&purpose=slack");
   await unlink();
   await button(page, "Connect another").click();
   await page.getByLabel("Connection name", { exact: true }).fill("Team updates");
@@ -306,4 +322,14 @@ export async function slackConsent(origin, page, member) {
   assert.equal((await read(page, "apps/chat/accounts/reactions")).id, original.bot);
   assert.equal((await read(page, "apps/chat/accounts/slack")).id, second);
   console.log("PASS a nickname matching the workspace stays distinct from the default Slack account");
+
+  await page.goto(origin + "/apps?app=team-slack&view=access");
+  await button(page, "More actions").click();
+  await button(page, "Unlink account").click();
+  await page.getByRole("heading", { name: "Unlink account?", exact: true }).waitFor();
+  await button(page, "Unlink account").click();
+  await page.getByRole("heading", { name: "Shared Slack connection" }).waitFor();
+  assert.equal(await savedAccount.count(), 0);
+  assert.equal((await read(member, "accounts/" + teamBot.id + "/impact")).unlinked, true);
+  console.log("PASS only the account owner can review a saved Slack account after its last unlink");
 }

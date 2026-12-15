@@ -113,7 +113,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const jobResult = async (id) => (await wait(path + "/jobs/" + id, (view) => view.job.state === "completed")).result;
   const accounts = { personal: [work], shared: [team], archive: [] };
   const runs = async () => (await api(path + "/tools/history", "POST", {})).rows;
-  let series, pending, delayed, gate, digest, archive;
+  let series, pending, delayed, gate, digest, archive, archiveJob;
 
   async function checkSavedPlans() {
     const shared = await api(path + "/workflows", "POST", {
@@ -297,6 +297,8 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     assert.deepEqual(children.ids, [child.id]);
     archive = await connect("Archive", "archive");
     await select(work, archive);
+    const oneOff = await once("archive", true);
+    archiveJob = await firstJob(await api("mcp/requests/" + oneOff.request_id, "POST", { approve: true }));
     const digestProposal = await schedule({
       ...plan,
       name: "Archive digest",
@@ -572,7 +574,25 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
       .waitFor();
     await page.goto(dashboard);
   };
-  await api(path + "/accounts/inbox", "PUT", { unlink: work });
+  const removal = page.getByRole("dialog");
+  async function reviewUnlinked(slot, label, screenshot = slot) {
+    await page.goto(origin + "/apps?app=" + app + "&view=access&purpose=" + slot);
+    await page.getByRole("button", { name: "Unlink account " + label, exact: true }).click();
+    await page.getByRole("button", { name: "Review saved account" }).click();
+    await removal.getByText("No current app links found.").waitFor();
+    if (evidence) await removal.screenshot({ path: evidence + "/unlinked-" + screenshot + ".png" });
+  }
+  await reviewUnlinked("inbox", "Work");
+  const affected = await impact(work);
+  assert.equal(affected.unlinked, true);
+  assert.deepEqual(affected.schedules.map(item => [item.name, item.pinned]).sort(), [
+    ["Archive digest", true], ["Work report", true],
+  ]);
+  assert.equal(affected.pending_runs, true);
+  assert.match(await removal.innerText(), /relink/i);
+  assert.match(await removal.innerText(), /Archive digest/);
+  assert.match(await removal.innerText(), /Work report/);
+  await removal.getByRole("button", { name: "Cancel" }).click();
   await changedAccount("relink");
   assert.match((await api(delayedPath + "/approval", "GET", undefined, 409)).error, /Restore the original link/);
   await digestRow.getByText(/Restore the original account link/).waitFor();
@@ -601,7 +621,9 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   console.log("PASS the repair link opened the affected purpose, restored the pending review and ran no additional steps.");
   await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
   await changedAccount("replace");
-  assert.deepEqual((await impact(work)).schedules, [], "Old pins do not follow the replacement token");
+  const replacement = await impact(work);
+  assert.deepEqual(replacement.schedules, [], "Old pins do not follow the replacement token");
+  assert.equal(replacement.pending_runs, undefined);
   const unavailable = (await api("automations?id=" + digest.id))[0];
   assert.equal(unavailable.issue, "Account changed");
   assert.equal(unavailable.account_changed, true);
@@ -663,4 +685,43 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   console.log(
     "PASS token replacement and unlink stop unreviewed account substitution while pause and cancel remain available.",
   );
+  const pendingPath = path + "/jobs/" + archiveJob;
+  const original = await api(pendingPath + "/approval");
+  await reviewUnlinked("archive", "Archive");
+  const oneOffImpact = await impact(archive);
+  assert.deepEqual(oneOffImpact.schedules, []);
+  assert.equal(oneOffImpact.pending_runs, true);
+  assert.equal((await api(pendingPath)).job.account_change, "relink");
+  assert.match(await removal.innerText(), /pending run/i);
+  assert.match(await removal.innerText(), /new review/i);
+  await removal.getByRole("button", { name: "Remove account", exact: true }).click();
+  await removal.waitFor({ state: "hidden" });
+  assert.equal((await api(pendingPath)).job.account_change, "replace");
+  const recreated = await connect("Archive", "archive");
+  assert.equal((await impact(recreated)).pending_runs, undefined);
+  assert.match((await api(pendingPath + "/approve", "POST", { token: original.token }, 409)).error, /request a new run/);
+  console.log("PASS last unlink warns about pinned schedules and one-off runs. Recreating the account cannot restore a review.");
+
+  const queued = await api(path + "/jobs", "POST", {
+    tool: "report", input: {}, run_as: "personal", due_at: Date.now() + 3_600_000, approval_required: true,
+  });
+  const queuedPath = path + "/jobs/" + queued.id;
+  assert.equal(queued.state, "awaiting_approval");
+  assert.equal((await impact(recreated)).pending_runs, undefined);
+  await page.goto(origin + "/apps?app=" + app + "&view=runs&run=" + queued.id);
+  const queuedRow = page.locator("#run-" + queued.id);
+  await queuedRow.getByRole("button", { name: "Review run input" }).click();
+  await queuedRow.getByRole("button", { name: "Approve run" }).waitFor();
+  assert.match(await queuedRow.innerText(), /Archive/);
+  if (evidence) await queuedRow.screenshot({ path: evidence + "/one-time-review.png" });
+  await queuedRow.getByRole("button", { name: "Approve run" }).click();
+  await wait(queuedPath, ({ job }) => job.state === "pending");
+  await reviewUnlinked("archive", "Archive", "approved-run");
+  assert.equal((await impact(recreated)).pending_runs, true);
+  assert.match(await removal.innerText(), /pending run/i);
+  await removal.getByRole("button", { name: "Cancel" }).click();
+  await api(queuedPath, "DELETE", undefined, 204);
+  assert.equal((await impact(recreated)).pending_runs, undefined);
+  assert.deepEqual(await runs(), Array(3).fill(accounts));
+  console.log("PASS a one-time personal write pins its accounts only after approval and releases them on cancellation.");
 }

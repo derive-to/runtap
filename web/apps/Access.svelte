@@ -7,6 +7,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import { api, appPath, errorMessage } from "../api";
   import { session, pageSignal } from "../session.svelte";
+  import AccountEditor from "../access/AccountEditor.svelte";
   import ProviderClients from "../access/ProviderClients.svelte";
   import type { OAuth } from "./account";
   import { type App, type Failure, type Manifest, type Slot, displayName, labelsFor } from "./model";
@@ -18,6 +19,8 @@
     onSelect: (purpose: string) => void; onReset: () => void; onExplore?: (name:string) => void; onChanged: () => Promise<void>; onError: Failure;
   } = $props();
   let locked = $state(false);
+  let unlinked = $state<string>();
+  let removed = $state(0);
   let sharing = $state(false);
   const slots = $derived(Object.entries(manifest?.accounts ?? {}).filter(([, slot]) => slot.scope === "personal" || app.editable));
   const names = $derived(labelsFor(slots.map(([key]) => key)));
@@ -44,6 +47,10 @@
   const slot = $derived(target || requestedTool ? slots.find(([name]) => name === target) : slots[0]);
   const available = $derived(manifest?.tools.filter(tool => tool.readOnly && manifest?.connections?.[tool.name] === "no_account") ?? []);
   const purpose = $derived(manifest?.tools.filter(tool => slot && tool.network?.accounts.includes(slot[0])) ?? []);
+
+  $effect(() => {
+    if (resumed) unlinked = undefined;
+  });
 
   $effect(() => {
     const state = manifest?.connections?.[requestedTool];
@@ -110,8 +117,13 @@
       {:else if manifest.bot}
         {#key JSON.stringify([manifest.digest, target, manifest.bot.map(p => [p.name, p.installation, p.owned])])}
           <BotPermissions app={app.id} service={app.name ?? manifest.name ?? app.id} {manifest}
-            permissions={manifest.bot} {target} {resumed} bind:locked {onChanged} {onReset} {onError}/>
+            permissions={manifest.bot} {target} resumed={resumed + removed} bind:locked bind:unlinked {onChanged} {onReset} {onError}/>
         {/key}
+        <AccountEditor {unlinked} {locked} {onError} onSaved={async () => {
+          unlinked = undefined;
+          removed++;
+          await onChanged();
+        }}/>
       {:else}
         <h3>{slot[1].scope === "app" ? "Shared account" : "Personal account"}</h3>
         <p class="text-sm leading-relaxed text-muted-foreground">{slot[1].scope === "app" ? "Anyone who can use this app can use this account." : "For you and the agents you allow."} Requests go to <bdi class="text-foreground">{slot[1].origin}</bdi>.</p>

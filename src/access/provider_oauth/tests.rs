@@ -257,6 +257,9 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
 
     let actor = &host.owner.principal;
     let id = registered["id"].as_str().unwrap();
+    let path = format!("/api/accounts/{id}/impact");
+    let impact = || host.request(Method::GET, &path, Some(&host.owner), ORIGIN, Value::Null);
+    assert_eq!(impact().await.1["unlinked"], true);
     host.accounts.register_app("receiver", actor).unwrap();
     let mut slot = Slot {
         name: "target",
@@ -268,6 +271,22 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
     host.accounts
         .link("receiver", actor, &slot, Some(id))
         .unwrap();
+    assert_eq!(
+        impact().await.1,
+        json!({"integrations": [], "schedules": [], "partial": true})
+    );
+    let remove_if_unused = format!("/api/accounts/{id}?unlinked=true");
+    let remove = || {
+        host.request(
+            Method::DELETE,
+            &remove_if_unused,
+            Some(&host.owner),
+            ORIGIN,
+            Value::Null,
+        )
+    };
+    assert_eq!(remove().await.0, StatusCode::CONFLICT);
+    assert_eq!(host.accounts.list(actor).unwrap().len(), 1);
     for provider in [
         "https://provider.test",
         "https://provider.test#path:other",
@@ -306,6 +325,10 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
         .await;
     assert_eq!(response.0, StatusCode::BAD_REQUEST);
     assert_eq!(host.accounts.list(actor).unwrap().len(), 1);
+    slot.provider = "https://provider.test#path:bot";
+    host.accounts.link("receiver", actor, &slot, None).unwrap();
+    assert_eq!(remove().await.0, StatusCode::NO_CONTENT);
+    assert!(host.accounts.list(actor).unwrap().is_empty());
 }
 
 #[tokio::test]

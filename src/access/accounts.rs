@@ -895,11 +895,16 @@ impl Accounts {
     }
 
     pub fn revoke(&self, owner: &Principal, id: &str) -> Result<()> {
-        let deleted = self.db.lock().map_err(|_| AccountError::Store)?.execute(
-            "DELETE FROM provider_accounts WHERE id=?1 AND owner=?2",
-            params![id, owner.subject()],
+        allowed(self.remove_owned(owner, id, false)?)
+    }
+
+    pub(super) fn remove_owned(&self, owner: &Principal, id: &str, unlinked: bool) -> Result<bool> {
+        let deleted = self.db()?.execute(
+            "DELETE FROM provider_accounts WHERE id=?1 AND owner=?2
+             AND (NOT ?3 OR NOT EXISTS (SELECT 1 FROM account_links WHERE account=?1))",
+            params![id, owner.subject(), unlinked],
         )?;
-        allowed(deleted == 1)
+        Ok(deleted == 1)
     }
 
     pub(crate) fn linked_accounts(

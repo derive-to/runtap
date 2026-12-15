@@ -160,6 +160,34 @@ async function checkResultPolicy({ api, authorize, owner, page }, work, home) {
   }
 }
 
+async function reviewPersonalWorkflow({ api, page, origin }, work) {
+  const base = "apps/" + sourceApp;
+  const direct = await api(base + "/workflow-runs", "POST", { workflow: "daily", input: {} });
+  const path = base + "/workflow-runs/" + direct.id;
+  const { review } = await waitFor(api, path, row => row.review);
+  const action = base + "/jobs/" + review.id + "/approval";
+  const original = await api(action);
+  assert.deepEqual(original.accounts.map(account => account.label), ["Work"]);
+  await page.goto(origin + "/apps?app=" + sourceApp + "&view=access");
+  await page.getByRole("button", { name: "Unlink account Work", exact: true }).click();
+  await page.getByRole("button", { name: "Review saved account" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("No current app links found.").waitFor();
+  if (process.env.RUNTAP_MCP_BROWSER_EVIDENCE) {
+    await dialog.screenshot({ path: process.env.RUNTAP_MCP_BROWSER_EVIDENCE + "/unlinked-workflow.png" });
+  }
+  assert.match((await api(action, "GET", undefined, 409)).error, /Restore the original account/);
+  const impact = "accounts/" + work + "/impact";
+  assert.equal((await api(impact)).pending_runs, true);
+  assert.match(await dialog.innerText(), /pending run/i);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await api(base + "/accounts/inbox", "PUT", { account: work });
+  assert.equal((await api(action)).token, original.token);
+  await api(path, "DELETE");
+  assert.equal((await api(impact)).pending_runs, undefined);
+  console.log("PASS a personal workflow waiting for step approval warns on unlink and recovers its original review on relink.");
+}
+
 async function checkLineage(session, subject) {
   const { api, authorize, owner } = session;
   const app = sourceApp;
@@ -169,6 +197,7 @@ async function checkLineage(session, subject) {
     return id;
   };
   const work = await connect("Work");
+  await reviewPersonalWorkflow(session, work);
   const home = await connect("Personal");
   const { client, select } = await authorize("Report agent", { workspace: true }, { app, account: work });
   const use = async (tool, input = {}) => {
@@ -239,15 +268,15 @@ export async function authoredChildren({ browser, page, origin, profileDatabase 
       await owner(base + "/members/" + invite.id, "PUT", { role: "user" });
     }
     const session = dashboardSession(member, origin);
-    await checkLineage({ ...session, owner, page: member }, invite.id);
+    await checkLineage({ ...session, owner, page: member, origin }, invite.id);
     await checkResultAccess(session);
-    await blockedChild(member, session, origin, profileDatabase);
+    await blockedChild(member, { ...session, owner, subject: invite.id }, origin, profileDatabase);
   } finally {
     await member.close();
   }
 }
 
-async function blockedChild(page, { api, authorize }, origin, profileDatabase) {
+async function blockedChild(page, { api, authorize, owner, subject }, origin, profileDatabase) {
   const app = "outgoing";
   const base = "apps/" + app;
   const code = `import {defineApp,workflow} from "@runtap/sdk";
@@ -292,6 +321,15 @@ async function blockedChild(page, { api, authorize }, origin, profileDatabase) {
     const action = base + "/jobs/" + review.id;
     assert.notEqual(review.id, child.id);
     const decision = await api(action + "/approval");
+    const impact = "accounts/" + id + "/impact";
+    const destination = "apps/" + targetApp + "/members/" + subject;
+    await owner(impact, "GET", undefined, 404);
+    assert.equal((await api(impact)).pending_runs, true);
+    await owner(destination, "PUT", { role: null });
+    assert.equal((await api(impact)).pending_runs, undefined);
+    await owner(destination, "PUT", { role: "user" });
+    assert.equal((await api(impact)).pending_runs, true);
+    console.log("PASS account impact hides pending steps and child reviews when a destination becomes inaccessible.");
     const gate = flow.steps[1].id;
     const inspect = () => api(base + "/jobs/" + gate + "/approval");
     const ready = await inspect();
@@ -314,6 +352,7 @@ async function blockedChild(page, { api, authorize }, origin, profileDatabase) {
     assert.equal((await inspect()).blocked_step, undefined);
     console.log("PASS a healthy step stays reviewable when a later app with no accounts is unavailable.");
     await api("accounts/" + id, "PUT", { token: token() });
+    assert.equal((await api(impact)).pending_runs, undefined);
     const inbox = (await api("mcp/pending")).jobs.find((job) => job.id === review.id);
     assert.equal(inbox.account_change, "replace");
     const steps = (await api(route)).steps;

@@ -144,6 +144,13 @@ try {
     await accounts.getByRole("button", { name: "Unlink account Browser", exact: true }).click();
     await accounts.getByRole("button", { name: "Unlink account Browser", exact: true }).waitFor({ state: "detached" });
     await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
+    await page.getByRole("button", { name: "Review saved account" }).click();
+    const removal = page.getByRole("dialog", { name: "Remove Browser from Runtap?" });
+    await removal.getByRole("button", { name: "Remove account", exact: true }).click();
+    await page.getByText("Account removed from Runtap.", { exact: true }).waitFor();
+    await removal.waitFor({ state: "hidden" });
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
+    assert.equal(await page.getByRole("option", { name: "Browser", exact: true }).count(), 0);
     console.log("Chromium added a third personal link, showed its authenticated identity, reopened the app and removed that link while keeping the other two.");
 
     await page.setViewportSize({ width: 360, height: 800 });

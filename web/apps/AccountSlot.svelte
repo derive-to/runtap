@@ -18,6 +18,7 @@
   } = $props();
 
   let editor: AccountEditor;
+  let unlinked = $state<string>();
   let target = $state("");
   let loading = $state(true);
   let adding = $state(false);
@@ -54,6 +55,7 @@
   let lastResume = -1;
 
   async function load(check?: string, preserve = false) {
+    unlinked = undefined;
     lookup?.abort();
     lookup = new AbortController();
     const read = AbortSignal.any([signal, lookup.signal]);
@@ -132,14 +134,15 @@
   async function update(data: { account: string | null } | { unlink: string } | { add: string } | { default: string }, check?: string) {
     if (locked || loading || stale) return;
     locked = true;
+    const removed = "unlink" in data ? data.unlink : "account" in data && data.account === null ? current : undefined;
     try {
       await api(path, "PUT", { ...data, version, expected_link: expectedLink }, signal);
       if (signal.aborted) return;
       await changed(check);
       if (!signal.aborted && !failed) {
-        const unlinked = "unlink" in data || ("account" in data && data.account === null);
+        if (removed && owned.has(removed)) unlinked = removed;
         const purpose = definition.purpose ? ` for “${definition.purpose}”` : "";
-        session.message = unlinked ? `Account unlinked${purpose}. It’s still saved in Runtap.` : "Account link updated.";
+        session.message = removed ? `Account unlinked${purpose}. It’s still saved in Runtap.` : "Account link updated.";
       }
     } catch (error) {
       linkError(error);
@@ -198,7 +201,7 @@
   }
 </script>
 
-<AccountEditor bind:this={editor} onSaved={item => changed(item.id)} {onError} />
+<AccountEditor bind:this={editor} {unlinked} {locked} onSaved={item => changed(item.id)} {onError} />
 
 {#snippet health(link: AccountLink)}
   {@const account = owned.get(link.id)}
