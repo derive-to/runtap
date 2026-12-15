@@ -20,11 +20,24 @@ pub(crate) enum SlackPermission {
 }
 
 impl AccountSlot {
+    pub(crate) fn shares_bot(&self, other: &Self) -> bool {
+        let family = |slot: &Self| {
+            if !slot.shared_bot() {
+                return None;
+            }
+            slot.oauth.as_ref()?.family(&slot.origin).ok()
+        };
+        self.provider() != other.provider()
+            && family(self).is_some_and(|key| family(other).as_ref() == Some(&key))
+    }
+
+    pub(crate) fn shared_bot(&self) -> bool {
+        self.scope == AccountScope::App && !self.many && self.slack_permission().is_some()
+    }
+
     pub(crate) fn slack_permission(&self) -> Option<SlackPermission> {
         let oauth = self.oauth.as_ref()?;
-        if self.scope != AccountScope::App
-            || self.many
-            || self.origin != "https://slack.com"
+        if self.origin != "https://slack.com"
             || !oauth.grant.is_code()
             || oauth.authorization_endpoint.as_deref()
                 != Some("https://slack.com/oauth/v2/authorize")

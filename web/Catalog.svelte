@@ -316,7 +316,7 @@
                 <div class="mt-auto [&>.installation+.installation]:border-t">
                   {#each matches as app (app.id)}
                     {@const connection = app.connection}
-                    {@const needsAccount = connection && (connection.linked < connection.total || connection.reconnect > 0)}
+                    {@const needsAccount = connection && (connection.linked < (connection.optional ? 1 : connection.total) || connection.reconnect > 0)}
                     <div class="installation flex flex-wrap items-center justify-between gap-1 py-2 first:pt-0 last:pb-0">
                       {#if tool}
                         {@const label = displayName(tool)}
@@ -326,7 +326,7 @@
                       {/if}
                       <Button variant={tool || needsAccount ? "ghost" : "outline"} size="sm" href={app.page && !session.user?.restoring ? appPageUrl(app.id) : appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
                       {#if connection?.total}
-                        <Button size="sm" variant={!tool && needsAccount ? "outline" : "ghost"} href={tool ? toolUrl(app.id, tool, "access") : appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
+                        <Button size="sm" variant={!tool && needsAccount ? "outline" : "ghost"} href={tool ? toolUrl(app.id, tool, "access") : appUrl(app.id)+"&view=access"}>{tool && connection.optional && !needsAccount ? "Review access" : connectionLabel(connection)}</Button>
                       {/if}
                       {#if app.catalog && newer(entry.release,app.catalog.release)}
                         <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { app, tool })}>Review update</Button>

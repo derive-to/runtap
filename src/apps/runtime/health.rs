@@ -199,7 +199,7 @@ impl HealthCapabilities {
             }
             headers.insert(
                 name,
-                HeaderValue::from_str(&value).map_err(|_| NetworkError::Destination)?,
+                HeaderValue::from_str(value).map_err(|_| NetworkError::Destination)?,
             );
         }
         self.provider_status

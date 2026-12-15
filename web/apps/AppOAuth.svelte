@@ -13,9 +13,9 @@
   import type { Failure } from "./model";
   import type { Account, AccountLink, OAuth } from "./account";
 
-  let { path, name, purpose, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError }: {
+  let { path, name, purpose, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError, include, pending }: {
     path: string; name: string; purpose?: string; service: string; request: string; refresh: () => Promise<void>; setup?: string; target: string; locked?: boolean; options: OAuth; display: (account: AccountLink) => string;
-    linked: AccountLink[]; many?: boolean; shared: boolean;
+    linked: AccountLink[]; many?: boolean; shared: boolean; include?: string[]; pending: boolean;
     onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
   const machine = $derived(options.grant === "client_credentials");
@@ -28,7 +28,8 @@
   let manual = $state(false);
   let client = $state(untrack(() => choices.length > 1 ? "choose" : choices[0]?.id ?? (options.automatic ? "automatic" : "")));
   const selected = $derived(choices.find(item => item.id === client));
-  const missing = $derived(!machine && !available && !manual && !localOwner);
+  const updatingBot = $derived(!!include && !!target);
+  const missing = $derived(!machine && !available && !manual && (!localOwner || updatingBot));
   let keepDefault = $state(false);
   const current = $derived(many ? undefined : linked.find(account => !account.alternative));
   const existing = $derived(linked.find(account => account.id === target));
@@ -43,14 +44,17 @@
   const provider = $derived(endpoint ? new URL(endpoint).host : options.origin);
   const recipient = $derived(exchange && new URL(exchange).host);
   const signal = pageSignal();
+  const action = $derived(machine ? "Connect service account" : updatingBot ? "Update Slack access"
+    : client ? "Connect " + service : "Continue to provider");
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();
-    if (locked || client === "choose" || missing || (!target && !label.trim())) return;
+    if (locked || pending || client === "choose" || missing || (!target && !label.trim())) return;
     locked = true;
     try {
       const result = await api<{ authorization_url: string } | { account: Account }>(path, "POST", {
         version: options.version,
+        include,
         configuration: options.configuration,
         return_tool: new URLSearchParams(location.search).get("tool"),
         expected_link: reviewed?.id ?? "",
@@ -68,15 +72,20 @@
   }
 </script>
 
-<div id="connect-custom-provider" class="grid min-w-0 gap-3 border-t pt-3">
+<div id="connect-custom-provider" class="grid min-w-0 gap-3 border-t pt-3" inert={pending} aria-busy={pending}>
   {#if configuring}
     <h3>Set up {service}</h3>
     {#if setup}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
-    <ProviderClients guide={options} onSaved={refresh} onCancel={() => configuring = false} />
+    {#key options.configuration}
+      <ProviderClients guide={options} onSaved={refresh} onCancel={() => configuring = false} />
+    {/key}
   {:else if missing}
     {#if session.operator}
-      <p class="text-sm leading-relaxed">Set up {service} once so people can connect their own accounts.</p>
-      <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>Set up for workspace</Button>
+      <p class="text-sm leading-relaxed">
+        {#if include}{target ? "Review the additional permissions for the same bot." : "Set up one Slack app for the selected permissions. You’ll need an HTTPS callback URL."}
+        {:else}Set up {service} once so people can connect their own accounts.{/if}
+      </p>
+      <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>{include && target ? "Review bot setup" : "Set up for workspace"}</Button>
     {:else}
       <p class="text-sm leading-relaxed">{#if purpose}“<bdi>{purpose}</bdi>”{:else}<bdi>{service}</bdi>{/if} isn’t available to you yet. Send <a class="font-medium underline underline-offset-2" href={request}>this setup link</a> to your workspace administrator.</p>
       <div class="flex flex-wrap items-center gap-2 max-sm:[&_button]:flex-1">
@@ -91,7 +100,7 @@
   {:else}
     <form method="post" onsubmit={connect}>
       {#if client && client !== "choose"}
-        <p class="text-sm leading-relaxed">Sign in at <bdi class="font-medium">{provider}</bdi> to review the permissions {service} needs.</p>
+        <p class="text-sm leading-relaxed">Review the requested permissions on <bdi class="font-medium">{provider}</bdi>.</p>
       {/if}
       {#if !client}
         <h3>{machine ? "Connect a service account" : "Connect with OAuth"}</h3>
@@ -109,7 +118,7 @@
       {#if choices.length > 1}
         {@render setups()}
       {/if}
-      {#if options.accounts.length}
+      {#if !include && options.accounts.length}
         <Label for="custom-oauth-target">Account</Label>
         <NativeSelect id="custom-oauth-target" bind:value={target}>
           <option value="">Connect a new account</option>
@@ -132,7 +141,7 @@
         <p role="status">Connecting {target ? "the selected account" : "a new account"} replaces <bdi>{display(current)}</bdi> {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
       {/if}
       <div class="actions">
-        <Button type="submit" class="max-sm:w-full" disabled={locked || client === "choose" || (!target && !label.trim())}>{locked ? "Connecting…" : machine ? "Connect service account" : client ? "Connect " + service : "Continue to provider"}</Button>
+        <Button type="submit" class="max-sm:w-full" disabled={locked || client === "choose" || (!target && !label.trim())}>{locked ? "Connecting…" : action}</Button>
         {#if manual}
           <Button type="button" variant="outline" disabled={locked} onclick={() => { manual = false; secret = ""; clientId = ""; }}>Cancel</Button>
         {/if}
@@ -151,7 +160,7 @@
         </details>
       {/if}
     </form>
-    {#if session.operator && !machine && !manual}
+    {#if session.operator && !machine && !manual && !(include && available)}
       <Button type="button" variant="link" class="h-auto justify-self-start p-0" disabled={locked} onclick={() => {
         secret = clientId = "";
         configuring = true;

@@ -164,6 +164,7 @@
     tool = detail?.tool ?? tool;
     const url = new URL(location.href);
     url.searchParams.set("view", view);
+    url.searchParams.delete("permissions");
     if (view === "access" && purpose) url.searchParams.set("purpose", purpose);
     else url.searchParams.delete("purpose");
     if (tool && (view === "tools" || view === "access")) url.searchParams.set("tool", tool);

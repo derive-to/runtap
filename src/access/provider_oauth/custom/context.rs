@@ -1,11 +1,15 @@
 use super::super::{
     Error, Result, Target, digest,
-    server::{Discovery, OAuthAccount, reject_host_origin},
+    server::{Discovery, OAuthAccount, endpoint, reject_host_origin},
 };
 use crate::{
     access::{
         AccountError, Principal,
-        accounts::{LinkedAccount, require_current_browser_session},
+        accounts::{
+            LinkedAccount, OAuthConsent,
+            provider_clients::{Audience, ClientAccess},
+            require_current_browser_session,
+        },
         web::slot_for,
     },
     runner::{AccountScope, AccountSlot},
@@ -79,18 +83,10 @@ impl AppAccount {
         let mut included = Vec::new();
         for name in include {
             let other = definition(name)?;
-            if slot.slack_permission().is_none()
-                || other.slack_permission().is_none()
-                || other.provider() == slot.provider()
+            if !slot.shares_bot(&other)
                 || included
                     .iter()
                     .any(|p: &Permission| p.slot.provider() == other.provider())
-                || oauth.family(&slot.origin)?
-                    != other
-                        .oauth
-                        .as_ref()
-                        .ok_or(Error::Rejected)?
-                        .family(&other.origin)?
             {
                 return Err(AccountError::Invalid.into());
             }
@@ -128,11 +124,12 @@ impl AppAccount {
         if expected.is_some_and(|id| self.reviewed_link(target).unwrap_or_default() != id) {
             return Err(Error::ConfigurationChanged);
         }
-        if self.slot.slack_permission().is_some() {
+        if self.slot.shared_bot() {
             let matches = |id: &str| matches!(target, Target::Existing(account) if account == id);
-            if self.single_link().is_some_and(|id| !matches(id))
-                || matches!(target, Target::New(_))
-                    && self.included.iter().any(|entry| entry.linked.is_some())
+            if self.single_link().is_some_and(|id| {
+                !matches(id) && (expected != Some(id) || !self.included.is_empty())
+            }) || matches!(target, Target::New(_))
+                && self.included.iter().any(|entry| entry.linked.is_some())
             {
                 return Err(Error::ConfigurationChanged);
             }
@@ -172,6 +169,59 @@ impl AppAccount {
             .iter()
             .map(|item| (item.name.clone(), item.linked.clone()))
             .collect()
+    }
+
+    pub(super) fn consent<'a>(
+        &'a self,
+        target: &'a Target,
+        client_revision: Option<(&'a str, i64, &'a ClientAccess)>,
+    ) -> Result<OAuthConsent<'a>> {
+        let declaration = self.declaration()?;
+        Ok(OAuthConsent {
+            additional: self.additional,
+            app: &self.app,
+            linked: self.reviewed_link(target),
+            slot: slot_for(&self.name, &self.slot),
+            bot: self.slot.shared_bot(),
+            included: self
+                .included
+                .iter()
+                .map(|entry| (slot_for(&entry.name, &entry.slot), entry.linked.as_deref()))
+                .collect(),
+            target,
+            client_revision,
+            allowed_origins: &declaration.allowed_origins,
+            family: declaration.family(&self.slot.origin)?,
+        })
+    }
+
+    pub(super) fn requested_access(&self) -> Result<ClientAccess> {
+        let declaration = self.declaration()?;
+        let resource = &self.slot.origin;
+        let profile_origin = declaration
+            .profile_endpoint
+            .as_deref()
+            .map(endpoint)
+            .transpose()?
+            .map(|url| url.origin().ascii_serialization());
+        let mut scopes = declaration.scopes.clone();
+        for permission in &self.included {
+            scopes.extend_from_slice(
+                &permission
+                    .slot
+                    .oauth
+                    .as_ref()
+                    .ok_or(Error::Rejected)?
+                    .scopes,
+            );
+        }
+        scopes.sort_unstable();
+        Ok(ClientAccess {
+            resource: resource.clone(),
+            profile_origin,
+            scopes,
+            audience: Audience::Private,
+        })
     }
 
     pub(super) fn declaration(&self) -> Result<&OAuthAccount> {

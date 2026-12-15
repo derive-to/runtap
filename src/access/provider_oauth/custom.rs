@@ -18,9 +18,7 @@ use crate::{
         Account, AccountError, Principal,
         accounts::{
             OAuthConsent,
-            provider_clients::{
-                Audience, Authentication, ClientAccess, CreateClient, validate_client_id,
-            },
+            provider_clients::{Audience, Authentication, CreateClient, validate_client_id},
         },
         web::slot_for,
     },
@@ -87,7 +85,16 @@ struct Automatic {
 }
 
 #[derive(Serialize)]
+struct Bot {
+    account: String,
+    grants: Vec<String>,
+    clients: Vec<String>,
+}
+
+#[derive(Serialize)]
 pub(super) struct Options {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bots: Vec<Bot>,
     version: String,
     configuration: String,
     registration_endpoint: Option<String>,
@@ -152,6 +159,7 @@ pub(super) async fn options<'a>(
     let configuration = account.review_key(&discovery);
     let registration_endpoint = discovery.registration_endpoint.as_ref().map(Url::to_string);
     let server = discovery.server;
+    let mut bots = Vec::new();
     let grant = if declaration.grant == GrantKind::ClientCredentials {
         GrantOptions::ClientCredentials {
             token_endpoint: server.token_endpoint,
@@ -163,6 +171,29 @@ pub(super) async fn options<'a>(
         let clients = state
             .accounts
             .provider_clients(actor, Some((&server, &request)))?;
+        if account.slot.shared_bot() {
+            for existing in &reusable_accounts {
+                for (id, grants) in state.accounts.bot_grants(actor, &existing.id)? {
+                    if existing
+                        .grants
+                        .iter()
+                        .any(|key| key == account.slot.provider())
+                        && !grants.iter().any(|key| key == account.slot.provider())
+                    {
+                        continue;
+                    }
+                    bots.push(Bot {
+                        account: existing.id.clone(),
+                        grants,
+                        clients: clients
+                            .iter()
+                            .filter(|client| client.client_id == id)
+                            .map(|client| client.id.clone())
+                            .collect(),
+                    });
+                }
+            }
+        }
         let mut eligible = Vec::new();
         for client in clients {
             if !client.automatic || declaration.allowed_origins.is_empty() {
@@ -191,6 +222,7 @@ pub(super) async fn options<'a>(
         }
     };
     Ok(Options {
+        bots,
         client_authentication: declaration.client_authentication,
         profile_endpoint: declaration.profile_endpoint.clone(),
         provider: account.slot.provider().into(),
@@ -426,10 +458,21 @@ impl ProviderOAuth {
                 (PendingClient::Entered(credentials), client_id)
             }
         };
-        if account.slot.slack_permission().is_some()
+        if account.slot.shared_bot()
             && let Target::Existing(id) = &target
         {
-            state.accounts.check_bot_client(actor, id, &client_id)?;
+            let grants = state.accounts.bot_grants(actor, id)?;
+            if !grants.contains_key(&client_id)
+                || grants.iter().any(|(client, providers)| {
+                    *client != client_id
+                        && providers.iter().any(|key| {
+                            key == account.slot.provider()
+                                || account.included.iter().any(|p| p.slot.provider() == key)
+                        })
+                })
+            {
+                return Err(AccountError::IdentityMismatch.into());
+            }
         }
         let scopes = scopes.join(declaration.scope_separator.as_str());
         let resource = client.resource_indicator(&account.slot.origin);
@@ -670,11 +713,17 @@ impl ProviderOAuth {
                     verifier: &flow.verifier,
                     redirect: &flow.redirect,
                 },
-                context.slot.slack_permission().is_some()
+                context.slot.shared_bot()
                     || matches!(flow.target, Target::Existing(_))
                         && pending.grant_revision.is_none(),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                Error::UnexpectedPermissions if context.slot.shared_bot() => {
+                    Error::UnexpectedSlackPermissions
+                }
+                other => other,
+            })?;
         let account = self.save_custom_account(
             state,
             actor,
@@ -683,6 +732,22 @@ impl ProviderOAuth {
             pending.grant_revision,
             bundle,
         )?;
+        if context.slot.shared_bot()
+            && let Some(previous) = pending.linked
+            && previous != account.id
+        {
+            crate::access::web::switch_bot(
+                state.clone(),
+                actor.clone(),
+                pending.app.clone(),
+                pending.slot.clone(),
+                pending.version,
+                previous,
+                account.id.clone(),
+            )
+            .await
+            .map_err(|_| Error::ConfigurationChanged)?;
+        }
         Ok(Connected {
             account,
             app: pending.app,
@@ -712,61 +777,6 @@ impl ProviderOAuth {
                 AccountError::StaleApproval => Error::ConfigurationChanged,
                 other => other.into(),
             })
-    }
-}
-
-impl AppAccount {
-    fn consent<'a>(
-        &'a self,
-        target: &'a Target,
-        client_revision: Option<(&'a str, i64, &'a ClientAccess)>,
-    ) -> Result<OAuthConsent<'a>> {
-        let declaration = self.declaration()?;
-        Ok(OAuthConsent {
-            additional: self.additional,
-            app: &self.app,
-            linked: self.reviewed_link(target),
-            slot: slot_for(&self.name, &self.slot),
-            bot: self.slot.slack_permission().is_some(),
-            included: self
-                .included
-                .iter()
-                .map(|entry| (slot_for(&entry.name, &entry.slot), entry.linked.as_deref()))
-                .collect(),
-            target,
-            client_revision,
-            allowed_origins: &declaration.allowed_origins,
-            family: declaration.family(&self.slot.origin)?,
-        })
-    }
-
-    fn requested_access(&self) -> Result<ClientAccess> {
-        let declaration = self.declaration()?;
-        let resource = &self.slot.origin;
-        let profile_origin = declaration
-            .profile_endpoint
-            .as_deref()
-            .map(endpoint)
-            .transpose()?
-            .map(|url| url.origin().ascii_serialization());
-        let mut scopes = declaration.scopes.clone();
-        for permission in &self.included {
-            scopes.extend_from_slice(
-                &permission
-                    .slot
-                    .oauth
-                    .as_ref()
-                    .ok_or(Error::Rejected)?
-                    .scopes,
-            );
-        }
-        scopes.sort_unstable();
-        Ok(ClientAccess {
-            resource: resource.clone(),
-            profile_origin,
-            scopes,
-            audience: Audience::Private,
-        })
     }
 }
 

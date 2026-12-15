@@ -216,6 +216,39 @@ async fn link(
     Path((id, slot)): Path<(String, String)>,
     Json(input): Json<Link>,
 ) -> Reply<StatusCode> {
+    apply_link(state, actor, id, slot, input).await
+}
+
+pub(super) async fn switch_bot(
+    state: HostState,
+    actor: Principal,
+    app: String,
+    slot: String,
+    version: String,
+    previous: String,
+    account: String,
+) -> Reply<StatusCode> {
+    apply_link(
+        state,
+        actor,
+        app,
+        slot,
+        Link {
+            version: Some(version),
+            expected_link: Some(previous),
+            change: LinkChange::Account(Some(account)),
+        },
+    )
+    .await
+}
+
+async fn apply_link(
+    state: HostState,
+    actor: Principal,
+    id: String,
+    slot: String,
+    input: Link,
+) -> Reply<StatusCode> {
     let _change = state.lock_app_lifecycle(&id).await;
     let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
     if input

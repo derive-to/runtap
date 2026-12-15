@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    access::{AccountError, Accounts, Caller, HealthCheck, HealthState, Slot, SlotScope},
+    access::{
+        AccountError, Accounts, Caller, HealthCheck, HealthState, LinkedAccount, Slot, SlotScope,
+    },
     runner::{AccountSlot, ToolDefinition},
 };
 
@@ -54,10 +56,21 @@ pub(crate) struct Connections {
     total: usize,
     linked: usize,
     reconnect: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    optional: bool,
+    #[serde(skip)]
+    pub(crate) bot: Vec<BotPermission>,
     #[serde(skip)]
     pub(crate) tools: BTreeMap<String, Connection>,
     #[serde(skip)]
     pub(crate) replacements: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct BotPermission {
+    name: String,
+    account: Option<LinkedAccount>,
+    reconnect: bool,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +93,22 @@ pub(super) fn personal_slot<'a>(
 }
 
 impl Requirements {
+    fn shared_bot(&self) -> bool {
+        let mut slots = self.accounts.values();
+        let Some(first) = slots.next() else {
+            return false;
+        };
+        (2..=3).contains(&self.accounts.len())
+            && slots.all(|slot| first.shares_bot(slot))
+            && self
+                .accounts
+                .values()
+                .map(AccountSlot::slack_permission)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == self.accounts.len()
+    }
+
     pub(crate) fn personal_slot(&self, name: &str) -> Option<Slot<'_>> {
         personal_slot(&self.accounts, self.tools.iter().find(|t| t.name == name)?)
     }
@@ -134,7 +163,10 @@ impl Requirements {
             Caller::Agent(agent) => agent.principal(),
             Caller::Background | Caller::Selected(..) => return Err(AccountError::Forbidden),
         };
-        let mut result = Connections::default();
+        let mut result = Connections {
+            optional: editable && matches!(caller, Caller::User(_)) && self.shared_bot(),
+            ..Default::default()
+        };
         let mut states = BTreeMap::new();
         for (name, declaration) in &self.accounts {
             let slot = Slot::for_account(name, declaration);
@@ -143,9 +175,15 @@ impl Requirements {
                 continue;
             }
             result.total += 1;
-            let ids = match accounts.linked_account_ids(app, caller, &slot) {
-                Err(AccountError::OutsideConnection) => Vec::new(),
-                other => other?,
+            let mut linked = None;
+            let ids = if result.optional {
+                linked = accounts.linked_accounts(app, actor, &slot)?.pop();
+                linked.iter().map(|link| link.id.clone()).collect()
+            } else {
+                match accounts.linked_account_ids(app, caller, &slot) {
+                    Err(AccountError::OutsideConnection) => Vec::new(),
+                    other => other?,
+                }
             };
             let state = if ids.is_empty() {
                 if matches!(caller, Caller::Agent(_)) {
@@ -191,8 +229,18 @@ impl Requirements {
                     Connected
                 }
             };
+            if result.optional {
+                result.bot.push(BotPermission {
+                    name: name.clone(),
+                    account: linked,
+                    reconnect: state == Reconnect,
+                });
+            }
             states.insert(name.as_str(), state);
         }
+        result
+            .bot
+            .sort_by_key(|item| self.accounts[&item.name].slack_permission());
         for tool in &self.tools {
             let state = self.state(tool, |name| states[name]);
             result.tools.insert(tool.name.clone(), state);

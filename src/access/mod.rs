@@ -20,7 +20,8 @@ pub use accounts::{
     Account, AccountError, Accounts, AppRole, Caller, ResolvedAccount, Slot, SlotScope, VaultKey,
 };
 pub(crate) use accounts::{
-    AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, PersonalLabels, ReviewLink,
+    AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, LinkedAccount,
+    PersonalLabels, ReviewLink,
 };
 pub(crate) use accounts::{AppAccess, can_use};
 pub(crate) use accounts::{

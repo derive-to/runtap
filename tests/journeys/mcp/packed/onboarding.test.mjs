@@ -407,20 +407,29 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   await button("Tools").click();
   await tool.selectOption("get_conversation");
   await button("Connect account").click();
-  const purpose = page.getByLabel("Account purpose", {exact:true});
-  await purpose.waitFor();
-  assert.equal(await purpose.inputValue(), "slack");
+  const permissions = ["Read conversations", "Post and edit messages", "Add reactions"]
+    .map(name => page.getByRole("checkbox", { name, exact: true }));
+  async function checkPermissions(...expected) {
+    for (const permission of permissions) await permission.waitFor();
+    assert.deepEqual(await Promise.all(permissions.map(box => box.isChecked())), expected);
+  }
+  await checkPermissions(true, false, false);
   assert.equal(new URL(page.url()).searchParams.get("purpose"), "slack");
   await page.reload();
-  await purpose.waitFor();
-  assert.equal(await purpose.inputValue(), "slack");
+  await checkPermissions(true, false, false);
   await button("Tools").click();
   await tool.selectOption("post_message");
   await button("Connect account").click();
-  await purpose.waitFor();
-  assert.equal(await purpose.inputValue(), "publishing");
+  await checkPermissions(false, true, false);
+  assert.equal(new URL(page.url()).searchParams.get("purpose"), "publishing");
   await page.getByRole("heading", { name: "Shared account", exact: true }).waitFor();
-  await page.getByText(/Publishing requests chat:write /).waitFor();
+  const scopes = page.locator("#custom-oauth-details");
+  await scopes.filter({hasText: /requests chat:write from slack.com/}).waitFor();
+  await permissions[0].check();
+  await checkPermissions(true, true, false);
+  await scopes.filter({hasText: /channels:history/}).waitFor();
+  assert.match(await scopes.innerText(), /chat:write/);
+  assert.doesNotMatch(await scopes.innerText(), /reactions:write/);
   assert.equal(await page.locator("#custom-oauth-target, #custom-oauth-client").count(), 0);
   await button("Copy callback URL").waitFor();
   console.log("PASS Public GitHub without a credential, private input survives setup, Slack setup follows the selected tool.");

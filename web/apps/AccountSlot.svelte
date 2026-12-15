@@ -1,11 +1,10 @@
 <script lang="ts">
   import Badge from "../ui/badge.svelte";
-  import Card from "../ui/card.svelte";
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
-  import { onDestroy, tick, untrack, type Snippet } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { pageSignal, session } from "../session.svelte";
   import type { Failure, Slot } from "./model";
@@ -14,12 +13,13 @@
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, service, request, definition, resumed, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => Promise<void>; onError: Failure; children: Snippet;
+  let { path, version, name, service, request, definition, resumed, setup, replacement, locked = $bindable(false), onChanged, onError, bot }: {
+    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => Promise<void>; onError: Failure;
+    bot?: {checked: string[]; accounts: Record<string, Slot>; link?: AccountLink | null};
   } = $props();
 
   let editor: AccountEditor;
-  let target = $state("");
+  let target = $state(untrack(() => bot?.link?.id ?? (bot ? "choose" : "")));
   let loading = $state(true);
   let adding = $state(false);
   let failed = $state(false);
@@ -49,10 +49,32 @@
   const display = $derived(accountNames([...visible, ...linked]));
   const choices = $derived(multiple ? accounts.filter(account => !linked.some(item => item.id === account.id))
     : [...accounts, ...linked.filter(item => !owned.has(item.id))]);
+  let botKey = $state("");
+  const bots = $derived((oauth?.bots ?? []).flatMap(item => {
+    const account = visible.find(entry => entry.id === item.account);
+    if (!account || !bot) return [];
+    const split = oauth?.bots?.some(other => other !== item && other.account === account.id);
+    const access = Object.values(bot.accounts).filter(slot => slot.provider && item.grants.includes(slot.provider));
+    const label = display(account) + (split ? " · " + access.map(slot => slot.purpose).join(", ") : "");
+    return [{...item, label, key: split ? account.id + ":" + item.grants[0] : account.id}];
+  }));
+  const installation = $derived(bots.find(item => item.account === target && item.key === (botKey || target)));
+  const savedBot = $derived(installation && visible.find(item => item.id === target));
+  const retained = $derived(bot ? Object.entries(bot.accounts).filter(([, slot]) =>
+    slot.provider && installation?.grants.includes(slot.provider)) : []);
+  const options = $derived(oauth && installation
+    ? {...oauth, clients:oauth.clients?.filter(client => installation.clients.includes(client.id))}
+    : oauth);
+  const include = $derived(bot ? [...new Set([...bot.checked.slice(1), ...retained
+    .filter(([, slot]) => slot.provider !== provider).map(([name]) => name)])].sort() : []);
+  const review = $derived(include.join(","));
+  const savedAction = $derived(bot?.checked.find(key => retained.some(([name]) => name === key)));
+  let reviewed = $state("");
   const signal = pageSignal();
 
   let lookup: AbortController | undefined;
   let lastResume = -1;
+  let lastReview = "";
 
   async function load(check?: string, preserve = false) {
     lookup?.abort();
@@ -66,25 +88,27 @@
     status = "";
     let linksLoaded = false;
     try {
+      const requested = review;
       const discovery = definition.oauth
-        ? api<OAuth>(path + "/authorize", "GET", undefined, read).catch((error: unknown) => ({ error }))
+        ? api<OAuth>(path + "/authorize" + (requested ? "?include=" + encodeURIComponent(requested) : ""), "GET", undefined, read).catch((error: unknown) => ({ error }))
         : undefined;
-      const [saved, links] = await Promise.all([
-        api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, read),
-        api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, read),
-      ]);
-      if (read.aborted) return;
-      linksLoaded = true;
-      const draft = preserve && selected !== current;
-      const reconnecting = linked.some(link => link.id === target);
-      visible = saved;
-      linked = Array.isArray(links) ? links : links ? [links] : [];
-      if (reconnecting && !linked.some(link => link.id === target)) target = "";
-      stale = false;
-      if (!draft || (selected && !choices.some(account => account.id === selected))) selected = current;
-      verify = check;
-      if (check) healthRevision++;
-      loading = false;
+      if (!bot) {
+        const [saved, links] = await Promise.all([
+          api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, read),
+          api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, read),
+        ]);
+        if (read.aborted) return;
+        const draft = preserve && selected !== current;
+        const reconnecting = linked.some(link => link.id === target);
+        visible = saved;
+        linked = Array.isArray(links) ? links : links ? [links] : [];
+        if (reconnecting && !linked.some(link => link.id === target)) target = "";
+        if (!draft || (selected && !choices.some(account => account.id === selected))) selected = current;
+        verify = check;
+        if (check) healthRevision++;
+        linksLoaded = true;
+        stale = loading = false;
+      }
       if (discovery) {
         const options = await discovery;
         if (read.aborted) return;
@@ -93,8 +117,17 @@
           stale = true;
           throw new RequestError(409, "This app changed. Review the current account and permissions before connecting.");
         }
-        if (!options.accounts.some(account => account.id === target)) target = "";
         oauth = options;
+        if (bot) {
+          visible = options.accounts;
+          linked = bot.link ? [bot.link] : [];
+          selected = current;
+          if (current && !visible.some(item => item.id === current)) target = "";
+          else if (!bots.length) target = "";
+          else if (target && !savedBot) target = "choose";
+          stale = false;
+        } else if (!options.accounts.some(account => account.id === target)) target = "";
+        reviewed = requested;
       }
     } catch (error) {
       if (read.aborted) return;
@@ -106,13 +139,15 @@
   }
 
   $effect(() => {
-    if (locked || lastResume === resumed) return;
+    if (locked || (lastResume === resumed && lastReview === review)) return;
     lastResume = resumed;
+    lastReview = review;
     untrack(() => void load(undefined, !loading));
   });
   onDestroy(() => { locked = false; });
 
   async function changed(check?:string) {
+    if (bot) return onChanged();
     target = "";
     await load(check);
     adding = false;
@@ -213,10 +248,6 @@
   {/if}
 {/snippet}
 
-<Card as="section" id="link-account" class="min-w-0 max-w-3xl sm:p-5">
-  <h3>{definition.scope === "app" ? "Shared account" : "Personal account"}</h3>
-  <p class="text-sm leading-relaxed text-muted-foreground">{definition.scope === "app" ? "Anyone who can use this app can use this account." : "For you and the agents you allow."} Requests go to <bdi class="text-foreground">{definition.origin}</bdi>.</p>
-  {@render children()}
   {#if replacement}
     <p role="status">Earlier account links don’t match this version. Choosing an account replaces those links. Your saved accounts stay in Connections.</p>
   {/if}
@@ -252,7 +283,7 @@
       {@render health(primary)}
     </div>
   {/if}
-  {#if choices.length || loading || failed || (definition.many && linked.length)}
+  {#if (!bot || primary) && (choices.length || loading || failed || (definition.many && linked.length))}
   <form method="post" onsubmit={save}>
   <Label for="account-id">{multiple ? "Add a connected account" : "Connected account"}</Label>
   {#if loading || stale}
@@ -275,21 +306,56 @@
   <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
   {#if !loading && !failed && definition.oauth && !oauth}
     <p role="status" class="text-sm text-muted-foreground">Checking connection options…</p>
+  {:else if bot && oauth && !primary && !failed && !stale}
+    {#if bots.length}
+      <Label for="custom-oauth-target">Account</Label>
+      <NativeSelect id="custom-oauth-target" value={botKey || target} disabled={locked} onchange={event => {
+        botKey = event.currentTarget.value;
+        target = bots.find(item => item.key === botKey)?.account ?? "";
+      }}>
+        <option value="choose" disabled>Choose a bot</option>
+        {#each bots as item (item.key)}
+          <option value={item.key}>{item.label}</option>
+        {/each}
+        <option value="">Connect a different bot</option>
+      </NativeSelect>
+    {/if}
+    {#if savedBot && savedAction}
+      {#if bot.checked.length === 1}
+        <p class="text-sm"><bdi>{display(savedBot)}</bdi> already has this permission. Everyone with access to this integration can use it.</p>
+        <Button type="button" class="sm:justify-self-start" disabled={locked} onclick={() => update({ account: target }, target)}>Use {display(savedBot)}</Button>
+      {:else}
+        <p role="status">This bot already has permission for “{bot.accounts[savedAction].purpose}”. Select it on its own to use it without signing in.</p>
+      {/if}
+    {:else if target !== "choose"}
+      {#if savedBot && retained.length}
+        <p class="text-sm text-muted-foreground">Slack will also ask to keep the bot’s current permissions. Other account links won’t change.</p>
+      {/if}
+      {@render credentials()}
+    {/if}
   {:else if !loading && (!definition.oauth || oauth)}
     <details hidden={stale || failed} class={collapsible ? "border-t pt-2" : ""} open={!collapsible || adding}
       ontoggle={event => { if (collapsible) adding = event.currentTarget.open; }}>
       <summary class:hidden={!collapsible}>
-        {oauth?.accounts.length ? "Connect or reconnect an account" : oauth ? "Connect a new account" : "Connect another account"}
+        {bot ? "Reconnect or switch bot" : oauth?.accounts.length ? "Connect or reconnect an account" : oauth ? "Connect a new account" : "Connect another account"}
       </summary>
+      {#if bot && primary && owned.has(primary.id)}
+        <Label for="custom-oauth-target">Account</Label>
+        <NativeSelect id="custom-oauth-target" bind:value={target} disabled={locked}>
+          <option value={primary.id}>Reconnect {display(primary)}</option>
+          <option value="">Connect a different bot</option>
+        </NativeSelect>
+      {/if}
       {@render credentials()}
     </details>
   {/if}
-</Card>
 
 {#snippet credentials()}
-  {#if oauth}
-    {#key JSON.stringify([oauth.configuration, oauth.clients, oauth.automatic, oauth.accounts])}
-      <AppOAuth purpose={definition.purpose} bind:target bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} {name} {service} {request} {setup} options={oauth} refresh={() => load()}
+  {#if options}
+    {#key JSON.stringify([bot ? target : options.configuration, options.clients, options.automatic, options.accounts])}
+      <AppOAuth purpose={definition.purpose} bind:target bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} name={bot ? service : name} {service} {setup} {options} refresh={() => load()}
+        request={bot && review ? request + "&permissions=" + encodeURIComponent(review) : request}
+        include={bot ? include : undefined} pending={review !== reviewed}
         shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
     {/key}
   {:else}

@@ -21,11 +21,14 @@ CUSTOM_USERS = {}
 CUSTOM_SCOPES = {}
 CUSTOM_CREDENTIALS = {}
 REGISTERED_CUSTOM_CLIENTS = {}
+SLACK_CLIENT = re.compile(r"fixture|slack-browser-[a-f0-9]{16}")
 SLACK_INSTALLATIONS = {}
+SLACK_ACCESS = {}
+SLACK_RENEWALS = {}
 REQUESTS = {
     "authorization_code": 0, "refresh_token": 0, "redirect_followed": 0,
     "waiting": 0,
-    "registration": 0, "client_credentials": 0,
+    "registration": 0, "client_credentials": 0, "slack_refresh": 0,
 }
 LOCK = threading.Condition()
 RELEASED = 0
@@ -104,6 +107,17 @@ class Provider(BaseHTTPRequestHandler):
                 user = CUSTOM_USERS.get(self.headers.get("Authorization"))
                 self.reply({"sub": user, "scope": CUSTOM_SCOPES.get(self.headers.get("Authorization"))} if user else {}, 200 if user else 401)
                 return
+            if self.headers["Host"] == "slack.com" and url.path in {"/api/auth.test", "/api/conversations.list"}:
+                scopes = SLACK_ACCESS.get(self.headers.get("Authorization"))
+                if not scopes:
+                    self.reply({"ok": False}, 401)
+                elif url.path == "/api/auth.test":
+                    self.reply({"ok": True, "user": "Updates"})
+                elif "channels:read" in scopes:
+                    self.reply({"ok": True, "channels": [{"id": "C1", "name": "support"}]})
+                else:
+                    self.reply({"ok": False}, 403)
+                return
             if url.path == "/release":
                 global RELEASED
                 RELEASED += 1
@@ -138,7 +152,7 @@ class Provider(BaseHTTPRequestHandler):
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 client = query["client_id"]
                 if slack:
-                    assert self.headers["Host"] == "slack.com" and client == "fixture"
+                    assert self.headers["Host"] == "slack.com" and SLACK_CLIENT.fullmatch(client)
                 else:
                     assert client in {"custom-client", "public-custom", "shared-client"} or client in REGISTERED_CUSTOM_CLIENTS
                 assert re.fullmatch(r"https://runtap\.test/api/provider-oauth/custom/callback/[a-f0-9]{64}", query["redirect_uri"])
@@ -318,14 +332,14 @@ class Provider(BaseHTTPRequestHandler):
                 authorization = self.headers.get("Authorization", "")
                 if slack:
                     assert self.headers["Host"] == "slack.com" and authorization
-                    assert form["grant_type"] == "authorization_code"
+                    assert form["grant_type"] in {"authorization_code", "refresh_token"}
                     assert content_type == "application/x-www-form-urlencoded"
                 if authorization:
                     assert "client_id" not in form and "client_secret" not in form
                     assert authorization.startswith("Basic ")
                     client, secret = base64.b64decode(authorization[6:], validate=True).decode().split(":", 1)
                     if slack:
-                        assert (client, secret) == ("fixture", "fixture")
+                        assert SLACK_CLIENT.fullmatch(client) and secret == "fixture"
                     elif client == "shared-client":
                         if secret != SHARED_SECRET:
                             self.reply({"error":"invalid_client"}, 401)
@@ -385,6 +399,12 @@ class Provider(BaseHTTPRequestHandler):
                     return
                 assert grant == "refresh_token" and "code_verifier" not in form
                 assert "redirect_uri" not in form
+                if slack:
+                    REQUESTS["slack_refresh"] += 1
+                    original, scope = SLACK_RENEWALS.pop(form["refresh_token"])
+                    assert original == client
+                    self.issue_slack({"client_id": client, "scope": scope, "scenario": "renewed"})
+                    return
                 scenario, access = REFRESH_TOKENS.pop(form["refresh_token"])
                 assert CUSTOM_CREDENTIALS.pop(form["refresh_token"]) == client
                 if content_type == "application/json":
@@ -400,7 +420,7 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({"error": "invalid_grant"}, 400)
 
     def issue_slack(self, auth):
-        scenario = auth["scenario"]
+        scenario = auth.get("scenario", "ok")
         team = "T2" if scenario == "different_identity" else "T1"
         installed = SLACK_INSTALLATIONS.setdefault((team, auth["client_id"]), set())
         granted = installed.union(auth["scope"].split(","))
@@ -408,12 +428,17 @@ class Provider(BaseHTTPRequestHandler):
             granted.discard("chat:write")
         elif scenario == "excess_scope":
             granted.add("reactions:write")
-        elif scenario == "ok":
+        elif scenario in {"ok", "rotate", "renewed"}:
             installed.update(granted)
         tokens = {"ok": True, "token_type": "bot", "team": {"id": team},
                   "access_token": "fixture-slack-" + secrets.token_urlsafe(18)}
         if scenario != "missing_scope":
             tokens["scope"] = ",".join(sorted(granted))
+        if scenario in {"rotate", "renewed"}:
+            refresh = secrets.token_urlsafe(27)
+            tokens.update(refresh_token=refresh, expires_in=1 if scenario == "rotate" else 3600)
+            SLACK_RENEWALS[refresh] = (auth["client_id"], tokens["scope"])
+        SLACK_ACCESS["Bearer " + tokens["access_token"]] = granted
         self.reply(tokens)
 
     def issue(self, scenario, stage, expire, client, scope):

@@ -221,7 +221,7 @@
       <p role="alert">This setup has 16 permission sets. Review <a href="/accounts#provider-client-settings" class="underline underline-offset-2">existing permissions</a> or use a new provider app.</p>
     {/if}
     {#if session.operator}
-      <p class="text-sm leading-relaxed text-muted-foreground">Compatible apps can request these permissions. Each person signs in to their own account. {initial ? "Removing a permission stops new connections through it. Other permission sets and existing accounts keep working." : "This doesn’t share any accounts."}</p>
+      <p class="text-sm leading-relaxed text-muted-foreground">Compatible apps can request these permissions. {initial ? "Removing a permission stops new connections through it. Other permission sets and existing accounts keep working." : "Sharing this setup lets others sign in. It doesn’t share any accounts."}</p>
     {/if}
     {#if initial && !extending}
       <p class="text-sm text-muted-foreground">Existing accounts still use the original client credentials. Ask each person to reconnect or link a new account before retiring those credentials at the provider.</p>

@@ -46,12 +46,13 @@ async function session(cookie, second = false) {
       delete response.headers["transfer-encoding"];
       return route.fulfill(response);
     }
-    if (url.origin === fixture.provider && url.pathname === "/authorize/custom") {
+    const authorize = fixture.slackMember ? "/oauth/v2/authorize" : "/authorize/custom";
+    if (url.origin === fixture.provider && url.pathname === authorize) {
       if (second) url.searchParams.set("scenario", "different_identity");
       const consent = await new Promise((resolve, reject) => {
         https.get({
           hostname: "127.0.0.1",
-          port: url.port,
+          port: fixture.slackMember ? process.env.RUNTAP_PROVIDER_FIXTURE_PORT : url.port,
           servername: url.hostname,
           headers: { host: url.host },
           path: url.pathname + url.search,
@@ -86,7 +87,10 @@ async function session(cookie, second = false) {
 
 try {
   const page = await session(fixture.member ?? fixture.cookie, Boolean(fixture.member));
-  if (fixture.automatic) {
+  if (fixture.slackMember) {
+    const { slackConsent } = await import("./slack.mjs");
+    await slackConsent(fixture.origin, page, await session(fixture.slackMember));
+  } else if (fixture.automatic) {
     const callback = fixture.origin + "/api/provider-oauth/custom/callback/" + "a".repeat(64);
     for (const [query, message] of [
       ["?code=unused", "Could not connect your account."],

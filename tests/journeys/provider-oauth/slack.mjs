@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const read = (page, path) => page.evaluate(async path => {
+  const response = await fetch("/api/" + path);
+  if (!response.ok) throw Error(path + ": " + response.status);
+  return response.json();
+}, path);
+
+async function capture(page, name) {
+  const dir = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
+  if (!dir) return;
+  assert.equal(await page.locator('input[type="password"]:visible').count(), 0);
+  await page.screenshot({ path: join(dir, "slack-" + name + ".png"), fullPage: true, animations: "disabled" });
+}
+
+export async function slackConsent(origin, page, member) {
+  const access = origin + "/apps?app=chat&view=access";
+  const client = "slack-browser-" + randomBytes(8).toString("hex");
+  const permissions = page.getByRole("list", { name: "Bot permissions" });
+  const choose = name => permissions.getByRole("checkbox", { name, exact: true }).check();
+  const scopes = ["channels:history", "channels:read", "chat:write", "groups:history",
+    "groups:read", "im:history", "im:read", "users:read"];
+
+  async function connect(expected, action, screenshot) {
+    await button(page, action).waitFor();
+    assert.equal(await button(page, "Set up for workspace").count(), 0);
+    await capture(page, screenshot);
+    await button(page, action).click();
+    const approve = page.getByRole("link", { name: "Authorize fixture account" });
+    await approve.waitFor();
+    const query = new URL(page.url()).searchParams;
+    assert.equal(query.get("client_id"), client);
+    assert.deepEqual(query.getAll("scope"), [expected.join(",")]);
+    await approve.click();
+    await page.getByText("Your account is connected.", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "Return to app access" }).click();
+    await page.getByText("Connected · Slack", { exact: true }).waitFor();
+  }
+
+  async function linked(titles) {
+    for (const title of titles) await button(permissions, "Manage " + title).waitFor();
+    const accounts = await read(page, "accounts");
+    assert.equal(accounts.length, 1);
+    const [bot] = accounts;
+    assert.equal(bot.label, "Slack");
+    assert.equal(bot.grants.length, titles.length);
+    for (const slot of ["slack", "publishing", "reactions"]) {
+      const link = await read(page, "apps/chat/accounts/" + slot);
+      if (slot === "reactions" && titles.length === 2) assert.equal(link, null);
+      else assert.equal(link.id, bot.id);
+    }
+    const { clients } = await read(page, "provider-oauth/clients");
+    assert.equal(clients.length, 1);
+    return { bot: bot.id, setup: clients[0].id };
+  }
+
+  await page.goto(access);
+  const initial = ["Read conversations", "Post and edit messages"];
+  for (const title of initial) await choose(title);
+  await button(page, "Set up for workspace").waitFor();
+  await capture(page, "permissions");
+  await button(page, "Set up for workspace").click();
+  const form = page.locator("#provider-client-form");
+  await form.getByLabel("Client ID", { exact: true }).fill(client);
+  await form.getByLabel("Client secret", { exact: true }).fill("fixture");
+  await button(form, "Save setup").click();
+  await connect(scopes, "Connect Slack", "review");
+  const original = await linked(initial);
+  await capture(page, "connected");
+
+  await choose("Add reactions");
+  await page.getByRole("combobox", { name: "Account", exact: true }).selectOption({ label: "Slack" });
+  await button(page, "Review bot setup").click();
+  await button(form, "Save setup").waitFor();
+  assert.equal(await form.getByLabel("Client secret", { exact: true }).count(), 0);
+  await button(form, "Save setup").click();
+  await connect([...scopes, "reactions:write"].sort(), "Update Slack access", "upgrade");
+  assert.deepEqual(await linked([...initial, "Add reactions"]), original);
+  await capture(page, "expanded");
+
+  await member.goto(access + "&purpose=slack");
+  await member.getByText("Ask an app editor to check the shared account.", { exact: true }).waitFor();
+  assert.equal(await member.getByRole("list", { name: "Bot permissions" }).count(), 0);
+  console.log("PASS one Slack bot and setup, two reviewed consents, three editor-managed permissions");
+
+  await member.goto(origin + "/apps?app=team-slack&view=access");
+  for (const name of [...initial, "Add reactions"]) {
+    await member.getByRole("checkbox", { name, exact: true }).check();
+  }
+  const setup = member.getByRole("link", { name: "this setup link" });
+  const link = await setup.getAttribute("href");
+  await page.goto(link);
+  await page.getByRole("heading", { name: "Review Slack setup" }).waitFor();
+  await form.getByText([...scopes, "reactions:write"].sort().join(", "), { exact: true }).waitFor();
+  await form.getByLabel("Who can connect").selectOption("everyone");
+  await button(form, "Save setup").click();
+  await permissions.waitFor();
+  for (const slot of ["slack", "publishing", "reactions"]) {
+    assert.equal(await read(page, "apps/team-slack/accounts/" + slot), null);
+  }
+  await button(member, "Check again").click();
+  await button(member, "Connect Slack").click();
+  await member.getByRole("link", {name: "Authorize fixture account"}).click();
+  await member.getByText("Your account is connected.", {exact: true}).waitFor();
+  const [teamBot] = await read(member, "accounts");
+  assert.notEqual(teamBot.id, original.bot);
+  assert.equal(teamBot.grants.length, 3);
+  console.log("PASS the setup link preserves all requested permissions without connecting the administrator’s account");
+
+}

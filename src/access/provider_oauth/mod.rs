@@ -39,6 +39,7 @@ enum Error {
     ConfigurationChanged,
     EndpointsChanged,
     UnexpectedPermissions,
+    UnexpectedSlackPermissions,
     Rejected,
     Unavailable,
     Busy,

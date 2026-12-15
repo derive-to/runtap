@@ -1559,17 +1559,18 @@ impl Accounts {
         consent.grant_revision(&tx)
     }
 
-    pub(super) fn check_bot_client(
+    pub(super) fn bot_grants(
         &self,
         actor: &Principal,
         id: &str,
-        client_id: &str,
-    ) -> Result<()> {
+    ) -> Result<BTreeMap<String, Vec<String>>> {
         let db = self.db()?;
         let mut query = db.prepare(
             "SELECT g.provider,g.nonce,g.ciphertext FROM provider_oauth_grants g
-             JOIN provider_accounts a ON g.account=a.id WHERE a.owner=?1 AND g.account=?2",
+             JOIN provider_accounts a ON g.account=a.id WHERE a.owner=?1 AND g.account=?2
+             ORDER BY g.provider",
         )?;
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
         let mut rows = query.query(params![actor.subject(), id])?;
         while let Some(row) = rows.next()? {
             let provider: String = row.get(0)?;
@@ -1578,11 +1579,12 @@ impl Accounts {
                 ciphertext: row.get(2)?,
             };
             let (_, grant) = self.open_grant(&db, id, actor.subject(), &provider, sealed)?;
-            if grant.client_id() != client_id {
-                return Err(AccountError::IdentityMismatch);
-            }
+            groups
+                .entry(grant.client_id().into())
+                .or_default()
+                .push(provider);
         }
-        Ok(())
+        Ok(groups)
     }
 
     pub(super) fn save_custom_oauth(
@@ -1631,10 +1633,10 @@ impl Accounts {
             for (slot, linked) in save.permissions() {
                 let current = sealed_grant(tx, &account.id, slot.provider)?;
                 let primary = slot.provider == save.slot.provider;
-                if (primary || current.is_none()) && linked != Some(&account.id) {
-                    if save.bot && linked.is_some() {
-                        return Err(AccountError::StaleApproval);
-                    }
+                if (primary || current.is_none())
+                    && linked != Some(&account.id)
+                    && !(save.bot && linked.is_some())
+                {
                     attach.push(slot);
                 }
                 if let Some(current) = current {

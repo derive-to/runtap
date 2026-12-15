@@ -1,11 +1,11 @@
 import type { App } from "./model";
 
-export type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
+export type Installation = App & {connection?: {total:number; linked:number; reconnect:number; optional?:boolean}};
 
-export function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
+export function connectionLabel({linked, total, reconnect, optional}: NonNullable<Installation["connection"]>) {
   if (reconnect) return "Fix account access";
   if (!linked) return "Connect account";
-  if (linked < total) return linked + " of " + total + " linked";
+  if (!optional && linked < total) return linked + " of " + total + " linked";
   return "Connected";
 }
 
@@ -22,6 +22,7 @@ export type OAuth = {
   grant: string;
   scopes: string[];
   accounts: Account[];
+  bots?: {account: string; grants: string[]; clients: string[]}[];
   token_endpoint?: string;
   server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
   discovered?: boolean;
