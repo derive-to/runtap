@@ -8,7 +8,7 @@ use std::{
 
 use super::{Connection, Error, Result};
 
-const PROFILE_FORMAT: &str = "runtap/7\n";
+const PROFILE_FORMAT: &str = "runtap/8\n";
 const INITIALIZING: &str = "initializing\n";
 const STORES: [&str; 5] = [
     "host.sqlite",
@@ -274,6 +274,8 @@ impl Profile {
                 &db,
                 &[
                     ("hosted_users", "id,operator,revoked_at"),
+                    ("instance_identity", "id,name,icon,icon_version"),
+                    ("group_members", "group_id,subject"),
                     ("apps", "app,owner"),
                     ("remote_connectors", "app,url"),
                     (
@@ -290,11 +292,18 @@ impl Profile {
                         "app,slot,subject,account,oauth_grant,oauth_origin",
                     ),
                     ("agent_grants", "id,subject,expires_at"),
+                    ("oauth_clients", "id,owner,registration"),
+                    ("oauth_registrations", "id,name,redirects,pending_at"),
+                    ("oauth_grant_sessions", "grant_id,client_id,refresh_hash"),
                 ],
             )?;
+            db.prepare("SELECT app,subject,editor,group_id,source FROM app_permissions")?;
+            db.prepare("SELECT subject,expires_at FROM eligible_invites")?;
+            db.prepare(
+                "SELECT id,label,operator,administrator,active,revoked FROM member_directory",
+            )?;
             crate::access::Accounts::check_provider_registry(&db)?;
-            let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
-            crate::jobs::JobStore::check_queue(&jobs)?;
+            let jobs = view.jobs(self)?;
             check_store(
                 &jobs,
                 &[
@@ -357,7 +366,7 @@ impl Profile {
                         format!("The app database for {id} is incomplete. Restore a complete profile backup.")
                     })?;
                     if let Some(old) = pending {
-                        let jobs = view.read(&self.dir().join("jobs.sqlite"))?;
+                        let jobs = view.jobs(self)?;
                         crate::jobs::JobStore::check_page_schedules(&jobs, &id, &old)?;
                     }
                 }
@@ -390,7 +399,7 @@ impl Profile {
         Ok(Some(format!("{PROFILE_FORMAT}{mode}")))
     }
 
-    pub(super) fn write_durable(&self, name: &str, data: &[u8]) -> io::Result<()> {
+    pub(crate) fn write_durable(&self, name: &str, data: &[u8]) -> io::Result<()> {
         let stage = self.dir().join(format!(".{name}.tmp"));
         let mut file = OpenOptions::new()
             .write(true)
@@ -483,6 +492,12 @@ enum Inspection {
 }
 
 impl Inspection {
+    fn jobs(&self, profile: &Profile) -> Result<rusqlite::Connection> {
+        let db = self.read(&profile.dir().join("jobs.sqlite"))?;
+        crate::jobs::JobStore::check_queue(&db)?;
+        Ok(db)
+    }
+
     fn read(&self, path: &Path) -> Result<rusqlite::Connection> {
         use rusqlite::{Connection, ErrorCode, OpenFlags};
         let mut uri = url::Url::from_file_path(path).map_err(|_| INVALID_PROFILE)?;

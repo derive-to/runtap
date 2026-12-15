@@ -80,7 +80,7 @@ pub(super) fn definitions(example: &str) -> [Tool; 2] {
     [
         Tool::new(
             EXECUTE,
-            "Combine several granted tools in bounded JavaScript. For one operation, call the listed tool directly. Do not run code just to rediscover listed tools. Supply tools as an optional list of full tool names to check before running and restrict this program to those tools. Use await tools.call(name, input), await tools.search(query), or await tools.describe(name). Return the result to keep. Resume a paused program with __runtap.resume. Check call outcomes before retrying.",
+            "Combine up to 16 granted calls in JavaScript. Pass tools to check and limit access before starting. Use await tools.call('app.tool', input, optionalAccountId), tools.search(query) or tools.describe(name). Return only needed data. Resume approvals with __runtap.resume. Earlier writes may have committed.",
             Arc::new(json!({
                 "type":"object", "required":["code"], "additionalProperties":false,
                 "properties":{
@@ -108,8 +108,12 @@ fn declared_tools(
     actor: &AuthorizedAgent,
     input: Value,
 ) -> Result<Vec<String>, ErrorData> {
-    let invalid =
-        || ErrorData::invalid_params("Provide 1–16 distinct tool names from tools/list.", None);
+    let invalid = || {
+        ErrorData::invalid_params(
+            "Provide 1–16 distinct tool names granted to this connection.",
+            None,
+        )
+    };
     let tools: Vec<String> = serde_json::from_value(input).map_err(|_| invalid())?;
     if !(1..=MAX_CALLS).contains(&tools.len()) {
         return Err(invalid());
@@ -155,6 +159,12 @@ pub(super) async fn handle(
     let (registry, runner) = mcp.dispatch.programs().ok_or_else(unavailable)?;
     let scope = Arc::new(mcp.accounts.agent_scope(actor).map_err(|_| unavailable())?);
     if scope.0.is_empty() && scope.1.is_empty() {
+        if name == EXECUTE && mcp.workspace(actor).is_ok() {
+            return Err(ErrorData::invalid_params(
+                "No granted tools. Find tools with runtap_search and request access with runtap_request.",
+                None,
+            ));
+        }
         return Err(unavailable());
     }
     let mut launch = PendingLaunch::default();
@@ -456,12 +466,20 @@ impl ProgramCalls {
         self.mcp.tool(&self.actor, name)
     }
 
-    async fn dispatch(&self, tool: &str, input: JsonObject) -> Result<Value, ErrorData> {
+    async fn dispatch(
+        &self,
+        tool: &str,
+        input: JsonObject,
+        account: Option<String>,
+    ) -> Result<Value, ErrorData> {
         let (access, _) = self.tool(tool)?;
+        let selected = account
+            .map(|id| super::with_account(&self.actor, tool, &id))
+            .transpose()?;
         let outcome = self
             .mcp
             .invoke(
-                &self.actor,
+                selected.as_ref().unwrap_or(&self.actor),
                 &access,
                 input,
                 super::Invocation::Program(&self.id),
@@ -536,7 +554,12 @@ impl ProgramCalls {
         }
     }
 
-    async fn call_tool(&self, tool: &str, input: JsonObject) -> Result<Value, ErrorData> {
+    async fn call_tool(
+        &self,
+        tool: &str,
+        input: JsonObject,
+        account: Option<String>,
+    ) -> Result<Value, ErrorData> {
         if self.count.fetch_add(1, Ordering::Relaxed) >= MAX_CALLS {
             return Err(ErrorData::invalid_params(
                 "Program tool call limit reached.",
@@ -553,7 +576,7 @@ impl ProgramCalls {
             summary.push(json!({"tool":tool,"status":"outcome_unknown"}));
             index
         };
-        let result = self.dispatch(tool, input).await;
+        let result = self.dispatch(tool, input, account).await;
         if let Ok(mut summary) = self.summary.lock() {
             summary[index]["status"] = json!(if result.is_ok() {
                 "succeeded"
@@ -585,10 +608,9 @@ impl ProgramCalls {
         } else if search.unknown_app {
             return Ok(json!([]));
         } else if !search.browse() {
-            tools.retain(|(_, tool)| {
-                let name = &tool.definition.name;
+            tools.retain(|(access, tool)| {
                 let description = tool.definition.description.as_deref().unwrap_or_default();
-                search.matches(&format!("{name} {description}"))
+                search.matches(&access.app, &access.tool, description, tool.read_only())
             });
             tools.sort_by_key(|(access, _)| {
                 (
@@ -614,9 +636,11 @@ impl Capabilities for ProgramCalls {
                 return Err(RunnerError::CapabilityRefused);
             }
             let result = match request {
-                CapabilityRequest::ProgramCall { tool, input } => {
-                    self.call_tool(&tool, input).await
-                }
+                CapabilityRequest::ProgramCall {
+                    tool,
+                    input,
+                    account,
+                } => self.call_tool(&tool, input, account).await,
                 CapabilityRequest::ProgramSearch { query } => self.search(&query),
                 CapabilityRequest::ProgramDescribe { tool } => {
                     self.tool(&tool).map(|(_, info)| info.inspect())

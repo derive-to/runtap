@@ -6,19 +6,22 @@
   import LoadingRows from "../ui/LoadingRows.svelte";
   import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
-  import { api, appUrl, RequestError } from "../api";
-  import { report, session } from "../session.svelte";
+  import { api, appPageUrl, appUrl, RequestError } from "../api";
+  import { listFilters } from "../filters.svelte";
+  import { commitAddress, getNavigation } from "../navigation";
+  import { report, session, pageSignal } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
   import { localCatalog } from "../catalog/installed.svelte";
   import Mark from "../catalog/Mark.svelte";
   import Starter from "./Starter.svelte";
+  import Sample from "./Sample.svelte";
   import Workspace from "./Workspace.svelte";
   import type { App, UnavailableApp } from "./model";
 
   const params = new URLSearchParams(location.search);
-  const lifecycle = new AbortController();
-  const { signal } = lifecycle;
+  const navigate = getNavigation();
+  const signal = pageSignal();
   let apps = $state<(App | UnavailableApp)[]>();
   let initialFailure = $state("");
   let lost = $state<string>();
@@ -28,7 +31,8 @@
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
   let creating = $state(false);
-  let filter = $state("");
+  let showOptions = $state(false);
+  const filters = listFilters();
   let newId = $state("");
   let resumed = $state(0);
   let resumePending = false;
@@ -42,13 +46,14 @@
   const directory = $derived(available.filter(item => !item.integration));
   const appCount = $derived(directory.length + unavailable.length);
   $effect(() => {
+    if (!apps && !initialFailure) return;
     session.integrationOpen = !!app?.integration;
-    return () => { session.integrationOpen = false; };
+    return () => { session.integrationOpen = undefined; };
   });
 
   const entryFor = localCatalog(() => app ? [app] : directory);
   const matches = (...values: (string | undefined)[]) =>
-    values.some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()));
+    values.some(value => value?.toLowerCase().includes(filters.text.trim().toLowerCase()));
   const visibleApps = $derived(directory.filter(item =>
     matches(item.name, item.id, entryFor(item)?.title)
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
@@ -93,22 +98,11 @@
         report(error);
       }
       return false;
-
     }
   }
 
   function visible() {
     if (!document.hidden) void refresh();
-  }
-
-  function navigate() {
-    const params = new URLSearchParams(location.search);
-    selected = params.get("app");
-    purpose = params.get("purpose") ?? "";
-    tool = params.get("tool") ?? "";
-    pane = params.get("view") ?? (params.has("run") ? "runs" : "");
-    expandSchedule = false;
-    visible();
   }
 
   function resume() {
@@ -120,7 +114,7 @@
   onMount(() => {
     void refresh();
     const timer = setInterval(visible, 5000);
-    return () => { clearInterval(timer); lifecycle.abort(); };
+    return () => clearInterval(timer);
   });
 
   function selectApp(id: string, view = "") {
@@ -131,12 +125,12 @@
     expandSchedule = false;
     const url = new URL(appUrl(id), location.origin);
     if (view) url.searchParams.set("view", view);
-    history.pushState(null, "", url);
+    commitAddress(url, "push");
   }
 
   async function open(id: string, view = "") {
+    if (signal.aborted) return;
     selectApp(id, view);
-    if (!app) await refresh();
     await tick();
     if (selected === id && !signal.aborted) document.getElementById("app-detail-title")?.focus({ preventScroll: true });
   }
@@ -149,6 +143,12 @@
       const created = await api<App>("/api/apps", "POST", { id: newId }, signal);
       if (signal.aborted) return;
       newId = "";
+      const loaded = await refresh();
+      if (signal.aborted || selected) return;
+      if (!loaded || !available.some(app => app.id === created.id)) {
+        session.message = `Reserved ${created.id}. Reload Apps to open it.`;
+        return;
+      }
       await open(created.id, "deployments");
     } catch (error) {
       if (!signal.aborted) report(error);
@@ -158,11 +158,14 @@
   }
 
   function changePane(view: string, detail?: { run?: string; purpose?: string; tool?: string }) {
+    if (signal.aborted) return;
     pane = view;
     purpose = detail?.purpose ?? purpose;
     tool = detail?.tool ?? tool;
     const url = new URL(location.href);
     url.searchParams.set("view", view);
+    url.searchParams.delete("permissions");
+    url.searchParams.delete("registration");
     if (view === "access" && purpose) url.searchParams.set("purpose", purpose);
     else url.searchParams.delete("purpose");
     if (tool && (view === "tools" || view === "access")) url.searchParams.set("tool", tool);
@@ -172,7 +175,7 @@
       url.searchParams.delete("run");
     }
     if (detail?.run) url.searchParams.set("run", detail.run);
-    history.replaceState(null, "", url);
+    commitAddress(url);
     if (view !== "tools") expandSchedule = false;
   }
 
@@ -184,6 +187,7 @@
   }
 
   async function scheduled(runId: string | undefined, review: boolean) {
+    if (signal.aborted) return;
     changePane("runs", {run: runId});
     session.message = review ? "Review the input to approve this run." : "Tool scheduled.";
     await tick();
@@ -191,14 +195,14 @@
   }
 
   async function removed(app: App, providerCleanup: number) {
+    if (signal.aborted) return;
     if (app.integration && !providerCleanup) {
-      location.replace("/accounts");
-      return;
+      return navigate("/accounts", "replace");
     }
     apps = apps?.filter(item => item.id !== app.id);
     selected = null;
     pane = "";
-    history.replaceState(null, "", "/apps");
+    commitAddress("/apps");
     session.message = providerCleanup > 0
       ? `${app.name ?? app.id} was deleted. Remove ${providerCleanup} remaining webhook ${providerCleanup === 1 ? "registration" : "registrations"} in the provider settings.`
       : `${app.name ?? app.id} was deleted.`;
@@ -207,12 +211,21 @@
 </script>
 
 <svelte:document onvisibilitychange={resume} />
-<svelte:window onpageshow={event => { if (event.persisted) resume(); }} onpopstate={navigate} />
+<svelte:window onpageshow={event => { if (event.persisted) resume(); }} />
 {#snippet unavailableMessage(item: UnavailableApp)}
   <bdi>{item.name ? item.name + " (" + item.id + ")" : item.id}</bdi> is temporarily unavailable.
 {/snippet}
-<section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
-  {#if selected && apps && !app}
+<section id="apps" class:apps-layout={!!app || (!apps && !initialFailure)} class:directory={!selected} aria-labelledby="heading">
+  {#if !apps}
+    {#if initialFailure}
+      <div role="alert" class="stack justify-items-start">
+        <p>Couldn’t load your apps. {initialFailure}</p>
+        <Button variant="outline" onclick={() => {initialFailure = ""; void refresh()}}>Retry loading apps</Button>
+      </div>
+    {:else}
+      <LoadingRows label={selected ? "Loading app…" : "Loading apps…"}/>
+    {/if}
+  {:else if selected && !app}
     <section class="grid max-w-md justify-items-start gap-2 py-4" role="status">
       <h2>App unavailable</h2>
       <p class="wrap-anywhere text-sm leading-relaxed text-muted-foreground">
@@ -228,42 +241,39 @@
     </section>
   {:else if !app}
   <aside class="grid gap-4" aria-label="App directory">
-    {#if apps}
-      {#if apps.length}<AutomationSummary/>{/if}
-      {#if !appCount}<Starter integrationCount={apps.length}/>{/if}
-    {:else if initialFailure}
-      <div role="alert" class="stack justify-items-start">
-        <p>Couldn’t load your apps. {initialFailure}</p>
-        <Button variant="outline" onclick={() => {initialFailure = ""; void refresh()}}>Retry loading apps</Button>
-      </div>
-    {:else}
-      <LoadingRows label="Loading apps…"/>
+    {#if appCount > 5 || filters.text}
+      <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filters.text} /></Label>
     {/if}
-    {#if appCount > 5 || filter}
-      <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></Label>
-    {/if}
+    {#if !appCount}<Starter installed={available} {signal}/>{/if}
     <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
         {@const name = item.name ?? (entry?.id === item.id ? entry.title : item.id)}
-        <li class="flex items-center gap-2 py-1"><Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left" aria-label={name} aria-describedby={item.page ? undefined : "status-" + item.id} onclick={() => open(item.id)}>
-          {#if entry}<Mark {entry}/>{:else}
-          <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-card font-semibold shadow-xs" aria-hidden="true">{(item.name || item.id)[0].toUpperCase()}</span>{/if}
-          <span class="min-w-0 flex-1 wrap-anywhere">
-            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>{name}</span>
-              {#if !item.page}
-                <Badge id={"status-" + item.id} variant={item.active ? "secondary" : "outline"}>
-                  {item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}
-                </Badge>
-              {/if}
+        {@const launch = item.page && !session.user?.restoring}
+        {@const subtitle = [
+          !item.owned ? "Shared with you" : item.page ? "" : entry?.description ?? "Custom tools",
+          name.toLowerCase() !== item.id.toLowerCase() && item.id,
+        ].filter(Boolean).join(" · ")}
+        <li class="flex items-center gap-2 py-1">
+          <Button variant="ghost" class="min-h-13 w-full min-w-0 shrink justify-start gap-3 px-2 text-left"
+            href={launch ? appPageUrl(item.id) : undefined} onclick={launch ? undefined : () => open(item.id)}
+            aria-label={launch ? "Open " + name : name} aria-describedby={item.page ? undefined : "status-" + item.id}>
+            <Mark {entry} app/>
+            <span class="min-w-0 flex-1 wrap-anywhere">
+              <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>{name}</span>
+                {#if !item.page}
+                  <Badge id={"status-" + item.id} variant={item.active ? "secondary" : "outline"}>
+                    {item.active ? item.catalog ? "Installed" : "Deployed" : "Undeployed"}
+                  </Badge>
+                {/if}
+              </span>
+              {#if subtitle}<small class="block font-normal">{subtitle}</small>{/if}
             </span>
-            <small class="block font-normal">{!item.owned ? "Shared with you" : item.page ? "App" : entry?.description ?? (item.catalog ? "App" : "Custom tools")}{item.name && item.name.toLowerCase() !== item.id.toLowerCase() ? " · " + item.id : ""}</small>
-          </span>
-          {#if !item.page}<ChevronRight class="text-muted-foreground" size={15}/>{/if}
-        </Button>
-          {#if item.page}
-            <Button variant="outline" aria-label={"Open " + name} href={"/apps/" + encodeURIComponent(item.id) + "/page"}>Open</Button>
+            <ChevronRight class="text-muted-foreground" size={15}/>
+          </Button>
+          {#if launch}
+            <Button variant="outline" size="sm" aria-label={"Details for " + name} onclick={() => open(item.id)}>Details</Button>
           {/if}
         </li>
       {/each}
@@ -271,14 +281,13 @@
         <li class="wrap-anywhere px-2 py-4 text-sm text-muted-foreground"><p role="status">{@render unavailableMessage(item)}</p></li>
       {/each}
     </ul>
-    {#if filter && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
-    <details id="create-app-options" class="group w-full max-w-sm">
+    {#if filters.text && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filters.text = ""}>Clear search</Button></p>{/if}
+    <details id="create-app-options" class="group w-full max-w-sm" bind:open={showOptions}>
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
-      {#if appCount || !apps?.length}
-        <div class="my-3 rounded-lg bg-muted/60 p-4">
-          <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
-        </div>
-      {/if}
+      <div class="my-3 rounded-lg bg-muted/60 p-4">
+        <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
+      </div>
+      {#if showOptions && !appCount && apps.length}<Sample {signal}/>{/if}
       <form id="create-app" method="post" onsubmit={create} aria-labelledby="git-title">
         <div class="space-y-1">
           <h3 id="git-title" class="text-sm">Deploy from Git</h3>
@@ -289,6 +298,7 @@
         <Button variant="outline" type="submit" disabled={creating}>Reserve app ID</Button>
       </form>
     </details>
+    {#if apps.length}<AutomationSummary/>{/if}
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}

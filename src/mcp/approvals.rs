@@ -165,7 +165,6 @@ impl Approvals {
                 expires_at INTEGER, review TEXT NOT NULL,
                 pending TEXT, receipt TEXT NOT NULL
              ) WITHOUT ROWID;
-             DELETE FROM workspace_requests WHERE expires_at<=unixepoch('subsec')*1000;
              UPDATE workspace_requests SET expires_at=unixepoch('subsec')*1000+86400000, receipt=json_object('status','uncertain','error','Runtap stopped during approval. Check the app or automation before requesting this change again.')
                WHERE receipt->>'status'='applying';
              CREATE TABLE IF NOT EXISTS mcp_approvals (
@@ -182,6 +181,7 @@ impl Approvals {
              UPDATE mcp_approvals SET state='uncertain' WHERE state='running';
              UPDATE mcp_approvals SET state='denied' WHERE program IS NOT NULL AND state='waiting';",
         )?;
+        Self::prune_requests(&db, crate::jobs::now_millis())?;
         Ok(Self {
             db: Mutex::new(db),
             live_programs: Mutex::default(),
@@ -189,6 +189,23 @@ impl Approvals {
             runtime,
             forms: BrowserForms::default(),
         })
+    }
+
+    pub(super) fn prune_requests(db: &Connection, now: i64) -> rusqlite::Result<()> {
+        db.execute(
+            "UPDATE workspace_requests SET pending=NULL,
+                receipt=json_object('status','expired'),
+                review=json_set(json_remove(review,'$.manifest'),'$.reviewed',
+                    coalesce(review->>'reviewed',review->>'$.manifest.reviewed'))
+             WHERE pending IS NOT NULL AND expires_at<=?1 AND review->>'action' IN ('access','install')",
+            [now],
+        )?;
+        db.execute(
+            "DELETE FROM workspace_requests WHERE expires_at<=?1
+                AND (expires_at<=?1-86400000 OR receipt->>'status'!='expired')",
+            [now],
+        )?;
+        Ok(())
     }
 
     pub(super) async fn submit(
@@ -658,13 +675,18 @@ async fn approve(
     } else if entry.grant.is_empty() {
         InvokeAs::User(owner.clone())
     } else {
-        InvokeAs::Agent(
-            store
-                .accounts
-                .resume_agent(&owner, &entry.grant, &entry.app, &entry.tool)
-                .map_err(super::grants::error_status)
-                .map_err(grant_rejection)?,
-        )
+        let mut agent = store
+            .accounts
+            .resume_agent(&owner, &entry.grant, &entry.app, &entry.tool)
+            .map_err(super::grants::error_status)
+            .map_err(grant_rejection)?;
+        if let Some(snapshot) = &entry.destinations
+            && let Some(account) =
+                serde_json::from_str::<Value>(snapshot).map_err(internal)?["account"].as_str()
+        {
+            agent = agent.select_account(&entry.app, account);
+        }
+        InvokeAs::Agent(agent)
     };
     let input = match decision.input {
         Some(input) => Value::Object(input),

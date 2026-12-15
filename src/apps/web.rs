@@ -72,6 +72,10 @@ impl From<StoreError> for ApiError {
 impl From<AccountError> for ApiError {
     fn from(error: AccountError) -> Self {
         match error {
+            AccountError::ChooseAccount => Self(
+                StatusCode::CONFLICT,
+                "Choose one personal account for this app before requesting a review.",
+            ),
             AccountError::OutsideConnection => Self(
                 StatusCode::FORBIDDEN,
                 "Allow this personal account for the agent in Connections, then request review again.",
@@ -250,6 +254,8 @@ struct Listing {
     integration: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     connection: Option<super::manifest::Connections>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    without_account: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     instance_entry: Option<String>,
     #[serde(flatten)]
@@ -289,20 +295,34 @@ fn visible_listing(
             instance_entry = Some(release.entry);
         }
     }
+    let mut without_account = Vec::new();
     let connection = if let (Some(active), Some(requirements)) = (&summary.active, requirements) {
-        Some(requirements.resolve(
+        let mut connection = requirements.resolve(
             &state.accounts,
             crate::access::Caller::User(actor),
             &summary.id,
             &active.digest,
-            access.editable,
-        )?)
+            super::manifest::ConnectionView::Summary {
+                editable: access.editable,
+            },
+        )?;
+        if integration {
+            without_account = requirements
+                .account_free_reads()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        } else {
+            connection.tools.clear();
+        }
+        Some(connection)
     } else {
         None
     };
     Ok(Listing {
         integration,
         connection,
+        without_account,
         instance_entry,
         summary,
         editable: access.editable,
@@ -379,6 +399,7 @@ async fn copy(
         Json(Listing {
             integration: false,
             connection: None,
+            without_account: Vec::new(),
             instance_entry: None,
             summary,
             editable: true,
@@ -637,10 +658,15 @@ async fn manifest(
             crate::access::Caller::User(&actor),
             &id,
             &digest,
-            state.accounts.can_edit(&id, &actor)?,
+            super::manifest::ConnectionView::Detail {
+                editable: state.accounts.can_edit(&id, &actor)?,
+            },
         )?;
         if let Some(fields) = manifest.as_object_mut() {
             fields.insert("connections".into(), json!(connections.tools));
+            if !connections.bot.is_empty() {
+                fields.insert("bot".into(), json!(connections.bot));
+            }
             if !connections.replacements.is_empty() {
                 fields.insert("replacements".into(), json!(connections.replacements));
             }

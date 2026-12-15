@@ -24,6 +24,7 @@ use super::*;
 
 mod recovery;
 mod renewal;
+mod slack;
 
 const ORIGIN: &str = "https://runtap.test";
 const KEY: [u8; 32] = [1; 32];
@@ -142,9 +143,23 @@ impl HostFixture {
         origin: &str,
         body: Value,
     ) -> (StatusCode, Value) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
+        self.send(
+            Request::builder().method(method).uri(path),
+            login,
+            origin,
+            body,
+        )
+        .await
+    }
+
+    async fn send(
+        &self,
+        request: axum::http::request::Builder,
+        login: Option<&Login>,
+        origin: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let mut request = request
             .header("host", "runtap.test")
             .header("origin", origin)
             .header("content-type", "application/json");
@@ -242,6 +257,9 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
 
     let actor = &host.owner.principal;
     let id = registered["id"].as_str().unwrap();
+    let path = format!("/api/accounts/{id}/impact");
+    let impact = || host.request(Method::GET, &path, Some(&host.owner), ORIGIN, Value::Null);
+    assert_eq!(impact().await.1["unlinked"], true);
     host.accounts.register_app("receiver", actor).unwrap();
     let mut slot = Slot {
         name: "target",
@@ -253,6 +271,22 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
     host.accounts
         .link("receiver", actor, &slot, Some(id))
         .unwrap();
+    assert_eq!(
+        impact().await.1,
+        json!({"integrations": [], "schedules": [], "partial": true})
+    );
+    let remove_if_unused = format!("/api/accounts/{id}?unlinked=true");
+    let remove = || {
+        host.request(
+            Method::DELETE,
+            &remove_if_unused,
+            Some(&host.owner),
+            ORIGIN,
+            Value::Null,
+        )
+    };
+    assert_eq!(remove().await.0, StatusCode::CONFLICT);
+    assert_eq!(host.accounts.list(actor).unwrap().len(), 1);
     for provider in [
         "https://provider.test",
         "https://provider.test#path:other",
@@ -291,6 +325,10 @@ async fn path_token_registration_binds_only_the_requested_origin_and_prefix() {
         .await;
     assert_eq!(response.0, StatusCode::BAD_REQUEST);
     assert_eq!(host.accounts.list(actor).unwrap().len(), 1);
+    slot.provider = "https://provider.test#path:bot";
+    host.accounts.link("receiver", actor, &slot, None).unwrap();
+    assert_eq!(remove().await.0, StatusCode::NO_CONTENT);
+    assert!(host.accounts.list(actor).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -596,15 +634,27 @@ async fn removing_a_group_retires_only_its_last_permission_and_invalidates_open_
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let endpoint = format!("{path}/{}", created["id"].as_str().unwrap());
     let patch = |body| host.request(Method::PATCH, &endpoint, Some(owner), ORIGIN, body);
-    let remove = host
+    let group = format!("/api/groups/{a}");
+    let direct = host
+        .request(Method::DELETE, &group, Some(owner), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(direct.0, StatusCode::PRECONDITION_REQUIRED);
+    let (status, review) = host
         .request(
-            Method::DELETE,
-            &format!("/api/groups/{a}"),
+            Method::GET,
+            &format!("{group}/removal"),
             Some(owner),
             ORIGIN,
             Value::Null,
         )
         .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        review["access"]["integrations"].as_array().unwrap().len(),
+        2
+    );
+    let request = Request::delete(&group).header("if-match", review["revision"].to_string());
+    let remove = host.send(request, Some(owner), ORIGIN, Value::Null).await;
     assert_eq!(remove.0, StatusCode::NO_CONTENT, "{remove:?}");
     let listed = host
         .request(Method::GET, path, Some(owner), ORIGIN, Value::Null)
@@ -1141,6 +1191,82 @@ async fn custom_https_fixture() {
             .1,
         verified,
     );
+    let mut additional = saved.clone();
+    additional["add"] = json!(true);
+    additional["label"] = json!("Second");
+    let (path, response) = custom_consent(&host, owner, additional, "different_identity").await;
+    let (status, added) = host.post(&path, owner, response).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let other = added["account"]["id"].as_str().unwrap();
+    let primary = || host.request(Method::GET, link, Some(owner), ORIGIN, Value::Null);
+    assert_eq!(primary().await.1["id"], account);
+    let secondary_health = format!("{link}/health/{other}");
+    assert_eq!(
+        host.post(&secondary_health, owner, Value::Null).await.1["display_name"],
+        "second-fixture-user"
+    );
+    let home = selected_grant(&host, "custom-oauth", "whoami", account);
+    let work = selected_grant(&host, "custom-oauth", "whoami", other);
+    let (personal, office) = tokio::join!(
+        recovery::mcp_call(&host, &home, "custom-oauth.whoami"),
+        recovery::mcp_call(&host, &work, "custom-oauth.whoami"),
+    );
+    assert_eq!(
+        personal["result"]["structuredContent"]["sub"], "first-fixture-user",
+        "{personal}"
+    );
+    assert_eq!(
+        office["result"]["structuredContent"]["sub"], "second-fixture-user",
+        "{office}"
+    );
+    let mut renew = reconnect.clone();
+    renew["add"] = json!(true);
+    renew["account_id"] = json!(other);
+    renew["expected_link"] = json!(other);
+    let (path, response) = custom_consent(&host, owner, renew.clone(), "different_identity").await;
+    assert_eq!(host.post(&path, owner, response).await.0, StatusCode::OK);
+    assert_eq!(primary().await.1["id"], account);
+    let (path, response) = custom_consent(&host, owner, renew, "different_identity").await;
+    assert_eq!(
+        host.request(
+            Method::PUT,
+            link,
+            Some(owner),
+            ORIGIN,
+            json!({"unlink":other, "expected_link":account})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        host.post(&path, owner, response).await.0,
+        StatusCode::CONFLICT
+    );
+    let denied = recovery::mcp_call(&host, &work, "custom-oauth.whoami").await;
+    assert_eq!(
+        denied["error"]["data"]["reason"], "account_outside_connection",
+        "{denied}"
+    );
+    let remaining = recovery::mcp_call(&host, &home, "custom-oauth.whoami").await;
+    assert_eq!(
+        remaining["result"]["structuredContent"]["sub"],
+        "first-fixture-user"
+    );
+    assert_eq!(primary().await.1["id"], account);
+    assert_eq!(
+        host.request(
+            Method::DELETE,
+            &format!("/api/accounts/{other}"),
+            Some(owner),
+            ORIGIN,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+
     let (path, response) = custom_consent(&host, owner, reconnect.clone(), "ok").await;
     let (status, reconnected) = host.post(&path, owner, response).await;
     assert_eq!(status, StatusCode::OK, "{reconnected}");
@@ -1530,6 +1656,72 @@ async fn account_slots_and_health_https_fixture() {
         .0,
         StatusCode::NO_CONTENT,
     );
+    let extra = json!({"add":ids[1], "expected_link":ids[3]});
+    for _ in 0..2 {
+        assert_eq!(
+            link(owner, "rejected", extra.clone()).await.0,
+            StatusCode::NO_CONTENT,
+        );
+    }
+    let personal_slot = format!("/api/apps/{app}/accounts/rejected");
+    let primary = || {
+        host.request(
+            Method::GET,
+            &personal_slot,
+            Some(owner),
+            ORIGIN,
+            Value::Null,
+        )
+    };
+    assert_eq!(primary().await.1["id"], ids[3]);
+    let list = format!("{personal_slot}?all=true");
+    let choices = |actor| host.request(Method::GET, &list, Some(actor), ORIGIN, Value::Null);
+    let links = choices(owner).await.1;
+    assert_eq!(links[0]["id"], ids[3]);
+    assert_eq!(links[1]["id"], ids[1]);
+    assert_eq!(links[1]["alternative"], true);
+    assert_eq!(choices(member).await.1, json!([]));
+    let (status, checked) = health(Method::POST, owner, "rejected", 1).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["display_name"], "Owner B");
+    assert_eq!(
+        health(Method::GET, owner, "rejected", 3).await.1["state"],
+        "rejected"
+    );
+    assert_eq!(
+        link(
+            owner,
+            "rejected",
+            json!({"default":ids[1], "expected_link":ids[3]})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+    );
+    assert_eq!(primary().await.1["id"], ids[1]);
+    assert_eq!(link(owner, "rejected", extra).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        link(
+            owner,
+            "rejected",
+            json!({"unlink":ids[1], "expected_link":ids[1]})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+    );
+    assert_eq!(primary().await.1, Value::Null);
+    assert_eq!(choices(owner).await.1[0]["id"], ids[3]);
+    assert_eq!(
+        link(
+            owner,
+            "rejected",
+            json!({"default":ids[3], "expected_link":""})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+    );
     let attempts = get(&host.http, &base.join("test-account-health").unwrap()).await;
     assert_eq!(attempts["writes"], 0);
 
@@ -1660,7 +1852,12 @@ async fn account_slots_and_health_https_fixture() {
     );
 }
 
-async fn verify_multilink_grant(host: &HostFixture, app: &str, tool: &str, account: &str) {
+fn selected_grant(
+    host: &HostFixture,
+    app: &str,
+    tool: &str,
+    account: &str,
+) -> crate::access::IssuedGrant {
     let audience = format!("{ORIGIN}/mcp");
     let actor = &host.owner.principal;
     let oauth = OAuth::new(host.accounts.clone());
@@ -1689,13 +1886,17 @@ async fn verify_multilink_grant(host: &HostFixture, app: &str, tool: &str, accou
             }],
         )
         .unwrap();
-    let issued = host
-        .accounts
+    host.accounts
         .issue_oauth_fixture_grant(actor, &client, &audience, &[])
-        .unwrap();
+        .unwrap()
+        .access
+}
+
+async fn verify_multilink_grant(host: &HostFixture, app: &str, tool: &str, account: &str) {
+    let grant = selected_grant(host, app, tool, account);
     let agent = host
         .accounts
-        .authenticate_agent(issued.access.token(), &audience, Transport::Http)
+        .authenticate_agent(grant.token(), &format!("{ORIGIN}/mcp"), Transport::Http)
         .unwrap();
     let actual = host
         .runtime

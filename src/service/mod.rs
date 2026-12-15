@@ -46,7 +46,7 @@ const HTTP_DRAIN: Duration = Duration::from_secs(3);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(20);
 
 pub struct Host {
-    profile: Profile,
+    pub(crate) profile: Profile,
     authority: String,
     origin: String,
     stop: Notify,
@@ -137,6 +137,7 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
     Router::new()
         .route("/", get(web::dashboard))
         .route("/connection", get(web::dashboard))
+        .route("/workspace", get(web::dashboard))
         .route("/device", get(web::dashboard))
         .route("/apps", get(web::dashboard))
         .route("/catalog", get(web::dashboard))

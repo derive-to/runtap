@@ -1,9 +1,9 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, btree_map::Entry};
 
-use super::{ApprovalBindings, Failure, JobError, Result};
+use super::{ApprovalBindings, Failure, JobError, JobStore, Result};
 use crate::{
-    access::{PersonalLabels, Principal},
+    access::{Accounts, PersonalLabels, Principal},
     runner::Manifest,
     service::HostState,
 };
@@ -42,6 +42,50 @@ pub(super) struct BlockedStep {
     change: Option<AccountChange>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     version_unavailable: bool,
+}
+
+fn account_id(pin: &str) -> &str {
+    pin.split_once(':').map_or(pin, |(id, _)| id)
+}
+
+impl JobStore {
+    pub(crate) fn has_pending_pin(
+        &self,
+        accounts: &Accounts,
+        actor: &Principal,
+        approval_key: &str,
+        mut current: impl FnMut(&str, &str) -> bool,
+    ) -> Result<bool> {
+        let db = self.connect(false)?;
+        let mut query = db.prepare(
+            "SELECT job.id, authored.job IS NOT NULL AND job.state='pending' AND job.approval_bindings IS NULL
+             FROM scheduled_jobs job
+             LEFT JOIN workflows flow ON flow.id=job.workflow
+             LEFT JOIN authored_workflow_runs authored ON authored.job=job.id
+             WHERE job.finished_at IS NULL AND job.state IN ('pending','awaiting_approval')
+               AND coalesce(job.subject,flow.subject)=?1
+               AND (
+                 EXISTS (SELECT 1 FROM json_each(job.selected_accounts) WHERE value=?2)
+                 OR EXISTS (SELECT 1 FROM json_each(job.approval_bindings) WHERE value=?2)
+                 OR (job.selected_accounts IS NULL AND EXISTS (
+                   SELECT 1 FROM json_each(authored.bindings) WHERE value=?3
+                 ))
+               )",
+        )?;
+        let mut rows = query.query([actor.subject(), approval_key, account_id(approval_key)])?;
+        while let Some(row) = rows.next()? {
+            let job = self.get_from(&db, &row.get::<_, String>(0)?)?;
+            let runs_on_retained_build: bool = row.get(1)?;
+            let app = &job.summary.app_id;
+            if !accounts.app_access(actor, Some(app))?.is_empty()
+                && job.identity.visible_to(accounts, actor, false)?
+                && (runs_on_retained_build || current(app, &job.summary.version))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 type AppLinks = BTreeMap<(String, String), String>;
@@ -97,7 +141,7 @@ impl<'a> Selections<'a> {
                         .owned
                         .insert(self.state.accounts.personal_labels(self.actor)?),
                 };
-                let original = owned.get(pin.split(':').next().unwrap_or(pin));
+                let original = owned.get(account_id(pin));
                 let change = if original.is_some_and(|(_, key)| key == pin) {
                     AccountChange::Relink
                 } else {

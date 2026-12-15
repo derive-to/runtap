@@ -3,6 +3,7 @@
     id: string;
     title: string;
     description: string;
+    category?: string;
     index_digest: string;
     capabilities?: string[];
     without_account?: string[];
@@ -20,31 +21,30 @@
   import Badge from "./ui/badge.svelte";
   import Card from "./ui/card.svelte";
   import NativeSelect from "./ui/native-select.svelte";
-  import DatabaseChanges from "./apps/DatabaseChanges.svelte";
+  import Permissions, { type Preview } from "./catalog/Permissions.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
+  import Accounts from "./access/Accounts.svelte";
+  import type { Grant } from "./access/client-scope";
+  import Inventory from "./catalog/Inventory.svelte";
+  import LoadingRows from "./ui/LoadingRows.svelte";
   import { tick } from "svelte";
   import mark from "./runtap.svg";
-  import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
-  import { api, appPath, appUrl, errorMessage, RequestError } from "./api";
-  import { session } from "./session.svelte";
-  import { displayName, type App, type Manifest, type Version } from "./apps/model";
+  import Logo from "./ui/logo.svelte";
+  import { ArrowLeft, ArrowUpRight, ChevronRight, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
+  import { api, appPath, appUrl, toolUrl, errorMessage, RequestError } from "./api";
+  import { accountActions, session } from "./session.svelte";
+  import { commitAddress, getNavigation } from "./navigation";
+  import { displayName, labelsFor, type App, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
   import ActivationReview from "./apps/ActivationReview.svelte";
 
   import Mark from "./catalog/Mark.svelte";
-  import { installationStatus, installedEntry, type InstallationEntry } from "./catalog/installed.svelte";
-  import { searchCatalog } from "./catalog/search";
-  import { connectionLabel, type Installation } from "./apps/account";
+  import { directory, installationStatus, type InstallationEntry } from "./catalog/installed.svelte";
+  import { suggestService } from "./catalog/search";
 
-  type Preview = Omit<Manifest,"accounts"|"tools"> & {
-    reviewed?: string; install_id: string; publicOrigins?: string[];
-    events?: Record<string,unknown>; skills?: Record<string,unknown>; migrations: string[];
-    tools: {name:string;description?:string;approval?:boolean;readOnly?:boolean;approvalPolicy?:unknown}[];
-    accounts: Record<string,{scope:string;origin:string;authorization?:string;oauth?:{
-      scopes?:string[];optionalScopes?:string[];authorizationEndpoint?:string;tokenEndpoint:string;allowedOrigins?:string[]
-    }}>;
-  };
+  const { signal, fail } = accountActions();
+  const navigate = getNavigation();
   const params = new URLSearchParams(location.search);
   const titleOf = (source?:string) => source === "local" ? "Runtap catalog" : source ? new URL(source).hostname : "Sample apps";
   const pageSize = 48;
@@ -67,51 +67,49 @@
   let requestedTool = $state<string>();
   const reviewedTool = $derived(preview?.tools.find(tool => tool.name === requestedTool));
   let entries = $state<CatalogEntry[]>([]);
-  let inventory = $state<InstallationEntry[]>([]);
-  const { installed, unavailable, warning } = $derived(installationStatus(inventory));
+  const home = location.pathname === "/accounts";
+  const overview = $derived(home && !search.trim());
+  let grants = $state<Grant[] | null>();
+  let inventory = $state<InstallationEntry[] | null>();
+  const { installed, unavailable, warning } = $derived(installationStatus(inventory ?? []));
   let pending = $state(false);
   let title = $state<HTMLHeadingElement>();
   let heading = $state<HTMLHeadingElement>();
   let trigger: HTMLElement | undefined;
   let finder = $state<HTMLInputElement | null>(null);
-  const filtered = $derived.by(() => {
-    const results = searchCatalog(entries, search);
-    if (search.trim()) return results;
-    return results.sort((a, b) => Number(byEntry.has(b.entry.id)) - Number(byEntry.has(a.entry.id)));
+  const {byEntry, search: find} = $derived(directory(installed, entries, feed, home));
+  const {rows, filtered} = $derived(find(search));
+  const suggestion = $derived(!rows.length && !filtered.length && suggestService(entries, search));
+  const showCatalog = $derived(!overview || (!!feed && inventory && !rows.length));
+  const count = $derived(rows.length + filtered.length);
+  const status = $derived.by(() => {
+    if (pending) return "Loading…";
+    if (!inventory || failure) return "";
+    if (search.trim()) return count + (count === 1 ? " match" : " matches");
+    return home ? "" : entries.length + " entries";
   });
-
   const sources = $derived([...new Set([session.user?.catalog, ...installed.map(app => app.catalog?.feed)].filter((value): value is string => !!value))]);
-  const byEntry = $derived.by(() => {
-    const groups = new Map<string,Installation[]>();
-    for (const app of installed) {
-      const entry = feed && installedEntry(app, feed);
-      if (!entry) continue;
-      const group = groups.get(entry) ?? [];
-      group.push(app);
-      groups.set(entry,group);
+
+  let revision = 0;
+  async function read<T>(path: string) {
+    try {
+      return await api<T[]>(path, "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+    } catch (error) {
+      if (error instanceof RequestError && error.status === 401) fail(error);
+      return null;
     }
-    return groups;
-  });
-  function newer(candidate:string, active:string) {
-    const a = candidate.split(".").map(BigInt), b = active.split(".").map(BigInt);
-    return a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
   }
 
-  const installations = () => api<InstallationEntry[]>("/api/apps?connections=true");
-
   async function refresh() {
-    if (pending || failure || document.hidden) return;
-    const previous = inventory;
-    try {
-      const apps = await installations();
-      if (inventory === previous && !pending) {
-        const unknown = warning && selected && !current && !byEntry.has(selected.id);
-        inventory = apps;
-        if (selected && (current ? unavailable.has(current.id) : unknown && byEntry.has(selected.id))) await back();
-      }
-    } catch (error) {
-      if (inventory === previous && !pending) failure = errorMessage(error);
-    }
+    const turn = ++revision;
+    if (home) void read<Grant>("/api/mcp/grants").then(updated => {
+      if (turn === revision && !signal.aborted) grants = updated;
+    });
+    const apps = await read<InstallationEntry>("/api/apps?connections=true");
+    if (turn !== revision || signal.aborted) return;
+    const unknown = warning && selected && !current && !byEntry.has(selected.id);
+    inventory = apps;
+    if (selected && !pending && (!apps || (current ? unavailable.has(current.id) : unknown && byEntry.has(selected.id)))) await back();
   }
 
   async function load(source?: string, initial = false) {
@@ -119,14 +117,13 @@
     retrySource = source;
     failure = "";
     visible = pageSize;
+    const loading = refresh();
     pending = true;
     try {
-      const [list, apps] = await Promise.all([
-        api<CatalogEntry[]>(source ? "/api/catalog?" + new URLSearchParams({feed:source}) : "/api/catalog"),
-        installations(),
-      ]);
-      entries = list.sort((a,b) => a.title.localeCompare(b.title));
-      inventory = apps;
+      const list = await api<CatalogEntry[]>(source ? "/api/catalog?" + new URLSearchParams({feed:source}) : "/api/catalog", "GET", undefined, signal);
+      await loading;
+      if (signal.aborted) return;
+      entries = list;
       feed = source;
       url = source === "local" ? "" : source ?? "";
       if (showSources) {
@@ -137,14 +134,10 @@
         const conflict = !source && params.has("install");
         const requested = conflict ? params.get("install") : source === "local" && params.get("review");
         const entry = list.find(e => e.id === requested);
-        if (entry) await choose(entry, { conflict, tool: params.get("tool") ?? undefined });
+        if (entry && inventory) await choose(entry, { conflict, tool: params.get("tool") ?? undefined });
       }
-    } catch (e) { failure = errorMessage(e); }
-    finally { pending = false; }
-  }
-
-  function toolUrl(id: string, tool: string, view = "tools") {
-    return appUrl(id) + "&" + new URLSearchParams({ view, tool });
+    } catch (e) { if (!signal.aborted) failure = errorMessage(e); }
+    finally { if (!signal.aborted) pending = false; }
   }
 
   async function choose(entry: CatalogEntry, { app, tool, conflict = false }: {
@@ -185,13 +178,14 @@
         : current
           ? api<Version | {review:Review}>("/api/catalog/update","POST",{...body, active:current.active?.digest})
           : api<{id:string}>("/api/catalog/install","POST",body));
+      if (signal.aborted) return;
       if ("review" in result) {
         review = result.review;
         await tick();
         heading?.focus();
       } else {
         const connect = !current && preview && Object.keys(preview.accounts).length && !preview.publicOrigins?.length;
-        location.assign(reviewedTool ? toolUrl(id, reviewedTool.name) : appUrl(id) + (connect ? "&view=access" : ""));
+        await navigate(reviewedTool ? toolUrl(id, reviewedTool.name) : appUrl(id) + (connect ? "&view=access" : ""));
       }
     } catch (e) {
       review = undefined;
@@ -210,47 +204,67 @@
   async function back() {
     selected = undefined;
     await tick();
+    if (signal.aborted) return;
     if (params.has("review") || params.has("install")) {
       params.delete("review");
       params.delete("install");
       params.delete("tool");
-      history.replaceState(null, "", "/catalog");
+      commitAddress("/catalog");
     }
     if (trigger?.isConnected && trigger !== document.body) trigger.focus();
     else finder?.focus();
   }
 
-  void load(params.has("install") ? undefined : session.user?.catalog, true);
+  if (home && !session.user?.catalog) void refresh();
+  else void load(params.has("install") || params.has("samples") ? undefined : session.user?.catalog, true);
 </script>
 
-<svelte:document onvisibilitychange={refresh}/>
-<svelte:window onpageshow={event => { if (event.persisted) void refresh(); }}/>
+<svelte:document onvisibilitychange={() => { if (!pending && !document.hidden) void refresh(); }}/>
+<svelte:window onpageshow={event => { if (!pending && event.persisted) void refresh(); }}/>
 
 <section id="catalog" class="stack">
+  {#if inventory === null || grants === null}
+    <div role="alert">
+      {inventory === null ? "Integration details unavailable." : ""}
+      {grants === null ? "Agent access unavailable." : ""}
+      <Button variant="outline" disabled={pending}
+        onclick={() => inventory === null && (params.has("review") || params.has("install")) ? load(retrySource, true) : refresh()}>
+        Retry loading access
+      </Button>
+    </div>
+  {/if}
   {#if warning}
     <p class="wrap-anywhere text-sm" role="status">
       {warning} {selected && !current ? "Installing creates a new app." : "Some installed integrations may be missing."}
       <Button size="sm" variant="link" disabled={pending} onclick={refresh}>Retry</Button>
     </p>
   {/if}
-  <div hidden={!!selected}>
-    <div class="mb-4 flex items-center gap-1 sm:gap-2">
-      <div class="catalog-search relative flex min-w-0 flex-1 items-center">
-        <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
-        <Input type="search" class="pl-9 sm:pr-24" aria-label="Search catalog" placeholder="Search catalog" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
-        <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{pending ? "Loading…" : search ? filtered.length + " of " + entries.length : entries.length + (warning ? " entries" : " available")}</small>
+  <div hidden={!!selected} id="accounts">
+    {#if !home || session.user?.catalog}
+      <div class="mb-4 flex items-center gap-1 sm:gap-2">
+        <div class="catalog-search relative flex min-w-0 flex-1 items-center">
+          <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
+          <Input type="search" class="pl-9 sm:pr-28" aria-label="Search catalog" placeholder="Find an integration or task" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
+          <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{status}</small>
+        </div>
+        {#if home}
+          <Button variant="outline" href="/catalog" aria-label="Add integration" class="max-sm:size-11"><Plus/><span class="max-sm:sr-only">Add integration</span></Button>
+        {:else}
+          {#if feed || sources.includes("local")}
+            {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
+            <Button variant="ghost" title={alternate} class="px-2 text-muted-foreground max-sm:size-11"
+              aria-disabled={pending} onclick={() => { if (!pending) void load(feed ? undefined : "local"); }}>
+              {#if feed}<PackageOpen class="sm:hidden"/>{:else}<Logo src={mark} class="size-4 sm:hidden"/>{/if}
+              <span class="max-sm:sr-only">{alternate}</span>
+            </Button>
+          {/if}
+          <Button variant="outline" size="icon" aria-label="Catalog sources" title="Catalog sources" aria-expanded={showSources}
+            aria-controls="catalog-sources" onclick={() => showSources = !showSources}><SlidersHorizontal/></Button>
+        {/if}
       </div>
-      {#if feed || sources.includes("local")}
-        {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
-        <Button variant="ghost" title={alternate} class="px-2 text-muted-foreground max-sm:text-[13px] max-[380px]:size-11"
-          aria-disabled={pending} onclick={() => { if (!pending) void load(feed ? undefined : "local"); }}>
-          {#if feed}<PackageOpen class="min-[380px]:hidden"/>{:else}<img src={mark} class="size-4 min-[380px]:hidden" alt=""/>{/if}
-          <span class="max-[380px]:sr-only">{alternate}</span>
-        </Button>
-      {/if}
-      <Button variant="outline" size="icon" aria-label="Catalog sources" title="Catalog sources" aria-expanded={showSources}
-        aria-controls="catalog-sources" onclick={() => showSources = !showSources}><SlidersHorizontal/></Button>
-    </div>
+    {:else}
+      <Button variant="outline" class="mb-4" href="/catalog"><Plus/>Browse catalog</Button>
+    {/if}
     <div id="catalog-sources" hidden={!showSources} class="mb-4">
       <Card class="stack">
         <h2 class="text-base">Catalog sources</h2>
@@ -267,108 +281,122 @@
     </div>
     {#if failure}
       <Card role="alert" class="mb-4"><p>{failure}</p>
-        <Button variant="outline" onclick={() => load(retrySource, params.has("review") || params.has("install"))}>Try again</Button>
-        <Button variant="outline" onclick={() => load()}>Show sample apps</Button>
+        <Button variant="outline" onclick={() => load(retrySource, true)}>Try again</Button>
+        {#if home}
+          <Button variant="outline" href="/catalog?samples">Show sample apps</Button>
+        {:else}
+          <Button variant="outline" onclick={() => load()}>Show sample apps</Button>
+        {/if}
       </Card>
     {/if}
-    {#if !failure || entries.length}
-      {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
-      <ul id="catalog-list" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3" aria-label="Catalog entries" aria-busy={pending}>
-        {#each filtered.slice(0,visible) as {entry, tool} (entry.id)}
-          {@const matches = byEntry.get(entry.id) ?? []}
-          <li class="catalog-item min-w-0">
-            <Card class="relative flex h-full flex-col gap-2 shadow-none {matches.length ? '' : 'transition-colors hover:border-ring'}">
-              <div class="flex items-center gap-2.5">
-                <Mark {entry}/>
-                <div class="min-w-0 flex-1">
-                  <h2 class="text-[15px] wrap-anywhere">{entry.title}</h2>
+    <div class="stack">
+      {#if inventory === undefined || (inventory && pending && !rows.length && !entries.length)}
+        <LoadingRows label="Loading integrations…"/>
+      {:else}
+        <Inventory {rows} overview={overview ? installed : undefined} {pending} {grants} {choose}/>
+      {/if}
+      {#if inventory && showCatalog && (!failure || entries.length)}
+        {#if overview}<h2>Explore integrations</h2>{:else if rows.length && filtered.length}<h2>Available integrations</h2>{/if}
+        {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
+        <ul id="catalog-list" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3" aria-label="Catalog entries" aria-busy={pending}>
+          {#each filtered.slice(0,overview ? 6 : visible) as {entry, tool} (entry.id)}
+            {@const action = (warning ? "Review new installation of " : "Install ") + entry.title}
+            <li class="catalog-item min-w-0">
+              <Card class="relative flex h-full flex-col gap-2 p-3.5 shadow-none transition-colors hover:border-ring">
+                <div class="grid grid-cols-[auto_1fr_auto] items-center gap-x-2">
+                  <div class="row-span-2"><Mark {entry}/></div>
+                  <h2 class="min-w-0 text-[15px] wrap-anywhere">{entry.title}</h2>
+                  <Button variant="link" size="sm" class="h-auto min-h-0 gap-0.5 p-0 text-xs after:absolute after:inset-0 after:rounded-xl" disabled={pending}
+                    onclick={() => choose(entry, { tool })} aria-label={action} title="Review access before installing">
+                    Review and install <ChevronRight class="size-3.5 text-muted-foreground"/>
+                  </Button>
                   {#if entry.onboarding}
-                    <small>Sample app</small>
+                    <small class="col-span-2">Sample app</small>
                   {:else if entry.capabilities?.length}
-                    <small>{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
+                    <small class="col-span-2 wrap-anywhere">{entry.category ? entry.category + " · " : ""}{entry.capabilities.length} {entry.capabilities.length === 1 ? "tool" : "tools"}</small>
                   {/if}
                 </div>
-                {#if matches.length}
-                  <Badge class="mr-9" variant="secondary">Installed</Badge>
-                {:else}
-                  {@const action = (warning ? "Review new installation of " : "Install ") + entry.title}
-                  <span class="w-5" aria-hidden="true"></span>
-                  <Button variant="ghost" size="icon" class="absolute inset-0 size-full items-start justify-end rounded-xl p-4 pt-6 text-muted-foreground hover:bg-transparent" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={action} title={action}><Plus/></Button>
-                {/if}
-              </div>
-              {#if !matches.length || search.trim()}
                 <p class="wrap-anywhere text-sm leading-5 text-muted-foreground">{entry.description}</p>
-              {/if}
-              {#if tool}<Badge variant="secondary" class="max-w-full wrap-anywhere">{tool}</Badge>{/if}
-              {#if matches.length}
-                <details class="group/options">
-                  <summary class="absolute right-2 top-3 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted" aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
-                  {#if !search.trim()}<p class="wrap-anywhere text-sm text-muted-foreground">{entry.description}</p>{/if}
-                  {#each matches as app (app.id)}<small class="block">{app.id} · {app.catalog ? "v" + app.catalog.release : "Shared with you"}</small>{/each}
-                  <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={"Install another " + entry.title}>Install another</Button>
-                </details>
-                <div class="mt-auto [&>.installation+.installation]:border-t">
-                  {#each matches as app (app.id)}
-                    {@const connection = app.connection}
-                    {@const needsAccount = connection && (connection.linked < connection.total || connection.reconnect > 0)}
-                    <div class="installation flex flex-wrap items-center justify-between gap-1 py-2 first:pt-0 last:pb-0">
-                      {#if tool}
-                        {@const label = displayName(tool)}
-                        <Button variant="outline" size="sm" class="w-full wrap-anywhere" href={toolUrl(app.id, tool)} aria-label={label + " · " + app.id}>
-                          {label}{matches.length > 1 || app.id !== entry.id ? " · " + app.id : ""} <ArrowUpRight/>
-                        </Button>
-                      {/if}
-                      <Button variant={tool || needsAccount ? "ghost" : "outline"} size="sm" href={appUrl(app.id)} aria-label={"Open " + app.id}>Open{matches.length > 1 || app.id !== entry.id ? " " + app.id : ""} <ArrowUpRight/></Button>
-                      {#if connection?.total}
-                        <Button size="sm" variant={!tool && needsAccount ? "outline" : "ghost"} href={tool ? toolUrl(app.id, tool, "access") : appUrl(app.id)+"&view=access"}>{connectionLabel(connection)}</Button>
-                      {/if}
-                      {#if app.catalog && newer(entry.release,app.catalog.release)}
-                        <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { app, tool })}>Review update</Button>
-                      {/if}
+                {#if tool}<Badge variant="secondary" class="max-w-full wrap-anywhere">{tool}</Badge>{/if}
+              </Card>
+            </li>
+          {:else}
+            {#if !rows.length}
+              <li class="col-span-full">
+                {#if suggestion}
+                  {@const entry = suggestion}
+                  {@const copies = byEntry.get(entry.id)}
+                  <Card class="max-w-2xl shadow-none">
+                    <div class="flex items-center gap-3">
+                      <Mark {entry}/>
+                      <div>
+                        <h2>Explore {entry.title} actions</h2>
+                        <p class="text-sm text-muted-foreground">No exact match. Choose an action to review it.</p>
+                      </div>
                     </div>
-                  {/each}
-                </div>
-              {/if}
-            </Card>
-          </li>
-        {:else}
-          <li class="col-span-full text-center py-10">
-            {#if pending}Loading catalog…
-            {:else if search}
-              <h2>No apps found</h2>
-              <p class="my-3 mx-auto text-subtle">Try another integration, task or tool name.</p>
-              <Button variant="ghost" onclick={() => {search = ""; finder?.focus();}}>Clear search</Button>
-            {:else}This catalog has no apps.{/if}
-          </li>
-        {/each}
-      </ul>
-      {#if filtered.length > visible}<Button variant="outline" class="mt-4" onclick={() => visible+=pageSize}>Show more apps</Button>{/if}
-    {/if}
+                    {#each copies ?? [undefined] as installation}
+                      {@const app = installation?.app}
+                      {@const tools = app ? Object.keys(app.connection?.tools ?? {}) : entry.capabilities ?? []}
+                      {@const labels = labelsFor(tools)}
+                      {@const copy = app && copies && copies.length > 1 ? app.id : undefined}
+                      <div role="group" aria-label={(copy || entry.title) + " actions"} class="mt-4 grid grid-cols-1 gap-1 border-t pt-2 sm:grid-cols-2">
+                        {#if copy}<h3 class="col-span-full px-2 text-sm wrap-anywhere">{entry.title} · {copy}</h3>{/if}
+                        {#each tools as tool, i}
+                          <Button variant="ghost" class="h-auto min-h-10 w-full justify-between px-2 text-left wrap-anywhere" disabled={pending}
+                            aria-label={copy ? labels[i] + " · " + copy : undefined}
+                            onclick={() => app ? navigate(toolUrl(app.id, tool)) : choose(entry, { tool })}>
+                            {labels[i]} <ChevronRight class="text-muted-foreground"/>
+                          </Button>
+                        {:else}
+                          <Button variant="outline" onclick={() => app ? navigate(appUrl(app.id)) : search = entry.title}>View {entry.title}</Button>
+                        {/each}
+                      </div>
+                    {/each}
+                  </Card>
+                {:else}
+                  <div class="text-center py-10">
+                    {#if pending}Loading catalog…
+                    {:else if search}
+                      <h2>No apps found</h2>
+                      <p class="my-3 mx-auto text-subtle">Try another integration, task or tool name.</p>
+                      <Button variant="ghost" onclick={() => {search = ""; finder?.focus();}}>Clear search</Button>
+                    {:else}This catalog has no apps.{/if}
+                  </div>
+                {/if}
+              </li>
+            {/if}
+          {/each}
+        </ul>
+        {#if !overview && filtered.length > visible}<Button variant="outline" class="mt-4" onclick={() => visible+=pageSize}>Show more apps</Button>{/if}
+      {/if}
+      {#if home}
+        <div hidden={!overview}>
+          <Accounts {refresh} empty={!!inventory && !installed.length && !warning && !session.user?.catalog}/>
+        </div>
+      {/if}
+    </div>
   </div>
   {#if selected}
-    <Button variant="ghost" disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</Button>
-    <Card as="section" class="stack">
-      <small class="row">
-        {#if feed === "local"}<img src={mark} class="size-4" alt=""/>{:else}<PackageOpen size={16}/>{/if}
+    <div class="flex max-w-4xl items-center justify-between gap-3">
+      <Button variant="ghost" class="-ml-2 shrink-0" disabled={pending} onclick={back}><ArrowLeft size={16}/> {home ? "Integrations" : "Catalog"}</Button>
+      <small class="flex items-center gap-1.5 wrap-anywhere">
+        {#if feed === "local"}<Logo src={mark} class="size-4"/>{:else}<PackageOpen size={16}/>{/if}
         {feed === "local" || !feed ? titleOf(feed) : feed}
       </small>
+    </div>
+    <Card as="section" class="stack w-full max-w-4xl gap-2 sm:p-5">
       <h2 class="flex w-fit flex-wrap items-center gap-2 rounded-md text-xl" bind:this={title} tabindex="-1">
         <Mark entry={selected}/>{selected.title}
         <Badge variant="secondary">{current ? "v"+current.catalog?.release+" → " : ""}v{selected.release}</Badge>
       </h2>
-      <p>{selected.onboarding ?? selected.description}</p>
+      <p class="text-sm">{selected.onboarding ?? selected.description}</p>
       {#if reviewedTool}
-        <p class="text-sm wrap-anywhere">Opens <strong>{displayName(reviewedTool.name)}</strong> after {current ? "the update" : "installation"}. You decide when to run it.</p>
+        <p class="text-sm wrap-anywhere">
+          Opens <strong>{displayName(reviewedTool.name)}</strong> after {current ? "the update" : "installation"}.
+          {reviewedTool.approvalPolicy === "input" ? "Some inputs need your approval." : reviewedTool.approval ? "You’ll review the action before it runs." : "You decide when to run it."}
+        </p>
       {:else if requestedTool && preview}
         <p role="status">This tool is unavailable in this version.</p>
-      {/if}
-      {#if !current && !review && feed === "local" && /^[a-zA-Z0-9_-]+$/.test(selected.id)}
-        <details>
-          <summary>Explore with your agent</summary>
-          <div class="max-w-lg rounded-lg bg-muted/60 p-4">
-            <AgentTask title="Before installing" task={`Check the ${selected.id} integration in the Runtap catalog. What can we do with it, and which permissions would we need? Don’t install anything yet.`}/>
-          </div>
-        </details>
       {/if}
       {#if selected.setup}<p class="text-sm leading-relaxed text-muted-foreground">{selected.setup}</p>{/if}
       {#if issue}
@@ -380,13 +408,7 @@
       {#if review}
         <ActivationReview {review} busy={pending} bind:heading onApprove={submit} onClose={() => review=undefined}/>
       {:else}
-        <form id="install-catalog" onsubmit={event => {event.preventDefault(); void submit();}}>
-          {#if !current}
-            <details bind:open={editId}>
-              <summary>App ID · {id}</summary>
-              <Label>App ID<Input id="install-id" bind:value={id} oninput={() => { suggestId = false; preview = undefined; }} required maxlength={64} disabled={pending} /></Label>
-            </details>
-          {/if}
+        <form class="gap-1" id="install-catalog" onsubmit={event => {event.preventDefault(); void submit();}}>
           {#if selected.configuration}
             {@const config = selected.configuration}
             <Label>{config.label}
@@ -399,36 +421,24 @@
               {/if}
             </Label>
           {/if}
-          {#if preview}
-            {@const conditional = preview.tools.filter(t => t.approvalPolicy === "input").length}
-            <h3 class="border-t pt-4">Access</h3>
-            {#each Object.values(preview.accounts ?? {}) as slot}
-              <div><strong>{slot.scope === "app" ? "Shared" : "Personal"} account</strong> · {slot.origin}
-                {#if slot.authorization}<small> · {slot.authorization}</small>{/if}
-                {#if slot.oauth}
-                  <p class="text-sm text-muted-foreground">Sign in through {slot.oauth.authorizationEndpoint ?? slot.oauth.tokenEndpoint}</p>
-                  {#if slot.oauth.scopes?.length}<p class="text-sm">Requests {slot.oauth.scopes.join(", ")}</p>{/if}
-                  {#if slot.oauth.optionalScopes?.length}<p class="text-sm">Optional access · {slot.oauth.optionalScopes.join(", ")}</p>{/if}
-                  {#if slot.oauth.allowedOrigins?.length}<p class="text-sm">Related domains · {slot.oauth.allowedOrigins.join(", ")}</p>{/if}
-                {/if}
-              </div>
-            {/each}
-            {#each preview.publicOrigins ?? [] as publicOrigin}<p>Public requests · {publicOrigin}</p>{/each}
-            <DatabaseChanges migrations={preview.migrations}/>
-            <div class="flex flex-wrap gap-1.5 empty:hidden">
-              {#each Object.entries({Skill: preview.skills, Event: preview.events, Workflow: preview.workflows, Webhook: preview.webhooks, Schedule: preview.schedules}) as [kind, items]}
-                {#each Object.keys(items ?? {}) as name}
-                  <Badge variant="secondary" class="max-w-full">{kind} · {name}</Badge>
-                {/each}
-              {/each}
-            </div>
-            <details>
-              <summary>{preview.tools.length} tools · {preview.tools.filter(t => t.approval && t.approvalPolicy !== "input").length} require approval{conditional ? " · " + conditional + " by input" : ""}</summary>
-              {#each preview.tools as tool}<p class="mb-2"><code>{tool.name}</code> · <strong>{tool.approvalPolicy === "input" ? "Approval by input" : tool.approval ? "Approval required" : tool.readOnly ? "Read only" : "Can write"}</strong><br/>{tool.description ?? ""}</p>{/each}
-            </details>
-            <details><summary>Full app declaration</summary><pre>{JSON.stringify(preview,null,2)}</pre></details>
-          {/if}
-          <Button class="mt-1" type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update " + selected.title : "Install " + selected.title}</Button>
+          {#if preview}<Permissions {preview} tool={reviewedTool}/>{/if}
+          <div class="flex flex-wrap gap-x-5 text-muted-foreground">
+            {#if !current}
+              <details bind:open={editId}>
+                <summary>App ID · {id}</summary>
+                <Label>App ID<Input id="install-id" bind:value={id} oninput={() => { suggestId = false; preview = undefined; }} required maxlength={64} disabled={pending} /></Label>
+              </details>
+            {/if}
+            {#if !current && !review && feed === "local" && /^[a-zA-Z0-9_-]+$/.test(selected.id)}
+              <details>
+                <summary>Explore with your agent</summary>
+                <div class="max-w-lg rounded-lg bg-muted/60 p-4">
+                  <AgentTask title="Before installing" task={`Check the ${selected.id} integration in the Runtap catalog. What can we do with it, and which permissions would we need? Don’t install anything yet.`}/>
+                </div>
+              </details>
+            {/if}
+          </div>
+          <Button class="mt-2 sm:justify-self-start" type="submit" disabled={pending}>{pending ? "Working…" : !preview ? "Review access" : current ? "Update " + selected.title : "Install " + selected.title}</Button>
         </form>
       {/if}
     </Card>

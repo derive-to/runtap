@@ -30,6 +30,7 @@ pub(super) const READ: &str = "runtap_read";
 pub(super) const SEARCH: &str = "runtap_search";
 
 pub(super) fn definitions() -> Vec<Tool> {
+    let call = json!({"tool":{"type":"string"},"input":{"type":"object"},"account":{"type":"string","description":"Personal account ID from the tool's accounts. If several are allowed, use the requested identity or ask. Never guess."}});
     let describe = |name: &'static str,
                     text: &'static str,
                     properties: Value,
@@ -43,10 +44,11 @@ pub(super) fn definitions() -> Vec<Tool> {
         search_tool(),
         describe(
             READ,
-            "Inspect an app, get a dashboard starter or SDK examples, test files, or read approved source and schedules.",
+            "Find automations across agents with topic schedules. Also inspect tools, get a dashboard starter or SDK examples, test files and read approved source.",
             json!({
                 "topic":{"type":"string","enum":["app","starter","sdk","check","source","schedules"]},
-                "after":{"type":"string","description":"For schedules, continue from next_after with the same app."},
+                "schedule":{"type":"string","description":"For schedules, omit app to list ongoing work or give a schedule ID for step outcomes. App alone includes cancelled schedules."},
+                "after":{"type":"string","description":"Continue schedules from next_after with the same filters."},
                 "origin":{"type":"string","description":"For app with configuration, supply the service origin."},
                 "section":{"type":"string","description":"SDK title. Omit to list."},
                 "app":{"type":"string"},"tool":{"type":"string","description":"For topic app, omit for a capability and approval overview. Specify one tool only when you need its input schema."},
@@ -58,21 +60,21 @@ pub(super) fn definitions() -> Vec<Tool> {
         ),
         describe(
             REQUEST,
-            "Use access for tools. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. If pending, end your turn with approval_url.",
+            "For access, request all needed app.tool names together for one review link. Includes installation if needed. Use install for a custom ID or origin. Also handles deployment and workflows. If pending, end your turn with approval_url.",
             json!({
                 "action":{"type":"string","enum":["install","access","deploy","workflow","control"]},
-                "app":{"type":"string","description":"App ID, usually the catalog ID."},
-                "tools":{"type":"array","items":{"type":"string"},"description":"Bare names for interactive access only."},
+                "app":{"type":"string","description":"Required except for access by app.tool."},
+                "tools":{"type":"array","items":{"type":"string"},"maxItems":64,"description":"For access omit app and use ['app.tool','other.tool'] across up to four apps. With app use bare names. Include the tools you will call after deploy to review them in the same step."},
                 "edit":{"type":"boolean","description":"Access only. Maintain source and shared schedules."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Deploy app.ts and optional page.html after runtap_read starter and check."},
                 "base":{"type":"string","description":"Update with base from runtap_read source."},
                 "schedule":{"type":"string","description":"Schedule ID for control."},
                 "command":{"type":"string","enum":["run","pause","resume","cancel"]},
-                "plan":{"type":"object","description":"Workflow only, omit tools. {name:'Weekly project digest',run_as:'personal',cron:{expression:'0 9 * * MON',timezone:'UTC'},steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/resultKey'}}]}. Use personal for your accounts. app excludes personal accounts. Use a short public name for recurring work. For one run replace name and cron with due_at (Unix ms). Include app in steps. Separate approval from interactive access."},
+                "plan":{"type":"object","description":"Edit in place with {schedule:id,cron:{expression:'0 9 * * MON',timezone:'UTC'}}. Send only changed name, timing, accounts or full steps. Create with name, cron or every_seconds, run_as:'personal' ('app' only for shared work) and steps:[{app_id,tool,input},{app_id,tool,input,from_previous:{field:'/key'}}]. Include app in steps. Use accounts:{app_id:account_id} to choose or repair a personal identity. For one run replace name and timing with due_at (Unix ms)."},
                 "entry":{"type":"string","description":"Catalog ID when different from app ID."},
                 "origin":{"type":"string","description":"Configurable service origin."}
             }),
-            vec!["action", "app"],
+            vec!["action"],
             false,
         ),
         describe(
@@ -85,14 +87,14 @@ pub(super) fn definitions() -> Vec<Tool> {
         describe(
             QUERY,
             "Look up data with a granted read-only app.tool.",
-            json!({"tool":{"type":"string"},"input":{"type":"object"}}),
+            call.clone(),
             vec!["tool"],
             true,
         ),
         describe(
             CALL,
             "Run a granted app.tool write. For reads use runtap_query.",
-            json!({"tool":{"type":"string"},"input":{"type":"object"}}),
+            call,
             vec!["tool"],
             false,
         ),
@@ -103,6 +105,7 @@ pub(super) fn definitions() -> Vec<Tool> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Call {
     pub tool: String,
+    pub account: Option<String>,
     #[serde(default)]
     pub input: JsonObject,
 }
@@ -117,7 +120,7 @@ fn search_tool() -> Tool {
     });
     Tool::new(
         SEARCH,
-        "Omit query for a workspace overview with integration descriptions, installed apps and granted tools. Search by task or app.tool for matches and small input schemas.",
+        "Search by integration, task or app.tool for available tools and small input schemas. Omit query only to browse the workspace.",
         Arc::new(schema.as_object().unwrap().clone()),
     )
     .annotate(ToolAnnotations::new().read_only(true))
@@ -131,6 +134,11 @@ fn installations<'a>(entries: &'a BTreeMap<String, String>, entry: &str) -> Vec<
 }
 
 impl Workspace {
+    pub(super) fn title(&self) -> Option<String> {
+        let name = self.host.users().workspace_identity().ok()?.name;
+        (name != "Runtap").then(|| format!("Runtap · {name}"))
+    }
+
     fn catalog_entries(&self, visible: &[AppAccess]) -> Reply<BTreeMap<String, String>> {
         let suggested = catalog::suggested();
         let bundled = catalog::Catalog::bundled().map_err(|_| ApiError::internal())?;
@@ -201,7 +209,9 @@ impl Mcp {
                 "Provide files as a path-to-text object and optional tests with tool and input."
             }
             Some("source") => "Provide only topic and app.",
-            Some("schedules") => "Provide app and optionally after from the previous page.",
+            Some("schedules") => {
+                "Omit app to list ongoing work. Use schedule for the last run, or after to continue a list."
+            }
             Some("starter") => "Provide only topic starter.",
             Some("sdk") => "Provide topic sdk and an optional section title.",
             _ => "Choose topic app, starter, sdk, check, source or schedules.",
@@ -220,7 +230,46 @@ impl Mcp {
         args: JsonObject,
     ) -> Result<Value, ErrorData> {
         let workspace = self.workspace(actor)?;
-        let hint = match args.get("action").and_then(Value::as_str) {
+        let action = args.get("action").and_then(Value::as_str);
+        if action == Some("access") && !args.contains_key("app") {
+            let invalid = || {
+                ErrorData::invalid_params(
+                    "For access without app use only action and tools, with 1–64 app.tool names across up to four apps.",
+                    None,
+                )
+            };
+            let tools = args
+                .get("tools")
+                .and_then(Value::as_array)
+                .filter(|t| args.len() == 2 && (1..=64).contains(&t.len()))
+                .ok_or_else(invalid)?;
+            let mut apps = BTreeMap::<_, BTreeSet<_>>::new();
+            for name in tools {
+                let (app, tool) = name
+                    .as_str()
+                    .and_then(|s| s.split_once('.'))
+                    .filter(|(app, tool)| crate::apps::valid_app_id(app) && !tool.is_empty())
+                    .ok_or_else(invalid)?;
+                apps.entry(app).or_default().insert(tool.to_owned());
+            }
+            if apps.len() > 4 {
+                return Err(invalid());
+            }
+            let mut receipts = Vec::new();
+            for (app, tools) in apps {
+                let proposal = review::Proposal::Access {
+                    app: app.to_owned(),
+                    tools: tools.into_iter().collect(),
+                    edit: false,
+                };
+                receipts.push(match workspace.propose(actor, proposal).await {
+                    Ok(receipt) => receipt,
+                    Err(error) => json!({"app":app,"status":"failed","error":error.1}),
+                });
+            }
+            return Ok(workspace.receipts(receipts));
+        }
+        let hint = match action {
             Some("workflow") => "Provide only action, app and plan. Put tools inside plan.steps.",
             Some("deploy") => {
                 "Provide app and files including app.ts. Include base for updates and tools for interactive access."
@@ -255,7 +304,7 @@ impl Mcp {
             .filter(|_| args.len() == 1)
             .ok_or_else(|| ErrorData::invalid_params("Provide request_id.", None))?;
         self.workspace(actor)?
-            .status(actor, id)
+            .statuses(actor, id)
             .map_err(|e| ErrorData::invalid_params(e.1, None))
     }
 
@@ -290,13 +339,25 @@ impl Mcp {
             .accounts
             .native_apps(actor.principal())
             .map_err(|_| outside_grant())?;
-        let search = catalog::search::Query::new(
+        let listings = || catalogs.iter().flat_map(|index| index.entries());
+        let search = catalog::search::Query::catalog(
             &query,
-            accessible.iter().map(|app| app.id.as_str()).chain(
-                catalogs
-                    .iter()
-                    .flat_map(|index| index.entries().iter().map(|entry| entry.id.as_str())),
-            ),
+            accessible
+                .iter()
+                .map(|app| {
+                    (
+                        app.id.as_str(),
+                        app.name.as_deref().unwrap_or_default(),
+                        None,
+                    )
+                })
+                .chain(listings().map(|entry| {
+                    (
+                        entry.id.as_str(),
+                        entry.title.as_str(),
+                        entry.category.as_deref(),
+                    )
+                })),
         );
         let dotted = query.trim().split_once('.');
         let qualified = search.qualified;
@@ -304,14 +365,9 @@ impl Mcp {
         let exact = qualified
             .is_some_and(|(id, _)| accessible.iter().any(|app| app.id.eq_ignore_ascii_case(id)));
         let entries = if browse
-            || qualified.is_some_and(|(id, _)| {
-                !catalogs.iter().any(|index| {
-                    index
-                        .entries()
-                        .iter()
-                        .any(|entry| entry.id.eq_ignore_ascii_case(id))
-                })
-            }) {
+            || qualified
+                .is_some_and(|(id, _)| !listings().any(|entry| entry.id.eq_ignore_ascii_case(id)))
+        {
             BTreeMap::new()
         } else {
             workspace
@@ -329,7 +385,7 @@ impl Mcp {
                 })
         };
         let mut results = Vec::new();
-        for index in catalogs {
+        for index in &catalogs {
             for entry in index.entries() {
                 if qualified.is_some() && entries.get(&entry.id) == Some(&entry.id) {
                     continue;
@@ -346,7 +402,10 @@ impl Mcp {
                 let mut result = json!({
                     "id": entry.id, "title": entry.title, "description": entry.description
                 });
-                if !browse {
+                if search.is_category() {
+                    result["category"] = json!(entry.category);
+                    result["tools"] = json!([]);
+                } else if !browse {
                     if !search.unknown_app && entries.get(&entry.id) != Some(&entry.id) {
                         let same_id = accessible.iter().any(|app| app.id == entry.id);
                         match installations(&entries, &entry.id).as_slice() {
@@ -384,7 +443,14 @@ impl Mcp {
             if !include(&app.id) {
                 continue;
             }
-            if !browse {
+            if search.is_category() {
+                if !entries
+                    .get(&app.id)
+                    .is_some_and(|id| search.category_ids.contains(id))
+                {
+                    continue;
+                }
+            } else if !browse {
                 let name = format!(
                     "{} {} {}",
                     app.id,
@@ -417,9 +483,19 @@ impl Mcp {
                         for tool in definitions {
                             let description =
                                 tool.definition["description"].as_str().unwrap_or_default();
-                            if search.matches(&format!("{name} {} {description}", tool.name)) {
+                            if search.matches(&name, tool.name, description, tool.read_only()) {
                                 tools.push(tool.name.to_owned());
                             }
+                        }
+                        if tools.is_empty()
+                            && !search.unknown_app
+                            && let Some(entry) = entries.get(&app.id)
+                            && let Some(hit) = results.iter().find(|row| row["id"] == *entry)
+                            && let Some([tool]) = hit["tools"].as_array().map(Vec::as_slice)
+                            && let Some(tool) = tool.as_str()
+                            && crate::apps::manifest::tool(&manifest, tool).is_some()
+                        {
+                            tools.push(tool.to_owned());
                         }
                     }
                     if !tools.is_empty() && matched_tools.is_empty() && after.is_empty() {
@@ -428,7 +504,7 @@ impl Mcp {
                 }
                 if tools.is_empty()
                     && !ids.contains(&app.id)
-                    && (qualified.is_some() || !search.matches(&name))
+                    && (qualified.is_some() || !search.matches(&name, "", "", true))
                 {
                     continue;
                 }
@@ -447,7 +523,7 @@ impl Mcp {
             .agent_scope(actor)
             .map_err(|_| outside_grant())?;
         let mut needs_review = BTreeSet::new();
-        granted.retain(|tool| installed.binary_search(&tool.app).is_ok());
+        granted.retain(|tool| !search.is_category() && installed.binary_search(&tool.app).is_ok());
         let mut unverified = unreadable
             .iter()
             .filter(|id| installed.binary_search(id).is_ok())
@@ -493,12 +569,14 @@ impl Mcp {
         let multiple = results
             .iter()
             .any(|entry| entry.get("installations").is_some());
-        let next = if multiple {
+        let next = if search.is_category() {
+            "A category identifies services only. Use runtap_search with a service name to inspect its tools."
+        } else if multiple {
             "Choose one ID from installations. Use runtap_request with action access and that app ID."
         } else if collision {
             "The installed app and catalog entry with the same ID are different. For the catalog entry, use runtap_request with its request fields and the tools you need."
         } else if browse {
-            "For suggestions, use these descriptions. Catalog entries are available to install. Only granted tools can run now. Search by task or app.tool for details. To build an app use runtap_read topic starter."
+            "Catalog entries can be installed. Only granted tools can run now. Search by task or app.tool. For existing automations use runtap_read topic schedules, for a new app use topic starter."
         } else if dotted.is_some() && qualified.is_none() && !ids.is_empty() {
             "No exact app ID matched. These are keyword suggestions only. Verify the app ID before requesting access."
         } else if ids.is_empty() && qualified.is_some() && after.is_empty() {
@@ -510,9 +588,9 @@ impl Mcp {
                 .iter()
                 .any(|entry| entry.get("without_account").is_some())
         {
-            "No tools granted here yet. Prefer a matching read in without_account. Before calling it, use runtap_request with action access, app and tools for one review."
+            "Prefer a matching read in without_account. Before calling it, use runtap_request action access with all needed app.tool names together."
         } else if installed.is_empty() {
-            "No tools granted here yet. Inspect with runtap_read topic app or request access with the app ID and bare tool names."
+            "Inspect with runtap_read topic app or request needed app.tool names together with runtap_request action access."
         } else if matched_tools.values().all(Vec::is_empty) {
             "No installed tools matched. Try a different task or check whether the app has been deployed."
         } else {
@@ -542,6 +620,16 @@ impl Mcp {
                         .map_err(|e| ErrorData::internal_error(e.1, None))?;
                 }
             }
+        }
+        if ids.is_empty()
+            && after.is_empty()
+            && let Some((id, title)) =
+                search.suggestion(listings().map(|entry| (entry.id.as_str(), entry.title.as_str())))
+        {
+            response["suggestion"] = json!({"id":id, "title":title});
+            response["next"] = json!(
+                "No action matched. Use runtap_search with suggestion.id as the query to see available tools."
+            );
         }
         if !unverified.is_empty() {
             response["unverified"] = json!(unverified);

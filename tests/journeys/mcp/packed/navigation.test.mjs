@@ -95,6 +95,7 @@ workspace("Dense workspace", async ({ page, url, button, cli, out }) => {
     else assert.ok(rect.height <= 36);
   }
   await sample.press("Enter");
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   for (let i = 1; i <= 5; i++) cli("app", "copy", "ledger", "notes-" + i);
   await page.goto(url.origin + "/apps");
@@ -124,6 +125,11 @@ workspace("Dense workspace", async ({ page, url, button, cli, out }) => {
     await page.locator("#app-list li:only-child").waitFor();
     await page.screenshot({ path: out + "/filter-" + width + ".png" });
   }
+  await page.getByRole("button", { name: "Details for notes-4", exact: true }).click();
+  await page.locator("#run-tool").waitFor();
+  await page.goBack();
+  await page.locator("#app-list li:only-child").waitFor();
+  assert.equal(await find.inputValue(), "notes-4");
   console.log("PASS touch and desktop actions, app search and filtering at 320, 390 and 1366");
 });
 
@@ -212,6 +218,7 @@ workspace("Recover from failures", async ({ page, url, button, cli, out, capture
   await button("Retry loading apps").click();
   await button("Install Ledger").waitFor();
   await button("Install Ledger").click();
+  await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
   cli("app", "call", "ledger", "record", "--input", JSON.stringify({ message: "Draft the release notes" }));
   const delay = Promise.withResolvers();
@@ -272,7 +279,7 @@ workspace("Recover from failures", async ({ page, url, button, cli, out, capture
     console.log("PASS outside menu dismissal");
   }
   await page.route("**/api/instance/activity?*", (route) => route.fulfill({ json: [] }));
-  await go("activity?view=instance");
+  await go("activity?view=workspace");
   await page.getByRole("button", { name: "Search activity" }).waitFor();
   await capture("range");
   {

@@ -28,6 +28,29 @@ fn temp_store() -> (tempfile::TempDir, JobStore) {
 }
 
 #[test]
+fn service_failure_survives_restart_without_a_body_or_a_second_dispatch() {
+    let (dir, store) = temp_store();
+    let target = store.schedule(schedule(50, Effect::External), 10).unwrap();
+    let claim = store.claim_due(50).unwrap().unwrap();
+    store.mark_dispatched(&claim, 51).unwrap();
+    store
+        .fail(&claim, Failure::InvocationFailed, Some(503), 52)
+        .unwrap();
+    assert!(matches!(
+        store.fail(&claim, Failure::InvocationFailed, Some(429), 53),
+        Err(JobError::Conflict)
+    ));
+    drop(store);
+    let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    let job = reopened.get(&target.id).unwrap();
+    assert_eq!(job.summary.provider_status, Some(503));
+    assert_eq!(job.summary.state, State::Failed);
+    assert!(job.result.is_none());
+    assert_eq!(reopened.list(None, 1).unwrap()[0], job.summary);
+    assert!(reopened.claim_due(1000).unwrap().is_none());
+}
+
+#[test]
 fn retiring_an_app_stops_its_jobs_and_fences_stale_writers_after_reopen() {
     let (dir, store) = temp_store();
     let pending = store.schedule(schedule(1_000, Effect::Local), 10).unwrap();
@@ -1743,6 +1766,88 @@ fn weekly_digest(store: &JobStore) -> RecurringSchedule {
             1,
         )
         .unwrap()
+}
+
+#[test]
+fn reviewed_repair_keeps_failed_results_and_fences_old_occurrences() {
+    let (dir, store) = temp_store();
+    let original = weekly_digest(&store);
+    let db = store.connect(false).unwrap();
+    let access = recurring::ScheduleAccess {
+        app: "digest",
+        id: &original.id,
+        active_version: Some(VERSION),
+        subject: "operator",
+        shared: false,
+    };
+    let replacement = |rule: &RecurringSchedule, mut plan: WorkflowRequest, work: &str| {
+        plan.approved_id = Some(work.into());
+        plan.steps[0].target.input = json!({"query":"corrected"});
+        for step in &mut plan.steps {
+            step.target.due_at = 100_000;
+        }
+        store.edit_workflow(rule, plan, rule.cadence.clone(), Some("Fixed digest"), 100)
+    };
+    let (stale, _) = recurring::due_target(&db, 10, |_, _| Some(())).unwrap();
+    let pending = access.plan(&db, &original).unwrap();
+    let first = store.claim_due(10).unwrap().unwrap();
+    assert!(matches!(
+        replacement(&original, pending, "too-late"),
+        Err(JobError::ScheduleConflict(_))
+    ));
+    store.begin_external(&first, 11).unwrap();
+    store.complete(&first, &json!({"items":[24]}), 12).unwrap();
+    let failed = store.claim_due(13).unwrap().unwrap();
+    store
+        .fail_known(&failed, Failure::InvalidInput, 14)
+        .unwrap();
+    let broken = access.read(&db).unwrap();
+    assert!(broken.suspended);
+    let repaired = replacement(&broken, access.plan(&db, &broken).unwrap(), "repair").unwrap();
+    assert!(!repaired.suspended);
+    assert_eq!(repaired.next_due, Some(100_000));
+    assert_eq!(repaired.id, original.id);
+    assert_eq!(repaired.last_job, broken.last_job);
+    assert_eq!(repaired.last_workflow, broken.last_workflow);
+    assert_eq!(repaired.last_state, Some(State::Failed));
+    assert_eq!(repaired.last_failure, Some(Failure::InvalidInput));
+    let reopened = JobStore::open(dir.path().join("host.sqlite")).unwrap();
+    let restored = reopened.list_recurring("digest", 1).unwrap().pop().unwrap();
+    assert_eq!(restored.last_workflow, broken.last_workflow);
+    assert!(restored.edited_since_last_run);
+    assert!(!restored.suspended);
+    assert_eq!(
+        reopened.saved_plan("digest", "repair").unwrap().unwrap(),
+        json!({"id":original.id,"name":"Fixed digest","next_due":100_000})
+    );
+    assert!(reopened.saved_plan("digest", "too-late").unwrap().is_none());
+    assert_eq!(
+        reopened.get(&first.job().summary.id).unwrap().result,
+        Some(json!({"items":[24]}))
+    );
+    assert_eq!(
+        reopened.get(&failed.job().summary.id).unwrap().failure,
+        Some(Failure::InvalidInput)
+    );
+    stale.unwrap().materialize(&db, 100_000).unwrap();
+    assert_eq!(reopened.list_workflows("digest", 10).unwrap().len(), 1);
+    assert!(reopened.claim_due(99_999).unwrap().is_none());
+    let next = reopened.claim_due(100_000).unwrap().unwrap();
+    assert_eq!(next.job().input, json!({"query":"corrected"}));
+    assert_eq!(next.job().identity, first.job().identity);
+    reopened.begin_external(&next, 100_001).unwrap();
+    reopened.mark_uncertain(&next, 100_002).unwrap();
+    let uncertain = access.read(&db).unwrap();
+    assert_eq!(uncertain.last_state, Some(State::Uncertain));
+    assert!(uncertain.suspended);
+    assert!(!uncertain.edited_since_last_run);
+    assert_ne!(uncertain.last_workflow, restored.last_workflow);
+    assert!(matches!(
+        replacement(&uncertain, access.plan(&db, &uncertain).unwrap(), "unsafe"),
+        Err(JobError::ScheduleConflict(_))
+    ));
+    assert!(reopened.claim_due(2_000_000_000).unwrap().is_none());
+    assert_eq!(reopened.list_workflows("digest", 10).unwrap().len(), 2);
 }
 
 #[test]

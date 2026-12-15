@@ -1,15 +1,25 @@
-import type { App } from "./model";
+import type { App, Connection } from "./model";
 
-export type Installation = App & {connection?: {total:number; linked:number; reconnect:number}};
+export type Installation = App & {
+  connection?: {total:number; linked:number; reconnect:number; optional?:boolean; tools?: Record<string, Connection>};
+  without_account?: string[];
+};
 
-export function connectionLabel({linked, total, reconnect}: NonNullable<Installation["connection"]>) {
+export function setupAction(connection?: Connection) {
+  if (connection === "connect") return "Connect account";
+  if (connection === "reconnect") return "Fix account access";
+  if (connection === "may_use") return "Check account links";
+}
+
+export function connectionLabel({linked, total, reconnect, optional}: NonNullable<Installation["connection"]>) {
   if (reconnect) return "Fix account access";
   if (!linked) return "Connect account";
-  if (linked < total) return linked + " of " + total + " linked";
+  if (!optional && linked < total) return linked + " of " + total + " linked";
   return "Connected";
 }
 
-export type AccountLink = { id: string; label: string };
+export type AccountLink = { id: string; label: string; alternative?: boolean };
+export type BotEdit = { before: Record<string, string>; enabled: string[]; installation: string | null };
 export type Account = AccountLink & { provider: string; oauth: boolean; grants?: string[] };
 export type OAuth = {
   version: string;
@@ -22,6 +32,8 @@ export type OAuth = {
   grant: string;
   scopes: string[];
   accounts: Account[];
+  bots?: {installation: string; registration: string; account: string; grants: string[]; clients: string[]; workspace?: string}[];
+  registration?: string;
   token_endpoint?: string;
   server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
   discovered?: boolean;
@@ -29,6 +41,19 @@ export type OAuth = {
   automatic?: boolean;
   clients?: { id: string; label: string; revision: number; personal: boolean; also_shared?: "everyone" | "groups" }[];
 };
+
+export function slackConnection(label: string, service: string, workspace?: string) {
+  const nickname = label !== service && label !== "Slack" ? label : "";
+  if (!workspace) return nickname || "Slack connection";
+  return nickname && nickname !== workspace ? workspace + " · " + nickname : workspace;
+}
+
+export function slackNames(connections: (AccountLink & { savedName: string })[]) {
+  return accountNames(connections.map(({ id, label, savedName }) => {
+    const ambiguous = connections.some(other => other.label === label && other.savedName !== savedName);
+    return { id, label: ambiguous && savedName !== label ? label + " · " + savedName : label };
+  }));
+}
 
 export function accountNames(accounts: AccountLink[]) {
   const names = new Map(accounts.map(({ id, label }) => [id, label]));

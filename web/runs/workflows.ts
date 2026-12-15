@@ -14,10 +14,10 @@ export const accountUrl = (app: string, purpose: string) =>
 
 export function recovery(change: AccountChange, schedule = false) {
   if (change === "relink") return "Restore the original account link.";
-  return schedule ? "Cancel this schedule and request a replacement." : "Cancel this run and request a new one with the current account.";
+  return schedule ? "Ask your agent to update this schedule with the current account." : "Cancel this run and request a new one with the current account.";
 }
 
-type Step = AccountIssue & { waiting_for_input?: boolean; id: string; app_id: string; version: string; tool: string; state: string };
+type Step = AccountIssue & { waiting_for_input?: boolean; id: string; app_id: string; version: string; tool: string; state: string; provider_error?: string };
 export type Workflow = { id: string; steps: Step[]; state: string; created_at: number };
 export type PlanStep = {
   app_id: string; app_name?: string; tool: string; version: string; retired: boolean; approval_required: boolean;

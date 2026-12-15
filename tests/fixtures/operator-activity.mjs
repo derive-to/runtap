@@ -50,8 +50,8 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
   await operator.getByRole("link", { name: "Activity", exact: true }).click();
   await operator.getByText(/operator-app\.review/).waitFor();
   assert.equal(await operator.getByText(/member-app\.review/).count(), 0);
-  await operator.getByRole("link", { name: "Instance activity", exact: true }).click();
-  await operator.getByRole("heading", { name: "Instance activity" }).waitFor();
+  await operator.getByRole("link", { name: "Workspace activity", exact: true }).click();
+  await operator.getByRole("heading", { name: "Workspace activity" }).waitFor();
   await operator.getByText(/operator-app\.review/).waitFor();
   assert.equal(await operator.getByText(/member-app\.review/).count(), 0);
   await operator.getByLabel("Run or trace reference").fill(memberRun.slice(0, 32));
@@ -136,7 +136,7 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
     await operator.screenshot({ path: join(evidence, "operator-retained-diagnostics.png") });
   }
   await records.getByRole("link", { name: "Inspect tool run", exact: true }).click();
-  await operator.getByText(/ledger\.record · completed/).waitFor();
+  await operator.getByRole("list", { name: "Recent tool runs" }).getByText(/ledger\.record · completed/).waitFor();
   assert.equal(new URL(operator.url()).searchParams.get("reference"), correlated[0].id);
   assert.equal(await operator.getByRole("list", { name: "Recent tool runs" }).getByRole("listitem").count(), 1);
   for (const signal of ["requests", "logs"]) {
@@ -151,7 +151,7 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
     assert.deepEqual(await unsampled.json(), []);
   }
   console.log("PASS hosted Diagnostics retains route templates, local span correlation and log events without OTLP. Member access, unsampled requests and raw values stay excluded.");
-  await operator.goto(origin + "/activity?view=instance");
+  await operator.goto(origin + "/activity?view=workspace");
   await operator.getByLabel("Time range", { exact: true }).selectOption("24");
   await operator.getByLabel("Caller", { exact: true }).fill(memberId);
   await operator.getByLabel("Run or trace reference").fill(externalTrace);
@@ -171,9 +171,9 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
     await operator.screenshot({ path: join(evidence, "operator-instance-activity-mobile.png"), fullPage: true });
   }
 
-  await member.goto(origin + "/activity?view=instance");
+  await member.goto(origin + "/activity?view=workspace");
   await member.getByRole("heading", { name: "Activity", exact: true }).waitFor();
-  assert.equal(await member.getByRole("link", { name: "Instance activity" }).count(), 0);
+  assert.equal(await member.getByRole("link", { name: "Workspace activity" }).count(), 0);
   assert.equal(await member.getByRole("button", { name: "Search activity" }).count(), 0);
   await member.getByText(/member-app\.review/).waitFor();
   assert.equal(await member.getByText(/operator-app\.review/).count(), 0);
@@ -200,7 +200,7 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
   releaseStale.resolve();
   await (await staleResponse).finished();
   await operator.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.equal(await operator.getByRole("heading", { name: "Instance activity" }).count(), 1);
+  assert.equal(await operator.getByRole("heading", { name: "Workspace activity" }).count(), 1);
   await operator.unroute("**/api/instance/activity?*");
 
   await operator.route("**/api/instance/activity?*", route => route.fulfill({
@@ -212,7 +212,7 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
   assert.equal(await operator.getByText(/member-app\.review/).count(), 0);
   await operator.unroute("**/api/instance/activity?*");
 
-  await operator.getByRole("link", { name: "Instance activity", exact: true }).click();
+  await operator.getByRole("link", { name: "Workspace activity", exact: true }).click();
   await operator.getByLabel("Time range", { exact: true }).selectOption("24");
   await operator.getByRole("button", { name: "Search activity" }).click();
   const privateRun = operator.getByRole("listitem").filter({ hasText: /member-app\.review/ });

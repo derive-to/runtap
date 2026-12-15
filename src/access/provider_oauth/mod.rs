@@ -1,6 +1,7 @@
 mod custom;
 mod request;
 pub(super) mod server;
+mod slack;
 mod token;
 pub(super) mod web;
 
@@ -38,6 +39,7 @@ enum Error {
     ConfigurationChanged,
     EndpointsChanged,
     UnexpectedPermissions,
+    UnexpectedSlackPermissions,
     Rejected,
     Unavailable,
     Busy,
@@ -185,9 +187,7 @@ impl Accounts {
         let initial = self.resolve_credential(app, caller, slot, selected, approved)?;
         let (id, bundle) = match initial {
             AccountCredential::Bearer(account) => return Ok(account),
-            AccountCredential::OAuth { version, encoded } => {
-                (version.id, TokenBundle::decode(&encoded)?)
-            }
+            AccountCredential::OAuth { version, bundle } => (version.id, bundle),
         };
         if !bundle.expires_soon(now()) {
             return Ok(bundle.for_broker(id));
@@ -196,15 +196,13 @@ impl Accounts {
         let operation = oauth.refreshes[stripe(&id)?].clone().lock_owned().await;
         let current = self.resolve_credential(app, caller, slot, selected, approved)?;
         let (version, bundle) = match current {
-            AccountCredential::OAuth { version, encoded } if version.id == id => {
-                (version, TokenBundle::decode(&encoded)?)
-            }
+            AccountCredential::OAuth { version, bundle } if version.id == id => (version, bundle),
             _ => return Err(AccountError::MissingLink),
         };
         if !bundle.expires_soon(now()) {
             return Ok(bundle.for_broker(id));
         }
-        let resource = slot.provider.to_owned();
+        let resource = bundle.provider().to_owned();
         let permit = oauth
             .exchanges
             .clone()
@@ -215,9 +213,6 @@ impl Accounts {
         tokio::spawn(async move {
             let _operation = operation;
             let _permit = permit;
-            if bundle.grant.provider != resource {
-                return Err(AccountError::Cipher);
-            }
             let fresh = bundle
                 .grant
                 .refresh(&http, bundle.refresh_token(), bundle.identity())
@@ -238,8 +233,7 @@ impl Accounts {
         .await
         .map_err(|_| AccountError::Store)??;
         match self.resolve_credential(app, caller, slot, selected, approved)? {
-            AccountCredential::OAuth { version, encoded } if version.id == id => {
-                let bundle = TokenBundle::decode(&encoded)?;
+            AccountCredential::OAuth { version, bundle } if version.id == id => {
                 if bundle.expired(now()) {
                     return Err(AccountError::Reconnect);
                 }

@@ -105,7 +105,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     const link = async (label) => {
       await page.getByLabel("Add a connected account").selectOption({ label });
       await page.getByRole("button", { name: "Link account", exact: true }).click();
-      await page.getByRole("button", { name: "Unlink " + label, exact: true }).waitFor();
+      await page.getByRole("button", { name: "Unlink account " + label, exact: true }).waitFor();
     };
     await page.goto(access);
     const slot = page.getByLabel("Account purpose", { exact: true });
@@ -254,12 +254,12 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     const other = await page.context().newPage();
     await other.goto(access);
     await other.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Board · Shared" });
-    const unlink = other.getByRole("button", { name: "Unlink Team", exact: true });
+    const unlink = other.getByRole("button", { name: "Unlink account Team", exact: true });
     await unlink.click();
     await unlink.waitFor({ state: "detached" });
     await other.getByLabel("Add a connected account").selectOption({ label: "Personal" });
     await other.getByRole("button", { name: "Link account", exact: true }).click();
-    await other.getByRole("button", { name: "Unlink Personal", exact: true }).waitFor();
+    await other.getByRole("button", { name: "Unlink account Personal", exact: true }).waitFor();
     await other.close();
     const decision = await change(id);
     console.log("After shared identity switched, approval HTTP", decision);
@@ -269,8 +269,12 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert.deepEqual(proposed.destinations.accounts.map((x) => x.label).sort(), ["Team", "Work"]);
     assert(!JSON.stringify(proposed).includes("fingerprint"));
     assert(!tokens.some((t) => JSON.stringify(proposed).includes(t)));
+    await page.route("**/api/mcp/approvals?*", route => route.fulfill({ status: 503 }), { times: 1 });
     await row.getByRole("button", { name: "Deny call" }).click();
     await page.getByText("Tool call denied.", { exact: true }).waitFor();
+    await page.getByText(/Couldn’t load tool approvals/).waitFor();
+    assert.equal(await row.getByRole("button").count(), 0);
+    assert.deepEqual((await invoke("history")).rows, []);
     const next = await request();
     assert.notEqual(next, id);
     await page.getByRole("link", { name: "Approvals", exact: true }).click();
@@ -297,6 +301,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert.equal(await field.inputValue(), edited.message);
     assert.deepEqual(JSON.parse(await text.inputValue()), edited);
     await shot("edited");
+    await page.route("**/api/mcp/approvals?*", route => route.fulfill({ status: 503 }));
     assert.equal(await change(next), 202);
     await page.getByText("Tool call approved.", { exact: true }).waitFor();
     const replay = await page.request.post(origin + "/api/mcp/approvals/" + next + "/approve", {
@@ -306,6 +311,8 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert.equal(replay.status(), 409);
     await page.waitForTimeout(500);
     assert.deepEqual((await invoke("history")).rows, [{ message: edited.message, destination: "Book dentist" }]);
+    await updated.getByText("succeeded", { exact: true }).waitFor();
+    await page.getByText(/Couldn’t load tool approvals/).waitFor();
     console.log(
       "PASS stale account 409, zero writes, reviewed labels only, edited content delivered to replacement fixture, replay 409, one write.",
     );

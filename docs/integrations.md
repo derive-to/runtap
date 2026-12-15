@@ -1,12 +1,14 @@
 # Install and manage integrations
 
-Open **Connections → Integrations** and choose **Add integration** or
-**Browse catalog**. The standard distribution includes a snapshot of the
-independent catalog. Choose **Sample apps** to try Ledger offline.
-In the standalone runtime, the catalog opens directly to Ledger.
+Open **Connections → Integrations**. Search by service, category, task or
+exact tool name. Try `Team chat` to compare services or `github.get_public_repository`
+to open a specific action. Installed integrations appear first. Choose **Add
+integration** for the full catalog. If your installation only includes sample
+apps, choose **Browse catalog** to try Ledger or load another catalog.
 
-Search for a task like `send email` or an exact tool name. After installing
-an integration, open it in **Connections → Integrations**.
+**Review and install** shows what an integration can do before you install it.
+If only the service matches, choose an action from its list. After installation
+you can run a public action such as **Get public repository** without an account.
 
 - In **Overview**, try a public action or [connect your account](provider-oauth.md).
   If **Account purpose** appears, choose the task you need.
@@ -19,7 +21,7 @@ Installing a separate copy gives you a different set of data.
 
 ## Use personal and work accounts
 
-On a self-hosted instance, an administrator can
+On a self-hosted workspace, an administrator can
 [set up Google once](provider-oauth.md#set-up-google-for-your-workspace).
 Each member then chooses **Connect Gmail** and signs in to their own mailbox.
 
@@ -28,7 +30,7 @@ which identity an authorized agent uses. Review
 [personal account access for each agent](mcp-connection-accounts.md#edit-account-access)
 and ask an editor to change a shared account.
 
-If a call fails, [check the linked account](provider-oauth.md#repair-or-disconnect-an-account).
+If a call fails, [check the linked account](provider-oauth.md#repair-unlink-or-remove-an-account).
 For a pasted token, use **Replace token** only for the same identity.
 
 Before approving a call, check the requester, accounts, destinations and
@@ -40,6 +42,8 @@ On the command line, `runtap app catalog` includes the configured catalog and
 sample apps. Try `runtap app catalog "pull requests"` or
 `runtap app inspect github`. Inspect returns the install arguments for the
 reviewed build. For the default catalog, inspect and install infer the feed.
+If only the service matches, the CLI prints a hint to standard error and
+returns an empty list. Search again using the suggested service name.
 Use `--feed local` to explicitly select the packaged catalog. Sample apps
 have a null feed. Use `runtap app inspect ledger` without a feed for Ledger.
 
@@ -59,7 +63,7 @@ field. Use **Runs → Run now** to check the first entry without creating a
 second plan.
 
 Set `RUNTAP_CATALOG_URL` to a public index URL before starting Runtap
-to open that catalog by default for everyone on the instance. To try another
+to open that catalog by default for everyone in the workspace. To try another
 catalog, open **Catalog sources**, enter a **Custom catalog URL**, and choose
 **Load catalog**. Use a public index URL without credentials, secret path
 components, or a query string. Editors can return to an installed
@@ -90,10 +94,11 @@ requires another review. No integration repository is required to build or run R
 
 Run `runtap --host https://runtap.example login` and open the printed browser
 link. Enter the terminal code, select the device's app access, and choose where
-to review its tool approvals. Query the selected instance with `whoami` or
-`app list` and revoke the device with `logout` or **Connections → Agents → CLI sign-ins**.
+to review its tool approvals. Revoke the device with `runtap logout` or
+**Connections → Agents → CLI sign-ins**.
 
-The CLI remembers your hosted sign-in. Check the destination with `runtap whoami`.
+The CLI remembers your hosted sign-in. Use `runtap whoami` to check the
+workspace name and address before making changes.
 Use `runtap --host local app list` for one command on this computer, or set
 `RUNTAP_HOST=local` for the terminal session. An explicit `--host` takes
 precedence over the environment and saved sign-in. Starting the local daemon

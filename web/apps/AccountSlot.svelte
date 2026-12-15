@@ -1,23 +1,24 @@
 <script lang="ts">
-  import Card from "../ui/card.svelte";
+  import Badge from "../ui/badge.svelte";
   import Label from "../ui/label.svelte";
   import Button from "../ui/button.svelte";
   import Input from "../ui/input.svelte";
   import NativeSelect from "../ui/native-select.svelte";
-  import { onDestroy, tick, untrack, type Snippet } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
-  import { session } from "../session.svelte";
+  import { pageSignal, session } from "../session.svelte";
   import type { Failure, Slot } from "./model";
   import { accountNames, type Account, type AccountLink, type OAuth } from "./account";
   import AccountEditor from "../access/AccountEditor.svelte";
   import AccountHealth from "./AccountHealth.svelte";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { path, version, name, service, request, definition, resumed, setup, replacement, locked = $bindable(false), onChanged, onError, children }: {
-    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => void; onError: Failure; children: Snippet;
+  let { path, version, name, service, request, definition, resumed, setup, replacement, locked = $bindable(false), onChanged, onError }: {
+    path: string; version:string; name: string; service: string; request: string; definition: Slot; resumed: number; setup?: string; replacement?: boolean; locked?: boolean; onChanged: () => Promise<void>; onError: Failure;
   } = $props();
 
   let editor: AccountEditor;
+  let unlinked = $state<string>();
   let target = $state("");
   let loading = $state(true);
   let adding = $state(false);
@@ -34,26 +35,30 @@
   let token = $state("");
   let confirmLink = $state(false);
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
-  const current = $derived(definition.many ? "" : linked[0]?.id ?? "");
-  const direct = $derived((definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !confirmLink && !current && !replacement && !definition.many && definition.scope === "personal");
-  const expectedLink = $derived(definition.many ? undefined : current);
+  const personal = $derived(!definition.many && definition.scope === "personal");
+  const multiple = $derived(definition.many || linked.some(link => link.alternative));
+  const primary = $derived(definition.many ? undefined : linked.find(link => !link.alternative));
+  const current = $derived(multiple ? "" : primary?.id ?? "");
+  const direct = $derived(personal && (definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !confirmLink && !linked.length && !replacement);
+  const expectedLink = $derived(definition.many ? undefined : primary?.id ?? "");
+  const addSaved = $derived(personal && !!linked.length && !!selected && selected !== current);
   const provider = $derived(definition.provider ?? definition.origin);
   const accounts = $derived(visible.filter(account => account.provider === provider || account.grants?.includes(provider)));
   const collapsible = $derived(linked.length > 0 || (!definition.oauth && accounts.length > 0));
   const owned = $derived(new Map(accounts.map(account => [account.id, account])));
   const display = $derived(accountNames([...visible, ...linked]));
-  const choices = $derived(definition.many ? accounts.filter(account => !linked.some(item => item.id === account.id))
+  const choices = $derived(multiple ? accounts.filter(account => !linked.some(item => item.id === account.id))
     : [...accounts, ...linked.filter(item => !owned.has(item.id))]);
-  const lifecycle = new AbortController();
-  const { signal } = lifecycle;
+  const signal = pageSignal();
 
   let lookup: AbortController | undefined;
   let lastResume = -1;
 
   async function load(check?: string, preserve = false) {
+    unlinked = undefined;
     lookup?.abort();
     lookup = new AbortController();
-    const signal = AbortSignal.any([lifecycle.signal, lookup.signal]);
+    const read = AbortSignal.any([signal, lookup.signal]);
     if (!preserve) {
       loading = true;
       oauth = undefined;
@@ -62,11 +67,14 @@
     status = "";
     let linksLoaded = false;
     try {
+      const discovery = definition.oauth
+        ? api<OAuth>(path + "/authorize", "GET", undefined, read).catch((error: unknown) => ({ error }))
+        : undefined;
       const [saved, links] = await Promise.all([
-        api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, signal),
-        api<AccountLink | AccountLink[] | null>(path, "GET", undefined, signal),
+        api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, read),
+        api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, read),
       ]);
-      if (signal.aborted) return;
+      if (read.aborted) return;
       linksLoaded = true;
       const draft = preserve && selected !== current;
       const reconnecting = linked.some(link => link.id === target);
@@ -78,9 +86,10 @@
       verify = check;
       if (check) healthRevision++;
       loading = false;
-      if (definition.oauth) {
-        const options = await api<OAuth>(path + "/authorize", "GET", undefined, signal);
-        if (signal.aborted) return;
+      if (discovery) {
+        const options = await discovery;
+        if (read.aborted) return;
+        if ("error" in options) throw options.error;
         if (options.version !== version) {
           stale = true;
           throw new RequestError(409, "This app changed. Review the current account and permissions before connecting.");
@@ -89,12 +98,12 @@
         oauth = options;
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (read.aborted) return;
       failed = true;
       if (!linksLoaded) stale = true;
       status = linksLoaded ? errorMessage(error) : "Could not load the saved account link.";
       onError(error);
-    } finally { if (!signal.aborted) loading = false; }
+    } finally { if (!read.aborted) loading = false; }
   }
 
   $effect(() => {
@@ -102,13 +111,13 @@
     lastResume = resumed;
     untrack(() => void load(undefined, !loading));
   });
-  onDestroy(() => { lifecycle.abort(); locked = false; });
+  onDestroy(() => { locked = false; });
 
   async function changed(check?:string) {
     target = "";
     await load(check);
     adding = false;
-    if (!signal.aborted) onChanged();
+    if (!signal.aborted) await onChanged();
   }
 
   function linkError(error: unknown) {
@@ -116,20 +125,25 @@
     if (error instanceof RequestError && error.status === 409) {
       failed = stale = true;
       oauth = undefined;
-      onChanged();
+      void onChanged();
     }
     status = errorMessage(error);
     onError(error);
   }
 
-  async function update(data: { account: string | null } | { unlink: string }, check?: string) {
+  async function update(data: { account: string | null } | { unlink: string } | { add: string } | { default: string }, check?: string) {
     if (locked || loading || stale) return;
     locked = true;
+    const removed = "unlink" in data ? data.unlink : "account" in data && data.account === null ? current : undefined;
     try {
       await api(path, "PUT", { ...data, version, expected_link: expectedLink }, signal);
       if (signal.aborted) return;
       await changed(check);
-      if (!signal.aborted && !failed) session.message = "Account link updated.";
+      if (!signal.aborted && !failed) {
+        if (removed && owned.has(removed)) unlinked = removed;
+        const purpose = definition.purpose ? ` for “${definition.purpose}”` : "";
+        session.message = removed ? `Account unlinked${purpose}. It’s still saved in Runtap.` : "Account link updated.";
+      }
     } catch (error) {
       linkError(error);
     } finally { if (!signal.aborted) locked = false; }
@@ -183,11 +197,11 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    if (selected !== current) void update({ account: selected || null }, selected || undefined);
+    if (selected !== current) void update(addSaved ? { add: selected } : { account: selected || null }, selected || undefined);
   }
 </script>
 
-<AccountEditor bind:this={editor} onSaved={item => changed(item.id)} {onError} />
+<AccountEditor bind:this={editor} {unlinked} {locked} onSaved={item => changed(item.id)} {onError} />
 
 {#snippet health(link: AccountLink)}
   {@const account = owned.get(link.id)}
@@ -197,7 +211,7 @@
         {#if !failed && oauth && !oauth.accounts.length}
           <p class="text-sm">
             Reconnecting requires a verified identity. To update access here, connect a new account.
-            {#if definition.many}Unlink the old account separately.{/if}
+            {#if multiple}Unlink the old account separately.{/if}
           </p>
         {/if}
       </AccountHealth>
@@ -205,51 +219,73 @@
   {/if}
 {/snippet}
 
-<Card as="section" id="link-account" class="min-w-0 max-w-3xl sm:p-5">
-  <h3>{definition.scope === "app" ? "Shared account" : "Personal account"}</h3>
-  <p class="text-sm leading-relaxed text-muted-foreground">{definition.scope === "app" ? "Anyone who can use this app can use this account." : "For you and the agents you allow."} Requests go to <bdi class="text-foreground">{definition.origin}</bdi>.</p>
-  {@render children()}
   {#if replacement}
     <p role="status">Earlier account links don’t match this version. Choosing an account replaces those links. Your saved accounts stay in Connections.</p>
   {/if}
-  {#if !stale && definition.many && linked.length}
+  {#if !stale && multiple && linked.length}
+    {#if personal}
+      <p class="text-sm leading-relaxed text-muted-foreground">
+        {#if !primary}No default account. {/if}
+        The dashboard, webhooks and agents with linked access use the default. Approve other accounts on each agent connection.
+      </p>
+    {/if}
     <ul id="linked-accounts" class="record-list" aria-label="Linked accounts">
       {#each linked as account (account.id)}
         <li>
           <div class="section-heading">
-            <strong><bdi>{display(account)}</bdi></strong>
-            <Button variant="outline" type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</Button>
+            <div class="flex flex-wrap items-center gap-2">
+              <strong><bdi>{display(account)}</bdi></strong>
+              {#if account.id === primary?.id}<Badge variant="secondary">Default</Badge>{/if}
+            </div>
+            <div class="actions">
+              {#if personal && account.alternative}
+                <Button variant="outline" type="button" aria-label={`Make ${display(account)} default`} disabled={locked || loading || stale} onclick={() => update({ default: account.id })}>Make default</Button>
+              {/if}
+              <Button variant="outline" type="button" aria-label={`Unlink account ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink account</Button>
+            </div>
           </div>
           {@render health(account)}
         </li>
       {/each}
     </ul>
-  {:else if !stale && linked[0]}
+  {:else if !stale && primary}
     <div id="account-health">
-      <p>Currently linked · <strong><bdi>{display(linked[0])}</bdi></strong></p>
-      {@render health(linked[0])}
+      <p>Currently linked · <strong><bdi>{display(primary)}</bdi></strong></p>
+      {@render health(primary)}
     </div>
   {/if}
-  {#if choices.length || loading || failed || linked.length}
+  {#if choices.length || loading || failed || (definition.many && linked.length)}
   <form method="post" onsubmit={save}>
-  <Label for="account-id">{definition.many ? "Add a connected account" : "Connected account"}</Label>
+  <Label for="account-id">{multiple ? "Add a connected account" : "Connected account"}</Label>
   {#if loading || stale}
     <NativeSelect id="account-id" disabled><option>{loading ? "Loading accounts…" : "Account unavailable"}</option></NativeSelect>
   {:else}
     <NativeSelect id="account-id" bind:value={selected} disabled={locked || stale}>
-      <option value="">{definition.many ? "Choose an account" : "No account"}</option>
+      <option value="">{multiple ? "Choose an account" : "No account"}</option>
       {#each choices as account (account.id)}<option value={account.id}>{display(account)}</option>{/each}
     </NativeSelect>
   {/if}
-  {#if !loading && !stale && selected !== current && current}
-    <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(linked[0])}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
+  {#if !loading && !stale && addSaved}
+    <p role="status" class="text-sm">{#if primary}<bdi>{display(primary)}</bdi> stays your default. {/if}Approve the added account on each agent connection.</p>
+  {:else if !loading && !stale && selected !== current && primary}
+    <p role="status">
+      This {selected ? "replaces" : "unlinks"} <bdi>{display(primary)}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.
+      {#if !selected}Other account links stay in place.{/if}
+    </p>
   {/if}
-  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : "Save account link"}</Button>
+  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>
+    {#if current && !selected}Unlink account
+    {:else if definition.many}Link account
+    {:else if addSaved || multiple}Add account
+    {:else}Save account link{/if}
+  </Button>
   </form>
   {/if}
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load(undefined, true)}>Retry account lookup</Button>{/if}
   <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
-  {#if !loading && (!definition.oauth || oauth)}
+  {#if !loading && !failed && definition.oauth && !oauth}
+    <p role="status" class="text-sm text-muted-foreground">Checking connection options…</p>
+  {:else if !loading && (!definition.oauth || oauth)}
     <details hidden={stale || failed} class={collapsible ? "border-t pt-2" : ""} open={!collapsible || adding}
       ontoggle={event => { if (collapsible) adding = event.currentTarget.open; }}>
       <summary class:hidden={!collapsible}>
@@ -258,7 +294,6 @@
       {@render credentials()}
     </details>
   {/if}
-</Card>
 
 {#snippet credentials()}
   {#if oauth}

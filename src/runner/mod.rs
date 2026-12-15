@@ -163,6 +163,7 @@ pub enum CapabilityRequest {
     ProgramCall {
         tool: String,
         input: serde_json::Map<String, Value>,
+        account: Option<String>,
     },
     ProgramSearch {
         query: String,

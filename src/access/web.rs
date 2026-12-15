@@ -5,6 +5,7 @@ use axum::{
     routing::{get, put},
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -14,13 +15,21 @@ use crate::{
     service::api::{ApiError, Reply},
 };
 
-use super::{Account, AppRole, Principal, Slot};
+use super::{
+    Account, AccountError, AppRole, Principal, Slot, SlotScope,
+    accounts::{LinkChange, bot::BotEdit},
+};
 
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .merge(super::provider_oauth::web::routes())
         .route("/api/accounts", get(list).post(add))
         .route("/api/accounts/{id}", put(update).delete(remove))
+        .route("/api/apps/{id}/accounts", put(edit_bot))
+        .route(
+            "/api/accounts/{id}/impact",
+            get(super::accounts::impact::read),
+        )
         .route(
             "/api/apps/{id}/accounts/{slot}",
             get(linked).put(link).post(connect),
@@ -126,10 +135,17 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Removal {
+    unlinked: bool,
+}
+
 async fn remove(
     State(state): State<HostState>,
     actor: Principal,
     Path(id): Path<String>,
+    Query(review): Query<Removal>,
 ) -> Reply<StatusCode> {
     if !state
         .accounts
@@ -139,8 +155,28 @@ async fn remove(
     {
         return Err(ApiError::not_found());
     }
-    crate::jobs::managed_hooks::web::before_account_revoke(&state, &id).await?;
-    state.accounts.revoke(&actor, &id)?;
+    if review.unlinked {
+        if let Some(jobs) = &state.jobs
+            && !jobs
+                .managed_for_lifecycle(None, Some(&id))
+                .map_err(|_| ApiError::internal())?
+                .is_empty()
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "A webhook still uses this account. Review it in Connections.",
+            ));
+        }
+        if !state.accounts.remove_owned(&actor, &id, true)? {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "This account is linked again. Review it in Connections.",
+            ));
+        }
+    } else {
+        crate::jobs::managed_hooks::web::before_account_revoke(&state, &id).await?;
+        state.accounts.revoke(&actor, &id)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -201,8 +237,8 @@ fn link_error(error: super::AccountError) -> ApiError {
 #[serde(deny_unknown_fields)]
 struct Link {
     version: Option<String>,
-    account: Option<String>,
-    unlink: Option<String>,
+    #[serde(flatten)]
+    change: LinkChange,
     expected_link: Option<String>,
 }
 
@@ -222,69 +258,74 @@ async fn link(
         return Err(crate::apps::StoreError::StaleVersion.into());
     }
     let target = slot_for(&slot, &declaration);
-    if target.many {
-        state.apps.pin_versions([(id.clone(), version)], || {
-            state.accounts.change_link(
-                &id,
-                &actor,
-                &target,
-                input.account.as_deref(),
-                input.unlink.as_deref(),
-                input.expected_link.as_deref(),
-            )
-        })??;
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    if input.unlink.is_some() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Choose one account for this slot.",
-        ));
+    let expected = input.expected_link.as_deref();
+    let save = || {
+        state
+            .apps
+            .pin_versions([(id.clone(), version.clone())], || {
+                state
+                    .accounts
+                    .change_link(&id, &actor, &target, &input.change, expected)
+                    .map_err(link_error)
+            })?
+    };
+    if target.many || matches!(input.change, LinkChange::Add(_)) {
+        return save().map(|()| StatusCode::NO_CONTENT);
     }
     let current = state.accounts.linked_accounts(&id, &actor, &target)?;
-    let linked = current.first().map(|link| link.id.as_str());
-    if input
-        .expected_link
-        .as_deref()
-        .is_some_and(|expected| linked.unwrap_or_default() != expected)
-    {
+    let linked = current
+        .iter()
+        .find(|link| !link.alternative)
+        .map(|link| link.id.as_str());
+    if expected.is_some_and(|expected| linked.unwrap_or_default() != expected) {
         return Err(link_error(super::AccountError::StaleApproval));
     }
-    let changing = linked != input.account.as_deref();
-    let eligible = input.account.as_ref().is_none_or(|id| {
+    let next = match &input.change {
+        LinkChange::Account(id) => id.as_deref(),
+        LinkChange::Default(id)
+            if target.scope == SlotScope::Personal && current.iter().any(|link| link.id == *id) =>
+        {
+            Some(id.as_str())
+        }
+        LinkChange::Unlink(id)
+            if target.scope == SlotScope::Personal && linked == Some(id.as_str()) =>
+        {
+            None
+        }
+        _ => return save().map(|()| StatusCode::NO_CONTENT),
+    };
+    let changing = linked != next;
+    let eligible = next.is_none_or(|id| {
         state
             .accounts
             .list_for_origin(&actor, target.oauth_origin)
             .is_ok_and(|accounts| {
                 accounts.iter().any(|account| {
-                    &account.id == id
+                    account.id == id
                         && (account.provider == target.provider
                             || account.grants.iter().any(|grant| grant == target.provider))
                 })
             })
     });
-    if changing && eligible {
-        crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;
+    if changing && eligible && declaration.shared_bot() {
+        let removed = linked
+            .map(|id| (slot.as_str(), id.to_owned()))
+            .into_iter()
+            .collect();
+        let added = next.map(|_| slot.as_str()).into_iter().collect();
+        return change_bot(&state, &actor, &id, removed, added, async { save() })
+            .await
+            .map(|()| StatusCode::NO_CONTENT);
     }
-    let saved = state
-        .apps
-        .pin_versions([(id.clone(), version)], || {
-            state
-                .accounts
-                .change_link(
-                    &id,
-                    &actor,
-                    &target,
-                    input.account.as_deref(),
-                    None,
-                    input.expected_link.as_deref(),
-                )
-                .map_err(link_error)
+    let saved = if changing && eligible {
+        crate::jobs::managed_hooks::web::change_links(&state, &actor, &id, &[&slot], async {
+            save()
         })
-        .map_err(ApiError::from)
-        .and_then(|result| result);
-    if saved.is_ok() && input.account.is_some()
-        || saved.is_err() && changing && eligible && linked.is_some()
+        .await
+    } else {
+        save()
+    };
+    if saved.is_ok() && next.is_some() || saved.is_err() && changing && eligible && linked.is_some()
     {
         tokio::spawn(crate::jobs::managed_hooks::web::after_link(
             state, actor, id, slot,
@@ -293,19 +334,109 @@ async fn link(
     saved.map(|()| StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotSelection {
+    version: String,
+    account_id: Option<String>,
+    bot: BotEdit,
+}
+
+async fn edit_bot(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(app): Path<String>,
+    Json(input): Json<BotSelection>,
+) -> Reply<StatusCode> {
+    if !state.accounts.can_edit(&app, &actor)? {
+        return Err(ApiError::not_found());
+    }
+    let _change = state.lock_app_lifecycle(&app).await;
+    let (version, manifest) = state.runtime()?.active_manifest(&app)?;
+    if version != input.version {
+        return Err(crate::apps::StoreError::StaleVersion.into());
+    }
+    let plan = input.bot.prepare(&manifest)?;
+    let accounts = &state.accounts;
+    let id = input.account_id.as_deref();
+    let removed = plan
+        .check_links(accounts, &*accounts.db()?, &app, &actor)
+        .map_err(link_error)?;
+    plan.check_saved(accounts, &actor, id)?;
+    change_bot(
+        &state,
+        &actor,
+        &app,
+        removed,
+        plan.added().collect(),
+        async {
+            state.apps.pin_versions([(app.clone(), version)], || {
+                accounts
+                    .write(|tx| {
+                        plan.check_links(accounts, tx, &app, &actor)?;
+                        plan.apply(accounts, tx, &app, &actor, id)
+                    })
+                    .map_err(link_error)
+            })?
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn change_bot<T, E: From<AccountError>>(
+    state: &HostState,
+    actor: &Principal,
+    app: &str,
+    removed: BTreeMap<&str, String>,
+    added: Vec<&str>,
+    save: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    use crate::jobs::managed_hooks::web::{after_link, change_links};
+    if !state.accounts.can_edit(app, actor)? {
+        return Err(AccountError::Forbidden.into());
+    }
+    for slot in &added {
+        state
+            .jobs
+            .as_ref()
+            .ok_or(AccountError::Store)?
+            .retire_unlinked_hooks(app, slot, removed.get(slot).map(String::as_str))
+            .map_err(|_| AccountError::Store)?;
+    }
+    let removed = removed.into_keys().collect::<Vec<_>>();
+    let result = change_links(state, actor, app, &removed, save).await;
+    for name in if result.is_ok() { added } else { removed } {
+        tokio::spawn(after_link(
+            state.clone(),
+            actor.clone(),
+            app.to_owned(),
+            name.to_owned(),
+        ));
+    }
+    result
+}
+
+#[derive(Deserialize)]
+struct LinkQuery {
+    #[serde(default)]
+    all: bool,
+}
+
 async fn linked(
     State(state): State<HostState>,
     actor: Principal,
     Path((id, slot)): Path<(String, String)>,
+    Query(query): Query<LinkQuery>,
 ) -> Reply<Json<serde_json::Value>> {
     let (_, declaration) = account_slot(&state, &actor, &id, &slot)?;
-    let mut links = state
+    let links = state
         .accounts
         .linked_accounts(&id, &actor, &slot_for(&slot, &declaration))?;
-    Ok(Json(if declaration.many {
+    Ok(Json(if declaration.many || query.all {
         serde_json::json!(links)
     } else {
-        serde_json::json!(links.pop())
+        serde_json::json!(links.iter().find(|link| !link.alternative))
     }))
 }
 

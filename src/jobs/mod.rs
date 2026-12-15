@@ -51,8 +51,10 @@ const LOCAL_RETRY_DELAY_MS: i64 = 1000;
 const MAX_LOCAL_DEFERRALS: i64 = 3;
 const FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, input, result, failure, result_omitted,
     approval_bindings,subject,grant_id,workflow,selected_accounts,source_accounts,
-    (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope, pending_inputs IS NOT NULL AS waiting_for_input";
-const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, pending_inputs IS NOT NULL AS waiting_for_input";
+    (SELECT scope FROM authored_workflow_runs WHERE job=scheduled_jobs.id) AS authored_scope, pending_inputs IS NOT NULL AS waiting_for_input,
+    CASE WHEN state='failed' THEN (SELECT status FROM provider_failures WHERE job=scheduled_jobs.id) END AS provider_status";
+const SUMMARY_FIELDS: &str = "id, app_id, version, tool, effect, due_at, created_at, state, claimed_at, dispatched_at, finished_at, pending_inputs IS NOT NULL AS waiting_for_input,
+    CASE WHEN state='failed' THEN (SELECT status FROM provider_failures WHERE job=scheduled_jobs.id) END AS provider_status";
 const CANCEL_JOB: &str =
     "UPDATE scheduled_jobs SET state='cancelled',finished_at=?2,generation=generation+1
     WHERE id=coalesce((SELECT stored_id FROM job_reviews WHERE id=?1),?1)
@@ -193,6 +195,10 @@ pub struct JobSummary {
     pub claimed_at: Option<i64>,
     pub dispatched_at: Option<i64>,
     pub finished_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_error: Option<&'static str>,
     #[serde(flatten)]
     review: Option<selections::ReviewContext>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -202,6 +208,7 @@ pub struct JobSummary {
 impl JobSummary {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let state = State::from_row(row, 7)?;
+        let provider_status = row.get("provider_status")?;
         Ok(Self {
             id: row.get(0)?,
             app_id: row.get(1)?,
@@ -216,6 +223,16 @@ impl JobSummary {
             claimed_at: row.get(8)?,
             dispatched_at: row.get(9)?,
             finished_at: row.get(10)?,
+            provider_status,
+            provider_error: provider_status.map(|status| {
+                crate::service::api::ApiError::from(
+                    crate::apps::runtime::InvocationError::ProviderStatus {
+                        status,
+                        retry_after_seconds: None,
+                    },
+                )
+                .1
+            }),
             review: None,
         })
     }
@@ -384,6 +401,7 @@ impl JobStore {
                OR (state='pending' AND dispatched_at IS NOT NULL);",
         )?;
         recurring::open(&tx)?;
+        recovery::open_queue_additions(&tx, "main")?;
         tx.execute_batch(workflows::SCHEMA)?;
         tx.execute_batch(authored::SCHEMA)?;
         tx.execute_batch(webhooks::SCHEMA)?;
@@ -644,16 +662,28 @@ impl JobStore {
     }
 
     pub fn fail_known(&self, claim: &Claim, reason: Failure, now: i64) -> Result<()> {
-        self.transition(
-            "UPDATE scheduled_jobs SET state='failed', finished_at=?3, failure=?4
-             WHERE id=?1 AND generation=?2 AND state IN ('claimed','dispatched')",
-            params![
-                claim.job.summary.id,
-                claim.generation,
-                now,
-                reason.database()
-            ],
-        )
+        self.fail(claim, reason, None, now)
+    }
+
+    fn fail(&self, claim: &Claim, reason: Failure, status: Option<u16>, now: i64) -> Result<()> {
+        self.write(|tx| {
+            let id = &claim.job.summary.id;
+            if tx.execute(
+                "UPDATE scheduled_jobs SET state='failed', finished_at=?3, failure=?4
+                 WHERE id=?1 AND generation=?2 AND state IN ('claimed','dispatched')",
+                params![id, claim.generation, now, reason.database()],
+            )? != 1
+            {
+                return Err(JobError::Conflict);
+            }
+            if let Some(status) = status {
+                tx.execute(
+                    "INSERT INTO provider_failures(job,status) VALUES (?1,?2)",
+                    params![id, status],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn mark_uncertain(&self, claim: &Claim, now: i64) -> Result<()> {

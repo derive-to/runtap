@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { Cadence } from "./cadence";
+  import type { Cadence, Schedule } from "./cadence";
   import type { Destinations } from "../ActionPreview.svelte";
 
   type Step = { app_id: string; tool: string; approval_required: boolean };
@@ -14,6 +14,8 @@
     steps: Input[];
   };
   export type Workflow = {
+    previous?: Schedule;
+    steps_replaced?: boolean;
     plan: Plan;
     owner: string;
     plan_json: string;
@@ -78,7 +80,7 @@
     {/each}
   </ol>
   {#if !live}
-    <p class="muted">Ask your agent to use this plan for a replacement. Review the next run, accounts and permissions before approving. Cancel the old schedule to avoid duplicate runs.</p>
+    <p class="muted">Ask your agent to change this schedule by name. Copy the plan if you need to share the exact inputs.</p>
     <div><CopyButton label="Copy saved plan" value={workflow.plan_json}/></div>
   {:else if live.selected_accounts && accounts.some(account => account.scope === "personal")}
     <p class="muted">Only the personal accounts shown here can be used. Unlinking one or replacing its credentials blocks affected steps.{accounts.some(account => account.scope === "app") ? " Shared accounts follow the app’s links." : ""}</p>

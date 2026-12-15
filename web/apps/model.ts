@@ -25,12 +25,17 @@ export type Slot = {
   health?: boolean;
   oauth?: unknown;
 };
+export type BotPermission = {
+  name: string; account?: {id: string; label: string}; installation?: string;
+  owned?: boolean; workspace?: string; identity?: string; reconnect: boolean;
+};
 export type Manifest = {
   digest: string;
   name?: string;
   page?: unknown;
   tools: Tool[];
   connections?: Record<string, Connection>;
+  bot?: BotPermission[];
   replacements?: string[];
   accounts: Record<string, Slot>;
   webhooks?: Record<string, { account: string; config: unknown }>;

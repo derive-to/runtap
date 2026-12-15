@@ -15,8 +15,8 @@ function toolsFor(lease, names, pending) {
     if (receipt.error) throw new Error(receipt.error);
     return receipt.value;
   }
-  const call = (tool, input = {}) => {
-    const operation = invoke({ operation: "programCall", tool, input });
+  const call = (tool, input = {}, account) => {
+    const operation = invoke({ operation: "programCall", tool, input, account });
     pending.add(operation);
     const settled = () => pending.delete(operation);
     operation.then(settled, settled);
@@ -35,7 +35,7 @@ function toolsFor(lease, names, pending) {
       if (typeof node[part] !== "object") continue toolNames;
       node = node[part];
     }
-    node[segments.at(-1)] ??= input => call(name, input);
+    node[segments.at(-1)] ??= (input, account) => call(name, input, account);
   }
   return tools;
 }

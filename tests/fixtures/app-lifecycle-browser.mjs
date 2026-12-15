@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { hold } from "./dashboard-stability.mjs";
 import { createInterface } from "node:readline";
 
 const binary = resolve(process.argv[2] ?? "target/release/runtap");
@@ -224,7 +225,7 @@ try {
   await page.getByRole("link", { name: "Back to apps" }).click();
   await unavailable.waitFor();
   assert.equal(await page.getByRole("button", { name: "reserved-name" }).count(), 0);
-  await page.getByRole("button", { name: "board", exact: true }).click();
+  await page.getByRole("button", { name: "Details for board", exact: true }).click();
   await settings.waitFor();
   assert.equal(await page.getByLabel("Switch app", { exact: true }).count(), 0);
   const integrations = await json("/api/apps?connections=true", "GET", undefined, 200);
@@ -234,11 +235,18 @@ try {
   const incomplete = page.getByText(/Installation details are temporarily unavailable for reserved-name/);
   await incomplete.waitFor();
   assert.equal(await page.getByText("No integrations installed.").count(), 0);
+  const connect = page.getByRole("link", { name: "Connect account", exact: true });
+  await connect.focus();
+  await hold(page, "**/api/apps?connections=true", () =>
+    page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))), async () => {
+    assert.ok(await connect.isVisible());
+    assert.ok(await connect.evaluate(row => document.activeElement === row));
+  });
   assert.equal(await page.getByRole("link", { name: "Connect account", exact: true }).getAttribute("href"), "/apps?app=board&view=access");
   assert.equal(await page.locator('#accounts a[href*="reserved-name"]').count(), 0);
   await page.getByRole("link", { name: /Unlinked HTTP token.*status/ }).click({ timeout: 5000 });
   const reviewGrant = page.locator("#grant-" + grant.id);
-  const revoke = reviewGrant.getByRole("button", { name: "Revoke grant" });
+  const revoke = reviewGrant.getByRole("button", { name: "Revoke access" });
   await revoke.waitFor();
   assert.equal(await reviewGrant.evaluate(row => document.activeElement === row), true);
   assert.match(await reviewGrant.innerText(), /reserved-name\.status/);
@@ -304,7 +312,7 @@ try {
   await page.getByRole("button", { name: "Confirm delete app" }).click();
   await page.getByRole("heading", { name: "Runtime Board", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Other app", exact: true }).waitFor();
-  const deleted = page.getByRole("button", { name: "Runtime Board", exact: true });
+  const deleted = page.locator("#app-list li").filter({ hasText: "Runtime Board" });
   assert.equal(await deleted.count(), 0);
   const delivered = page.waitForResponse(response => response.url() === origin + "/api/apps" && response.request() === stale);
   await release();

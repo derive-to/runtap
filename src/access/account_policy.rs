@@ -52,6 +52,15 @@ pub(crate) struct ConnectionAccountsView {
 }
 
 impl PersonalAccountPolicy {
+    pub(super) fn allows(&self, app: &str, account: &str, alternative: bool) -> bool {
+        match self {
+            Self::Linked {} => !alternative,
+            Self::Selected { accounts } => accounts
+                .iter()
+                .any(|entry| entry.app == app && entry.account == account),
+        }
+    }
+
     fn revision(&self) -> Result<String> {
         let json = serde_json::to_vec(self).map_err(|_| AccountError::Store)?;
         Ok(hex::encode(digest(&json)))
@@ -209,10 +218,24 @@ fn save_selection(
     client: &str,
     accounts: &[ConnectionAccount],
 ) -> Result<()> {
-    if accounts.len() > 128 {
+    tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [client])?;
+    add_selection(tx, actor, client, accounts)
+}
+
+pub(super) fn add_selection(
+    tx: &Connection,
+    actor: &Principal,
+    client: &str,
+    accounts: &[ConnectionAccount],
+) -> Result<()> {
+    let existing: i64 = tx.query_row(
+        "SELECT count(*) FROM oauth_account_access WHERE client_id=?1",
+        [client],
+        |row| row.get(0),
+    )?;
+    if accounts.len() as i64 + existing > 128 {
         return Err(AccountError::Invalid);
     }
-    tx.execute("INSERT INTO oauth_account_policies VALUES (?1)", [client])?;
     for item in accounts {
         if !can_use(tx, &item.app, actor.subject(), false)? {
             return Err(AccountError::Invalid);
@@ -277,53 +300,22 @@ fn require_owner(db: &Connection, actor: &Principal, client: &str) -> Result<()>
     }
 }
 
-pub(super) fn agent_selection(
+pub(super) fn agent_policy(
     db: &Connection,
     actor: &AuthorizedAgent,
-) -> Result<Option<Vec<ConnectionAccount>>> {
+) -> Result<PersonalAccountPolicy> {
     let client = db
         .query_row(
-            "SELECT client_id FROM oauth_grant_sessions WHERE grant_id=?1",
-            [actor.grant_id()],
-            |row| row.get::<_, String>(0),
+            "SELECT s.client_id FROM agent_grants g
+         LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
+         WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3",
+            params![actor.grant_id(), actor.principal().subject(), now()],
+            |row| row.get::<_, Option<String>>(0),
         )
-        .optional()?;
-    Ok(
-        match client
-            .as_deref()
-            .map(|id| read_policy(db, id))
-            .transpose()?
-        {
-            Some(PersonalAccountPolicy::Selected { accounts }) => Some(accounts),
-            _ => None,
-        },
-    )
-}
-
-pub(super) fn agent_can_use(
-    db: &Connection,
-    actor: &AuthorizedAgent,
-    app: &str,
-    account: &str,
-) -> Result<bool> {
-    db.query_row(
-        "SELECT p.client_id IS NULL OR EXISTS (
-                SELECT 1 FROM oauth_account_access a
-                WHERE a.client_id=p.client_id AND a.app=?4 AND a.account=?5
-            )
-            FROM agent_grants g
-            LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
-            LEFT JOIN oauth_account_policies p ON p.client_id=s.client_id
-            WHERE g.id=?1 AND g.subject=?2 AND g.expires_at>?3",
-        params![
-            actor.grant_id(),
-            actor.principal().subject(),
-            now(),
-            app,
-            account
-        ],
-        |row| row.get(0),
-    )
-    .optional()?
-    .ok_or(AccountError::Forbidden)
+        .optional()?
+        .ok_or(AccountError::Forbidden)?;
+    match client {
+        Some(id) => read_policy(db, &id),
+        None => Ok(PersonalAccountPolicy::Linked {}),
+    }
 }

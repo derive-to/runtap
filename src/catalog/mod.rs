@@ -9,7 +9,7 @@ use crate::apps::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use url::Url;
 pub(crate) use web::routes;
 
@@ -21,7 +21,6 @@ pub(crate) fn pinned_source(id: &str, digest: &str) -> Result<Vec<SourceFile>> {
     directory::source(feed.get(id)?)
 }
 
-const CATALOG_VERSION: u32 = 1;
 const NATIVE_FORMAT: u32 = 1;
 const MAX_INDEX_BYTES: usize = 512 * 1024;
 const BUNDLED_INDEX: &[u8] = include_bytes!("../../catalog/index.json");
@@ -63,6 +62,7 @@ pub struct Catalog {
 pub struct Entry {
     pub id: String,
     pub title: String,
+    pub category: Option<String>,
     icon: Option<Icon>,
     pub(crate) capabilities: Vec<String>,
     pub(crate) without_account: Vec<String>,
@@ -129,6 +129,8 @@ enum Location {
 struct Index {
     version: u32,
     apps: Vec<IndexEntry>,
+    #[serde(default)]
+    categories: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -275,8 +277,9 @@ impl Catalog {
         if bytes.len() > MAX_INDEX_BYTES {
             return Err(CatalogError::Invalid("index size"));
         }
-        let index: Index = serde_json::from_slice(bytes).map_err(CatalogError::Json)?;
-        if index.version != CATALOG_VERSION {
+        let mut index: Index = serde_json::from_slice(bytes).map_err(CatalogError::Json)?;
+        let expected = if index.categories.is_empty() { 1 } else { 2 };
+        if index.version != expected {
             return Err(CatalogError::UnsupportedCatalogVersion(index.version));
         }
         if index.apps.len() > 512 {
@@ -323,6 +326,13 @@ impl Catalog {
             if !display_text(&app.title, 80) || !display_text(&app.description, 400) {
                 return Err(CatalogError::Invalid("app title or description"));
             }
+            let category = index.categories.remove(&app.id);
+            if category
+                .as_ref()
+                .is_some_and(|text| !display_text(text, 64))
+            {
+                return Err(CatalogError::Invalid("app category"));
+            }
             if let Some(text) = &app.onboarding {
                 if !bundled || onboarding || !display_text(text, 400) {
                     return Err(CatalogError::Invalid("onboarding entry"));
@@ -350,6 +360,7 @@ impl Catalog {
             entries.push(Entry {
                 id: app.id,
                 title: app.title,
+                category,
                 icon: app.icon,
                 capabilities: app.capabilities,
                 without_account: app.without_account,
@@ -360,6 +371,9 @@ impl Catalog {
                 configuration: app.configuration,
                 files,
             });
+        }
+        if !index.categories.is_empty() {
+            return Err(CatalogError::Invalid("category app ID"));
         }
         if bundled && !onboarding {
             return Err(CatalogError::Invalid("onboarding entry"));

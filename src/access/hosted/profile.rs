@@ -3,7 +3,7 @@ use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use serde::Deserialize;
@@ -22,7 +22,7 @@ pub(super) fn routes() -> Router<HostState> {
         .route("/api/profile/sessions/{id}", delete(revoke_session))
         .route("/api/profile/sessions", delete(revoke_other_sessions))
         .route("/api/profile/key", post(rotate_key))
-        .route("/api/instance", get(instance).put(rename_instance))
+        .route("/api/instance", get(instance).put(rename_workspace))
         .route(
             "/api/instance/icon",
             get(icon)
@@ -30,7 +30,6 @@ pub(super) fn routes() -> Router<HostState> {
                 .delete(remove_icon)
                 .layer(DefaultBodyLimit::max(MAX_ICON_BYTES)),
         )
-        .route("/instance/{slug}", get(instance_alias))
 }
 
 async fn profile(State(state): State<HostState>, actor: Principal) -> Reply<Json<PersonalProfile>> {
@@ -92,28 +91,28 @@ async fn rotate_key(
 
 async fn instance(State(state): State<HostState>) -> Reply<Json<Value>> {
     let users = state.users().clone();
-    let identity = blocking(move || users.instance_identity()).await?;
+    let identity = blocking(move || users.workspace_identity()).await?;
     Ok(Json(json!({
         "hosted": state.is_hosted(),
+        "sso": state.is_hosted() && state.users().company_sso.configured(),
         "version": env!("RUNTAP_VERSION"),
-        "name": identity.name, "slug": identity.slug, "icon_version": identity.icon_version,
+        "name": identity.name, "icon_version": identity.icon_version,
     })))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RenameInstance {
+struct RenameWorkspace {
     name: String,
-    slug: String,
 }
 
-async fn rename_instance(
+async fn rename_workspace(
     State(state): State<HostState>,
     actor: Principal,
-    Json(input): Json<RenameInstance>,
+    Json(input): Json<RenameWorkspace>,
 ) -> Reply<StatusCode> {
     let users = state.users().clone();
-    member_admin(move || users.rename_instance(&actor, &input.name, &input.slug)).await?;
+    member_admin(move || users.rename_workspace(&actor, &input.name)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -143,16 +142,4 @@ async fn remove_icon(State(state): State<HostState>, actor: Principal) -> Reply<
     let users = state.users().clone();
     member_admin(move || users.set_instance_icon(&actor, None)).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn instance_alias(
-    State(state): State<HostState>,
-    Path(slug): Path<String>,
-) -> Reply<Redirect> {
-    let users = state.users().clone();
-    let identity = blocking(move || users.instance_identity()).await?;
-    if slug != identity.slug {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    Ok(Redirect::to("/"))
 }

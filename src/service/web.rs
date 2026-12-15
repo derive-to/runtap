@@ -16,7 +16,7 @@ pub(crate) const SSO_CALLBACK: &str =
 pub(crate) const OAUTH_CONSENT: &str =
     include_str!(concat!(env!("RUNTAP_DIST"), "/oauth-consent.html"));
 
-pub(super) async fn dashboard() -> Html<&'static str> {
+pub(crate) async fn dashboard() -> Html<&'static str> {
     Html(include_str!(concat!(env!("RUNTAP_DIST"), "/index.html")))
 }
 

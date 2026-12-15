@@ -27,13 +27,13 @@ pub(super) const SCHEMA: &str = "
         PRIMARY KEY (app,group_id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS app_group_access_group ON app_group_access(group_id,app);
-    CREATE VIEW IF NOT EXISTS app_permissions (app,subject,editor) AS
-        SELECT app,owner,1 FROM apps
-        UNION ALL SELECT app,subject,editor FROM app_access
-        UNION ALL SELECT g.app,m.subject,g.editor
+    CREATE VIEW IF NOT EXISTS app_permissions (app,subject,editor,group_id,source) AS
+        SELECT app,owner,1,NULL,'ownership' FROM apps
+        UNION ALL SELECT app,subject,editor,NULL,'direct access' FROM app_access
+        UNION ALL SELECT g.app,m.subject,g.editor,g.group_id,NULL
             FROM app_group_access AS g JOIN group_members AS m ON m.group_id=g.group_id
-        UNION ALL SELECT sharing.app,member.id,0 FROM apps AS sharing
-            CROSS JOIN hosted_active_users AS member WHERE sharing.everyone=1;
+        UNION ALL SELECT sharing.app,member.id,0,NULL,'Everyone' FROM apps AS sharing
+            CROSS JOIN hosted_users AS member WHERE sharing.everyone=1 AND member.revoked_at IS NULL;
 ";
 
 #[derive(Debug, Serialize)]
@@ -49,6 +49,11 @@ pub(super) struct AppGroup {
     id: String,
     name: String,
     role: Option<AppRole>,
+}
+
+pub(super) enum RoleCheck {
+    New,
+    Reviewed(String),
 }
 
 #[derive(Debug, Serialize)]
@@ -169,9 +174,18 @@ impl Accounts {
         })
     }
 
-    pub(super) fn remove_group(&self, actor: &Principal, id: &str) -> Result<()> {
+    pub(super) fn remove_group(
+        &self,
+        actor: &Principal,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
         self.write(|tx| {
             require_group_manager(tx, actor, id)?;
+            let expected = expected.ok_or(AccountError::GroupReviewRequired)?;
+            if review::removal(tx, actor, id)?.revision != expected {
+                return Err(AccountError::StaleApproval);
+            }
             tx.execute(
                 "UPDATE provider_oauth_clients SET revision=revision+1 WHERE id IN (
                     SELECT client FROM provider_oauth_client_access a
@@ -198,14 +212,21 @@ impl Accounts {
         group: &str,
         member: &str,
         include: bool,
+        expected: Option<&str>,
     ) -> Result<()> {
         self.write(|tx| {
             require_group_manager(tx, actor, group)?;
-            require_group(tx, group)?;
-            if include {
-                if !super::users::user_active(tx, member)? {
-                    return Err(AccountError::Forbidden);
+            let name = require_group(tx, group)?;
+            if include && !users::user_active(tx, member)? {
+                return Err(AccountError::Forbidden);
+            }
+            if let Some(revision) = expected {
+                let current = review::snapshot(tx, actor, group, &name, Some(member))?;
+                if current.revision.as_deref() != Some(revision) || current.included == Some(include) {
+                    return Err(AccountError::StaleApproval);
                 }
+            }
+            if include {
                 tx.execute("INSERT INTO group_members (group_id,subject) VALUES (?1,?2) ON CONFLICT DO NOTHING", params![group,member])?;
             } else if tx.execute(
                 "DELETE FROM group_members WHERE group_id=?1 AND subject=?2",
@@ -246,10 +267,9 @@ impl Accounts {
         )?;
         let show_names = users::admin_role(&tx, actor.subject())?.is_some();
         let mut query = tx.prepare(
-            "SELECT CASE WHEN ?3 THEN g.name END, max(a.editor)
-             FROM app_group_access a JOIN group_members m USING(group_id)
-             JOIN access_groups g ON g.id=a.group_id
-             WHERE a.app=?1 AND m.subject=?2 GROUP BY 1 ORDER BY 1 COLLATE NOCASE",
+            "SELECT CASE WHEN ?3 THEN g.name END, max(p.editor)
+             FROM app_permissions p JOIN access_groups g ON g.id=p.group_id
+             WHERE p.app=?1 AND p.subject=?2 GROUP BY 1 ORDER BY 1 COLLATE NOCASE",
         )?;
         let groups = query
             .query_map(params![app, subject, show_names], |row| {
@@ -293,11 +313,26 @@ impl Accounts {
         app: &str,
         group: &str,
         role: Option<AppRole>,
+        expected: Option<RoleCheck>,
     ) -> Result<()> {
         self.write(|tx| {
             require_current_browser_session(tx, actor)?;
             require_owner(tx, app, actor.subject())?;
             require_group(tx, group)?;
+            let changed = match expected {
+                Some(RoleCheck::New) => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM app_group_access WHERE app=?1 AND group_id=?2)",
+                    params![app, group],
+                    |row| row.get(0),
+                )?,
+                Some(RoleCheck::Reviewed(revision)) => {
+                    review::role_review(tx, actor, app, group)?.revision != revision
+                }
+                None => false,
+            };
+            if changed {
+                return Err(AccountError::StaleApproval);
+            }
             if let Some(role) = role {
                 tx.execute(
                     "INSERT INTO app_group_access VALUES (?1,?2,?3)
@@ -326,11 +361,13 @@ fn group_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn require_group(db: &Connection, group: &str) -> Result<()> {
+fn require_group(db: &Connection, group: &str) -> Result<String> {
     let found = db
-        .query_row("SELECT 1 FROM access_groups WHERE id=?1", [group], |_| {
-            Ok(())
-        })
+        .query_row(
+            "SELECT name FROM access_groups WHERE id=?1",
+            [group],
+            |row| row.get(0),
+        )
         .optional()?;
     found.ok_or(AccountError::Forbidden)
 }
@@ -402,7 +439,11 @@ pub(super) fn prune_access(
     Ok(())
 }
 
+mod review;
 pub(super) mod web;
+
+#[cfg(test)]
+mod review_tests;
 
 #[cfg(test)]
 mod tests {
@@ -416,7 +457,7 @@ mod tests {
 
     use super::*;
 
-    fn browser(
+    pub(super) fn browser(
         users: &users::Users,
         invite: users::Invite,
         now: i64,
@@ -454,7 +495,7 @@ mod tests {
         );
         let group = accounts.create_group(&operator, "Design").unwrap();
         accounts
-            .set_group_member(&operator, &group.id, member.subject(), true)
+            .set_group_member(&operator, &group.id, member.subject(), true, None)
             .unwrap();
         for (app, actor) in [("notes", &operator), ("private", &owner)] {
             accounts.register_app(app, actor).unwrap();
@@ -474,7 +515,7 @@ mod tests {
                 .set_role(app, actor, &member, Some(AppRole::User))
                 .unwrap();
             accounts
-                .set_group_role(actor, app, &group.id, Some(AppRole::Editor))
+                .set_group_role(actor, app, &group.id, Some(AppRole::Editor), None)
                 .unwrap();
             accounts.share_with_everyone(actor, app, true).unwrap();
             let access = inspect();
@@ -489,7 +530,7 @@ mod tests {
             assert_eq!(inspect().effective, Some(AppRole::Editor));
             assert!(accounts.can_edit(app, &member).unwrap());
             accounts
-                .set_group_role(actor, app, &group.id, None)
+                .set_group_role(actor, app, &group.id, None, None)
                 .unwrap();
             assert!(inspect().everyone);
             assert_eq!(inspect().effective, Some(AppRole::User));
@@ -525,16 +566,16 @@ mod tests {
         assert!(accounts.create_group(&member, "Unauthorized").is_err());
         assert!(!accounts.can_use("ledger", &member).unwrap());
         accounts
-            .set_group_member(&operator, &group.id, member.subject(), true)
+            .set_group_member(&operator, &group.id, member.subject(), true, None)
             .unwrap();
         accounts
-            .set_group_role(&operator, "ledger", &group.id, Some(AppRole::Editor))
+            .set_group_role(&operator, "ledger", &group.id, Some(AppRole::Editor), None)
             .unwrap();
         assert!(accounts.can_edit("ledger", &member).unwrap());
         assert_eq!(accounts.visible_apps(&member).unwrap(), ["ledger"]);
         assert!(
             accounts
-                .set_group_role(&member, "ledger", &group.id, Some(AppRole::User))
+                .set_group_role(&member, "ledger", &group.id, Some(AppRole::User), None)
                 .is_err()
         );
 
@@ -564,6 +605,29 @@ mod tests {
         };
         let http = grant(Transport::Http);
         let stdio = grant(Transport::Stdio);
+        let issued = accounts
+            .issue_workspace(&member, audience, Transport::Http, Duration::from_secs(60))
+            .unwrap();
+        let agent = accounts
+            .authenticate_agent(issued.token(), audience, Transport::Http)
+            .unwrap();
+        accounts
+            .grant_workspace_tools(
+                &agent,
+                &member,
+                ("ledger", "one"),
+                &["record".into()],
+                true,
+                None,
+            )
+            .unwrap();
+        let maintenance = || accounts.workspace_editor(&agent, "ledger").unwrap();
+        let record = || {
+            accounts
+                .workspace_covers(&agent, "ledger", "one", &["record"], false)
+                .unwrap()
+        };
+        assert!(maintenance() && record());
         assert_eq!(
             accounts.agent_tools(&http).unwrap(),
             std::slice::from_ref(&tool)
@@ -600,16 +664,17 @@ mod tests {
         );
 
         accounts
-            .set_group_role(&operator, "ledger", &readers.id, Some(AppRole::User))
+            .set_group_role(&operator, "ledger", &readers.id, Some(AppRole::User), None)
             .unwrap();
         accounts
-            .set_group_member(&operator, &readers.id, member.subject(), true)
+            .set_group_member(&operator, &readers.id, member.subject(), true, None)
             .unwrap();
         accounts
-            .set_group_member(&operator, &group.id, member.subject(), false)
+            .set_group_member(&operator, &group.id, member.subject(), false, None)
             .unwrap();
         assert!(accounts.can_use("ledger", &member).unwrap());
         assert!(!accounts.can_edit("ledger", &member).unwrap());
+        assert!(!maintenance() && record());
         assert!(matches!(
             accounts.resolve("ledger", Caller::Background, &slot),
             Err(AccountError::MissingLink)
@@ -620,18 +685,23 @@ mod tests {
                 .is_ok()
         );
 
-        accounts.remove_group(&operator, &readers.id).unwrap();
+        let removal = accounts.group_removal(&operator, &readers.id).unwrap();
+        accounts
+            .remove_group(&operator, &readers.id, Some(&removal.revision))
+            .unwrap();
         assert!(accounts.visible_apps(&member).unwrap().is_empty());
         assert!(accounts.agent_tools(&http).unwrap().is_empty());
+        assert!(!maintenance() && !record());
         assert!(
             accounts
                 .require_agent_tool(&stdio, "ledger", "record")
                 .is_err()
         );
         accounts
-            .set_group_member(&operator, &group.id, member.subject(), true)
+            .set_group_member(&operator, &group.id, member.subject(), true, None)
             .unwrap();
         assert!(accounts.can_edit("ledger", &member).unwrap());
+        assert!(maintenance() && !record());
         assert!(
             accounts
                 .require_agent_tool(&http, "ledger", "record")

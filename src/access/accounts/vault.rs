@@ -74,6 +74,22 @@ impl VaultKey {
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new((&*self.0).into())
     }
+
+    pub(crate) fn seal_blob(&self, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+        let Sealed {
+            mut nonce,
+            ciphertext,
+        } = Sealed::encrypt(self, aad, data)?;
+        nonce.extend(ciphertext);
+        Ok(nonce)
+    }
+
+    pub(crate) fn open_blob(&self, aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let (nonce, ciphertext) = blob
+            .split_at_checked(NONCE_BYTES)
+            .ok_or(AccountError::Cipher)?;
+        Sealed::decrypt(self, aad, nonce, ciphertext)
+    }
 }
 
 pub(super) struct Sealed {
@@ -83,6 +99,9 @@ pub(super) struct Sealed {
 
 impl Sealed {
     fn encrypt(key: &VaultKey, aad: &[u8], secret: &[u8]) -> Result<Self> {
+        if secret.is_empty() || secret.len() > 64 * 1024 {
+            return Err(AccountError::Invalid);
+        }
         let mut nonce = [0; NONCE_BYTES];
         getrandom::fill(&mut nonce).map_err(|_| AccountError::Store)?;
         let ciphertext = key
@@ -116,14 +135,9 @@ impl Sealed {
 }
 
 #[derive(Default)]
-pub(crate) struct Vault(Mutex<Option<VaultKey>>);
+pub(super) struct Vault(Mutex<Option<VaultKey>>);
 
 impl Vault {
-    // The single embedded credential authenticates the key when the profile opens.
-    pub(crate) fn embedded(key: VaultKey) -> Self {
-        Self(Mutex::new(Some(key)))
-    }
-
     pub(super) fn unlock(&self, db: &Connection, key: VaultKey) -> Result<()> {
         if !VaultKey::verify(db, Some(&key))? {
             let sealed = Sealed::encrypt(&key, KEY_CHECK, KEY_CHECK)?;
@@ -145,9 +159,6 @@ impl Vault {
     }
 
     pub(super) fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Sealed> {
-        if secret.is_empty() || secret.len() > 64 * 1024 {
-            return Err(AccountError::Invalid);
-        }
         self.with_key(|key| Sealed::encrypt(key, aad, secret))
     }
 
@@ -155,20 +166,12 @@ impl Vault {
         self.with_key(|key| Sealed::decrypt(key, aad, &sealed.nonce, &sealed.ciphertext))
     }
 
-    pub(crate) fn seal_blob(&self, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        let Sealed {
-            mut nonce,
-            ciphertext,
-        } = self.seal(aad, data)?;
-        nonce.extend(ciphertext);
-        Ok(nonce)
+    pub(super) fn seal_blob(&self, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+        self.with_key(|key| key.seal_blob(aad, data))
     }
 
-    pub(crate) fn open_blob(&self, aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        let (nonce, ciphertext) = blob
-            .split_at_checked(NONCE_BYTES)
-            .ok_or(AccountError::Cipher)?;
-        self.with_key(|key| Sealed::decrypt(key, aad, nonce, ciphertext))
+    pub(super) fn open_blob(&self, aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        self.with_key(|key| key.open_blob(aad, blob))
     }
 
     fn with_key<T>(&self, action: impl FnOnce(&VaultKey) -> Result<T>) -> Result<T> {

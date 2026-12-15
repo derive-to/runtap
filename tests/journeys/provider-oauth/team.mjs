@@ -94,8 +94,17 @@ async function mcpWhoami(page, expected) {
 }
 
 export async function automaticConsent(origin, page) {
-  await page.goto(origin + "/apps?app=auto-inbox&view=access");
+  const options = Promise.withResolvers();
+  await page.context().route("**/work/authorize", async route => {
+    await options.promise;
+    await route.fallback();
+  });
   const connect = button(page, "Connect Auto Inbox");
+  try {
+    await page.goto(origin + "/apps?app=auto-inbox&view=access");
+    await text(page, "Checking connection options…").waitFor();
+    assert.equal(await connect.count(), 0);
+  } finally { options.resolve(); }
   await connect.waitFor();
   await expectMemberView(page);
   await capture(page, "automatic", 390);
@@ -118,7 +127,7 @@ export async function automaticConsent(origin, page) {
 
 export async function teamConsent(origin, admin, alice, morgan) {
   const inbox = origin + "/apps?app=team-inbox&view=access&purpose=work";
-  const members = origin + "/connection?view=members";
+  const groups = origin + "/workspace?view=groups";
   const add = async name => {
     await admin.getByLabel("Add a member to Finance").selectOption({ label: name });
     await button(admin, "Add member to Finance").click();
@@ -142,7 +151,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await button(alice, "Cancel").click();
   await expectMemberView(alice);
 
-  await admin.goto(members);
+  await admin.goto(groups);
   await admin.getByLabel("Group name", { exact: true }).fill("Finance");
   await button(admin, "Create group").click();
   await add("Member");
@@ -196,7 +205,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   ]);
   console.log("PASS missing setup, copied request, guided registration, private default and group availability");
 
-  await admin.goto(members);
+  await admin.goto(groups);
   await add("Morgan");
   await morgan.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await button(morgan, "Connect Team Inbox").waitFor({ timeout: 5000 });
@@ -217,26 +226,107 @@ export async function teamConsent(origin, admin, alice, morgan) {
   assert.equal((await read(alice, "apps/team-report/accounts/work")).id, first);
   await whoami(alice, "first-fixture-user");
   assert.equal(await read(morgan, "apps/team-report/accounts/work"), null);
-  const denied = await morgan.evaluate(async id => {
+  const linkReport = page => page.evaluate(async id => {
     const response = await fetch("/api/apps/team-report/accounts/work", {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ account: id }),
     });
     return response.status;
   }, first);
-  assert.equal(denied, 404);
+  assert.equal(await linkReport(morgan), 404);
   assert.equal(await read(morgan, "apps/team-report/accounts/work"), null);
   console.log("PASS two independent consents, two provider identities, explicit custom app reuse and cross-user linking denied");
 
+  const savedAccount = button(alice, "Review saved account");
+  const unlink = async url => {
+    await alice.goto(url);
+    await alice.locator("#account-health").waitFor();
+    await picker.selectOption("");
+    await button(alice, "Unlink account").click();
+    await text(alice, "Account unlinked. It’s still saved in Runtap.").waitFor();
+    assert.equal(new URL(alice.url()).searchParams.get("purpose"), "work");
+  };
+  const impact = "/api/accounts/" + first + "/impact";
+  const partial = alice.waitForResponse(response => response.url().endsWith(impact)).then(response => response.json());
+  await unlink(report);
+  assert.equal((await partial).unlinked, undefined);
+  assert.equal(await savedAccount.count(), 0);
+  assert.equal((await read(alice, "apps/team-inbox/accounts/work")).id, first);
+  await unlink(inbox);
+  await savedAccount.waitFor();
+  await capture(alice, "last-unlink", 390);
+  await savedAccount.click();
+  const removal = alice.getByRole("dialog", { name: "Remove Team Inbox from Runtap?" });
+  await text(removal, "No current app links found.").waitFor();
+  await button(removal, "Cancel").click();
+  await savedAccount.click();
+  await text(removal, "No current app links found.").waitFor();
+  assert.equal(await linkReport(alice), 204);
+  await button(removal, "Remove account").click();
+  await text(removal, "This account is linked again. Review it in Connections.").waitFor();
+  assert.ok(await button(removal, "Remove account").isDisabled());
+  await button(removal, "Cancel").click();
+  assert.equal(await savedAccount.count(), 0);
+  await unlink(report);
+  await alice.goto(origin + "/accounts");
+  await button(alice, "Remove account Team Inbox").click();
+  await text(removal, "No current app links found.").waitFor();
+  assert.equal(await linkReport(alice), 204);
+  const deletion = alice.waitForResponse(response => response.request().method() === "DELETE" && response.url().includes(first));
+  await button(removal, "Remove account").click();
+  assert.equal((await deletion).status(), 409);
+  await text(removal, "This account is linked again. Review it in Connections.").waitFor();
+  assert.ok(await button(removal, "Remove account").isDisabled());
+  await button(removal, "Retry").click();
+  await text(removal, "team-report").waitFor();
+  assert.ok(await button(removal, "Remove account").isEnabled());
+  await button(removal, "Cancel").click();
+  console.log("PASS removing an unused account in Connections stops for a restored link and refreshes the review");
+  await alice.goto(inbox);
+  await picker.selectOption(first);
+  await button(alice, "Save account link").click();
+  await alice.locator("#account-health").waitFor();
+  assert.equal((await read(alice, "apps/team-inbox/accounts/work")).id, first);
+  assert.equal((await read(alice, "apps/team-report/accounts/work")).id, first);
+  console.log("PASS only the last personal unlink offers review, cancel allows reuse and a new link stops removal");
+
   await button(admin, "Remove Member from Finance").click();
+  await admin.getByText("Can no longer request these permissions", { exact: true }).waitFor();
+  await admin.getByText("Existing personal accounts stay connected.", { exact: true }).waitFor();
+  await button(admin, "Remove member").click();
   await button(admin, "Remove Member from Finance").waitFor({ state: "detached" });
   await alice.goto(inbox);
   await text(alice, "Connect or reconnect an account").click();
   await button(alice, "Copy setup link").waitFor();
   await whoami(alice, "first-fixture-user");
   await alice.goto(origin + "/accounts");
-  await button(alice, "Disconnect Team Inbox").click();
-  await button(alice.getByRole("dialog"), "Disconnect").click();
-  await button(alice, "Disconnect Team Inbox").waitFor({ state: "detached" });
+  const schedule = (page, name) => page.evaluate(async name => {
+    const response = await fetch("/api/apps/team-inbox/schedules", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, tool: "whoami", input: { note: "private input" },
+        every_seconds: 3600, due_at: Date.now() + 3600000, run_as: "personal" }),
+    });
+    if (!response.ok) throw Error(await response.text());
+    return response.json();
+  }, name);
+  const own = await schedule(alice, "My inbox check");
+  await schedule(morgan, "Morgan only");
+  const current = await read(alice, "accounts/" + first + "/impact");
+  assert.deepEqual(current.schedules, [
+    { app: "team-inbox", id: own.id, name: "My inbox check", shared: false, pinned: false },
+  ]);
+  assert.doesNotMatch(JSON.stringify(current), /Morgan only|private input|work:read/);
+  assert.equal(await morgan.evaluate(async path => (await fetch(path)).status, impact), 404);
+  await button(alice, "Remove account Team Inbox").click();
+  const preview = alice.getByRole("dialog");
+  await text(preview, "team-report").waitFor();
+  await text(preview, "team-inbox").waitFor();
+  await text(preview, "My inbox check").waitFor();
+  assert.match(await preview.innerText(), /Personal/);
+  assert.doesNotMatch(await preview.innerText(), /first-fixture-user|second-fixture-user|work:read/);
+  await preview.getByRole("heading", { name: "Remove Team Inbox from Runtap?", exact: true }).waitFor();
+  await capture(alice, "remove-account", 390);
+  await button(preview, "Remove account").click();
+  await button(alice, "Remove account Team Inbox").waitFor({ state: "detached" });
   assert.deepEqual(await read(alice, "accounts"), []);
   for (const app of ["team-report", "team-inbox"]) {
     assert.equal(await read(alice, "apps/" + app + "/accounts/work"), null);
@@ -252,7 +342,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await whoami(alice, "first-fixture-user");
   assert.equal(await read(alice, "apps/team-report/accounts/work"), null);
   assert.equal((await read(admin, "provider-oauth/clients")).clients.length, 1);
-  console.log("PASS removing setup eligibility blocks new consent, disconnect clears both links, a fresh connection leaves other links untouched");
+  console.log("PASS removing setup eligibility blocks new consent, removal clears both links, a fresh connection leaves other links untouched");
 
   await admin.goto(origin + "/accounts");
   await text(admin, "Provider setup").click();
@@ -261,8 +351,22 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await form.getByLabel("Approved API origin").last().fill(registration.access[0].resource);
   await form.getByLabel("Approved scopes, separated by spaces").last().fill("work:write work:read");
   await form.getByLabel("Who can connect").last().selectOption("everyone");
+  await button(admin, "Add another permission set").click();
+  await form.getByLabel("Approved API origin").last().fill(registration.access[0].resource);
+  await form.getByLabel("Approved scopes, separated by spaces").last().fill("work:audit");
+  await form.getByLabel("Who can connect").last().selectOption("groups");
+  await form.getByLabel("Finance", { exact: true }).last().check();
   await button(admin, "Save OAuth client").click();
   await text(admin, "OAuth client saved.").waitFor();
+  await admin.goto(groups);
+  await button(admin, "Remove Morgan from Finance").click();
+  const review = admin.getByRole("list", { name: "Integration permissions" });
+  await review.getByText("Can still request these permissions", { exact: true }).waitFor();
+  const entries = await review.getByRole("listitem").allInnerTexts();
+  assert.equal(entries.length, 2);
+  assert(entries.some(row => row.includes("work:read") && row.includes("Can still request")));
+  assert(entries.some(row => row.includes("work:audit") && row.includes("Can no longer request")));
+  await capture(admin, "group-permissions", 390);
   await admin.goto(inbox);
   await button(admin, "Set up for workspace").click();
   await form.getByLabel("Who can connect").selectOption("private");

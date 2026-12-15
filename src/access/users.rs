@@ -26,6 +26,8 @@ pub enum UserError {
     Denied,
     #[error("The operator has already enrolled")]
     OperatorEnrolled,
+    #[error("The invitation has changed")]
+    InviteChanged,
     #[error("Invalid user settings")]
     Invalid,
     #[error("Could not generate user credentials")]
@@ -83,6 +85,8 @@ pub(super) struct MemberView {
     pub label: String,
     pub role: UserRole,
     pub active: bool,
+    pub invited: bool,
+    pub invite_revision: Option<String>,
     pub revoked: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recovery: Vec<departure::Recovery>,
@@ -92,6 +96,7 @@ pub struct Invite {
     pub subject: String,
     pub token: Zeroizing<String>,
     pub expires_at: i64,
+    pub(super) revision: String,
 }
 
 pub struct Enrollment {
@@ -206,12 +211,15 @@ impl Users {
         require_operator(&tx, actor)?;
         let mut recovery = departure::recoveries(&tx, actor, None)?;
         let mut query = tx.prepare(
-            "SELECT u.id,u.label,u.operator,u.administrator,a.id IS NOT NULL,u.revoked_at IS NOT NULL
-             FROM hosted_users u LEFT JOIN hosted_active_users a ON a.id=u.id
+            "SELECT u.id,u.label,u.operator,u.administrator,u.active,u.revoked,
+                EXISTS(SELECT 1 FROM eligible_invites i WHERE i.subject=u.id AND i.expires_at>?1),
+                pending.digest
+             FROM member_directory u
+             LEFT JOIN hosted_invites pending ON pending.subject=u.id AND pending.expires_at>?1
              ORDER BY u.operator DESC,u.label COLLATE NOCASE,u.id",
         )?;
         Ok(query
-            .query_map([], |row| {
+            .query_map([now_secs()], |row| {
                 let user = User::from_row(row)?;
                 Ok(MemberView {
                     recovery: recovery.remove(&user.id).unwrap_or_default(),
@@ -220,6 +228,11 @@ impl Users {
                     role: user.role,
                     active: row.get(4)?,
                     revoked: row.get(5)?,
+                    invited: row.get(6)?,
+                    invite_revision: row
+                        .get::<_, Option<Vec<u8>>>(7)?
+                        .as_deref()
+                        .map(invite_revision),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -254,21 +267,28 @@ impl Users {
         &self,
         operator: &Principal,
         subject: &str,
+        expected: Option<&str>,
         now: i64,
     ) -> Result<Invite> {
         self.write(|tx| {
             require_operator(tx, operator)?;
-            let pending: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM hosted_users WHERE id=?1 AND operator=0
-               AND sign_in_hash IS NULL AND revoked_at IS NULL
-               AND NOT EXISTS(SELECT 1 FROM hosted_oidc_identities WHERE user=?1))",
-                [subject],
-                |row| row.get(0),
-            )?;
-            if !pending {
-                return Err(UserError::Denied);
-            }
+            require_current_invite(tx, subject, expected, now)?;
             issue_invite(tx, subject.to_owned(), Some(operator.subject()), now)
+        })
+    }
+
+    pub(super) fn cancel_member_invite(
+        &self,
+        actor: &Principal,
+        subject: &str,
+        expected: &str,
+        now: i64,
+    ) -> Result<()> {
+        self.write(|tx| {
+            require_operator(tx, actor)?;
+            require_current_invite(tx, subject, Some(expected), now)?;
+            tx.execute("DELETE FROM hosted_invites WHERE subject=?1", [subject])?;
+            Ok(())
         })
     }
 
@@ -315,10 +335,8 @@ impl Users {
         }
         self.write(|tx| {
             let consumed = tx.execute(
-                "DELETE FROM hosted_invites WHERE subject=?1 AND digest=?2 AND expires_at>?3
-             AND ((inviter IS NULL AND EXISTS (SELECT 1 FROM hosted_users WHERE id=?1 AND operator=1))
-                  OR EXISTS (SELECT 1 FROM hosted_active_users
-                       WHERE id=hosted_invites.inviter AND (operator=1 OR administrator=1)))",
+                "DELETE FROM hosted_invites WHERE subject=?1 AND digest=?2
+                 AND EXISTS(SELECT 1 FROM eligible_invites WHERE subject=?1 AND expires_at>?3)",
                 params![subject, digest, now],
             )?;
             if consumed != 1 {
@@ -407,6 +425,20 @@ impl Users {
             return Err(UserError::Denied);
         }
         require_operator(&self.connect(false)?, actor)
+    }
+
+    pub(super) fn display_name(&self, subject: &str) -> Result<Option<String>> {
+        self.connect(false)?
+            .query_row(
+                "SELECT CASE WHEN u.label GLOB '* · ????????' OR EXISTS (
+                    SELECT 1 FROM hosted_active_users other WHERE other.label=u.label AND other.id<>u.id
+                 ) THEN u.label || ' · ' || substr(u.id,1,8) ELSE u.label END
+                 FROM hosted_active_users u WHERE u.id=?1",
+                [subject],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn active_user(&self, subject: &str) -> Result<Option<User>> {
@@ -621,6 +653,33 @@ fn reset_sign_in(
     issue_invite(db, subject, inviter, now)
 }
 
+fn require_current_invite(
+    db: &Connection,
+    subject: &str,
+    expected: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    let current = db
+        .query_row(
+            "SELECT i.digest FROM hosted_users u
+         LEFT JOIN hosted_invites i ON i.subject=u.id AND (i.expires_at>?2 OR ?3)
+         WHERE u.id=?1 AND u.operator=0 AND u.revoked_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM hosted_active_users WHERE id=?1)",
+            params![subject, now, expected.is_some()],
+            |row| row.get::<_, Option<Vec<u8>>>(0),
+        )
+        .optional()?;
+    match current {
+        None if expected.is_none() => Err(UserError::Denied),
+        Some(digest) if digest.as_deref().map(invite_revision).as_deref() == expected => Ok(()),
+        _ => Err(UserError::InviteChanged),
+    }
+}
+
+fn invite_revision(digest: &[u8]) -> String {
+    hex::encode(super::digest(digest))
+}
+
 fn issue_invite(
     db: &Connection,
     subject: String,
@@ -640,6 +699,7 @@ fn issue_invite(
         subject,
         token,
         expires_at,
+        revision: invite_revision(&digest),
     })
 }
 

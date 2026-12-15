@@ -89,8 +89,27 @@ impl<'db> Revocation<'db> {
     }
 }
 
+pub(super) fn open_queue_additions(db: &Connection, schema: &str) -> rusqlite::Result<()> {
+    db.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {schema}.provider_failures (
+            job TEXT PRIMARY KEY REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+            status INTEGER NOT NULL CHECK(status BETWEEN 400 AND 599)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS {schema}.schedule_receipts (
+            work_id TEXT PRIMARY KEY NOT NULL,
+            schedule TEXT NOT NULL REFERENCES recurring_schedules(id),
+            name TEXT,
+            next_due INTEGER,
+            previous_job TEXT REFERENCES scheduled_jobs(id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS {schema}.schedule_receipts_by_schedule ON schedule_receipts(schedule);"
+    ))
+}
+
 impl JobStore {
     pub(crate) fn check_queue(db: &Connection) -> Result<()> {
+        db.execute_batch("ATTACH 'file::memory:?mode=memory' AS startup")?;
+        open_queue_additions(db, "startup")?;
         Revocation::prepare(db)?;
         QueueRecovery::prepare(db)?;
         db.prepare(&format!(

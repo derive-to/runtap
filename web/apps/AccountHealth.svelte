@@ -6,7 +6,7 @@
   import type { Account } from "./account";
 
   let { path, account, verify, onError, onChanged, reconnect, children }: {
-    path: string; account: Account; verify: boolean; onError: Failure; onChanged: () => void; reconnect?: () => void; children: Snippet;
+    path: string; account: Pick<Account, "id" | "label" | "oauth">; verify: boolean; onError: Failure; onChanged: () => void; reconnect?: () => void; children?: Snippet;
   } = $props();
   const messages: Record<string, string> = {
     rejected: "The provider rejected the credentials.",
@@ -51,7 +51,7 @@
 <div class="mt-1 grid gap-2">
   <div role="status">
     <span class="text-sm" class:muted={!needsAccess} class:danger={needsAccess}>{status}</span>
-    {#if needsAccess && account.oauth}{@render children()}{/if}
+    {#if needsAccess && account.oauth}{@render children?.()}{/if}
     {#if checked}<small class="block">Checked {checked}</small>{/if}
   </div>
   <div class="actions">

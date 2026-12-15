@@ -189,7 +189,7 @@ async fn schedule(
 }
 
 #[derive(Default, Deserialize)]
-struct AutomationQuery {
+pub(crate) struct AutomationQuery {
     #[serde(default)]
     after: String,
     id: Option<String>,
@@ -197,13 +197,13 @@ struct AutomationQuery {
 }
 
 #[derive(Serialize)]
-struct Automation {
+pub(crate) struct Automation {
     #[serde(flatten)]
-    rule: RecurringSchedule,
+    pub(crate) rule: RecurringSchedule,
     #[serde(skip_serializing_if = "Option::is_none")]
     app_name: Option<String>,
-    can_control: bool,
-    retired: bool,
+    pub(crate) can_control: bool,
+    pub(crate) retired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     issue: Option<&'static str>,
 }
@@ -264,7 +264,7 @@ async fn automations(
     .await
 }
 
-fn visit_automations(
+pub(crate) fn visit_automations(
     state: &HostState,
     actor: &Principal,
     query: AutomationQuery,
@@ -321,10 +321,12 @@ fn visit_automations(
             _ if retired => Some("Version changed"),
             _ if rule.account_changed => Some("Account changed"),
             Some(AwaitingApproval) => Some("Review required"),
-            _ if rule.last_failure == Some(Failure::AccessDenied) => Some("Check access"),
-            _ if rule.last_failure == Some(Failure::InvalidInput) => Some("Check inputs"),
-            _ if rule.suspended => Some("Suspended"),
-            Some(Failed) => Some("Last run failed"),
+            _ if rule.suspended => Some(match rule.last_failure {
+                Some(Failure::AccessDenied) => "Check access",
+                Some(Failure::InvalidInput) => "Check inputs",
+                _ => "Suspended",
+            }),
+            Some(Failed) if !rule.edited_since_last_run => Some("Last run failed"),
             _ => None,
         };
         Ok(visit(Automation {
@@ -505,6 +507,129 @@ pub(crate) async fn workspace_schedules(
     serde_json::to_value(page).map_err(|_| ApiError::internal())
 }
 
+impl Automation {
+    fn summary(&self) -> Value {
+        let rule = &self.rule;
+        let tools = if rule.steps.is_empty() {
+            vec![format!("{}.{}", rule.app_id, rule.tool)]
+        } else {
+            rule.steps
+                .iter()
+                .map(|step| format!("{}.{}", step.app_id, step.tool))
+                .collect()
+        };
+        let mut item = json!({
+            "id": rule.id, "app_id": rule.app_id, "name": rule.name, "tools": tools,
+            "run_as": rule.run_as, "paused": rule.paused, "next_due": rule.next_due,
+            "last_state": rule.last_state,
+        });
+        match &rule.cadence {
+            Cadence::Calendar { cron } => item["cron"] = json!(cron),
+            Cadence::Interval { every_seconds } => item["every_seconds"] = json!(every_seconds),
+        }
+        if let Some(issue) = self.issue {
+            item["issue"] = json!(issue);
+        }
+        if let Some(failure) = rule.last_failure {
+            item["last_failure"] = json!(failure);
+        }
+        if rule.edited_since_last_run {
+            item["edited_since_last_run"] = json!(true);
+        }
+        item
+    }
+}
+
+pub(crate) async fn workspace_automations(
+    state: HostState,
+    agent: AuthorizedAgent,
+    app: Option<String>,
+    schedule: Option<String>,
+    after: Option<String>,
+) -> Reply<Value> {
+    blocking(move || {
+        const PAGE: usize = 25;
+        let query = AutomationQuery {
+            after: after.unwrap_or_default(),
+            id: schedule.clone(),
+            connection: None,
+        };
+        let actor = agent.principal();
+        let mut rows = Vec::new();
+        let mut editors = BTreeMap::new();
+        visit_automations(&state, actor, query, |row| {
+            let rule = &row.rule;
+            if app.as_ref().is_some_and(|id| id != &rule.app_id)
+                || !row.can_control
+                || (rule.run_as == RunMode::App && !*editors
+                    .entry(rule.app_id.clone())
+                    .or_insert_with(|| state.accounts.workspace_editor(&agent, &rule.app_id).unwrap_or(false)))
+            {
+                return ControlFlow::Continue(());
+            }
+            rows.push(row);
+            if rows.len() > PAGE { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        })?;
+        if schedule.is_some() && rows.is_empty() {
+            return Err(ApiError::not_found());
+        }
+        let mut page = json!({
+            "runs_url": format!("{}/automations", state.origin()),
+            "next": "Inspect with topic schedules and schedule. To edit in place use runtap_request action workflow with app, plan.schedule and only changed fields. For pause, resume, run or cancel use action control with app, schedule and command.",
+        });
+        if rows.len() > PAGE {
+            page["next_after"] = json!(rows[PAGE - 1].rule.id);
+        }
+        let mut summaries = Vec::new();
+        for row in rows.into_iter().take(PAGE) {
+            let mut item = row.summary();
+            let rule = row.rule;
+            if schedule.is_some() {
+                page["runs_url"] = json!(format!("{}/apps?app={}&view=runs&schedule={}",state.origin(),rule.app_id,rule.id));
+                page["next"] = json!(match rule.last_state {
+                    Some(super::State::Uncertain | super::State::Failed) => "Check dispatched actions at their destinations before any retry. Completed steps may have saved data or sent messages. Open runs_url for details.",
+                    Some(super::State::AwaitingApproval) => "Share runs_url for the pending decision. Earlier steps may already have completed.",
+                    _ => "For saved data use the app's read tools. Open runs_url for run history.",
+                });
+                if let Some(last) = &rule.last_job {
+                    let scope = JobScope {
+                        state: &state,
+                        store: state.jobs()?,
+                        app: &rule.app_id,
+                        actor,
+                        shared: rule.run_as == RunMode::App,
+                    };
+                    let (started_at, status, jobs) = if let Some(id) = &rule.last_workflow {
+                        let run = scope.workflow(id)?;
+                        (run.created_at, json!(run.state), run.steps)
+                    } else {
+                        let job = scope.job(last)?.summary;
+                        (job.created_at, json!(job.state), vec![job])
+                    };
+                    let steps = jobs.iter().map(|s| {
+                        let mut step = json!({
+                            "tool":format!("{}.{}",s.app_id,s.tool), "state":s.state,
+                            "dispatched_at":s.dispatched_at, "finished_at":s.finished_at,
+                        });
+                        if let Some(message) = s.provider_error {
+                            step["provider_status"] = json!(s.provider_status);
+                            page["next"] = json!(format!("Check earlier steps before taking action. Do not repeat completed actions. {message}"));
+                        }
+                        step
+                    }).collect::<Vec<_>>();
+                    item["last_run"] = json!({"started_at":started_at,"state":status,"steps":steps});
+                }
+            }
+            summaries.push(item);
+        }
+        if !state.accounts.workspace_allowed(&agent)? {
+            return Err(ApiError::not_found());
+        }
+        page["schedules"] = Value::Array(summaries);
+        Ok(page)
+    }).await
+}
+
 async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
     item_scope(request, |scope, id| {
         let (access, mut rule) = scope.schedule(id)?;
@@ -522,7 +647,10 @@ async fn schedule_plan(request: JobItem) -> Reply<Json<Value>> {
         .map_err(job_error)?;
         if retired || rule.version_unavailable || rule.account_changed {
             let db = scope.store.connect(false).map_err(job_error)?;
-            let plan = access.plan(&db).map_err(job_error)?.schedule_plan(&rule);
+            let plan = access
+                .plan(&db, &rule)
+                .map_err(job_error)?
+                .schedule_plan(&rule);
             let plan_json =
                 serde_json::to_string_pretty(&plan).map_err(|_| ApiError::internal())?;
             return Ok(Json(json!({"plan":plan,"plan_json":plan_json})));
@@ -553,7 +681,7 @@ pub(crate) async fn workspace_schedule(
             return Err(ApiError::not_found());
         }
         let retired = describe_schedule(scope.state, &mut BTreeMap::new(), &mut rule, None).map_err(job_error)?;
-        let mut review = json!({"action": command, "schedule":rule, "retired":retired});
+        let mut review = json!({"action": command, "schedule":rule, "retired":retired, "revision":rule.revision});
         if matches!(command.as_str(), "run" | "resume") {
             if rule.version_unavailable {
                 return Err(SCHEDULE_UNAVAILABLE);
@@ -580,6 +708,7 @@ pub(crate) async fn workspace_schedule(
 struct WorkspaceControl {
     agent: AuthorizedAgent,
     execution: Value,
+    revision: Option<String>,
 }
 
 pub(crate) async fn workspace_control(
@@ -597,6 +726,7 @@ pub(crate) async fn workspace_control(
     let workspace = WorkspaceControl {
         agent: agent.clone(),
         execution: reviewed["execution"].clone(),
+        revision: reviewed["revision"].as_str().map(str::to_owned),
     };
     let request = JobRequest::new(state, actor, (app.into(), id.into()));
     let mut receipt = json!({"id":id,"action":action});
@@ -775,6 +905,15 @@ async fn schedule_control<T: Send + 'static>(
         {
             return Err(ApiError::not_found());
         }
+        if workspace
+            .as_ref()
+            .is_some_and(|w| w.revision != rule.revision)
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The schedule changed. Review it again.",
+            ));
+        }
         if stopping {
             let apps =
                 std::iter::once(app).chain(rule.steps.iter().map(|step| step.app_id.as_str()));
@@ -785,7 +924,10 @@ async fn schedule_control<T: Send + 'static>(
                     actor,
                     editing,
                     agent,
-                    |_| control(store, access),
+                    |_| {
+                        rule.check_revision(store)?;
+                        control(store, access)
+                    },
                 )?
                 .map_err(job_error);
         }
@@ -846,11 +988,7 @@ fn with_schedule_execution<T>(
         ScheduleUse::Agent(agent) => (Some(agent), true),
     };
     let editing = rule.run_as == RunMode::App;
-    let pins = rule
-        .steps
-        .iter()
-        .map(|s| (s.app_id.clone(), s.version.clone()))
-        .chain([(scope.app.into(), rule.version.clone())]);
+    let pins = rule.pins();
     let mut steps: Vec<_> = rule
         .steps
         .iter()
@@ -876,24 +1014,27 @@ fn with_schedule_execution<T>(
         }
     }
     let slots = plan::workflow_slots(&targets, &steps, !editing);
-    scope.with_pins(pins, editing, &slots, agent, Some(rule), |links| {
+    let workspace = agent.map(|agent| WorkspaceReview {
+        agent,
+        choices: None,
+    });
+    scope.with_pins(pins, editing, &slots, workspace, Some(rule), |links| {
         if !preview {
+            rule.check_revision(scope.store).map_err(job_error)?;
             return apply(Value::Null);
         }
-        if links.selected
-            && !rule.restricted()
-            && slots.values().flatten().any(|slot| slot.scope == SlotScope::Personal)
-        {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "This schedule follows all linked personal accounts. Run it in Automations or request one limited to selected accounts.",
-            ));
-        }
         let db = scope.store.connect(false).map_err(job_error)?;
-        let request = access.plan(&db).map_err(job_error)?;
-        let review = request.review(
-            &request.schedule_plan(rule), agent.map(AuthorizedAgent::principal), &targets, &slots, links.accounts,
+        let request = access.plan(&db, rule).map_err(job_error)?;
+        let mut review = request.review(
+            &request.schedule_plan(rule),
+            agent.map(AuthorizedAgent::principal),
+            &targets,
+            &slots,
+            links.accounts,
         )?;
+        if agent.is_some() && rule.last_job.is_some() {
+            review["last_job"] = json!(rule.last_job);
+        }
         apply(review)
     })
 }
@@ -1379,6 +1520,11 @@ pub(super) struct JobScope<'a> {
     pub(super) shared: bool,
 }
 
+struct WorkspaceReview<'a> {
+    agent: &'a AuthorizedAgent,
+    choices: Option<&'a serde_json::Map<String, Value>>,
+}
+
 impl JobScope<'_> {
     pub(super) fn enqueue<T>(
         &self,
@@ -1396,12 +1542,15 @@ impl JobScope<'_> {
         pins: impl IntoIterator<Item = (String, String)>,
         editing: bool,
         slots: &BTreeMap<&str, Vec<Slot<'_>>>,
-        workspace: Option<&AuthorizedAgent>,
+        review: Option<WorkspaceReview<'_>>,
         rule: Option<&RecurringSchedule>,
         action: impl FnOnce(JobLinks<'_>) -> Reply<T>,
     ) -> Reply<T> {
         let pins: Vec<_> = pins.into_iter().collect();
         let submit = || {
+            let workspace = review.as_ref().map(|review| review.agent);
+            let choices = review.and_then(|review| review.choices);
+            let chosen = |app: &str| choices.is_some_and(|choices| choices.contains_key(app));
             let apps = std::iter::once(self.app)
                 .chain(
                     pins.iter()
@@ -1412,12 +1561,25 @@ impl JobScope<'_> {
                     (
                         app,
                         slots.get(app).map_or(&[][..], Vec::as_slice),
-                        rule.and_then(|r| r.selection(app)),
+                        rule.filter(|_| !chosen(app)).and_then(|r| r.selection(app)),
                     )
                 });
             self.state
                 .accounts
-                .with_job_access(apps, self.actor, editing, workspace, action)
+                .with_job_access(apps, self.actor, editing, workspace, |links| {
+                    if links.selected
+                        && rule.is_some_and(|r| !r.restricted())
+                        && slots.iter().any(|(app, slots)| {
+                            !chosen(app) && slots.iter().any(|slot| slot.scope == SlotScope::Personal)
+                        })
+                    {
+                        return Err(ApiError(
+                            StatusCode::FORBIDDEN,
+                            "This schedule follows all linked personal accounts. Run it in Automations or request one limited to selected accounts.",
+                        ));
+                    }
+                    action(links)
+                })
         };
         let targets = pins.iter().cloned();
         if rule.is_some() {

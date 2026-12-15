@@ -35,10 +35,6 @@ export function appToolSelection(tools: ToolName[], app_tools: AppScope[]) {
   return { tools, app_tools };
 }
 
-export function clientAlias(id: string) {
-  return "runtap-" + id.slice(0, 8);
-}
-
 export type Permissions = { schedule: boolean; read: boolean; subscribe: boolean };
 export type Grant = AccessScope & {
   needs_review?: string[];
@@ -48,6 +44,8 @@ export type Grant = AccessScope & {
   id: string;
   client?: string;
   client_id?: string;
+  automatic?: boolean;
+  approved_at?: number;
   permissions: Permissions;
   transport: string;
   audience: string;
@@ -56,6 +54,12 @@ export type Grant = AccessScope & {
 
 export function grantName(grant: Grant) {
   return grant.client || (grant.transport === "stdio" ? "Local stdio" : "Unlinked HTTP token");
+}
+
+export function grantReference(grant: Grant, grants: Grant[]) {
+  if (!grant.automatic || grants.some(other => other.client === grant.client && other.id !== grant.id)) {
+    return grant.id.slice(0, 12);
+  }
 }
 
 export function accessByApp(grants: Grant[]) {

@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::Html,
     routing::{get, patch},
@@ -16,6 +16,7 @@ use crate::{
 
 use crate::access::{
     AccountError,
+    accounts::bot::registration,
     accounts::provider_clients::{ClientAccess, ClientSummary, CreateClient, EditClient},
 };
 
@@ -48,8 +49,10 @@ async fn clients(State(state): State<HostState>, actor: Principal) -> Reply<Json
                 return json!({"id":client.id,"label":client.label,"can_manage":false});
             }
             let callback = client.server.callback(state.origin());
+            let key = registration(&client.client_id);
             let mut client = json!(client);
             client["redirect_uri"] = json!(callback);
+            client["registration"] = json!(key);
             client
         })
         .collect();
@@ -62,6 +65,7 @@ struct Registration {
     server: ServerDeclaration,
     client: CreateClient,
     reviewed_callback: Option<String>,
+    registration: Option<String>,
 }
 
 fn normalize_access(access: &mut [ClientAccess]) -> Reply<()> {
@@ -81,6 +85,15 @@ async fn register(
 ) -> Reply<(StatusCode, Json<ClientSummary>)> {
     if actor.browser_session.is_none() {
         return Err(AccountError::Forbidden.into());
+    }
+    if input
+        .registration
+        .is_some_and(|key| key != registration(&input.client.client_id))
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Use the Slack app that issued these permissions. To use a different app, switch connections.",
+        ));
     }
     normalize_access(&mut input.client.access)?;
     let server = state
@@ -131,12 +144,25 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct Purposes {
+    include: Option<String>,
+}
+
 async fn options(
     State(state): State<HostState>,
     actor: Principal,
     Path((app, slot)): Path<(String, String)>,
+    Query(query): Query<Purposes>,
 ) -> Reply<Json<custom::Options>> {
-    Ok(Json(custom::options(&state, &actor, &app, &slot).await?))
+    let include = query
+        .include
+        .as_deref()
+        .into_iter()
+        .flat_map(|names| names.split(','));
+    Ok(Json(
+        custom::options(&state, &actor, &app, &slot, include).await?,
+    ))
 }
 
 async fn start_custom(
@@ -194,7 +220,7 @@ impl From<Error> for ApiError {
         match error {
             Error::Unconfigured => Self(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This provider has not been configured on this HTTPS instance.",
+                "This provider has not been configured for this workspace.",
             ),
             Error::EndpointsChanged => Self(
                 StatusCode::CONFLICT,
@@ -215,6 +241,10 @@ impl From<Error> for ApiError {
             Error::UnexpectedPermissions => Self(
                 StatusCode::BAD_REQUEST,
                 "The provider returned additional permissions. No account was saved. Ask your administrator to check the integration’s requested permissions.",
+            ),
+            Error::UnexpectedSlackPermissions => Self(
+                StatusCode::BAD_REQUEST,
+                "Slack returned additional permissions. Your connections haven’t changed. Choose the saved connection and include its existing permissions, or use a dedicated Slack app.",
             ),
             Error::Rejected => Self(
                 StatusCode::BAD_REQUEST,

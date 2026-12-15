@@ -135,12 +135,15 @@ try {
   operator.setDefaultTimeout(15_000);
   member.setDefaultTimeout(15_000);
   await api(member, "/api/session", "GET", undefined, 401);
+  await member.goto(origin + "/connection");
+  await member.locator("#pairing-help").getByText("Local operator", { exact: true }).waitFor();
+  await member.getByText("Invited members sign in with their user ID and key.").waitFor();
   await operator.goto(pairing.href);
   const operatorIdentity = await session(operator, "operator");
   await api(member, "/api/pair", "POST", { token: pairToken }, 401);
   console.log("PASS runtap start and one-use Local pairing establish a normal operator session");
 
-  await link(operator, "Members & groups").click();
+  await link(operator, "Workspace").click();
   await operator.getByLabel("Name", { exact: true }).fill("Fixture member");
   const invitationRole = operator.getByLabel("Invitation role", { exact: true });
   assert.ok(await invitationRole.evaluate(field =>
@@ -160,12 +163,12 @@ try {
   assert.equal(memberIdentity.profile, operatorIdentity.profile);
   assert.equal(memberIdentity.local_profile, null);
   assert.notEqual(memberIdentity.subject, operatorIdentity.subject);
-  assert.equal(await link(member, "Members & groups").count(), 0);
+  assert.equal(await link(member, "Workspace").count(), 0);
   await api(member, "/api/members", "GET", undefined, 403);
   await api(member, "/api/members", "POST", { label: "Denied invitation" }, 403);
   await api(member, "/api/instance/activity", "GET", undefined, 403);
   await api(operator, "/api/instance/activity");
-  console.log("PASS an invited Local member signs in independently and cannot access instance administration");
+  console.log("PASS an invited Local member signs in independently and cannot access workspace administration");
 
   await operator.reload();
   const role = operator.getByLabel("Role for Fixture member");
@@ -190,6 +193,7 @@ try {
   assert.deepEqual(await (await api(member, "/api/accounts")).json(), [memberAccount]);
   console.log("PASS both Local users have private provider account inventories and edits");
 
+  await link(operator, "Groups").click();
   await operator.getByLabel("Group name").fill("Reviewers");
   await button(operator, "Create group").click();
   const addMember = operator.getByLabel("Add a member to Reviewers");
@@ -200,14 +204,16 @@ try {
   await privateCatalogInstall(operator, member);
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await link(operator, "Apps").click();
-  await button(operator, "ledger").click();
+  await link(operator, "Open ledger").waitFor();
+  await button(operator, "Details for ledger").click();
   await button(operator, "Access").click();
   await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
   await operator.getByLabel("Group role").selectOption("user");
   await button(operator, "Update group access").click();
   await operator.getByText("Group access updated.").waitFor();
   await link(member, "Apps").click();
-  await button(member, "ledger").click();
+  await link(member, "Open ledger").waitFor();
+  await button(member, "Details for ledger").click();
   await member.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
   assert.equal(await button(member, "Access").isVisible(), false);
   await api(member, "/api/apps/ledger/groups", "GET", undefined, 404);
@@ -224,6 +230,7 @@ try {
   const saved = await (await api(operator, "/api/apps/ledger/tools/record", "POST", { message: operatorMessage })).json();
   const connection = await member.context().newPage();
   await connection.goto(origin + "/connection");
+  await connection.getByText("Advanced setup", { exact: true }).press("Enter");
   await connection.getByRole("button", { name: "Scoped tokens" }).click();
   const picker = connection.locator("#token-setup").getByLabel("Add a tool");
   await picker.selectOption("record");
@@ -280,9 +287,43 @@ try {
   assert.deepEqual(JSON.parse(await member.locator("#tool-result").textContent()), shared);
   console.log("PASS Local group shares Ledger data between operator and member, and the official scoped stdio client only grants the selected tool");
 
-  await link(operator, "Members & groups").click();
+  await link(operator, "Workspace").click();
+  await link(operator, "Groups").click();
+  const directPath = "/api/apps/ledger/members/" + memberIdentity.subject;
+  const confirmRemoval = button(operator, "Remove member");
   await removeMember.click();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  await api(operator, directPath, "PUT", { role: "editor" }, 204);
+  await confirmRemoval.click();
+  await operator.getByText(/Access changed/).waitFor();
+  assert.ok((await (await api(operator, "/api/groups")).json())[0].members.includes(memberIdentity.subject));
+  await operator.getByText("Can still edit and deploy via direct access", { exact: true }).waitFor();
+  await button(operator, "Cancel").click();
+  await api(operator, directPath, "PUT", { role: null }, 204);
+  await removeMember.click();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  const colleague = await operator.context().newPage();
+  await colleague.goto(operator.url());
+  const directory = await operator.context().newPage();
+  await directory.goto(operator.url());
+  const previous = button(directory, "Remove Fixture member from Reviewers");
+  await previous.waitFor();
+  await button(colleague, "Remove Fixture member from Reviewers").click();
+  await button(colleague, "Remove member").click();
+  await colleague.getByText("Removed Fixture member from Reviewers.", { exact: true }).waitFor();
+  await colleague.close();
+  await previous.click();
+  await directory.locator("#group-list").getByRole("button", { name: "Refresh" }).click();
+  await previous.waitFor({ state: "detached" });
+  assert.equal(await directory.getByLabel("Add a member to Reviewers").inputValue(), "");
+  assert.equal(await button(directory, "Add member to Reviewers").count(), 0);
+  await directory.close();
+  await confirmRemoval.click();
+  await operator.getByText("Membership already changed. The list is up to date.", { exact: true }).waitFor();
+  await removeMember.waitFor({ state: "detached" });
   await addMember.waitFor();
+  assert.equal(await addMember.inputValue(), "");
+  assert.equal(await button(operator, "Add member to Reviewers").count(), 0);
   assert.deepEqual(await (await api(member, "/api/apps")).json(), []);
   await member.bringToFront();
   await member.getByText(/You no longer have access to ledger/).waitFor();
@@ -296,6 +337,25 @@ try {
   await assert.rejects(record("Denied on the old grant after rejoin"), /outside the agent grant/);
   assert.deepEqual(await (await api(operator, "/api/apps/ledger/tools/list", "POST", {})).json(), shared);
   console.log("PASS Local group removal closes the open app and revokes an existing MCP grant across rejoin");
+  await api(operator, `/api/apps/ledger/groups/${group.id}`, "PUT", { role: "editor" }, 204);
+  await button(operator, "Delete Reviewers").click();
+  await operator.getByText("Delete Reviewers?", { exact: true }).waitFor();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  assert.match(await operator.locator("#group-list").innerText(), /agent grants/i);
+  assert.match(await operator.locator("#group-list").innerText(), /agent grants for tools/i);
+  assert.match(await operator.locator("#group-list").innerText(), /maintenance.*return/i);
+  await operator.getByText(/shared accounts.*deployment tokens/i).waitFor();
+  await api(operator, directPath, "PUT", { role: "user" }, 204);
+  await button(operator, "Delete group").click();
+  await operator.getByText(/Access changed/).waitFor();
+  await operator.getByText("Loses editing · Can still run tools via direct access", { exact: true }).waitFor();
+  await api(member, "/api/apps/ledger/source", "GET", undefined, 200);
+  await button(operator, "Delete group").click();
+  await operator.getByText("Reviewers", { exact: true }).waitFor({ state: "detached" });
+  assert.deepEqual(await (await api(operator, "/api/groups")).json(), []);
+  await api(member, "/api/apps/ledger/source", "GET", undefined, 404);
+  assert.deepEqual(await (await api(member, "/api/apps/ledger/tools/list", "POST", {})).json(), shared);
+  console.log("PASS deleting a group requires the current membership and grant review and leaves direct grants intact");
 } catch (error) {
   console.error(String(error?.stack ?? error)
     .replace(/([?&#](?:pair|enroll|invite)=)[^&\s"'<>]+/g, "$1[redacted]")

@@ -1,37 +1,51 @@
 <script lang="ts">
   import Label from "./ui/label.svelte";
   import mark from "./runtap.svg";
+  import Logo from "./ui/logo.svelte";
   import Card from "./ui/card.svelte";
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, type Component } from "svelte";
   import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
-  import { api, RequestError } from "./api";
-  import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
+  import { api, bindBrowser, RequestError } from "./api";
+  import { addressChanged, commitAddress, dashboardLink, destination, setNavigation } from "./navigation";
+  import { beginVisit, session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
-  const path = location.pathname === "/" ? "/apps" : location.pathname;
-  const params = new URLSearchParams(location.search);
-  const review = path === "/connection" && !params.has("request") && (params.has("approval") || params.get("view") === "approvals");
-  const view = review ? "approvals" : params.get("view");
+  let page = $state.raw(destination(new URL(location.href)));
+  const { path, request, review, view } = $derived(page);
+  const authorize = location.pathname === "/oauth/authorize";
+  let entry = new URLSearchParams(authorize ? "" : location.hash.slice(1));
+  let Page = $state.raw<Component>();
+  let ready = $state(false);
+  let unavailable = $state(false);
   const inbox = "/connection?view=approvals";
-  const request = path === "/connection" && params.has("request");
   const primary = [
     ["/apps", "Apps", LayoutGrid], ["/automations", "Automations", CalendarClock],
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
   ] as const;
   const approvalsLink = [inbox, "Approvals", ListChecks] as const;
-  const membersLink = ["/connection?view=members", "Members & groups", Users] as const;
+  const workspaceLink = ["/workspace", "Workspace", Users] as const;
   const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
   const tabs = [["/connection","Agents"],["/accounts","Integrations"]];
-  const section = $derived(path === "/catalog" || session.integrationOpen ? "/accounts" : path);
-  const nav = $derived([...primary, approvalsLink, ...(session.operator ? [membersLink] : []), profileLink]);
+  let openingFrom = $state("");
+  const opening = $derived(page.detail && session.integrationOpen === undefined);
+  const integration = $derived(session.integrationOpen ?? (opening && openingFrom === "/accounts"));
+  const section = $derived(path === "/catalog" || integration ? "/accounts" : opening ? openingFrom : path);
+  const nav = $derived([...primary, approvalsLink, ...(session.operator ? [workspaceLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === section) ? "/connection" : section)));
-  const title = $derived(!session.user ? session.instance?.hosted ? "Sign in to Runtap" : "Connect your browser"
-    : path === "/activity" && session.operator && view === "instance" ? "Instance activity"
-    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
+  let invitation = $state<{subject: string; key: string}>();
+  let subject = $state("");
+  let key = $state("");
+  let issued = $state("");
+  const workspace = $derived(session.instance?.name ?? "Runtap");
+  const iconVersion = $derived(session.instance?.icon_version);
+  const title = $derived(!ready || unavailable ? "" : invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
+    : !session.user ? session.instance?.hosted || subject ? `Sign in to ${workspace}` : "Connect your browser"
+    : path === "/activity" && session.operator && view === "workspace" ? "Workspace activity"
+    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : opening ? "Opening…" : "Apps"));
   const count = $derived(session.inbox ? session.inbox.tools + session.inbox.requests.length + session.inbox.jobs.length : 0);
 
   $effect(() => {
@@ -48,11 +62,6 @@
 
   const pending = $derived(count ? String(count) + (session.inbox?.jobs.length === 100 ? "+" : "") : "");
 
-  let invitation = $state<{subject: string; key: string}>();
-  let subject = $state("");
-  let key = $state("");
-  let issued = $state("");
-  let sso = $state(false);
   let busy = $state(false);
   function sidebarPreference() {
     try { return localStorage.getItem("runtap.sidebar") === "compact"; }
@@ -71,22 +80,102 @@
   function dismiss(event: Event) {
     if (menu && event.target instanceof Element && !event.target.closest("#preferences")) menu = false;
   }
-  let ready = $state(false);
+  let navigating = $state(false);
+
+  async function identity(signal?: AbortSignal) {
+    const deadline = AbortSignal.timeout(10000);
+    try { return await api<Identity>("/api/session", "GET", undefined, signal ? AbortSignal.any([signal, deadline]) : deadline); }
+    catch (error) {
+      if (!(error instanceof RequestError && error.status === 401)) throw error;
+    }
+  }
+
+  const instanceInfo = () => api<Instance>("/api/instance", "GET", undefined, AbortSignal.timeout(10000));
+
+  function sameSession(user: Identity, viewer?: Identity): viewer is Identity {
+    return viewer?.subject === user.subject && viewer.browser === user.browser &&
+      viewer.role === user.role && viewer.restoring === user.restoring;
+  }
+
+  function follow(event: MouseEvent) {
+    if (!session.user || busy || path === "/device") return;
+    const url = dashboardLink(event);
+    if (!url) return;
+    event.preventDefault();
+    if (!navigating && !location.hash && url.pathname === path && url.search === location.search) return closeMenu();
+    void navigate(url, "push");
+  }
+
+  setNavigation((path, mode = "push") => navigate(new URL(path, location.origin), mode));
+
+  async function navigate(url: URL, mode: "push" | "replace" | "pop") {
+    if (mode === "pop" && !navigating && !addressChanged()) return;
+    const user = session.user;
+    if (!user || busy || url.hash) return location.reload();
+    const next = destination(url);
+    const signal = beginVisit();
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>("#workspace dialog[open]")) dialog.close();
+    menu = false;
+    hint = "";
+    navigating = true;
+    try {
+      const loading = next.load().catch(() => undefined);
+      const viewer = await identity(signal);
+      if (signal.aborted || user !== session.user) return;
+      if (!sameSession(user, viewer) || (next.path === "/workspace" && viewer.role === "member")) {
+        ready = false;
+        return location.replace(url);
+      }
+      const route = await loading;
+      if (signal.aborted || user !== session.user) return;
+      if (!route || (mode === "pop" && location.href !== url.href)) return location.assign(url);
+      commitAddress(url, mode);
+      openingFrom = section === "/accounts" || section === "/apps" ? section : "";
+      page = next;
+      Page = route.default;
+      Object.assign(user, viewer);
+      session.message = `Signed in as ${viewer.label}.`;
+      navigating = false;
+      await tick();
+      const main = document.getElementById("workspace");
+      if (!main?.contains(document.activeElement)) {
+        main?.focus({ preventScroll: true });
+        if (mode !== "pop") window.scrollTo(0, 0);
+      }
+    } catch {
+      if (!signal.aborted && user === session.user) location.assign(url);
+    } finally {
+      if (!signal.aborted) navigating = false;
+    }
+  }
 
   async function connect() {
-    const hash = new URLSearchParams(location.hash.slice(1));
-    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
     if (busy || issued) return;
+    bindBrowser();
+    const hash = entry;
+    const url = new URL(location.href);
+    if (hash.has("pair") || hash.has("invite") || hash.has("enroll")) url.hash = "";
+    commitAddress(url, url.href === location.href ? "pop" : "replace");
+    page = destination(url);
+    openingFrom = "";
     busy = true;
+    ready = false;
+    unavailable = false;
     try {
       session.user = undefined;
       session.inbox = undefined;
       invitation = undefined;
-      const instance = session.instance = await api<Instance>("/api/instance");
-      sso = instance.hosted && (await api<{configured: boolean}>("/api/sso")).configured;
-      if (hash.has("invite") && hash.has("enroll")) {
+      const enrolling = hash.has("invite") && hash.has("enroll");
+      const route = authorize || enrolling ? undefined : page.load().catch(() => undefined);
+      const [instance, viewer] = await Promise.all([
+        instanceInfo(),
+        enrolling || hash.has("pair") ? undefined : identity(),
+      ]);
+      session.instance = instance;
+      entry = new URLSearchParams();
+      if (enrolling) {
         invitation = {subject: hash.get("enroll")!, key: hash.get("invite")!};
-        session.message = "You’ve been invited to join this Runtap instance.";
+        session.message = "";
         return;
       }
       if (!instance.hosted && hash.has("pair")) {
@@ -98,16 +187,51 @@
           return;
         }
       }
-      const user = session.user = await api<Identity>("/api/session");
+      const user = hash.has("pair") ? await identity() : viewer;
+      if (!user) {
+        if (location.hash) commitAddress(location.pathname + location.search);
+        session.message = authorize ? "Sign in to review this agent’s request."
+          : instance.sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
+        return;
+      }
+      if (authorize) return location.replace(path + location.search);
+      if (path === "/workspace" && user.role === "member") return location.replace("/apps");
+      Page = (await route)?.default;
+      bindBrowser(user.browser);
+      session.user = user;
       session.message = `Signed in as ${user.label}.`;
     } catch (e) {
-      if (e instanceof RequestError && e.status === 401) {
-        session.message = sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
-      } else report(e);
+      unavailable = true;
     } finally {
       ready = true;
       busy = false;
     }
+  }
+
+  function resumePairing() {
+    if (authorize && ready && !document.hidden && !session.instance?.hosted) void connect();
+  }
+
+  function closeMenu() {
+    if (!menu) return;
+    menu = false;
+    document.getElementById("menu")?.focus();
+  }
+
+  async function returnToWorkspace() {
+    const user = session.user;
+    if (!user) return resumePairing();
+    const previous = session.instance;
+    void instanceInfo().then(updated => {
+      if (user === session.user && session.instance === previous) session.instance = updated;
+    }).catch(() => {});
+    try {
+      const viewer = await identity();
+      if (user !== session.user || busy || sameSession(user, viewer)) return;
+      beginVisit();
+      ready = false;
+      location.reload();
+    } catch { return; }
   }
 
   async function authenticate(event: SubmitEvent) {
@@ -149,9 +273,12 @@
     } finally {
       busy = false;
     }
+    beginVisit();
+    navigating = false;
     menu = false;
     hint = "";
     session.user = undefined;
+    session.inbox = undefined;
     session.message = "You’re signed out.";
   }
 
@@ -183,28 +310,32 @@
   });
 </script>
 
-<svelte:head><title>{title} · Runtap</title></svelte:head>
-<svelte:window onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
+<svelte:head><title>{title ? title + " · " + workspace : workspace}</title></svelte:head>
+<svelte:document onvisibilitychange={resumePairing}/>
+<svelte:window onclick={follow} onpopstate={() => navigate(new URL(location.href), "pop")}
+  onfocus={returnToWorkspace} onhashchange={() => { if (/^#(pair|invite|enroll)=/.test(location.hash)) location.reload(); }}
+  onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
   hint = "";
-  if (menu) {
-    menu = false;
-    document.getElementById("menu")?.focus();
-  }
+    closeMenu();
 }}/>
+{#if unavailable}
+  <div class="grid justify-items-center gap-3 pt-[15vh]" role="alert">
+    <p>Couldn’t open this workspace. Check your connection and try again.</p>
+    <Button variant="outline" onclick={connect}>Try again</Button>
+  </div>
+{:else if !ready}
+  <p class="pt-[15vh] text-center text-sm text-muted-foreground" role="status">Opening workspace…</p>
+{:else}
 <div class="shell" class:compact={compact && !!session.user} class:guest={!session.user}>
   <a class="skip-link" href="#workspace" onclick={e => {e.preventDefault(); document.getElementById("workspace")?.focus()}}>Skip to content</a>
   <header class="bar"><div class="rail">
     <div class="workspace-brand">
-      <a class="brand" href="/" aria-label={session.instance?.name ?? "Runtap"} title={session.instance?.name ?? "Runtap"}>
-        {#if session.instance?.icon_version != null}
-          <img id="instance-icon" src="/api/instance/icon?v={session.instance.icon_version}" alt="" width="30" height="30">
-        {:else}
-          <img id="brand-mark" src={mark} width="30" height="30" alt="">
-        {/if}
+      <a class="brand" href="/" aria-label={workspace} title={workspace}>
+        <Logo id={iconVersion != null ? "instance-icon" : "brand-mark"} class="size-[30px] max-[961px]:size-[26px]"
+          src={iconVersion != null ? `/api/instance/icon?v=${iconVersion}` : mark}/>
         <span class="brand-copy">
-          <span id="instance-name">{session.instance?.name ?? "Runtap"}</span>
-          {#if session.user}<small>{session.instance?.hosted ? "Hosted workspace" : "Local workspace"}</small>{/if}
+          <span id="instance-name" dir="auto">{workspace}</span>
         </span>
       </a>
       {#if session.user}
@@ -244,7 +375,7 @@
             {#if menu}<X size={20}/>{:else}<Menu size={20}/>{/if}
           </Button>
           <div id="account-links">
-            {#if session.operator}{@render link(membersLink)}{/if}
+            {#if session.operator}{@render link(workspaceLink)}{/if}
             <div class="identity">
               {@render link(profileLink)}
               <Button variant="ghost" id="leave" aria-label="Sign out" title="Sign out"
@@ -258,8 +389,11 @@
       {#if session.instance?.hosted && session.operator}<Release/>{/if}
     {/if}
   </div></header>
-  <main id="workspace" tabindex="-1">
-    <h1 id="heading" class="page-title w-fit">{title}</h1>
+  <main id="workspace" tabindex="-1" aria-busy={navigating} inert={navigating || (busy && !!session.user)}>
+    <h1 id="heading" class="page-title w-fit max-w-full wrap-anywhere">{title}</h1>
+    {#if session.user && (request || (review && workspace !== "Runtap"))}
+      <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi>{#if workspace !== "Runtap"}{" in "}<bdi>{workspace}</bdi>{/if}</p>
+    {/if}
     {#if session.user?.restoring}
       <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">
         <strong>Restored backup.</strong> Jobs, webhooks and tool calls are on hold.
@@ -270,7 +404,7 @@
         {/if}
       </p>
     {/if}
-    {#if session.user && session.integrationOpen}
+    {#if session.user && integration}
       <a href="/accounts" aria-current="page" class="mb-3 inline-flex min-h-(--control) items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft size={15}/>Integrations</a>
     {:else if session.user && title === "Connections"}
       <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
@@ -281,21 +415,12 @@
     {/if}
     <p id="message" role="status" class="muted" class:quiet={session.user && session.message === `Signed in as ${session.user.label}.`}>{session.message}</p>
     {#if session.user}
-      {#await (path === "/apps" ? import("./apps/Apps.svelte")
-        : review ? import("./access/Approvals.svelte")
-        : path === "/connection" ? import("./access/Connection.svelte")
-        : path === "/device" && session.instance?.hosted ? import("./access/Device.svelte")
-        : path === "/accounts" ? import("./access/Accounts.svelte")
-        : path === "/automations" ? import("./runs/Automations.svelte")
-        : path === "/activity" ? import("./Activity.svelte")
-        : import("./Catalog.svelte"))}
-        <p>Loading…</p>
-      {:then route}
-        <route.default/>
-      {:catch}
+      {#if Page}
+        {#key page}<Page/>{/key}
+      {:else}
         <p>Couldn’t load this page. Refresh to try again.</p>
-      {/await}
-    {:else if ready}
+      {/if}
+    {:else}
       <Card as="section" id="sign-in-help" class="stack">
         {#if issued}
           <div id="enrollment-key" class="stack">
@@ -309,8 +434,12 @@
             <Button type="submit" disabled={busy}>Accept invitation</Button>
           </form>
         {:else}
-          {#if !session.instance?.hosted}<p id="pairing-help">Run <code>runtap pair</code> in your terminal, then open the link it prints here.</p>{/if}
-          {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
+          {#if !session.instance?.hosted}
+            <p>Invited members sign in with their user ID and key.</p>
+            <p id="pairing-help"><strong>Local operator</strong> · Run <code>runtap pair</code> in your terminal, then
+              {authorize ? "open the link in a new tab and return here." : "open the link it prints here."}</p>
+          {/if}
+          {#if session.instance?.sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
             <Label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></Label>
             <Label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></Label>
@@ -321,3 +450,4 @@
     {/if}
   </main>
 </div>
+{/if}

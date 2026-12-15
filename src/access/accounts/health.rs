@@ -138,14 +138,17 @@ fn health_binding(db: &Connection, check: &HealthCheck<'_>) -> Result<HealthBind
         check.actor,
         check.slot.scope == SlotScope::App,
     )?;
-    let binding = Accounts::read_binding(
+    let binding = Accounts::matching_bindings(
         db,
         check.app,
         Caller::User(check.actor),
         &check.slot,
         check.slot.many.then_some(check.account),
-    )?;
-    allowed(binding.account == check.account && binding.owner == check.actor.subject())?;
+    )?
+    .into_iter()
+    .find(|binding| binding.account == check.account)
+    .ok_or(AccountError::MissingLink)?;
+    allowed(binding.owner == check.actor.subject())?;
     let consent_revision = if binding.oauth {
         db.query_row(
             "SELECT revision FROM oauth_consent_revision WHERE account=?1",

@@ -1,10 +1,8 @@
-import { onDestroy } from "svelte";
+import { pageSignal } from "../session.svelte";
 import type { Failure } from "./model";
 
 export function appChange(onError: Failure, refresh?: () => Promise<void>) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  onDestroy(() => controller.abort());
+  const signal = pageSignal();
   let busy = $state(false);
 
   async function run(operation: () => Promise<void>) {

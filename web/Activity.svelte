@@ -8,7 +8,7 @@
   import LoadingRows from "./ui/LoadingRows.svelte";
   import { Activity, Check, Copy, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
   import { api, appPath, runsUrl, errorMessage, RequestError } from "./api";
-  import { listFilters } from "./runs/filters.svelte";
+  import { listFilters } from "./filters.svelte";
   import Outcome from "./runs/Outcome.svelte";
   import { session } from "./session.svelte";
 
@@ -21,9 +21,9 @@
   const origins:Record<string,string> = {user:"Direct",mcp:"Agent",job:"Background"};
   const callers:Record<string,string> = {current_user:"You",other_user:"Another user",shared_app:"Shared app",unknown:"Unknown caller"};
   const query = new URLSearchParams(location.search);
-  const instance = $derived(session.operator && query.get("view")==="instance");
+  const instance = $derived(session.operator && query.get("view")==="workspace");
   const diagnostics = $derived(session.operator && query.get("view")==="diagnostics");
-  const views = [["","My activity"],["?view=instance","Instance activity"],["?view=diagnostics","Diagnostics"]];
+  const views = [["","My activity"],["?view=workspace","Workspace","Workspace activity"],["?view=diagnostics","Diagnostics"]];
   const active = $derived(diagnostics ? views[2][0] : instance ? views[1][0] : "");
   let hours = $state(["24","168"].includes(query.get("hours") ?? "") ? query.get("hours")! : "1");
   let signal = $state(query.get("signal")==="logs" ? "logs" : "requests");
@@ -124,7 +124,7 @@
       return "/activity?view=diagnostics&"+params;
     }
     if ("span_id" in row) params.set("request_span",row.span_id);
-    return "/activity?view=instance&"+params;
+    return "/activity?view=workspace&"+params;
   }
   void load();
   onDestroy(() => {generation++});
@@ -133,8 +133,8 @@
 <section id="activity" class="stack">
   {#if session.operator}
     <nav id="activity-views" class="tabs mb-0" aria-label="Activity views">
-      {#each views as [suffix,label]}
-        <Button variant="tab" size="compact" aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</Button>
+      {#each views as [suffix,label,description]}
+        <Button variant="tab" size="compact" aria-label={description} aria-current={suffix===active ? "page" : undefined} href={"/activity"+suffix}>{label}</Button>
       {/each}
     </nav>
   {/if}

@@ -1,8 +1,9 @@
+import { onDestroy } from "svelte";
 import type { PlanPosition } from "./runs/workflows";
 import { api, errorMessage, RequestError } from "./api";
 
-export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; local_profile: string | null; origin: string; restoring: boolean};
-export type Instance = {version: string; name: string; slug: string; hosted: boolean; icon_version: string | null};
+export type Identity = {catalog?:string; browser: string; subject: string; label: string; role: string; profile: string; local_profile: string | null; origin: string; restoring: boolean};
+export type Instance = {version: string; name: string; hosted: boolean; sso: boolean; icon_version: number | null};
 
 export type DecisionTime = { decision_due_at: number; server_time: number };
 export const refreshAt = (time: DecisionTime, started: number) => started + (time.decision_due_at - time.server_time);
@@ -40,13 +41,18 @@ export async function refreshInbox() {
     expireRequests(inbox);
     session.inbox = inbox;
     return inbox;
-  } catch {
-    if (identity === session.user && current === revision) session.inbox = null;
+  } catch (error) {
+    if (identity !== session.user || current !== revision) return;
+    session.inbox = null;
+    if (error instanceof RequestError && error.status === 401) {
+      session.user = undefined;
+      session.message = "Your session ended. Sign in again to continue.";
+    }
   }
 }
 
 export const session = $state({
-  integrationOpen: false,
+  integrationOpen: undefined as boolean | undefined,
   inbox: undefined as InboxSnapshot | null | undefined,
   user: undefined as Identity | undefined,
   instance: undefined as Instance | undefined,
@@ -60,11 +66,25 @@ export function report(error: unknown) {
   session.message = errorMessage(error);
 }
 
+let visit = new AbortController();
+export function beginVisit() {
+  visit.abort();
+  visit = new AbortController();
+  return visit.signal;
+}
+
+export function pageSignal() {
+  const life = new AbortController();
+  onDestroy(() => life.abort());
+  return AbortSignal.any([visit.signal, life.signal]);
+}
+
 export function accountActions() {
   const identity = session.user;
+  const signal = pageSignal();
   const pending = $state<Record<string, boolean>>({});
   function fail(error: unknown) {
-    if (identity !== session.user) return;
+    if (signal.aborted || identity !== session.user) return;
     if (error instanceof RequestError && error.status === 401) {
       session.user = undefined;
       session.message = "Your session ended. Sign in again to continue.";
@@ -77,5 +97,5 @@ export function accountActions() {
     catch (error) { fail(error); }
     finally { delete pending[key]; }
   }
-  return {pending, action, fail};
+  return {pending, action, fail, signal};
 }

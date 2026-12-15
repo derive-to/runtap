@@ -21,7 +21,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    access::{Accounts, Transport},
+    access::{Accounts, Transport, VaultKey, digest, secret_syntax},
     service::{Profile, Result},
 };
 
@@ -189,17 +189,39 @@ async fn serve(
     }
 }
 
-pub async fn relay(profile: &Profile) -> Result<()> {
+pub(super) fn seal_desktop(profile: &Profile, id: &str, secret: &str, token: &str) -> Result<()> {
+    let key = VaultKey::new(Zeroizing::new(digest(secret.as_bytes())));
+    let sealed = key.seal_blob(id.as_bytes(), token.as_bytes())?;
+    profile.write_durable(&format!("stdio-{id}"), &sealed)?;
+    Ok(())
+}
+
+fn open_desktop(profile: &Profile, id: &str, secret: &str) -> Result<Zeroizing<Vec<u8>>> {
+    if !secret_syntax(id) || !secret_syntax(secret) {
+        return Err("Invalid desktop connection".into());
+    }
+    let reconnect = "Reconnect Claude Desktop in Connections → Agents and replace its settings.";
+    let key = VaultKey::new(Zeroizing::new(digest(secret.as_bytes())));
+    let file = fs::read(profile.dir().join(format!("stdio-{id}"))).map_err(|_| reconnect)?;
+    key.open_blob(id.as_bytes(), &file)
+        .map_err(|_| reconnect.into())
+}
+
+pub async fn relay(profile: &Profile, token_env: &str) -> Result<()> {
     if profile.local_restore_hold()? {
         return Err("Agent connections are on hold during restore review.".into());
     }
-    let token = Zeroizing::new(
-        env::var(STDIO_TOKEN_ENV)
-            .map_err(|_| "Open Connections → Agents → Scoped tokens → Connect agent over stdio and set RUNTAP_MCP_STDIO_TOKEN privately in your client. For Codex or Claude Code, run runtap guide connect instead.")?,
-    );
-    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    let token = Zeroizing::new(env::var(token_env).map_err(|_| {
+        format!("Set {token_env} privately in your client using Connections → Agents → Advanced setup → Scoped tokens. For automatic setup, run runtap guide connect.")
+    })?);
+    let credential = if let Some((id, secret)) = token.split_once('.') {
+        open_desktop(profile, id, secret)?
+    } else if secret_syntax(&token) {
+        Zeroizing::new(token.as_bytes().to_vec())
+    } else {
         return Err("Invalid scoped Local stdio grant".into());
-    }
+    };
+    drop(token);
     let path = profile.dir().join(SOCKET_FILE);
     let metadata = fs::symlink_metadata(&path)
         .map_err(|error| format!("Cannot find Local stdio. Start the selected profile: {error}"))?;
@@ -209,8 +231,8 @@ pub async fn relay(profile: &Profile) -> Result<()> {
     let mut socket = UnixStream::connect(path).await.map_err(|error| {
         format!("Cannot connect to Local stdio. Start the selected profile: {error}")
     })?;
-    socket.write_all(token.as_bytes()).await?;
-    drop(token);
+    socket.write_all(&credential).await?;
+    drop(credential);
     let mut acknowledgement = [0];
     if !matches!(
         timeout(HANDSHAKE_TIMEOUT, socket.read_exact(&mut acknowledgement)).await,

@@ -2,22 +2,27 @@
   import Badge from "../ui/badge.svelte";
   import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
-  import { api, appUrl, errorMessage, RequestError } from "../api";
+  import { api, appPageUrl, errorMessage, RequestError } from "../api";
   import { report } from "../session.svelte";
+  import { getNavigation } from "../navigation";
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
 
+  let { signal }: { signal: AbortSignal } = $props();
+  const navigate = getNavigation();
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
   let installing = $state(false);
 
   async function install(entry: CatalogEntry) {
+    const from = location.href;
     installing = true;
     try {
       const app = await api<{ id: string }>("/api/catalog/install", "POST", { entry: entry.id, id: entry.id });
-      location.assign(appUrl(app.id));
+      if (!signal.aborted && from === location.href) location.assign(appPageUrl(app.id));
     } catch (error) {
+      if (signal.aborted || from !== location.href) return;
       if (error instanceof RequestError && [404, 409].includes(error.status)) {
-        location.assign("/catalog?" + new URLSearchParams({ install: entry.id }));
+        await navigate("/catalog?" + new URLSearchParams({ install: entry.id }));
       } else {
         report(error);
         installing = false;
@@ -27,7 +32,14 @@
 </script>
 
 {#await suggestion}
-  <p class="muted" role="status">Loading sample app…</p>
+  <Card role="status" aria-label="Loading sample app…" class="flex flex-wrap items-center gap-3 shadow-none">
+    <span class="size-9 rounded-md bg-muted"></span>
+    <div class="grid h-12 flex-[1_1_12rem] content-around max-sm:h-17">
+      <span class="h-3 w-1/3 rounded bg-muted"></span>
+      <span class="h-2.5 w-2/3 rounded bg-muted"></span>
+    </div>
+    <span class="h-(--control) w-28 rounded-md bg-muted max-sm:w-full"></span>
+  </Card>
 {:then starter}
   {#if starter}
     <Card as="section" aria-label="Sample app" class="flex flex-wrap items-center gap-3 shadow-none">

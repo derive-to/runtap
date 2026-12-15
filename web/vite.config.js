@@ -7,7 +7,7 @@ export default defineConfig({
   publicDir: false,
   build: {
     assetsInlineLimit: 0,
-    modulePreload: false,
+    modulePreload: { polyfill: false },
     rolldownOptions: {
       input: [
         "index.html",

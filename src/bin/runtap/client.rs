@@ -70,7 +70,7 @@ pub enum AppCommand {
     DenyCall { id: String },
     /// Print the exact source snapshot, including binary files
     Export { id: String },
-    /// Find integrations by name or purpose, including the instance catalog
+    /// Find integrations by name or purpose, including the workspace catalog
     Catalog {
         query: Option<String>,
         #[arg(long)]
@@ -171,6 +171,27 @@ impl AppClient {
             origin,
             authentication: Authentication::Local,
         })
+    }
+
+    pub(super) async fn whoami(profile: &Profile, target: Option<Url>) -> Result<Value> {
+        if let Some(origin) = target {
+            return Self::hosted(profile, origin)
+                .await?
+                .send(Method::GET, &["cli", "whoami"], None)
+                .await;
+        }
+        let mut identity = json!({"mode":"local", "origin":null, "workspace":null});
+        if let Some(connection) = profile.connection()?
+            && connection.is_ready().await?
+        {
+            identity["origin"] = connection.origin().into();
+            let workspace = Self::local(connection)
+                .await?
+                .send(Method::GET, &["instance"], None)
+                .await?;
+            identity["workspace"] = workspace["name"].clone();
+        }
+        Ok(identity)
     }
 
     fn endpoint(&self, path: &[&str]) -> Result<Url> {
@@ -445,16 +466,22 @@ impl AppClient {
                     match self.suggested().await {
                         Ok(more) => entries.extend(more),
                         Err(error) => eprintln!(
-                            "Showing built-in apps only. Instance catalog unavailable. {error}"
+                            "Showing built-in apps only. Workspace catalog unavailable. {error}"
                         ),
                     }
                 }
-                let search = runtap::catalog::search::Query::new(
+                let search = runtap::catalog::search::Query::catalog(
                     query.as_deref().unwrap_or_default(),
-                    entries.iter().filter_map(|entry| entry["id"].as_str()),
+                    entries.iter().filter_map(|entry| {
+                        Some((
+                            entry["id"].as_str()?,
+                            entry["title"].as_str()?,
+                            entry["category"].as_str(),
+                        ))
+                    }),
                 );
                 let mut hits = Vec::new();
-                for mut entry in entries {
+                for entry in &mut entries {
                     let names = |field: &str| {
                         entry[field]
                             .as_array()
@@ -473,8 +500,22 @@ impl AppClient {
                     };
                     if let Some(fields) = entry.as_object_mut() {
                         fields.remove("icon");
+                        if search.is_category() {
+                            fields.remove("capabilities");
+                            fields.remove("without_account");
+                        }
                     }
-                    hits.push((rank, entry));
+                    hits.push((rank, entry.take()));
+                }
+                if hits.is_empty()
+                    && let Some((id, _)) = search.suggestion(entries.iter().filter_map(|entry| {
+                        Some((entry["id"].as_str()?, entry["title"].as_str()?))
+                    }))
+                    && runtap::apps::valid_app_id(id)
+                {
+                    eprintln!(
+                        "No action matched. Search this catalog for '{id}' to see its tools."
+                    );
                 }
                 Ok(Value::Array(search.ranked(hits)))
             }

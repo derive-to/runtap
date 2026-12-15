@@ -1,8 +1,10 @@
 use serde_json::Value;
+use std::collections::HashSet;
 
 pub struct Query<'a> {
     text: &'a str,
     phrase: String,
+    pub(crate) category_ids: HashSet<String>,
     pub(crate) qualified: Option<(&'a str, &'a str)>,
     pub(crate) unknown_app: bool,
 }
@@ -23,6 +25,18 @@ fn contains(field: &str, term: &str) -> bool {
             .eq(term.chars())
 }
 
+fn mentions(phrase: &str, name: &str) -> bool {
+    !name.is_empty() && format!(" {phrase} ").contains(&format!(" {name} "))
+}
+
+fn starts_word(field: &str, term: &str) -> bool {
+    field.split_whitespace().any(|word| word.starts_with(term))
+}
+
+fn filler(term: &str) -> bool {
+    matches!(term, "a" | "an" | "the" | "to")
+}
+
 impl<'a> Query<'a> {
     pub fn new<'b>(text: &'a str, mut ids: impl Iterator<Item = &'b str>) -> Self {
         let text = text.trim();
@@ -39,9 +53,44 @@ impl<'a> Query<'a> {
         Self {
             text,
             phrase: words(text),
+            category_ids: HashSet::new(),
             qualified,
             unknown_app: dotted.is_some() && qualified.is_none(),
         }
+    }
+
+    pub fn catalog<'b>(
+        text: &'a str,
+        entries: impl Iterator<Item = (&'b str, &'b str, Option<&'b str>)> + Clone,
+    ) -> Self {
+        let mut query = Self::new(text, entries.clone().map(|(id, _, _)| id));
+        if query.phrase.is_empty() || query.identifier() {
+            return query;
+        }
+        let mut ids = HashSet::new();
+        for (id, title, category) in entries {
+            if words(id) == query.phrase || words(title) == query.phrase {
+                return query;
+            }
+            if category.is_some_and(|label| words(label) == query.phrase) {
+                ids.insert(id.to_owned());
+            }
+        }
+        query.category_ids = ids;
+        query
+    }
+
+    pub fn is_category(&self) -> bool {
+        !self.category_ids.is_empty()
+    }
+
+    fn identifier(&self) -> bool {
+        self.qualified.is_some()
+            || self.text.contains('_')
+            || self
+                .text
+                .split_whitespace()
+                .any(|word| word.trim_end_matches('.').contains('.'))
     }
 
     pub(crate) fn browse(&self) -> bool {
@@ -54,10 +103,60 @@ impl<'a> Query<'a> {
             .map(|term| if term == "email" { "mail" } else { term })
     }
 
-    pub(crate) fn matches(&self, text: &str) -> bool {
-        let field = words(text);
-        self.browse()
-            || (!self.phrase.is_empty() && self.terms().all(|term| contains(&field, term)))
+    fn task(&self, name: &str, description: &str) -> Vec<&str> {
+        self.terms()
+            .filter(|term| {
+                !filler(term)
+                    && !mentions(name, term)
+                    && !(*term == "mail"
+                        && (name.contains("mail") || mentions(description, "email")))
+            })
+            .collect()
+    }
+
+    pub(crate) fn matches(
+        &self,
+        name: &str,
+        tool: &str,
+        description: &str,
+        read_only: bool,
+    ) -> bool {
+        if self.phrase.is_empty() {
+            return self.browse();
+        }
+        let name = words(name);
+        let label = words(tool);
+        let description = words(description);
+        let named = self.terms().any(|term| mentions(&name, term));
+        let task = self.task(&name, "");
+        let Some(&verb) = task.first() else {
+            return self.terms().any(|term| contains(&name, term));
+        };
+        let in_label = |term: &str| {
+            if named {
+                starts_word(&label, term)
+            } else {
+                contains(&name, term) || contains(&label, term)
+            }
+        };
+        if task.iter().all(|term| in_label(term)) {
+            return true;
+        }
+        let action = label.split_whitespace().next() == Some(verb)
+            || (verb == "send" && label.starts_with("post ") && description.starts_with("send "));
+        if !read_only && !action {
+            return false;
+        }
+        if !named && (action || !self.phrase.contains(' ')) {
+            return task
+                .iter()
+                .all(|term| in_label(term) || starts_word(&description, term));
+        }
+        let mut opening = description
+            .split_whitespace()
+            .filter(|word| !filler(word) && !mentions(&name, word));
+        task.iter()
+            .all(|term| opening.next().is_some_and(|word| word.starts_with(term)))
     }
 
     pub fn entry<'b>(
@@ -68,6 +167,9 @@ impl<'a> Query<'a> {
         tools: impl Iterator<Item = &'b str>,
         without_account: impl Iterator<Item = &'b str>,
     ) -> Option<(u8, Vec<&'b str>)> {
+        if self.is_category() {
+            return self.category_ids.contains(id).then(|| (2, Vec::new()));
+        }
         if self.browse() {
             return Some((0, Vec::new()));
         }
@@ -89,13 +191,18 @@ impl<'a> Query<'a> {
         {
             return Some((1, vec![name]));
         }
-        let task: Vec<_> = self
-            .terms()
-            .filter(|term| !contains(&id, term) && !contains(&title, term))
-            .collect();
+        let named = mentions(&self.phrase, &id) || mentions(&self.phrase, &title);
+        let task = if named {
+            self.task(&format!("{id} {title}"), &description)
+        } else {
+            self.terms()
+                .filter(|term| !contains(&id, term) && !contains(&title, term))
+                .collect()
+        };
+        let matches_term = if named { starts_word } else { contains };
         let mut required = Vec::new();
         for term in &task {
-            if labels.iter().any(|(_, label)| contains(label, term)) {
+            if labels.iter().any(|(_, label)| matches_term(label, term)) {
                 required.push(*term);
             } else if !description.contains(term) {
                 return None;
@@ -103,7 +210,7 @@ impl<'a> Query<'a> {
         }
         let mut matches: Vec<_> = labels
             .iter()
-            .filter(|(_, label)| required.iter().all(|term| contains(label, term)))
+            .filter(|(_, label)| required.iter().all(|term| matches_term(label, term)))
             .collect();
         if matches.is_empty() && !required.is_empty() {
             if !description.contains(&task.join(" ")) {
@@ -112,7 +219,7 @@ impl<'a> Query<'a> {
             matches.extend(
                 labels
                     .iter()
-                    .filter(|(_, label)| contains(label, required[0])),
+                    .filter(|(_, label)| matches_term(label, required[0])),
             );
         }
         let rank = if id == self.phrase || title == self.phrase {
@@ -147,7 +254,27 @@ impl<'a> Query<'a> {
             });
             return Some((rank, public));
         }
+        if named
+            && task.len() > required.len()
+            && (required.len() < 2 || !description.contains(&task.join(" ")))
+        {
+            return None;
+        }
         Some((rank, matches.into_iter().map(|(name, _)| *name).collect()))
+    }
+
+    pub fn suggestion<'b>(
+        &self,
+        entries: impl Iterator<Item = (&'b str, &'b str)>,
+    ) -> Option<(&'b str, &'b str)> {
+        if self.identifier() || !self.phrase.contains(' ') {
+            return None;
+        }
+        let mut candidates = entries.filter(|(id, title)| {
+            mentions(&self.phrase, &words(id)) || mentions(&self.phrase, &words(title))
+        });
+        let candidate = candidates.next()?;
+        candidates.next().is_none().then_some(candidate)
     }
 
     pub fn ranked(&self, mut hits: Vec<(u8, Value)>) -> Vec<Value> {
@@ -177,6 +304,138 @@ pub(crate) fn exact_tool<'a>(key: &str, names: impl Iterator<Item = &'a str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggest_only_one_whole_service_name_in_an_ordinary_phrase() {
+        let entries = [("chat", "Slack"), ("gcal", "Google Calendar"), ("app", "…")];
+        let suggest = |text| {
+            Query::new(text, entries.iter().map(|(id, _)| *id)).suggestion(entries.into_iter())
+        };
+        assert_eq!(suggest("Send a SLACK message."), Some(entries[0]));
+        assert_eq!(suggest("Read chat, please"), Some(entries[0]));
+        assert_eq!(suggest("open Google-Calendar!"), Some(entries[1]));
+        for text in [
+            "Slack",
+            "Slackers chatty",
+            "Slack and Google Calendar",
+            "open this calendar",
+            "chat.missing",
+            "chat_task",
+            "please use Slack.foo now",
+            "contact nobody",
+        ] {
+            assert_eq!(suggest(text), None, "{text}");
+        }
+        let ambiguous = [("chat", "Slack"), ("slack", "Team")];
+        assert_eq!(
+            Query::new("send to Slack", std::iter::empty()).suggestion(ambiguous.into_iter()),
+            None
+        );
+    }
+
+    #[test]
+    fn named_service_words_do_not_match_inside_other_words() {
+        let matches = |query, service, tool, description| {
+            Query::new(query, std::iter::empty()).matches(service, tool, description, false)
+        };
+        assert!(!matches(
+            "update Airtable table",
+            "Airtable",
+            "update_record",
+            "Change Airtable fields"
+        ));
+        assert!(!matches(
+            "read Slack",
+            "Slack",
+            "post_message",
+            "Send a thread reply"
+        ));
+        assert!(matches(
+            "update Airtable record",
+            "Airtable",
+            "update_record",
+            "Change Airtable fields"
+        ));
+        assert!(!matches(
+            "create Airtable table",
+            "Airtable",
+            "create_records",
+            "Create up to ten records in one table."
+        ));
+        assert!(matches(
+            "update an Airtable record",
+            "Airtable",
+            "update_record",
+            "Change Airtable fields"
+        ));
+        assert!(matches(
+            "post the message to Slack",
+            "Slack",
+            "post_message",
+            "Send a Slack message"
+        ));
+        assert!(matches(
+            "send a Slack message",
+            "Slack",
+            "post_message",
+            "Send a Slack message to a conversation."
+        ));
+        assert!(matches("send email", "Gmail", "send_draft", ""));
+        assert!(matches("cord", "Ledger", "record", ""));
+        for query in [
+            "Gmail replace an email draft",
+            "replace a draft",
+            "replace Gmail draft",
+        ] {
+            assert!(!matches(
+                query,
+                "Gmail",
+                "send_draft",
+                "Replace a draft and send it in one Gmail request."
+            ));
+        }
+    }
+
+    #[test]
+    fn exact_category_match_does_not_name_a_tool() {
+        let entries = [
+            ("alpha", "Alpha", Some("Team chat")),
+            ("beta", "Beta", None),
+        ];
+        let find = |text, id| {
+            Query::catalog(text, entries.into_iter()).entry(
+                id,
+                id,
+                "Send mail",
+                ["team_chat", "send_mail"].into_iter(),
+                std::iter::empty(),
+            )
+        };
+        assert_eq!(find("TEAM-chat!", "alpha"), Some((2, vec![])));
+        assert_eq!(find("TEAM-chat!", "beta"), None);
+        assert_eq!(find("team_chat", "alpha"), Some((1, vec!["team_chat"])));
+        assert_eq!(
+            find("Alpha.team_chat", "alpha"),
+            Some((0, vec!["team_chat"]))
+        );
+        assert!(find("alpha.team-chat", "alpha").is_none());
+        assert!(find("team chat mail", "alpha").is_none());
+    }
+
+    #[test]
+    fn exact_services_override_category_labels() {
+        let entries = [
+            ("drive", "Drive", Some("Files")),
+            ("files", "Email", None),
+            ("box", "Box", Some("Email")),
+        ];
+        for text in ["Files", "Email", "Drive.files", "find_files"] {
+            assert!(
+                !Query::catalog(text, entries.into_iter()).is_category(),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn explicit_tool_names_do_not_leak_similar_capabilities() {

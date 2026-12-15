@@ -81,10 +81,10 @@ fn local_pairing_uses_shared_operator_permissions_and_preserves_owned_credential
     let reader = users.browser_principal(&signed.token, now).unwrap();
     let group = accounts.create_group(&operator, "Readers").unwrap();
     accounts
-        .set_group_member(&operator, &group.id, reader.subject(), true)
+        .set_group_member(&operator, &group.id, reader.subject(), true, None)
         .unwrap();
     accounts
-        .set_group_role(&operator, "ledger", &group.id, Some(AppRole::User))
+        .set_group_role(&operator, "ledger", &group.id, Some(AppRole::User), None)
         .unwrap();
     assert!(accounts.can_run_personal_job("ledger", &reader).unwrap());
     assert!(matches!(
@@ -152,6 +152,23 @@ fn operator_provisioning_is_unique_and_pending_invitation_reissuable() {
 }
 
 #[test]
+fn directory_labels_distinguish_a_member_name_from_another_members_qualifier() {
+    let (_dir, users) = store();
+    let actor = operator(&users, 0).user.principal();
+    let original = users.invite_member(&actor, "Lee", 1).unwrap();
+    users.invite_member(&actor, "Lee", 2).unwrap();
+    let name = format!("Lee · {}", &original.subject[..8]);
+    users.invite_member(&actor, &name, 3).unwrap();
+    let members = users.members(&actor).unwrap();
+    let names = members
+        .iter()
+        .map(|m| &m.label)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names.len(), members.len());
+    assert!(names.contains(&name));
+}
+
+#[test]
 fn member_invitation_binds_a_subject_survives_reopen_and_consumes_once() {
     let (dir, users) = store();
     let ops = operator(&users, 0).user.principal();
@@ -163,7 +180,13 @@ fn member_invitation_binds_a_subject_survives_reopen_and_consumes_once() {
         users.enroll(&alice.subject, &bob.token, 4),
         Err(UserError::Denied)
     ));
-    let minted = users.renew_member_invite(&ops, &bob.subject, 5).unwrap();
+    let minted = users
+        .renew_member_invite(&ops, &bob.subject, Some(&bob.revision), 5)
+        .unwrap();
+    assert!(matches!(
+        users.renew_member_invite(&ops, &bob.subject, Some(&bob.revision), 5),
+        Err(UserError::InviteChanged)
+    ));
     assert_eq!(bob.subject, minted.subject);
     assert!(matches!(
         users.enroll(&bob.subject, &bob.token, 6),
@@ -371,6 +394,115 @@ fn revoking_membership_blocks_the_key_session_and_linked_access_across_reopen() 
 }
 
 #[test]
+fn directory_reports_only_invitations_that_can_be_accepted() {
+    let (_dir, users) = store();
+    let now = now_secs();
+    let ops = operator(&users, now).user.principal();
+    let link = users
+        .invite_member_with_role(&ops, "Admin", true, now)
+        .unwrap();
+    let admin = users
+        .enroll(&link.subject, &link.token, now)
+        .unwrap()
+        .user
+        .principal();
+    let invite = users.invite_member(&admin, "Invited", now).unwrap();
+    let pending = || {
+        users
+            .members(&ops)
+            .unwrap()
+            .iter()
+            .any(|m| m.id == invite.subject && m.invited)
+    };
+    assert!(pending());
+    let reset = users
+        .reset_member_sign_in(&ops, admin.subject(), now)
+        .unwrap();
+    assert!(users.enroll(&invite.subject, &invite.token, now).is_err());
+    assert!(!pending());
+    users.enroll(&reset.subject, &reset.token, now).unwrap();
+    assert!(pending());
+    users.enroll(&invite.subject, &invite.token, now).unwrap();
+    assert!(!pending());
+}
+
+#[test]
+fn suspended_invitation_still_has_a_cancellable_revision() {
+    let (_dir, users) = store();
+    let now = now_secs();
+    let ops = operator(&users, now).user.principal();
+    let link = users
+        .invite_member_with_role(&ops, "Admin", true, now)
+        .unwrap();
+    let admin = users
+        .enroll(&link.subject, &link.token, now)
+        .unwrap()
+        .user
+        .principal();
+    let invite = users.invite_member(&admin, "Invited", now).unwrap();
+    let target = || {
+        let entry = users
+            .members(&ops)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == invite.subject)
+            .unwrap();
+        serde_json::to_value(entry).unwrap()
+    };
+    let original = target();
+    assert!(original["invite_revision"].is_string());
+    let replacement = users
+        .renew_member_invite(&admin, &invite.subject, Some(&invite.revision), now)
+        .unwrap();
+    let latest = target();
+    assert_ne!(original["invite_revision"], latest["invite_revision"]);
+    assert_ne!(latest["invite_revision"], replacement.token.as_str());
+    let reset = users
+        .reset_member_sign_in(&ops, admin.subject(), now)
+        .unwrap();
+    let held = target();
+    assert_eq!(held["invited"], false);
+    assert_eq!(held["invite_revision"], latest["invite_revision"]);
+    assert!(matches!(
+        users.cancel_member_invite(&ops, &invite.subject, &invite.revision, now),
+        Err(UserError::InviteChanged)
+    ));
+    users
+        .cancel_member_invite(&ops, &invite.subject, &replacement.revision, now)
+        .unwrap();
+    users.enroll(&reset.subject, &reset.token, now).unwrap();
+    assert!(
+        users
+            .enroll(&invite.subject, &replacement.token, now)
+            .is_err()
+    );
+    assert!(target()["invite_revision"].is_null());
+}
+
+#[test]
+fn cancelling_an_invitation_only_withdraws_that_sign_in_link() {
+    let (_dir, users) = store();
+    let ops = operator(&users, 0);
+    let alice = member(&users, &ops, "Alice", 1);
+    let actor = ops.user.principal();
+    let subject = &alice.user.id;
+    let reset = users.reset_member_sign_in(&actor, subject, 2).unwrap();
+    users
+        .cancel_member_invite(&actor, subject, &reset.revision, 3)
+        .unwrap();
+    assert!(users.enroll(subject, &reset.token, 3).is_err());
+    assert!(users.revoked_ids().unwrap().is_none());
+    let replacement = users.renew_member_invite(&actor, subject, None, 4).unwrap();
+    let joined = users.enroll(subject, &replacement.token, 5).unwrap();
+    assert_eq!(joined.user, alice.user);
+    assert!(matches!(
+        users.cancel_member_invite(&actor, subject, &replacement.revision, 6),
+        Err(UserError::InviteChanged)
+    ));
+    assert_eq!(users.active_user(subject).unwrap(), Some(alice.user));
+}
+
+#[test]
 fn explicit_key_recovery_keeps_subjects_and_invalidates_old_sessions() {
     let (_dir, users) = store();
     let ops = operator(&users, 0);
@@ -448,11 +580,11 @@ fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
         .unwrap();
     let group = accounts.create_group(&operator, "Editors").unwrap();
     accounts
-        .set_group_member(&operator, &group.id, editor.subject(), true)
+        .set_group_member(&operator, &group.id, editor.subject(), true, None)
         .unwrap();
     accounts.register_app("ledger", &owner).unwrap();
     accounts
-        .set_group_role(&owner, "ledger", &group.id, Some(AppRole::Editor))
+        .set_group_role(&owner, "ledger", &group.id, Some(AppRole::Editor), None)
         .unwrap();
     let account = accounts
         .create_account(&owner, "fixture", "First account", b"fixture marker")
@@ -493,7 +625,7 @@ fn app_recovery_rechecks_operator_active_editors_and_account_ownership() {
     assert!(handover(&operator, &operator).is_err());
     assert!(handover(&operator, &editor).is_err());
     accounts
-        .set_group_member(&operator, &group.id, editor.subject(), false)
+        .set_group_member(&operator, &group.id, editor.subject(), false, None)
         .unwrap();
     assert!(handover(&operator, &editor).is_err());
     handover(&operator, &operator).unwrap();

@@ -47,7 +47,7 @@ def prepare(out, catalog, revision):
         COPYFILE_DISABLE="1",
         CARGO_HOME=env.get("CARGO_HOME", str(Path.home() / ".cargo")),
         RUSTUP_HOME=env.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
-        CARGO_TARGET_DIR=str(ROOT / "target"), CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0",
+        CARGO_TARGET_DIR=str(ROOT / "target/verify/cargo"), CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0",
         CARGO_INCREMENTAL="0", CARGO_TERM_COLOR="never", RUNTAP_REVISION=revision,
         npm_config_cache=env.get("npm_config_cache", str(Path.home() / ".npm")),
     )
@@ -124,7 +124,7 @@ def command(name, env, out):
     if name == "runner-extra":
         return [*CARGO, "--lib", "--", "--ignored", "--test-threads=1", "retired_tool_can",
                 "scheduled_app_runs_recover", "broken_catalog_source_leaves", "busy_app_does",
-                "review_pins_identity", "review_pins_source", "claimed_workspace_install",
+                "jobs::web::plan::tests::", "review_pins_source", "claimed_workspace_install",
                 "restoring_job_storage", "saturated_runner", "busy_claim_read", "event_tools_take", "approval_changes_during_runner",
                 "token_rotation_while_child_start", "workflow_commit_reads_links"]
     direct = {
@@ -163,7 +163,7 @@ def run_checks(names, env, out):
                                 RUNTAP_MCP_BROWSER_EVIDENCE=screenshots)
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
-            minimum = {"unit": 186, "source": 215, "project-cli": 2, "runner-extra": 19, "jobs": 35, "runner": 1,
+            minimum = {"unit": 186, "source": 215, "project-cli": 2, "runner-extra": 25, "jobs": 35, "runner": 1,
                        "updates": 2, "providers": 16, "remote": 1, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))

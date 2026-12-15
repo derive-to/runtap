@@ -961,11 +961,15 @@ impl Build {
             &serde_json::to_string(&self.manifest)?,
             release.map(serde_json::to_string).transpose()?.as_deref(),
         );
-        let mut digest = Sha256::new();
-        feed(&mut digest, app.as_bytes());
-        feed(&mut digest, build.as_bytes());
-        Ok(hex::encode(digest.finalize()))
+        Ok(catalog_review_id(app, &build))
     }
+}
+
+pub(crate) fn catalog_review_id(app: &str, build: &str) -> String {
+    let mut digest = Sha256::new();
+    feed(&mut digest, app.as_bytes());
+    feed(&mut digest, build.as_bytes());
+    hex::encode(digest.finalize())
 }
 
 fn build_digest(

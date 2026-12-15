@@ -32,7 +32,8 @@ switches the launcher only after the new service starts. If startup fails,
 fix the reported problem.
 Use the previous launcher to check `runtap status` and start it again if needed.
 
-If the installer reports an unknown profile format, leave the profile intact.
+This release uses profile format `runtap/8`. If the installer reports an
+unknown profile format, leave the profile intact.
 Use the release that created it or restore a complete backup with its matching
 release. To try the new release separately, set `RUNTAP_PROFILE` to a new
 directory before installing. The launcher is shared across profiles.
@@ -75,7 +76,7 @@ the backup in place.
    fix the problem and repeat that command. An ordinary start may run
    overdue work immediately. Once the hold is in place, it survives a
    stop, restart or interrupted startup.
-3. Open the pairing link. If an app owner left, check **Members & groups**.
+3. Open the pairing link. If an app owner left, check **Workspace → Members**.
    Revoke any access the backup restored before assigning a new owner.
    Revoking stops personal work and removes account links. Check app-owned
    work separately. Ask each member to sign in and compare **Automations**

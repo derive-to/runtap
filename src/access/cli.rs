@@ -634,6 +634,7 @@ async fn whoami(State(state): State<HostState>, actor: Principal) -> Reply<Json<
         .ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Json(json!({
         "origin": state.origin(), "profile": state.profile_name(),
+        "workspace": state.users().workspace_identity().map_err(unavailable)?.name,
         "subject": user.id, "label": user.label, "role": user.role,
         "apps": cli_apps(&state, &actor)?,
         "scope": cli.scope,

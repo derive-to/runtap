@@ -90,6 +90,15 @@ impl ToolInfo {
         })
     }
 
+    pub(super) fn current(&self, accounts: &Accounts, actor: &AuthorizedAgent, app: &str) -> bool {
+        match &self.version {
+            ToolVersion::Native(version) => accounts
+                .check_workspace_version(actor, app, version)
+                .is_ok(),
+            ToolVersion::Remote(_) => true,
+        }
+    }
+
     pub(super) fn read_only(&self) -> bool {
         self.definition
             .annotations
@@ -393,9 +402,14 @@ pub(super) fn invocation_error(
             "This tool needs an account. The user can connect one or select an existing account.",
             true,
         ),
+        InvocationError::Account(AccountError::ChooseAccount) => (
+            "choose_account",
+            "Choose a personal account. Read this tool with runtap_read topic app and pass its account ID as account, alongside tool and input. Ask which identity to use if unclear.",
+            true,
+        ),
         InvocationError::Account(AccountError::OutsideConnection) => (
             "account_outside_connection",
-            "This agent cannot use the selected account. The user can review it under Manage access → Personal accounts.",
+            "This agent cannot use the selected account. Review Personal accounts on the connection. If you see Manage access, choose it first.",
             true,
         ),
         InvocationError::Account(AccountError::Reconnect) => (

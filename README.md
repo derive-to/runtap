@@ -45,18 +45,19 @@ with the commit from the filename.
 Open the private **Pair** link printed by the installer. If it expires, run
 `runtap pair`. For client setup from Terminal, run `runtap guide connect`.
 
-1. Choose **Connect an agent**, then **Codex** or **Claude Code**.
-   Run the displayed command and approve the connection in your browser.
-   For [Claude Desktop and other clients](docs/mcp-connections.md), follow the appropriate setup in **Connections → Agents**.
+1. Choose **Connect an agent**, pick [your client](docs/mcp-connections.md)
+   and follow its setup. For Claude Chat, choose **Claude**. For Terminal
+   or the Desktop Code tab, choose **Claude Code**. Check the workspace
+   and account before you approve the connection in your browser.
 2. Ask “Compare rust-lang/rust and rust-lang/cargo on GitHub. Which has
    more stars and more open issues, excluding pull requests?”
 3. Review the GitHub installation and allow just `get_public_repository`.
    Public repository counts work without a GitHub login.
 
 For private work, open **Connections → Integrations** and choose **Connect account** for GitHub. Connect another agent
-to the same instance and grant it the tools and personal accounts it needs.
+to the same workspace and grant it the tools and personal accounts it needs.
 You can reuse an existing login without giving every agent the same access.
-Use [one hosted instance](SELF-HOST.md) to work across devices.
+Use [one hosted workspace](SELF-HOST.md) to work across devices.
 
 Want a history? Ask “Track rust-lang/rust every Monday at 9am UTC. Save
 stars and open issues separately and show me the history on a dashboard.”
@@ -86,9 +87,10 @@ For unattended work while your laptop sleeps, [self-host on Linux](SELF-HOST.md)
 
 ### Work offline
 
-In an empty workspace, choose **Install Ledger** on the sample app card, run `record` with a message,
-then run `list`. To create a separate ledger from Terminal, select the local
-instance even if you previously signed in to a server.
+Choose **Install Ledger** on the sample app card. If you already use integrations,
+open **New app** to find the sample. Write a note and choose **Save note**.
+Reopen Ledger from **Apps** to see it again. To create a separate ledger from Terminal, select the local
+workspace even if you previously signed in to a server.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -104,7 +106,7 @@ runtap --host local app call notes list
 | Start, upgrade, back up or repair a Mac installation | [Local package](docs/local-package.md) |
 | Build and verify Runtap | [Development and release checks](DEVELOPMENT.md) |
 | Write an app, deploy a Git commit or roll back | [Developer guide](docs/develop.md) · [TypeScript SDK](sdk/README.md) |
-| Share one Linux instance over HTTPS | [Self-hosting](SELF-HOST.md) · [Company sign-in](docs/company-sso.md) |
+| Share your workspace | [Members and groups](SELF-HOST.md#share-your-workspace) · [Company sign-in](docs/company-sso.md) |
 | Configure provider sign-in | [OAuth](docs/provider-oauth.md) |
 | Follow events and diagnose failures | [App events](docs/app-events.md) · [Tracing](docs/tracing.md) |
 | Work on the daemon and dashboard | [Architecture](ARCHITECTURE.md) · [Build from source](docs/local-package.md#assemble-and-verify) |

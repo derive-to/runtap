@@ -1,7 +1,13 @@
+import { brandIcon } from "./brand";
+import { appUrl } from "./api";
+
+document.querySelector(".brand").prepend(brandIcon("24"));
+
 const frame = document.querySelector("iframe");
 const version = frame.dataset.version;
 const assets = frame.dataset.assets;
 const app = location.pathname.split("/")[2];
+document.getElementById("details").href = appUrl(app);
 const channel = crypto.randomUUID();
 let busy = false;
 

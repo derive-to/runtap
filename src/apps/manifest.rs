@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    access::{AccountError, Accounts, Caller, HealthCheck, HealthState, Slot, SlotScope},
+    access::{
+        AccountError, Accounts, Caller, HealthCheck, HealthState, LinkedBot, Slot, SlotScope,
+    },
     runner::{AccountSlot, ToolDefinition},
 };
 
@@ -54,10 +56,30 @@ pub(crate) struct Connections {
     total: usize,
     linked: usize,
     reconnect: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    optional: bool,
     #[serde(skip)]
+    pub(crate) bot: Vec<BotPermission>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) tools: BTreeMap<String, Connection>,
     #[serde(skip)]
     pub(crate) replacements: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct BotPermission {
+    name: String,
+    #[serde(flatten)]
+    linked: Option<LinkedBot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+    reconnect: bool,
+}
+
+pub(crate) enum ConnectionView {
+    Member,
+    Summary { editable: bool },
+    Detail { editable: bool },
 }
 
 #[derive(Deserialize)]
@@ -66,13 +88,37 @@ pub(crate) struct Requirements {
     tools: Vec<ToolDefinition>,
 }
 
+pub(super) fn personal_slot<'a>(
+    accounts: &'a BTreeMap<String, AccountSlot>,
+    tool: &ToolDefinition,
+) -> Option<Slot<'a>> {
+    let mut slots = accounts
+        .iter()
+        .filter(|(name, _)| tool.permits_account(name))
+        .map(|(name, declaration)| Slot::for_account(name, declaration))
+        .filter(|slot| slot.scope == SlotScope::Personal && !slot.many);
+    let slot = slots.next()?;
+    slots.next().is_none().then_some(slot)
+}
+
 impl Requirements {
+    pub(crate) fn personal_slot(&self, name: &str) -> Option<Slot<'_>> {
+        personal_slot(&self.accounts, self.tools.iter().find(|t| t.name == name)?)
+    }
+
     pub(crate) fn account_free_reads(&self) -> Vec<&str> {
         self.tools
             .iter()
             .filter(|t| t.read_only && !self.accounts.keys().any(|key| t.permits_account(key)))
             .map(|t| t.name.as_str())
             .collect()
+    }
+
+    pub(crate) fn permitted_accounts(&self, name: &str) -> impl Iterator<Item = &str> {
+        let tool = self.tools.iter().find(|t| t.name == name);
+        self.accounts
+            .keys()
+            .filter_map(move |slot| tool?.permits_account(slot).then_some(slot.as_str()))
     }
 
     pub(crate) fn preview(&self, name: &str) -> Connection {
@@ -109,7 +155,7 @@ impl Requirements {
         caller: Caller<'_>,
         app: &str,
         version: &str,
-        editable: bool,
+        view: ConnectionView,
     ) -> Result<Connections, AccountError> {
         use Connection::*;
         let actor = match caller {
@@ -117,8 +163,18 @@ impl Requirements {
             Caller::Agent(agent) => agent.principal(),
             Caller::Background | Caller::Selected(..) => return Err(AccountError::Forbidden),
         };
-        let mut result = Connections::default();
+        let editable = match view {
+            ConnectionView::Member => false,
+            ConnectionView::Summary { editable } | ConnectionView::Detail { editable } => editable,
+        };
+        let mut result = Connections {
+            optional: editable
+                && matches!(caller, Caller::User(_))
+                && AccountSlot::bot_group(&self.accounts),
+            ..Default::default()
+        };
         let mut states = BTreeMap::new();
+        let show_bot = matches!(view, ConnectionView::Detail { .. }) && result.optional;
         for (name, declaration) in &self.accounts {
             let slot = Slot::for_account(name, declaration);
             if slot.scope == SlotScope::App && !editable {
@@ -126,9 +182,16 @@ impl Requirements {
                 continue;
             }
             result.total += 1;
-            let ids = match accounts.linked_account_ids(app, caller, &slot) {
-                Err(AccountError::OutsideConnection) => Vec::new(),
-                other => other?,
+            let mut linked = None;
+            let mut identity = None;
+            let ids = if show_bot {
+                linked = accounts.linked_bot(app, actor, &slot)?;
+                linked.iter().map(|link| link.account.id.clone()).collect()
+            } else {
+                match accounts.linked_account_ids(app, caller, &slot) {
+                    Err(AccountError::OutsideConnection) => Vec::new(),
+                    other => other?,
+                }
             };
             let state = if ids.is_empty() {
                 if matches!(caller, Caller::Agent(_)) {
@@ -153,6 +216,11 @@ impl Requirements {
                         };
                         match accounts.account_health(&check) {
                             Ok(Some(health))
+                                if show_bot && health.state == HealthState::Healthy =>
+                            {
+                                identity = health.display_name;
+                            }
+                            Ok(Some(health))
                                 if matches!(
                                     health.state,
                                     HealthState::Rejected | HealthState::MissingPermissions
@@ -174,8 +242,19 @@ impl Requirements {
                     Connected
                 }
             };
+            if show_bot {
+                result.bot.push(BotPermission {
+                    name: name.clone(),
+                    linked,
+                    identity,
+                    reconnect: state == Reconnect,
+                });
+            }
             states.insert(name.as_str(), state);
         }
+        result
+            .bot
+            .sort_by_key(|item| self.accounts[&item.name].slack_permission());
         for tool in &self.tools {
             let state = self.state(tool, |name| states[name]);
             result.tools.insert(tool.name.clone(), state);

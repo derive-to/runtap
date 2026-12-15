@@ -1,8 +1,10 @@
 mod renewal;
+mod summary;
+pub(crate) use renewal::CONNECTION_TTL_MS;
 pub(super) use renewal::{OAuthTokens, RefreshOutcome};
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -74,49 +76,6 @@ pub struct IssuedGrant {
     token: Zeroizing<String>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct GrantSummary {
-    #[serde(skip)]
-    versions: std::collections::BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    needs_review: BTreeSet<String>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    unverified: BTreeSet<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    workspace: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    maintenance: Vec<String>,
-    id: String,
-    transport: String,
-    audience: String,
-    expires_at: i64,
-    client: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    client_id: Option<String>,
-    tools: Vec<ToolAccess>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    app_tools: Vec<AppToolScope>,
-    permissions: AgentPermissions,
-}
-
-impl GrantSummary {
-    pub(crate) fn check_versions(
-        &mut self,
-        mut active: impl FnMut(&str) -> std::result::Result<Option<String>, ()>,
-    ) {
-        for (app, version) in &self.versions {
-            match active(app) {
-                Ok(current) if current.as_ref() == Some(version) => continue,
-                Ok(_) => self.needs_review.insert(app.clone()),
-                Err(()) => self.unverified.insert(app.clone()),
-            };
-        }
-        self.tools.retain(|tool| {
-            !self.needs_review.contains(&tool.app) && !self.unverified.contains(&tool.app)
-        });
-    }
-}
-
 impl IssuedGrant {
     pub fn token(&self) -> &str {
         &self.token
@@ -127,9 +86,25 @@ impl IssuedGrant {
 pub struct AuthorizedAgent {
     grant: String,
     caller: Principal,
+    selection: BTreeMap<String, String>,
 }
 
 impl AuthorizedAgent {
+    pub(crate) fn select_account(&self, app: &str, account: &str) -> Self {
+        self.select_accounts(BTreeMap::from([(app.into(), account.into())]))
+    }
+
+    pub(crate) fn select_accounts(&self, selection: BTreeMap<String, String>) -> Self {
+        Self {
+            selection,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn selected_account(&self, app: &str) -> Option<&str> {
+        self.selection.get(app).map(String::as_str)
+    }
+
     pub fn principal(&self) -> &Principal {
         &self.caller
     }
@@ -266,27 +241,33 @@ impl Accounts {
         tools: &[&str],
         edit: bool,
     ) -> Result<bool> {
+        let granted = self.workspace_tools(actor, app, version, edit)?;
+        Ok(!tools.is_empty() && tools.iter().all(|tool| granted.contains(*tool)))
+    }
+
+    pub(crate) fn workspace_tools(
+        &self,
+        actor: &AuthorizedAgent,
+        app: &str,
+        version: &str,
+        edit: bool,
+    ) -> Result<BTreeSet<String>> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         if !workspace_current(&tx, actor)?
             || !super::accounts::can_use(&tx, app, actor.principal().subject(), edit)?
         {
-            return Ok(false);
+            return Ok(BTreeSet::new());
         }
-        Ok(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workspace_apps w
-             WHERE w.grant_id=?1 AND w.app=?2 AND w.version=?3 AND (w.maintenance OR NOT ?4)
-             AND NOT EXISTS(SELECT value FROM json_each(?5)
-                            EXCEPT SELECT tool FROM tool_access WHERE grant_id=?1 AND app=?2))",
-            params![
-                actor.grant_id(),
-                app,
-                version,
-                edit,
-                serde_json::json!(tools).to_string()
-            ],
-            |row| row.get(0),
-        )?)
+        let mut query = tx.prepare(
+            "SELECT t.tool FROM workspace_apps w JOIN tool_access t USING(grant_id,app)
+             WHERE w.grant_id=?1 AND w.app=?2 AND w.version=?3 AND (w.maintenance OR NOT ?4)",
+        )?;
+        Ok(query
+            .query_map(params![actor.grant_id(), app, version, edit], |row| {
+                row.get(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn workspace_editor(&self, actor: &AuthorizedAgent, app: &str) -> Result<bool> {
@@ -318,17 +299,27 @@ impl Accounts {
         &self,
         actor: &AuthorizedAgent,
         reviewer: &Principal,
-        app: &str,
+        target: (&str, &str),
         tools: &[String],
-        version: &str,
         edit: bool,
+        personal: Option<(&crate::runner::Manifest, &super::AccountSelection)>,
     ) -> Result<()> {
+        let (app, version) = target;
         self.write(|tx| {
             require_current_principal(tx, reviewer)?;
             if actor.principal().subject() != reviewer.subject() || !workspace_current(tx, actor)? {
                 return Err(AccountError::Forbidden);
             }
             if !super::accounts::can_use(tx,app,reviewer.subject(),edit)? {return Err(AccountError::Forbidden);}
+            if let Some((manifest, selection)) = personal {
+                let options = Self::account_options(tx, actor, app, manifest)?
+                    .ok_or(AccountError::StaleApproval)?;
+                if selection.revision != options.revision || !selection.ids.iter().all(|id| options.choices.iter().any(|option| &option.id == id)) {
+                    return Err(AccountError::StaleApproval);
+                }
+                let additions = selection.ids.iter().map(|account| super::ConnectionAccount { app:app.to_owned(), account:account.clone() }).collect::<Vec<_>>();
+                super::account_policy::add_selection(tx, reviewer, actor.grant_id(), &additions)?;
+            }
             tx.execute("DELETE FROM tool_access WHERE grant_id=?1 AND app=?2 AND EXISTS(SELECT 1 FROM workspace_apps
                 WHERE grant_id=?1 AND app=?2 AND version<>?3)",params![actor.grant_id(),app,version])?;
             tx.execute("INSERT INTO workspace_apps VALUES (?1,?2,?3,?4)
@@ -389,6 +380,7 @@ impl Accounts {
                 |row| {
                     Ok(AuthorizedAgent {
                         grant: row.get(0)?,
+                        selection: BTreeMap::new(),
                         caller: Principal::new(row.get(1)?),
                     })
                 },
@@ -470,6 +462,7 @@ impl Accounts {
     ) -> Result<AuthorizedAgent> {
         let actor = AuthorizedAgent {
             grant,
+            selection: BTreeMap::new(),
             caller: Principal::new(owner.subject().to_owned()),
         };
         if !self.workspace_allowed(&actor)? {
@@ -487,6 +480,7 @@ impl Accounts {
     ) -> Result<AuthorizedAgent> {
         let actor = AuthorizedAgent {
             grant: grant.to_owned(),
+            selection: BTreeMap::new(),
             caller: Principal::new(owner.subject().to_owned()),
         };
         self.check_agent_tool(&actor, app, tool, None)?;
@@ -500,78 +494,11 @@ impl Accounts {
     ) -> Result<AuthorizedAgent> {
         let actor = AuthorizedAgent {
             grant,
+            selection: BTreeMap::new(),
             caller: Principal::new(owner),
         };
         self.require_agent_permission(&actor, AgentPermission::SubscribeEvents)?;
         Ok(actor)
-    }
-
-    pub(crate) fn active_grants(&self, principal: &Principal) -> Result<Vec<GrantSummary>> {
-        let db = self.db()?;
-        if !super::users::user_active(&db, principal.subject())? {
-            return Ok(Vec::new());
-        }
-        let mut query = db.prepare(
-            "SELECT g.id,g.transport,g.audience,g.expires_at,t.app,t.tool,
-                    g.schedule,g.read,g.subscribe,c.name,t.mode,EXISTS(SELECT 1 FROM workspace_grants w WHERE w.grant_id=g.id),c.id,wa.version
-             FROM agent_grants g
-             LEFT JOIN oauth_grant_sessions s ON s.grant_id=g.id
-             LEFT JOIN oauth_clients c ON c.id=s.client_id
-             LEFT JOIN agent_tool_scope t ON t.grant_id=g.id AND EXISTS(SELECT 1 FROM app_permissions AS allowed WHERE allowed.app=t.app AND allowed.subject=g.subject)
-             LEFT JOIN workspace_apps wa ON wa.grant_id=g.id AND wa.app=t.app
-             WHERE g.subject=?1 AND g.expires_at>?2
-             ORDER BY g.expires_at DESC,g.id,t.app,t.tool",
-        )?;
-        let mut rows = query.query(params![principal.subject(), now()])?;
-        let mut grants: Vec<GrantSummary> = Vec::new();
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            if grants.last().is_none_or(|grant| grant.id != id) {
-                grants.push(GrantSummary {
-                    versions: Default::default(),
-                    needs_review: Default::default(),
-                    unverified: Default::default(),
-                    workspace: row.get(11)?,
-                    maintenance: if row.get(11)? {
-                        db.prepare_cached("SELECT w.app FROM workspace_apps w WHERE w.grant_id=?1 AND w.maintenance=1
-                            AND EXISTS(SELECT 1 FROM app_permissions p WHERE p.subject=?2 AND p.app=w.app AND p.editor=1)
-                            ORDER BY w.app")?.query_map(params![id,principal.subject()],|row|row.get(0))?.collect::<rusqlite::Result<_>>()?
-                    } else {Vec::new()},
-                    id,
-                    transport: row.get(1)?,
-                    audience: row.get(2)?,
-                    expires_at: row.get(3)?,
-                    client: row.get(9)?,
-                    client_id: row.get(12)?,
-                    tools: Vec::new(),
-                    app_tools: Vec::new(),
-                    permissions: AgentPermissions {
-                        schedule: row.get(6)?,
-                        read: row.get(7)?,
-                        subscribe: row.get(8)?,
-                    },
-                });
-            }
-            if let Some(app) = row.get::<_, Option<String>>(4)?
-                && let Some(grant) = grants.last_mut()
-            {
-                if let Some(version) = row.get(13)? {
-                    grant.versions.insert(app.clone(), version);
-                }
-                if let Some(mode) = row.get(10)? {
-                    grant.app_tools.push(AppToolScope {
-                        app,
-                        mode: AppToolMode::read(mode)?,
-                    });
-                } else {
-                    grant.tools.push(ToolAccess {
-                        app,
-                        tool: row.get(5)?,
-                    });
-                }
-            }
-        }
-        Ok(grants)
     }
 
     pub fn revoke_agent(&self, principal: &Principal, grant: &str) -> Result<()> {
@@ -786,8 +713,15 @@ mod tests {
                 .unwrap()
         };
         let approve = |version: &str, name: &str, edit: bool| {
-            db.grant_workspace_tools(&agent, &user, "journal", &[name.to_owned()], version, edit)
-                .unwrap()
+            db.grant_workspace_tools(
+                &agent,
+                &user,
+                ("journal", version),
+                &[name.to_owned()],
+                edit,
+                None,
+            )
+            .unwrap()
         };
         assert!(!covers("one", &["record"], false));
         approve("one", "record", false);

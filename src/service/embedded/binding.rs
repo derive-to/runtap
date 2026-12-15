@@ -1,7 +1,7 @@
 //! One immutable fixture per private profile. A lost or revoked row never reseeds on restart.
 use super::{CATALOG, Profile, Result, TOOL};
 use crate::{
-    access::{Vault, digest, random_secret},
+    access::{VaultKey, digest, random_secret},
     sqlite,
 };
 use axum::http::StatusCode;
@@ -35,13 +35,13 @@ pub(super) struct Store {
     path: PathBuf,
     inode: (u64, u64),
     db: Mutex<rusqlite::Connection>,
-    vault: Vault,
+    vault: VaultKey,
     identity: String,
 }
 
 impl Store {
     pub fn open(profile: &Profile) -> Result<Self> {
-        let key = super::super::configured_key(None, true)?.ok_or("Missing vault key")?;
+        let vault = super::super::configured_key(None, true)?.ok_or("Missing vault key")?;
         let seed = std::env::var_os("RUNTAP_FIXTURE_FILE").ok_or("Missing fixture file")?;
         let binding: Binding =
             serde_json::from_slice(&fs::read(seed)?).map_err(|_| "Invalid fixture")?;
@@ -74,7 +74,6 @@ impl Store {
         let marker = format!("embedded-fixture/1\n{}", binding.installation);
         let file = profile.dir().join("instance-mode");
         let fresh = !file.try_exists()?;
-        let vault = Vault::embedded(key);
         if !fresh && fs::read_to_string(&file)? != marker {
             return Err("Wrong fixture profile".into());
         }

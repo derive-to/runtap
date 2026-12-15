@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { hold } from "./dashboard-stability.mjs";
 
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
 const binary = resolve(process.argv[2] ?? "target/debug/runtap");
@@ -66,6 +67,19 @@ try {
   }
   await screenshot(page, "01-overview");
 
+  if (!baseline && !invite && process.env.RUNTAP_CATALOG_DIR) {
+    await page.evaluate(() => { window.homeRail = document.querySelector("#navigation"); });
+    const search = page.getByRole("searchbox", { name: "Find an integration" });
+    await search.fill("GitHub");
+    await search.press("Enter");
+    await byButton("Install GitHub").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("q"), "GitHub");
+    assert.ok(await page.evaluate(() => window.homeRail?.isConnected));
+    await page.goBack();
+    await byButton("Install Ledger").waitFor();
+    assert.ok(await page.evaluate(() => window.homeRail?.isConnected));
+  }
+
   if (baseline) {
     await byLink("Catalog").click();
     await byButton("Install Ledger").click();
@@ -75,7 +89,17 @@ try {
     await byButton("ledger").click();
   } else {
     await page.waitForFunction(() => !document.getElementById("install-ledger")?.disabled);
+    if (!invite) {
+      await page.route("**/api/catalog/install", async route => {
+        const response = await route.fetch();
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await byButton("Details for ledger").waitFor();
+        await route.fulfill({ response });
+      }, { times: 1 });
+    }
     await byButton("Install Ledger").press("Enter");
+    await page.frameLocator("iframe").getByText("No notes yet.").waitFor();
+    await byLink("App details").click();
   }
   await page.getByRole("heading", { name: "Ledger", exact: true }).waitFor();
   await screenshot(page, "02-ledger");
@@ -118,12 +142,12 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await screenshot(page, "06-mobile-tool");
     await byLink("Apps").click();
-    await byButton("ledger").waitFor();
+    await byButton("Details for ledger").waitFor();
     await screenshot(page, "07-directory");
-    await byButton("ledger").click();
+    await byButton("Details for ledger").click();
     await run.waitFor();
     await page.goBack();
-    await byButton("ledger").waitFor();
+    await byButton("Details for ledger").waitFor();
     assert.equal(await run.count(), 0);
     await page.goForward();
     await run.waitFor();
@@ -131,19 +155,23 @@ try {
     const filter = page.getByRole("searchbox", { name: "Filter recent runs" });
     await filter.fill("ledger.list");
     const rows = page.locator("#run-list > li");
-    assert.equal(await rows.count(), 1);
+    await rows.nth(1).waitFor();
+    assert.deepEqual(await rows.getByText("ledger.list", { exact: true }).allTextContents(), ["ledger.list", "ledger.list"]);
+    assert.equal(await rows.count(), 2);
+    const latest = rows.first();
     await page.route("**/api/activity/*", route => route.fulfill({ status: 503 }), { times: 1 });
-    await rows.getByText("Inspect trace", { exact: true }).click();
-    await rows.getByRole("alert").waitFor();
+    await latest.getByText("Inspect trace", { exact: true }).click();
+    await latest.getByRole("alert").waitFor();
     await byButton("Retry trace").press("Enter");
-    await rows.getByText(/^Build |^No detailed trace/).waitFor();
+    await latest.getByText(/^Build |^No detailed trace/).waitFor();
     assert.equal(await rows.getByRole("alert").count(), 0);
-    assert.ok(await rows.locator("summary").evaluate(node => node === document.activeElement));
-    await rows.getByText(/Run ID/).waitFor();
+    assert.ok(await latest.locator("summary").evaluate(node => node === document.activeElement));
+    await latest.getByText(/Run ID/).waitFor();
     await filter.fill("ledger");
     assert.equal(await rows.locator("details[open]").count(), 1);
     await filter.fill("ledger.record");
     await rows.getByText("ledger.record", { exact: true }).waitFor();
+    assert.equal(await rows.count(), 1);
     assert.equal(await rows.locator("details[open]").count(), 0);
     await filter.fill("missing-tool");
     await byButton("Clear filter").click();
@@ -156,6 +184,7 @@ try {
     assert.ok(await byButton("Toggle navigation").evaluate(node => node === document.activeElement));
     assert.equal(await page.locator("#menu").getAttribute("aria-expanded"), "false");
     await byLink("Connections").click();
+    await page.getByText("Advanced setup", { exact: true }).press("Enter");
     await byButton("Manage clients").click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "mcp-clients");
     await byLink("Apps").press("Shift");
@@ -168,18 +197,22 @@ try {
       await byLink("Integrations").click();
       await byLink("Add integration").click();
       await byButton("Install GitHub").click();
+      await page.evaluate(() => { window.catalogRail = document.querySelector("#navigation"); });
       await page.locator("#install-catalog").getByRole("button", { name: "Install GitHub", exact: true }).click();
       await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => window.catalogRail?.isConnected));
       assert.equal(await byLink("Integrations").getAttribute("aria-current"), "page");
       await byLink("Apps").click();
-      await byButton("ledger").waitFor();
+      await byButton("Details for ledger").waitFor();
       assert.equal(await page.locator("#app-list li").count(), 1);
       await byLink("Connections").click();
       await byLink("Integrations").click();
       const integrations = page.getByRole("list", { name: "Installed integrations" });
       await integrations.getByRole("link", { name: "GitHub", exact: true }).waitFor();
       assert.equal(await integrations.getByRole("listitem").count(), 1);
-      await integrations.getByRole("link", { name: "Connect account" }).click();
+      await hold(page, "**/api/apps", () => integrations.getByRole("link", { name: "Connect account" }).click(), async () => {
+        assert.equal(await byLink("Connections").getAttribute("aria-current"), "page");
+      });
       await page.waitForURL(url => url.searchParams.get("app") === "github" && url.searchParams.get("view") === "access");
       console.log("PASS installed GitHub from Connections, kept Ledger separate and opened account setup");
     }

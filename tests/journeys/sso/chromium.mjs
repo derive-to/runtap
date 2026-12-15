@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -55,11 +56,15 @@ try {
     const { result } = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     return result.value;
   }
-  async function signIn(path, destination = path) {
+  async function startSignIn(path) {
     await call("Page.navigate", { url: origin + path });
     const entry = JSON.stringify(origin + path.split("#")[0]);
     await until(() => evaluate(`location.href === ${entry} && document.querySelector('#sso-sign-in')?.checkVisibility()`), "The company sign-in control was not visible");
     await evaluate("document.querySelector('#sso-sign-in').click()");
+  }
+
+  async function signIn(path, destination = path) {
+    await startSignIn(path);
     await until(() => evaluate("document.querySelector('#message')?.textContent.includes('Signed in as employee@example.test')"), "The provider callback did not sign Chromium into Runtap");
     assert.equal(await evaluate("location.href"), origin + destination);
   }
@@ -85,7 +90,8 @@ try {
   const sessionCookie = cookies.find(cookie => cookie.name === "__Host-runtap");
   assert.ok(sessionCookie?.secure && sessionCookie.httpOnly);
   assert.equal(sessionCookie.sameSite, "Strict");
-  assert.ok(cookies.every(cookie => cookie.name !== "__Host-runtap-sso"));
+  const isPending = cookie => cookie.name.startsWith("__Host-runtap-sso");
+  assert.ok(!cookies.some(isPending));
   await call("Page.navigate", { url: `${origin}/connection` });
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await signOut();
@@ -95,11 +101,107 @@ try {
   await until(() => evaluate(`document.activeElement.id === "approval-${approval}" && document.activeElement.innerText.includes("company-ledger.record")`), "Sign-in did not focus the requested approval");
   await signOut();
 
-  const access = "/apps?app=company-ledger&view=access&purpose=work&tool=record";
+  const access = "/apps?app=company-ledger&view=access&purpose=work&tool=record&group=" + "a".repeat(64);
   await signIn(access + "&extra=ignore#unused", access);
   await until(() => evaluate("document.querySelector('#app-detail-title')?.textContent === 'company-ledger' && document.querySelector('[data-app-pane=access]')?.checkVisibility()"), "Sign-in did not open the requested app’s access settings");
+  const redirect = origin + "/apps";
+  const { client_id } = await evaluate(`fetch("/api/oauth/clients", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Company agent", redirect_uri: location.origin + "/apps", workspace: true }),
+  }).then(response => response.json())`);
+  assert.ok(client_id);
   await signOut();
-  console.log("Chromium signed in through the independent OIDC provider, opened Apps, returned to a pending approval and app access, and signed out.");
+
+  const state = "return + & #";
+  const authorize = "/oauth/authorize?" + new URLSearchParams({
+    response_type: "code", client_id, redirect_uri: redirect, resource: origin + "/mcp",
+    code_challenge_method: "S256", code_challenge: "A".repeat(43), state,
+  });
+  assert.equal(await evaluate(`fetch(${JSON.stringify(authorize)}).then(response => response.status)`), 401);
+  const earlier = new URL(authorize, origin);
+  earlier.searchParams.set("state", "first tab");
+  const firstLogin = await evaluate(`fetch("/api/sso/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(${JSON.stringify({ page: earlier.pathname, selection: [...earlier.searchParams] })}),
+  }).then(response => response.json()).then(body => body.authorization_url)`);
+  assert.ok(firstLogin);
+  const bindings = (await call("Network.getAllCookies")).cookies.filter(isPending);
+  assert.equal(bindings.length, 1);
+  assert.ok(bindings[0].secure && bindings[0].httpOnly && bindings[0].sameSite === "Lax");
+  await call("Page.enable");
+  await call("Page.addScriptToEvaluateOnNewDocument", { source: `
+    for (const key of ["sessionStorage","localStorage"]) {
+      Object.defineProperty(window, key, { get() { throw new Error("Storage unavailable"); } });
+    }
+  ` });
+  await startSignIn(authorize);
+  await until(() => evaluate("document.querySelector('h1')?.textContent === 'Authorize Company agent'"), "Company sign-in did not return to consent");
+  assert.equal(await evaluate("location.href"), origin + authorize);
+  for (const key of ["sessionStorage","localStorage"]) {
+    assert.equal(await evaluate(`(() => { try { window.${key} } catch (error) { return error.message } })()`), "Storage unavailable");
+  }
+  assert.equal(await evaluate("document.querySelector('#workspace-origin')?.textContent"), origin);
+  await call("Runtime.evaluate", { expression: `window.other = window.open(${JSON.stringify(firstLogin)}); void 0`, userGesture: true });
+  await until(() => evaluate("window.other.document.querySelector('h1')?.textContent === 'Authorize Company agent'"), "The first sign-in was lost when a second agent connected");
+  assert.equal(await evaluate("window.other.location.href"), earlier.href);
+  assert.ok(!(await call("Network.getAllCookies")).cookies.some(isPending));
+  await evaluate("window.other.document.querySelector('button[value=deny]').click()");
+  await until(() => evaluate("window.other.location.pathname === '/apps'"), "Missing first agent callback");
+  const firstCallback = new URL(await evaluate("window.other.location.href"));
+  assert.equal(firstCallback.searchParams.get("error"), "access_denied");
+  assert.equal(firstCallback.searchParams.get("state"), "first tab");
+  assert.ok(!firstCallback.searchParams.has("code"));
+  await evaluate("window.other.close()");
+  await evaluate("document.querySelector('button[value=allow]').click()");
+  await until(() => evaluate("document.querySelector('#consent-status')?.textContent"), "A stale session must not approve access");
+  assert.equal(await evaluate("location.href"), origin + authorize);
+  assert.equal(await evaluate("document.querySelector('#consent-status a')?.textContent"), "Review again");
+  await evaluate("document.querySelector('#consent-status a').click()");
+  await until(() => evaluate("document.querySelector('button[value=deny]')?.disabled === false"), "The new session did not receive a fresh review");
+  assert.equal(await evaluate("location.href"), origin + authorize);
+  await evaluate("document.querySelector('button[value=deny]').click()");
+  await until(() => evaluate("location.pathname === '/apps'"), "The browser did not return to the client after denial");
+  const callback = new URL(await evaluate("location.href"));
+  assert.equal(callback.searchParams.get("error"), "access_denied");
+  assert.equal(callback.searchParams.get("state"), state);
+  assert.equal(callback.searchParams.has("code"), false);
+  const metadata = await evaluate(`fetch("/.well-known/oauth-authorization-server").then(r => r.json())`);
+  assert.equal(metadata.client_id_metadata_document_supported, true);
+  const documentUrl = origin.replace("runtap.test", "remote.runtap.test") + "/client.json";
+  const request = new URL(authorize, origin);
+  request.searchParams.set("code_challenge", createHash("sha256").update("t".repeat(43)).digest("base64url"));
+  for (const id of [documentUrl + "/mismatch", documentUrl + "/redirect", documentUrl + "/confidential"]) {
+    request.searchParams.set("client_id", id);
+    const result = await evaluate(`fetch(${JSON.stringify(request.href)}).then(async r => [r.status, await r.json()])`);
+    assert.deepEqual(result, [400, { error: "invalid_client" }]);
+  }
+  request.searchParams.set("client_id", documentUrl);
+  await call("Page.navigate", { url: request.href });
+  await until(() => evaluate("document.querySelector('h1')?.textContent === 'Authorize Team assistant'"), "Missing client metadata consent");
+  assert.ok(await evaluate("document.body.innerText.includes('remote.runtap.test')"));
+  assert.ok(await evaluate("[...document.querySelectorAll('p')].some(p => p.innerText.startsWith('Client details from ') && p.innerText.includes('remote.runtap.test'))"));
+  assert.ok(await evaluate("!document.body.innerText.includes('This client supplied its own name.')"));
+  await evaluate("document.querySelector('button[value=allow]').click()");
+  await until(() => evaluate("location.pathname === '/apps' && location.search.includes('code=')"), "Missing callback code");
+  const results = await evaluate(`(async () => {
+    const client_id = ${JSON.stringify(documentUrl)};
+    const resource = location.origin + "/mcp";
+    const exchange = params => fetch("/oauth/token", {
+      method: "POST", body: new URLSearchParams({ client_id, resource, ...params }),
+    });
+    const first = await exchange({grant_type:"authorization_code",code:new URLSearchParams(location.search).get("code"),
+      code_verifier:"t".repeat(43), redirect_uri: location.origin + "/apps"});
+    const { refresh_token } = await first.json();
+    const wrong = await exchange({grant_type:"refresh_token",client_id:client_id + "/other",refresh_token});
+    const right = await exchange({grant_type:"refresh_token",refresh_token});
+    return [first.status, wrong.status, right.status];
+  })()`);
+  assert.deepEqual(results, [200, 400, 200]);
+  console.log("Chromium verified a public client metadata document, consent, exact identity and refresh.");
+  await signOut();
+  console.log("Chromium signed in through OIDC, returned to approvals, app access and MCP consent, denied the request and signed out.");
 } finally {
   socket?.close();
   const exited = new Promise(resolve => child.once("exit", resolve));

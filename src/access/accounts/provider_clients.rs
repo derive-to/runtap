@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -199,9 +201,13 @@ const CLIENTS: &str = "SELECT c.id,c.label,c.issuer,c.authorize,c.token,c.client
          FROM provider_oauth_clients c JOIN provider_oauth_client_access a ON c.id=a.client
          WHERE (?2 IS NULL OR c.id=?2)
            AND (?3 IS NULL OR (c.issuer=?3 AND c.authorize=?4 AND c.token=?5))
+           AND (?6 IS NULL OR (c.owner=?6 AND c.id IN (
+             SELECT p.client FROM provider_oauth_client_access p
+             JOIN provider_oauth_client_groups g ON g.access=p.id WHERE g.group_id=?7
+           )))
            AND (c.owner=?1 OR a.audience='everyone' OR EXISTS (
              SELECT 1 FROM provider_oauth_client_groups g JOIN group_members m USING(group_id)
-             WHERE g.access=a.id AND m.subject=?1
+             WHERE g.access=a.id AND m.subject=?1 AND g.group_id IS NOT ?7
            ))
          ORDER BY c.label,c.id,a.id";
 
@@ -219,7 +225,11 @@ impl Accounts {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         require_current_browser_session(&tx, actor)?;
-        let clients = read_clients(&tx, actor, None, target.map(|(server, _)| server))?;
+        let clients = read_clients(
+            &tx,
+            actor.subject(),
+            ClientSelection::Available(target.map(|(server, _)| server)),
+        )?;
         Ok(clients
             .into_iter()
             .map(|row| row.summary)
@@ -404,6 +414,72 @@ impl Accounts {
     }
 }
 
+#[derive(Serialize)]
+pub(in crate::access) struct GroupIntegration {
+    #[serde(skip)]
+    pub(in crate::access) registration: (String, i64),
+    label: String,
+    resource: String,
+    scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained: Option<bool>,
+}
+
+pub(in crate::access) fn group_integrations(
+    db: &Connection,
+    actor: &Principal,
+    group: &str,
+    member: Option<&str>,
+) -> Result<Vec<GroupIntegration>> {
+    let clients = |subject| {
+        read_clients(
+            db,
+            subject,
+            ClientSelection::Group {
+                owner: actor.subject(),
+                group,
+            },
+        )
+    };
+    let mut remaining = HashMap::new();
+    if let Some(subject) = member {
+        for row in clients(subject)? {
+            remaining.insert(row.summary.id, row.summary.access);
+        }
+    }
+    let mut integrations = Vec::new();
+    for row in clients(actor.subject())? {
+        let client = row.summary;
+        if !client.can_manage {
+            continue;
+        }
+        for policy in client.access {
+            let Audience::Groups { groups } = &policy.audience else {
+                continue;
+            };
+            if !groups.iter().any(|id| id == group) {
+                continue;
+            }
+            let retained = member.map(|_| {
+                remaining
+                    .get(&client.id)
+                    .is_some_and(|access| access.iter().any(|other| other.permits(&policy)))
+            });
+            integrations.push(GroupIntegration {
+                registration: (client.id.clone(), client.revision),
+                label: client.label.clone(),
+                resource: policy.resource,
+                scopes: policy.scopes,
+                profile_origin: policy.profile_origin,
+                retained,
+            });
+        }
+    }
+    Ok(integrations)
+}
+
 pub(super) fn approved_resources<'a>(
     db: &Connection,
     actor: &Principal,
@@ -444,26 +520,37 @@ struct Row {
 }
 
 fn read_client(db: &Connection, actor: &Principal, id: &str) -> Result<Row> {
-    read_clients(db, actor, Some(id), None)?
+    read_clients(db, actor.subject(), ClientSelection::ById(id))?
         .pop()
         .ok_or(AccountError::Forbidden)
 }
 
+enum ClientSelection<'a> {
+    ById(&'a str),
+    Available(Option<&'a Server>),
+    Group { owner: &'a str, group: &'a str },
+}
+
 fn read_clients(
     db: &Connection,
-    actor: &Principal,
-    id: Option<&str>,
-    server: Option<&Server>,
+    subject: &str,
+    selection: ClientSelection<'_>,
 ) -> Result<Vec<Row>> {
+    let (id, server, owner, group) = match selection {
+        ClientSelection::ById(id) => (Some(id), None, None, None),
+        ClientSelection::Available(server) => (None, server, None, None),
+        ClientSelection::Group { owner, group } => (None, None, Some(owner), Some(group)),
+    };
     let mut statement = db.prepare_cached(CLIENTS)?;
-    let subject = actor.subject();
     let admin = admin_role(db, subject)?.is_some();
     let mut rows = statement.query(params![
         subject,
         id,
         server.map(|s| &s.issuer),
         server.map(|s| &s.authorization_endpoint),
-        server.map(|s| &s.token_endpoint)
+        server.map(|s| &s.token_endpoint),
+        owner,
+        group
     ])?;
     let mut clients: Vec<Row> = Vec::new();
     while let Some(row) = rows.next()? {

@@ -57,6 +57,16 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.ok(flow.id);
   assert.equal(flow.name, plan.name);
   const next = await connect();
+  const active = () => next("runtap_read", { topic:"schedules" });
+  const handoff = await active();
+  const summary = handoff.schedules.find(rule => rule.name === plan.name);
+  assert.equal(summary.app_id, app);
+  assert.equal(summary.id, flow.id);
+  assert.deepEqual(summary.cron, plan.cron);
+  assert.deepEqual(summary.tools, ["teamlog.record"]);
+  assert.match(handoff.next, /runtap_request/);
+  assert.match(handoff.execution, /computer.*awake/i);
+  assert.ok(!JSON.stringify(handoff).includes("weekly"));
   const ownSchedules = () => next("runtap_read", { topic:"schedules", app });
   const [discovered] = (await ownSchedules()).schedules;
   assert.equal(discovered.id, flow.id);
@@ -81,6 +91,7 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.equal(separate.find(rule => rule.id === flow.id).paused, false);
   await assert.rejects(invoke(next, "record", {message:"no interactive access"}));
   await approve(next, await next("runtap_request", {action:"control",app,schedule:scheduled.id,command:"cancel"}), "cancel");
+  assert.deepEqual((await active()).schedules.filter(row => row.app_id === app).map(row => row.id), [flow.id]);
   const source = () => next("runtap_read", { topic:"source", app });
   await assert.rejects(source(), /Request access with edit=true from an app editor to maintain this app/);
   await assert.rejects(next("runtap_status", { request_id:proposal.request_id }), /Request unavailable/);
@@ -94,11 +105,50 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.equal(schedules.find(schedule => schedule.id === flow.id).id, flow.id);
   await approve(next, await next("runtap_request", { action:"control",app,schedule:flow.id,command:"pause" }), "pause");
   assert.equal((await ownSchedules()).schedules.find(schedule => schedule.id === flow.id).paused, true);
+  const edit = {action:"workflow",app,plan:{schedule:flow.id,name:"Tuesday team check-in",cron:{expression:"30 10 * * TUE",timezone:"UTC"}}};
+  const editSchedule = () => next("runtap_request",edit);
+  const rejected = await editSchedule();
+  await page.goto(rejected.approval_url);
+  await page.getByRole("button",{name:"Deny request"}).waitFor();
+  const text = await page.locator("body").innerText();
+  assert.match(text,/Change schedule/);
+  assert.match(text,/Monday team check-in/);
+  assert.ok(text.includes("Every Mon at 09:00 (UTC)") && text.includes("Every Tue at 10:30 (UTC)"));
+  assert.match(text,/stays paused/);
+  assert.ok(text.includes("weekly"));
+  await page.getByRole("button",{name:"Deny request"}).click();
+  await page.getByRole("status").filter({hasText:"Request denied"}).waitFor();
+  assert.equal((await next("runtap_status",{request_id:rejected.request_id})).status,"denied");
+  assert.equal((await active()).schedules.find(s=>s.id===flow.id).name,plan.name);
+  const pendingEdit = await editSchedule();
+  const changed = await approve(next,pendingEdit,"edit-schedule");
+  assert.equal(changed.id,flow.id);
+  assert.equal(changed.next_due,null);
+  assert.equal((await next("runtap_status",{request_id:pendingEdit.request_id})).id,flow.id);
+  const revised = (await active()).schedules.filter(s=>s.app_id===app);
+  assert.equal(revised.length,1);
+  assert.equal(revised[0].name,edit.plan.name);
+  assert.deepEqual(revised[0].cron,edit.plan.cron);
+  assert.equal(revised[0].id,flow.id);
+  assert.equal(revised[0].paused,true);
+  assert.match((await active()).next,/plan.schedule/);
+  const restore = await request("workflow", {plan:{schedule:flow.id,name:plan.name,cron:plan.cron}});
+  assert.equal((await approve(call, restore, "restore-schedule")).id,flow.id);
+  assert.equal((await active()).schedules.find(s=>s.id===flow.id).name,plan.name);
+  assert.equal((await next("runtap_status",{request_id:pendingEdit.request_id})).name,edit.plan.name);
+  console.log("PASS Second client changed the timing of a paused schedule after denial, preserving its identity, steps and paused state.");
   const update = {action:"deploy",app,base:previous.base,tools:["list"],files:{ ...files, "app.ts":files["app.ts"].replace("List the latest","Show the latest") }};
   assert.notDeepEqual(update.files, files);
   await approve(next, await next("runtap_request", update), "update");
   assert.deepEqual((await invoke(next,"list")).notes.map(note=>note.message),["preserve this"]);
   await assert.rejects(invoke(call,"list"));
+  await assert.rejects(call("__runtap.execute", {
+    tools: ["teamlog.list"], code: "return true;",
+  }), /version changed/i);
+  const found = await call("__runtap.execute", {
+    code: 'return (await tools.search("teamlog")).map(tool => tool.name);',
+  });
+  assert.deepEqual(found.result, []);
   const old=await next("runtap_status",{request_id:maintenance.request_id});
   const first=await call("runtap_status",{request_id:initial.request_id});
   for (const receipt of [old,first]){
@@ -133,8 +183,40 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   await page.getByText(/Version changed · Review tools again/).waitFor();
   await assert.rejects(next("runtap_request", update));
   await accountHints(page, call, next, approve);
+  await pairedAccess(page, call, next, evidence, proposal.request_id);
   await page.close();
   console.log("PASS isolated app deployment, schedule, second connection review, pause, update, retained data and stale grant rejection.");
+}
+
+async function pairedAccess(page, owner, other, evidence, foreign) {
+  const grouped = () => other("runtap_request",{action:"access",tools:["journal.list","weekly.stats"]});
+  const review = await grouped();
+  assert.equal(review.status,"pending");
+  assert.deepEqual(await grouped(),review);
+  const check = () => other("runtap_status",{request_id:review.request_id});
+  await assert.rejects(owner("runtap_status",{request_id:review.request_id}),/Request unavailable/);
+  await page.goto(review.approval_url);
+  const decide = name => page.getByLabel("Agent request",{exact:true}).filter({hasText:name});
+  await decide("weekly.stats").getByRole("button",{name:"Approve request"}).waitFor();
+  await decide("journal.list").getByRole("button",{name:"Deny request"}).waitFor();
+  if(evidence)await page.screenshot({path:join(evidence,"related-access.png"),fullPage:true,animations:"disabled"});
+  await decide("journal.list").getByRole("button",{name:"Deny request"}).click();
+  await page.getByText("Request denied",{exact:true}).waitFor();
+  assert.equal((await check()).status,"pending");
+  await page.reload();
+  await decide("weekly.stats").getByRole("button",{name:"Approve request"}).click();
+  await page.getByText("Request approved",{exact:true}).waitFor();
+  const outcome = await check();
+  assert.deepEqual(outcome.results.map(item=>[item.app,item.status]),[["journal","denied"],["weekly","approved"]]);
+  const mixed = await other("runtap_status", {request_id: foreign + "." + review.request_id});
+  assert.deepEqual(mixed.results.slice(1), outcome.results);
+  const [{next, ...unavailable}] = mixed.results;
+  assert.deepEqual(unavailable, {request_id:foreign, status:"unavailable"});
+  assert.match(next, /original connection/);
+  await assert.rejects(other("runtap_status", {request_id:review.request_id + "."}), /Provide one request_id/);
+  assert.deepEqual(await other("runtap_query",{tool:"weekly.stats"}),{total:17});
+  await assert.rejects(other("runtap_query",{tool:"journal.list"}),/outside the agent grant/);
+  console.log("PASS One link for related requests kept separate decisions across refresh. Another connection had no access to the receipts.");
 }
 
 async function accountHints(page, owner, other, approve) {

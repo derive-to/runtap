@@ -66,8 +66,36 @@ privately and save the sign-in key in a password manager.
 Choose **Install Ledger** under **Apps**. Open **Tools**, run `record` with
 a message and check it with `list`. [Connect your agent](docs/mcp-connections.md)
 to `https://runtap.example.com/mcp` and ask it to read the same entry.
-Invite teammates from **Members & groups**. Each member can
-[connect services](docs/integrations.md) for their own use.
+
+Members choose a client in **Connections → Agents** and sign in with their
+own Runtap accounts. Keep `/.well-known/`, `/oauth/` and `/mcp` on the same
+HTTPS origin. Clients that publish their registration details need Runtap
+to fetch that public HTTPS document. Cloud clients such as ChatGPT and
+Claude Chat also need to reach your server from their own network.
+
+## Share your workspace
+
+Each installation is one workspace. If you use it alone, you’re ready.
+To give teammates a recognizable name and icon, open **Workspace → General**.
+Renaming changes the suggested [agent connection name](docs/mcp-connections.md).
+It leaves the address and existing connections alone.
+
+1. In **Workspace → Members**, create an invitation. Share the link privately.
+2. In **Groups**, create a group and choose a member. Review their access before adding them.
+3. Share an app from its **Access** tab or offer an
+   [integration setup](docs/provider-oauth.md) to the group. Each member
+   [connects their own account](docs/integrations.md).
+
+Select a group to review the apps and integration setups you manage.
+Choose **Remove** next to a member to see what they’ll lose or keep before
+you confirm. Select an app to change this group’s role. Before you reduce
+access, you’ll see who can still run or edit the app and why. Other owners’
+private grants stay hidden. Removing someone from a group leaves their
+personal accounts intact.
+
+**Cancel invitation** invalidates the sign-in link. **Renew invitation**
+issues a new link for the same person. To remove someone permanently,
+choose **Revoke** and review the impact on their shared accounts and work.
 
 ## Operate
 
@@ -133,9 +161,10 @@ sudo ./Runtap/runtap-host upgrade
 sudo /srv/runtap/runtap-host status
 ```
 
-The new release checks the saved profile format and HTTPS origin before
-replacing the running instance. If either differs, keep using the installed
-release. Restore only complete backups with their matching release and origin.
+Runtap checks the profile format and HTTPS origin before replacing the
+running instance. This release requires `runtap/8`. For another format,
+keep the matching release and use a fresh data directory for a new instance.
+Restore complete backups with their matching release and origin.
 
 An interrupted upgrade leaves the installed command in place. If status
 shows a pending version, run `sudo /srv/runtap/runtap-host upgrade` to
@@ -184,7 +213,7 @@ history alone cannot tell you what happened.
 1. Sign in. Ask each member to sign in and compare their work with
    provider records and any later history from the old server. Only
    they can see their personal schedules.
-   If an owner left, check **Members & groups**. If the backup restored
+   If an owner left, check **Workspace → Members**. If the backup restored
    their access, revoke it first. This stops their personal work and
    removes account links. App-owned work can still run after you resume.
    Assign their apps to an active editor or take ownership if none remain.

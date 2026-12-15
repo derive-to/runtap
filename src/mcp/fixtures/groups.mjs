@@ -32,10 +32,11 @@ async function screenshot(page, name) {
     style: "#invite-link, #issued-key, #sign-in-key, #provider-token { visibility: hidden !important; }" });
 }
 
-async function signUp(link, credentials) {
+async function signUp(link, credentials, workspace) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
   await page.goto(link);
+  if (workspace) await page.getByRole("heading", { name: "Join " + workspace, exact: true }).waitFor();
   await page.getByRole("button", { name: "Accept invitation" }).click();
   if (credentials) {
     const key = page.locator("#issued-key");
@@ -176,7 +177,7 @@ async function verifyDeparture(operator, member, editor, origin, memberId, edito
   assert.doesNotMatch(JSON.stringify(impact), /announcements|Owner’s account/);
   const transfer = subject + "/apps/member-ledger";
   await api(operator, origin, transfer, "PUT", { owner:editorId }, 403);
-  await operator.getByRole("link", { name: "Members & groups" }).click();
+  await operator.getByRole("link", { name: "Workspace", exact: true }).click();
   let consequence;
   operator.once("dialog", dialog => { consequence = dialog.message(); return dialog.accept(); });
   await operator.getByRole("button", { name: "Revoke Fixture member", exact: true }).click();
@@ -257,8 +258,8 @@ async function verifyMemberActivity(operator, member, origin, argument) {
   const memberView = await member.context().newPage();
   try {
     await operatorView.goto(origin + "/activity");
-    await operatorView.getByRole("link", { name: "Instance activity", exact: true }).click();
-    await operatorView.getByRole("heading", { name: "Instance activity", exact: true }).waitFor();
+    await operatorView.getByRole("link", { name: "Workspace activity", exact: true }).click();
+    await operatorView.getByRole("heading", { name: "Workspace activity", exact: true }).waitFor();
     const reference = recorded.id.slice(0, 32);
     await operatorView.getByLabel("Run or trace reference").fill(reference);
     const search = operatorView.waitForResponse(response => {
@@ -292,15 +293,15 @@ async function verifyMemberActivity(operator, member, origin, argument) {
     await api(operator, origin, personal + "/" + recorded.id, "GET", undefined, 404);
     await api(member, origin, instance, "GET", undefined, 403);
     await api(member, origin, instance + "/" + recorded.id, "GET", undefined, 403);
-    await memberView.goto(origin + "/activity?view=instance");
+    await memberView.goto(origin + "/activity?view=workspace");
     await memberView.getByRole("heading", { name: "Activity", exact: true }).waitFor();
-    assert.equal(await memberView.getByRole("link", { name: "Instance activity", exact: true }).count(), 0);
+    assert.equal(await memberView.getByRole("link", { name: "Workspace activity", exact: true }).count(), 0);
     assert.equal(await memberView.getByRole("button", { name: "Search activity", exact: true }).count(), 0);
     const ownRow = memberView.getByRole("listitem").filter({ hasText: recorded.id });
     await ownRow.getByText("Inspect trace", { exact: true }).click();
     await ownRow.getByText(/database write · completed/).waitFor();
     await screenshot(operatorView, "operator-instance-activity");
-    console.log("PASS operator Instance activity finds the real member MCP Ledger run and redacts its metadata; the member can inspect only personal Activity.");
+    console.log("PASS operator Workspace activity finds the real member MCP Ledger run and redacts its metadata; the member can inspect only personal Activity.");
   } finally {
     await operatorView.close();
     await memberView.close();
@@ -368,7 +369,7 @@ try {
   const operatorInvite = execFileSync(binary, ["--profile", profile, "operator-invite"], { encoding: "utf8" }).trim();
   browser = await chromium.launch({ executablePath: process.env.RUNTAP_BROWSER_EXECUTABLE });
   const operator = await signUp(operatorInvite);
-  await operator.getByRole("link", { name: "Members & groups" }).click();
+  await operator.getByRole("link", { name: "Workspace", exact: true }).click();
   await operator.getByLabel("Name", { exact: true }).fill("Fixture member");
   await operator.getByRole("button", { name: "Create invitation" }).click();
   await operator.locator("#invite-link").filter({ hasText: /^https:\/\// }).waitFor();
@@ -392,12 +393,16 @@ try {
   const renewal = operator.waitForResponse(response => response.url().endsWith(`/api/members/${subject}/invite`));
   await operator.getByRole("button", { name: "Renew invitation for Expired fixture member" }).click();
   assert.equal((await renewal).status(), 201);
-  await operator.waitForFunction(old => document.querySelector("#invite-link").textContent !== old, expiredLink);
+  await operator.waitForFunction(old => {
+    const link = document.querySelector("#invite-link")?.textContent;
+    return link?.startsWith("https://") && link !== old;
+  }, expiredLink);
   const editor = await signUp(await operator.locator("#invite-link").textContent());
   console.log("PASS expired invitation no longer offers Accept and an operator-issued replacement signs in");
 
   await api(member, origin, "/api/groups", "GET", undefined, 404);
 
+  await operator.getByRole("link", { name: "Groups", exact: true }).click();
   await operator.getByLabel("Group name").fill("Reviewers");
   await operator.getByRole("button", { name: "Create group" }).click();
   await operator.getByLabel("Add a member to Reviewers").selectOption({ label: "Fixture member" });
@@ -419,7 +424,7 @@ try {
   await operator.getByRole("button", { name: "Update group access" }).click();
   await operator.getByText("Group access updated.").waitFor();
   await member.getByRole("link", { name: "Apps" }).click();
-  await member.getByRole("button", { name: "ledger", exact: true }).click();
+  await member.getByRole("button", { name: "Details for ledger", exact: true }).click();
   assert.equal(await member.locator("#deployments").isVisible(), false);
   assert.equal(await member.getByRole("button", { name: "Make a copy", exact: true }).isVisible(), false);
   assert.equal(await member.locator("#group-share").isVisible(), false);
@@ -461,10 +466,10 @@ try {
   await checkAccess("Update access","Direct access updated.");
   await operator.getByLabel("Group role").selectOption("editor");
   await checkAccess("Update group access","Can edit and deploy via Reviewers.");
-  await operator.getByLabel("Everyone on this instance can run tools").check();
-  await checkAccess("Save instance access","Everyone on this instance can run tools.");
+  await operator.getByLabel("Everyone in this workspace can run tools").check();
+  await checkAccess("Save workspace access","Everyone in this workspace can run tools.");
   await operator.getByLabel("Direct access", {exact:true}).selectOption({label:"Remove direct access"});
-  await checkAccess("Update access", "Direct access removed. Can edit and deploy via Reviewers. Everyone on this instance can run tools.");
+  await checkAccess("Update access", "Direct access removed. Can edit and deploy via Reviewers. Everyone in this workspace can run tools.");
   await api(member, origin, "/api/apps/ledger/source", "GET");
   await screenshot(operator, "operator-sharing");
   await operator.setViewportSize({width:390,height:844});
@@ -472,22 +477,27 @@ try {
   assert.equal(await operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await operator.setViewportSize({width:1280,height:720});
   await operator.getByLabel("Group role").selectOption("");
-  await checkAccess("Update group access","Everyone on this instance can run tools.");
+  await checkAccess("Update group access","Everyone in this workspace can run tools.");
   await api(member, origin, "/api/apps/ledger/source", "GET", undefined,404);
   await operator.getByLabel("Group role").selectOption("user");
-  await checkAccess("Update group access","Can run tools via Reviewers. Everyone on this instance can run tools.");
-  await operator.getByLabel("Everyone on this instance can run tools").uncheck();
-  await checkAccess("Save instance access","Can run tools via Reviewers.");
+  await checkAccess("Update group access","Can run tools via Reviewers. Everyone in this workspace can run tools.");
+  await operator.getByLabel("Everyone in this workspace can run tools").uncheck();
+  await checkAccess("Save workspace access","Can run tools via Reviewers.");
   console.log("PASS direct, editor group and everyone grants agree with browser and live MCP access after each change");
 
-  await operator.getByRole("link", { name: "Members & groups" }).click();
+  await operator.getByRole("link", { name: "Workspace", exact: true }).click();
+  await operator.getByRole("link", { name: "Groups", exact: true }).click();
   await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).click();
+  await operator.getByText("Loses access", { exact: true }).waitFor();
+  await operator.getByRole("button", { name: "Remove member", exact: true }).click();
+  await operator.getByRole("button", { name: "Remove Fixture member from Reviewers" }).waitFor({ state: "detached" });
   await operator.getByLabel("Add a member to Reviewers").waitFor();
   assert.deepEqual(await (await api(member, origin, "/api/apps", "GET")).json(), []);
   await member.bringToFront();
   await member.getByText(/You no longer have access to ledger/).waitFor({ timeout: 8000 });
   assert.equal(await member.locator("#app-workspace").count(), 0);
-  assert.equal(await member.getByRole("button", { name: "ledger", exact: true }).count(), 0);
+  assert.equal(await member.getByRole("button", { name: "Details for ledger", exact: true }).count(), 0);
+  assert.equal(await member.getByRole("link", { name: "Open ledger", exact: true }).count(), 0);
   assert.equal(await member.getByRole("button", { name: "Run tool", exact: true }).isVisible(), false);
   await screenshot(member, "member-access-removed");
   assert.equal(await member.getByRole("region", { name: "Sample app" }).count(), 0);
@@ -506,7 +516,7 @@ try {
   assert.equal((await (await api(member, origin, "/api/apps", "GET")).json()).length, 1);
   await assert.rejects(record("Denied on old grant after rejoin"));
   await operator.getByRole("link", { name: "Apps" }).click();
-  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Details for ledger", exact: true }).click();
   await operator.getByRole("button", { name: "Access", exact: true }).click();
   await operator.getByLabel("Group", { exact: true }).selectOption({ label: "Reviewers" });
   await operator.getByLabel("Group role").selectOption("editor");
@@ -531,6 +541,9 @@ try {
   assert.deepEqual(sourceJobs.map(job => job.id), [(await scheduled.json()).id]);
   const copyGroups = await (await api(member, origin, "/api/apps/member-ledger/groups", "GET")).json();
   assert.deepEqual(copyGroups.map(({ name, role }) => [name, role]), [["Reviewers", null]]);
+  const teamReview = "/api/apps/member-ledger/groups/" + copyGroups[0].id;
+  await api(member, origin, teamReview, "GET", undefined, 404);
+  await api(operator, origin, teamReview, "GET", undefined, 404);
   await api(operator, origin, "/api/apps/member-ledger/source", "GET", undefined, 404);
   const { subject: operatorId } = await (await api(operator, origin, "/api/session", "GET")).json();
   await api(member, origin, "/api/apps/member-ledger/members/" + operatorId, "PUT", { role: "user" }, 204);
@@ -705,7 +718,7 @@ try {
     tool: "list", input: {}, due_at: Date.now() + 5500,
   }, 201)).json();
   await operator.getByRole("link", { name: "Apps", exact: true }).click();
-  await operator.getByRole("button", { name: "ledger", exact: true }).click();
+  await operator.getByRole("button", { name: "Details for ledger", exact: true }).click();
   await operator.getByRole("button", { name: "Runs", exact: true }).click();
   const heldRow = operator.locator(`#run-${held.id}`);
   await heldRow.getByRole("button", { name: "Review run input", exact: true }).click();

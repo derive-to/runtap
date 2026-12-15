@@ -46,12 +46,13 @@ async function session(cookie, second = false) {
       delete response.headers["transfer-encoding"];
       return route.fulfill(response);
     }
-    if (url.origin === fixture.provider && url.pathname === "/authorize/custom") {
+    const authorize = fixture.slackMember ? "/oauth/v2/authorize" : "/authorize/custom";
+    if (url.origin === fixture.provider && url.pathname === authorize) {
       if (second) url.searchParams.set("scenario", "different_identity");
       const consent = await new Promise((resolve, reject) => {
         https.get({
           hostname: "127.0.0.1",
-          port: url.port,
+          port: fixture.slackMember ? process.env.RUNTAP_PROVIDER_FIXTURE_PORT : url.port,
           servername: url.hostname,
           headers: { host: url.host },
           path: url.pathname + url.search,
@@ -86,7 +87,10 @@ async function session(cookie, second = false) {
 
 try {
   const page = await session(fixture.member ?? fixture.cookie, Boolean(fixture.member));
-  if (fixture.automatic) {
+  if (fixture.slackMember) {
+    const { slackConsent } = await import("./slack.mjs");
+    await slackConsent(fixture.origin, page, await session(fixture.slackMember));
+  } else if (fixture.automatic) {
     const callback = fixture.origin + "/api/provider-oauth/custom/callback/" + "a".repeat(64);
     for (const [query, message] of [
       ["?code=unused", "Could not connect your account."],
@@ -114,6 +118,12 @@ try {
     await page.getByLabel("Provider access token", { exact: true }).fill("browser-fixture-token");
     await page.getByRole("button", { name: "Save token account" }).click();
     await page.getByRole("button", { name: "Save account link" }).click();
+    await page.getByText("Account link updated.", { exact: true }).waitFor();
+    const picker = page.getByLabel("Connected account", { exact: true });
+    await picker.selectOption({ label: "No account" });
+    await page.getByRole("button", { name: "Unlink account", exact: true }).waitFor();
+    await picker.selectOption({ label: "Browser URL token" });
+    assert.ok(await page.getByRole("button", { name: "Save account link", exact: true }).isDisabled());
     await page.getByRole("button", { name: "Tools", exact: true }).click();
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("path-token fixture", { exact: true }).waitFor();
@@ -124,17 +134,42 @@ try {
     await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     const accounts = page.getByRole("list", { name: "Linked accounts" });
     await accounts.getByText("Signed in as Owner A", { exact: true }).waitFor();
-    await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
     await page.getByLabel("Add a connected account").selectOption({ label: "Browser" });
     await page.getByRole("button", { name: "Link account", exact: true }).click();
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
     await page.goto(access);
     await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
-    await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).click();
-    await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).waitFor({ state: "detached" });
-    await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink account Browser", exact: true }).click();
+    await accounts.getByRole("button", { name: "Unlink account Browser", exact: true }).waitFor({ state: "detached" });
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
+    await page.getByRole("button", { name: "Review saved account" }).click();
+    const removal = page.getByRole("dialog", { name: "Remove Browser from Runtap?" });
+    await removal.getByRole("button", { name: "Remove account", exact: true }).click();
+    await page.getByText("Account removed from Runtap.", { exact: true }).waitFor();
+    await removal.waitFor({ state: "hidden" });
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
+    assert.equal(await page.getByRole("option", { name: "Browser", exact: true }).count(), 0);
     console.log("Chromium added a third personal link, showed its authenticated identity, reopened the app and removed that link while keeping the other two.");
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(access + "&purpose=rejected");
+    const picker = page.getByLabel("Connected account", { exact: true });
+    await picker.selectOption({ label: "Owner B" });
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    const row = label => accounts.getByRole("listitem").filter({ has: page.getByText(label, { exact: true }) });
+    await row("Owner B").getByText("Signed in as Owner B", { exact: true }).waitFor();
+    await row("Rejected").getByText("Default", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+    await page.reload();
+    await accounts.getByRole("button", { name: "Make Owner B default" }).click();
+    await row("Owner B").getByText("Default", { exact: true }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).click();
+    await page.getByText("No default account.", { exact: false }).waitFor();
+    await accounts.getByRole("button", { name: "Make Rejected default" }).click();
+    await page.getByText("Currently linked · Rejected", { exact: true }).waitFor();
+    console.log("Chromium added a saved account, switched the default, and left it empty after unlinking.");
   } else {
     const accountsPage = await page.goto(`${fixture.origin}/accounts`);
     assert.equal(accountsPage.status(), 200);
@@ -193,6 +228,24 @@ try {
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("first-fixture-user", { exact: true }).waitFor();
     console.log("Chromium registered a client, finished signed consent, reopened the linked app slot and ran its provider tool.");
+
+    const work = await session(fixture.cookie, true);
+    await work.setViewportSize({ width: 360, height: 800 });
+    await work.goto(`${fixture.origin}/apps?app=custom-oauth&view=access&purpose=work`);
+    await work.getByText("Connect or reconnect an account", { exact: true }).click();
+    await work.getByLabel("Connection setup", { exact: true }).selectOption({ label: "Browser fixture client · Personal" });
+    await work.getByLabel("New account name", { exact: true }).fill("Work");
+    await work.getByRole("checkbox", { name: "Keep Browser fixture account as my default" }).check();
+    await work.getByRole("button", { name: "Connect custom-oauth", exact: true }).click();
+    await work.getByRole("link", { name: "Authorize fixture account" }).click();
+    await work.getByRole("link", { name: "Return to app access" }).click();
+    await work.getByRole("button", { name: "Check connection for Work" }).click();
+    await work.getByText("Signed in as second-fixture-user", { exact: true }).waitFor();
+    assert.equal(await work.evaluate(() => document.documentElement.scrollWidth), 360);
+    await work.getByRole("button", { name: "Tools", exact: true }).click();
+    await work.getByRole("button", { name: "Run tool", exact: true }).click();
+    await work.getByText("first-fixture-user", { exact: true }).waitFor();
+    console.log("Chromium connected and checked a second OAuth identity while the dashboard kept using the first.");
   }
 } finally {
   await browser.close();

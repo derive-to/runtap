@@ -1,6 +1,6 @@
 <script lang="ts">
   import AgentTask from "../access/AgentTask.svelte";
-  import { activeGrants, workspaceGrants } from "../access/grants.svelte";
+  import { activeGrants, grantsForServer } from "../access/grants.svelte";
   import type { Grant } from "../access/client-scope";
   import { onMount } from "svelte";
   import Sample from "./Sample.svelte";
@@ -9,34 +9,34 @@
   import { ArrowRight, ChevronRight, Search } from "@lucide/svelte";
   import { api } from "../api";
   import { session } from "../session.svelte";
+  import { getNavigation } from "../navigation";
   import type { CatalogEntry } from "../Catalog.svelte";
 
-  import { searchCatalog } from "../catalog/search";
+  import { searchCatalog, suggestService } from "../catalog/search";
   import Mark from "../catalog/Mark.svelte";
+  import { localCatalog } from "../catalog/installed.svelte";
+  import type { App } from "./model";
 
-  let { integrationCount }: { integrationCount: number } = $props();
-  const catalog = $derived(!integrationCount && session.user?.catalog);
+  let { installed, signal }: { installed: App[]; signal: AbortSignal } = $props();
+  const entryFor = localCatalog(() => installed);
+  const catalog = $derived(!installed.length && session.user?.catalog);
   const integrations = $derived(catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined);
   let access = $state<Grant[] | "loading" | "unavailable">("loading");
   const active = activeGrants(() => Array.isArray(access) ? access : []);
-  const authorized = $derived(Array.isArray(access)
-    ? workspaceGrants(active(), session.user?.origin + "/mcp").length > 0 : access);
-  const title = $derived(integrationCount ? "Build your first app" : authorized === true ? "What’s next?" : "Start with your agent");
-  const task = $derived(integrationCount
-    ? "Build a private dashboard using my Runtap integrations. Ask what I want to track, then show me the data sources and permissions before deploying."
-    : undefined);
+  const agents = $derived(grantsForServer(active(), session.user?.origin + "/mcp").filter(grant => installed.length || grant.workspace));
+  const authorized = $derived(Array.isArray(access) ? agents.length > 0 : access);
   let lookup: AbortController | undefined;
 
   async function checkAccess() {
     if (!session.user) return;
     lookup?.abort();
     lookup = new AbortController();
-    const { signal } = lookup;
+    const read = AbortSignal.any([signal, lookup.signal]);
     try {
-      const grants = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
-      if (!signal.aborted) access = grants;
+      const grants = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.any([read, AbortSignal.timeout(5000)]));
+      if (!read.aborted) access = grants;
     } catch {
-      if (!signal.aborted) access = "unavailable";
+      if (!read.aborted) access = "unavailable";
     }
   }
 
@@ -46,44 +46,81 @@
   });
 
   let query = $state("");
+  const navigate = getNavigation();
+  function search(event: SubmitEvent) {
+    event.preventDefault();
+    void navigate("/catalog?" + new URLSearchParams({ q: query }));
+  }
 </script>
 
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void checkAccess(); }} />
 
-<section class="grid gap-6" class:welcome={!integrationCount} aria-labelledby="starter-title">
+<section class="welcome grid gap-6" aria-labelledby="starter-title">
   <div class="grid items-center gap-5 min-[1100px]:grid-cols-2 min-[1100px]:gap-10">
-    <div class="space-y-3">
-      <h2 id="starter-title" class="font-semibold tracking-tight {integrationCount ? 'text-xl' : 'text-2xl'}">{title}</h2>
-      <p class="max-w-md leading-relaxed text-muted-foreground">
-        {#if integrationCount}
-          You have <a href="/accounts">{integrationCount} {integrationCount === 1 ? "integration" : "integrations"}</a> in Connections.
-          Ask your agent to build something you can open here.
-        {:else if authorized === true}
-          Describe a task to your agent. Review access requests here, then open the app it builds.
-        {:else}
-          Ask your agent to use integrations, build apps and schedule work. You control access.
-        {/if}
-      </p>
+    <div class="min-w-0 space-y-3">
       {#if authorized === "loading"}
-        <div class="h-(--control) w-40 animate-pulse rounded-md bg-muted" role="status" aria-label="Checking agent access"></div>
-      {:else if authorized === "unavailable"}
-        <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
-      {:else if authorized}
-        <Button href="/connection" variant="outline">Manage agent access <ArrowRight/></Button>
+        <div role="status" aria-label="Checking agent access" class="space-y-3">
+          <div class="flex h-8 items-center"><span class="h-5 w-48 rounded bg-muted"></span></div>
+          <div class="grid h-[2lh] max-w-md content-around text-sm leading-relaxed">
+            <span class="h-2.5 w-11/12 rounded bg-muted"></span>
+            <span class="h-2.5 w-2/3 rounded bg-muted"></span>
+          </div>
+          <div class="h-(--control) w-40 rounded-md bg-muted"></div>
+        </div>
       {:else}
-        <Button href="/connection">Connect an agent <ArrowRight/></Button>
+        <h2 id="starter-title" class="text-2xl font-semibold tracking-tight">{installed.length ? "Your integrations" : authorized === true ? "What’s next?" : "Start with your agent"}</h2>
+        <p class="max-w-md leading-relaxed text-muted-foreground">
+          {#if installed.length}
+            {#if authorized === true}
+              {#if agents.length === 1 && agents[0].client}
+                You’ve authorized <bdi>{agents[0].client}</bdi>.
+              {:else}
+                You have {agents.length} active agent {agents.length === 1 ? "connection" : "connections"}.
+              {/if}
+              Review recent work or change what your agents can use.
+            {:else}
+              Connect an agent to use {installed.length === 1 ? "this integration" : "these integrations"}. You choose which tools and accounts it can access.
+            {/if}
+          {:else if authorized === true}
+            Describe a task to your agent. Review access requests here, then open the app it builds.
+          {:else}
+            Ask your agent to use integrations, build apps and schedule work. You control access.
+          {/if}
+        </p>
+        {#if authorized === "unavailable"}
+          <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
+        {:else if authorized}
+          <div class="actions">
+            {#if installed.length}<Button href="/activity">View activity <ArrowRight/></Button>{/if}
+            <Button href="/connection" variant={installed.length ? "ghost" : "outline"}>Manage agent access{#if !installed.length}<ArrowRight/>{/if}</Button>
+          </div>
+        {:else}
+          <Button href="/connection">Connect an agent <ArrowRight/></Button>
+        {/if}
       {/if}
     </div>
-    <div class="rounded-xl bg-muted/60 p-4"><AgentTask {task}/></div>
+    {#if installed.length}
+      <Button variant="outline" class="min-h-14 w-full min-w-0 justify-between gap-3 px-4 py-3" href="/accounts">
+        <span class="flex min-w-0 flex-wrap gap-3">
+          {#each installed.slice(0,3) as app (app.id)}
+            {@const entry = entryFor(app)}
+            <span class="flex min-w-0 items-center gap-2"><Mark {entry} compact/><bdi class="truncate">{app.name || entry?.title || app.id}</bdi></span>
+          {/each}
+        </span>
+        <span class="flex shrink-0 items-center gap-1 text-muted-foreground">{installed.length} {installed.length === 1 ? "integration" : "integrations"}<ChevronRight/></span>
+      </Button>
+    {:else}
+      <div class="rounded-xl bg-muted/60 p-4"><AgentTask/></div>
+    {/if}
   </div>
-  <Sample/>
+  {#if !installed.length}<Sample {signal}/>{/if}
   {#if catalog}
     <div class="grid gap-2">
       <div class="flex flex-wrap items-center justify-between gap-x-2">
         <h3 class="text-base font-semibold">Explore integrations</h3>
         <Button variant="ghost" size="sm" class="-mr-2" href="/catalog">Browse catalog <ArrowRight/></Button>
       </div>
-      <form action="/catalog" class="relative">
+      <form action="/catalog" class="relative" onsubmit={search}>
         <Search aria-hidden="true" size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"/>
         <Input type="search" class="pl-9 pr-12" aria-label="Find an integration" name="q" bind:value={query} placeholder="Search integrations or tasks" maxlength={100} />
         <Button class="absolute top-1/2 right-px -translate-y-1/2" variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight/></Button>
@@ -104,7 +141,14 @@
                 <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
               </Button>
             {:else}
-              <p role="status" class="py-4 text-muted-foreground">No integrations match. Try a different task.</p>
+              {@const suggestion = suggestService(entries, query)}
+              {#if suggestion}
+                <Button variant="ghost" class="col-span-full justify-start gap-3 px-2" href={"/catalog?" + new URLSearchParams({ q: query })}>
+                  <Mark entry={suggestion} compact/>Explore {suggestion.title} actions <ChevronRight/>
+                </Button>
+              {:else}
+                <p role="status" class="py-4 text-muted-foreground">No integrations match. Try a different task.</p>
+              {/if}
             {/each}
           </div>
         {/if}

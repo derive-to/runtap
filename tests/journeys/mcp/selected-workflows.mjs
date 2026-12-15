@@ -52,7 +52,18 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const work = await connect("Work", "inbox");
   const home = await connect("Personal", "inbox");
   const team = await connect("Team", "board");
+  const impact = id => api("accounts/" + id + "/impact");
   const { client, client_id, select } = await authorize("My work agent", { workspace: true }, { app, account: work });
+  const toolInfo = async tool =>
+    (await client.callTool({ name: "runtap_read", arguments: { topic: "app", app, tool } })).structuredContent;
+  const unrestricted = await toolInfo("inspect");
+  assert.equal(unrestricted.account, "may_use");
+  assert.deepEqual(unrestricted.requested_permissions, {
+    archive: { access: "personal" }, board: { access: "shared" }, inbox: { access: "personal" },
+  });
+  assert.deepEqual((await toolInfo("readInbox")).requested_permissions, { inbox: { access: "personal" } });
+  assert.equal((await toolInfo("gate")).requested_permissions, undefined);
+  console.log("PASS agent permission summaries follow host account access for unrestricted, scoped and offline tools.");
   const schedule = async (plan) =>
     (await client.callTool({ name: "runtap_request", arguments: { action: "workflow", app, plan } })).structuredContent;
   const read = (proposal) => api("mcp/requests/" + proposal.request_id);
@@ -112,7 +123,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const jobResult = async (id) => (await wait(path + "/jobs/" + id, (view) => view.job.state === "completed")).result;
   const accounts = { personal: [work], shared: [team], archive: [] };
   const runs = async () => (await api(path + "/tools/history", "POST", {})).rows;
-  let series, pending, delayed, gate, digest, archive;
+  let series, pending, delayed, gate, digest, archive, archiveJob;
 
   async function checkSavedPlans() {
     const shared = await api(path + "/workflows", "POST", {
@@ -124,6 +135,8 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
         { tool: "gate", input: {} },
       ],
     });
+    assert.deepEqual((await impact(work)).schedules, [], "Shared schedules exclude personal accounts");
+    assert.deepEqual((await impact(team)).schedules, [], "None of these tools can use the shared board");
     const sharedPath = path + "/schedules/" + shared.id;
     const inspect = await api(sharedPath);
     assert.equal(inspect.plan.run_as, "app");
@@ -221,6 +234,43 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
         arguments: { action: "control", app, schedule: rule.id, command },
       });
     series = await approve(await schedule(plan), "selected-accounts");
+    const personal = await impact(home);
+    assert.deepEqual(personal.schedules, [
+      { app, id: broad.id, name: "All personal accounts", shared: false, pinned: false },
+    ]);
+    const shared = await impact(team);
+    assert.deepEqual(shared.integrations.map(item => [item.app, item.personal, item.shared]), [[app, [], ["board"]]]);
+    assert.deepEqual(shared.schedules.map(item => [item.name, item.pinned]).sort(), [
+      ["All personal accounts", false], ["Work report", false],
+    ]);
+    await page.goto(origin + "/accounts");
+    await page.route("**/api/accounts/" + work + "/impact", route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.getByRole("button", { name: "Replace token for Work", exact: true }).click();
+    const preview = page.getByRole("dialog");
+    const retry = preview.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    assert.ok(await preview.getByRole("button", { name: "Replace token", exact: true }).isDisabled());
+    await retry.click();
+    await preview.getByText("Work report", { exact: true }).waitFor();
+    assert.match(await preview.innerText(), /All personal accounts/);
+    assert.match(await preview.innerText(), /Pinned/);
+    assert.doesNotMatch(await preview.innerText(), /Team|Monday report/);
+    assert.ok(await preview.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
+    if (evidence) await preview.screenshot({path: evidence + "/replace-token-impact.png"});
+    await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Remove account Team", exact: true }).click();
+    await preview.getByText("Shared · board", { exact: true }).waitFor();
+    assert.match(await preview.innerText(), /everyone who uses/);
+    await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Replace token for Personal", exact: true }).click();
+    await preview.getByText("All personal accounts", { exact: true }).waitFor();
+    assert.doesNotMatch(await preview.innerText(), /Work report|Pinned/);
+    await preview.getByLabel("New access token").fill(randomBytes(32).toString("hex"));
+    const replaced = page.waitForResponse(response => response.url().endsWith("/accounts/" + home) && response.request().method() === "PUT");
+    await preview.getByRole("button", { name: "Replace token", exact: true }).click();
+    assert.equal((await replaced).status(), 204);
+    await preview.waitFor({ state: "hidden" });
+    console.log("PASS account preview distinguishes pinned schedules, shared links and schedules following current accounts.");
     await api(path + "/accounts/archive", "PUT", { account: home });
     const sameScopeRun = await requestControl(series, "run");
     await review(sameScopeRun.structuredContent);
@@ -257,6 +307,8 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     assert.deepEqual(children.ids, [child.id]);
     archive = await connect("Archive", "archive");
     await select(work, archive);
+    const oneOff = await once("archive", true);
+    archiveJob = await firstJob(await api("mcp/requests/" + oneOff.request_id, "POST", { approve: true }));
     const digestProposal = await schedule({
       ...plan,
       name: "Archive digest",
@@ -294,6 +346,12 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     )).find(row => row.id === id);
     assert.deepEqual((await api(path + "/workflows/" + active.last_workflow)).steps.map(s => s.state),
       ["completed", "awaiting_approval"]);
+    const detail = (await client.callTool({ name: "runtap_read", arguments: { topic: "schedules", schedule: id } })).structuredContent;
+    assert.deepEqual(detail.schedules[0].last_run.steps.map(step => [step.tool, step.state]),
+      [[app + ".gate", "completed"], [app + ".archive", "awaiting_approval"]]);
+    assert.match(detail.runs_url, new RegExp("schedule=" + id));
+    assert.match(detail.next, /pending decision/);
+    assert.ok(!JSON.stringify(detail).includes(archive.slice(0, 8)));
     const control = path + "/schedules/" + id;
     await api(control, "PATCH", {paused: true});
     await api(path + "/accounts/archive", "PUT", {unlink: archive});
@@ -312,6 +370,10 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     assert.ok(metadata);
     assert.ok(!metadata.steps.some((step) => step.accounts || step.selected_accounts));
     assert.ok(!JSON.stringify(metadata).includes(archive.slice(0, 8)));
+    const ongoing = (await client.callTool({ name: "runtap_read", arguments: { topic: "schedules" } })).structuredContent;
+    assert.ok(ongoing.schedules.some(row => row.id === digest.id));
+    assert.ok(!JSON.stringify(ongoing).includes(archive.slice(0, 8)));
+    assert.ok(!JSON.stringify(ongoing).includes(work.slice(0, 8)));
     assert.deepEqual(await runs(), []);
     console.log(
       "PASS restricted workspace proposals, stale policy and selected accounts inherited by a child workflow.",
@@ -357,9 +419,11 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   const request = command => call("runtap_request", { action: "control", app: "weekly", schedule: handoff.id, command });
   const pause = await request("pause");
   const runNow = await request("run");
+  assert.ok((await impact(work)).schedules.some(item => item.app === "weekly" && item.id === handoff.id));
   const storage = profileDatabase("apps/inbox.sqlite3");
   storage.exec("ALTER TABLE __runtap_builds RENAME COLUMN manifest TO unavailable");
   try {
+    assert.deepEqual(await impact(work), {integrations: [], schedules: [], partial: true});
     const stop = async proposal => {
       const { review } = await read(proposal);
       assert.equal(review.control.schedule.id, handoff.id);
@@ -520,7 +584,25 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
       .waitFor();
     await page.goto(dashboard);
   };
-  await api(path + "/accounts/inbox", "PUT", { unlink: work });
+  const removal = page.getByRole("dialog");
+  async function reviewUnlinked(slot, label, screenshot = slot) {
+    await page.goto(origin + "/apps?app=" + app + "&view=access&purpose=" + slot);
+    await page.getByRole("button", { name: "Unlink account " + label, exact: true }).click();
+    await page.getByRole("button", { name: "Review saved account" }).click();
+    await removal.getByText("No current app links found.").waitFor();
+    if (evidence) await removal.screenshot({ path: evidence + "/unlinked-" + screenshot + ".png" });
+  }
+  await reviewUnlinked("inbox", "Work");
+  const affected = await impact(work);
+  assert.equal(affected.unlinked, true);
+  assert.deepEqual(affected.schedules.map(item => [item.name, item.pinned]).sort(), [
+    ["Archive digest", true], ["Work report", true],
+  ]);
+  assert.equal(affected.pending_runs, true);
+  assert.match(await removal.innerText(), /relink/i);
+  assert.match(await removal.innerText(), /Archive digest/);
+  assert.match(await removal.innerText(), /Work report/);
+  await removal.getByRole("button", { name: "Cancel" }).click();
   await changedAccount("relink");
   assert.match((await api(delayedPath + "/approval", "GET", undefined, 409)).error, /Restore the original link/);
   await digestRow.getByText(/Restore the original account link/).waitFor();
@@ -541,7 +623,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   assert.equal(await picker.inputValue(), "");
   await picker.selectOption({ label: "Work" });
   await page.getByRole("button", { name: "Link account", exact: true }).click();
-  await page.getByRole("button", {name:"Unlink Work"}).waitFor();
+  await page.getByRole("button", {name:"Unlink account Work"}).waitFor();
   await page.goBack();
   await digestRow.getByRole("button", { name: "Review run input" }).waitFor();
   assert.equal((await api(delayedPath + "/approval")).token, before.token);
@@ -549,6 +631,9 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   console.log("PASS the repair link opened the affected purpose, restored the pending review and ran no additional steps.");
   await api("accounts/" + work, "PUT", { token: randomBytes(32).toString("hex") });
   await changedAccount("replace");
+  const replacement = await impact(work);
+  assert.deepEqual(replacement.schedules, [], "Old pins do not follow the replacement token");
+  assert.equal(replacement.pending_runs, undefined);
   const unavailable = (await api("automations?id=" + digest.id))[0];
   assert.equal(unavailable.issue, "Account changed");
   assert.equal(unavailable.account_changed, true);
@@ -556,7 +641,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   assert.equal(unavailable.steps[0].accounts[0].label, null);
   assert.equal(unavailable.steps[1].accounts[0].label, "Archive");
   await page.goto(dashboard);
-  await digestRow.getByText(/Cancel this schedule and request a replacement/).waitFor();
+  await digestRow.getByText(/Ask your agent to update this schedule with the current account/).waitFor();
   assert.doesNotMatch(await digestRow.innerText(), /Restore the original account link/);
   await digestRow.getByRole("button", { name: "Skip this run" }).waitFor();
   assert.equal(await digestRow.getByRole("button", { name: "Review run input" }).count(), 0);
@@ -610,4 +695,43 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   console.log(
     "PASS token replacement and unlink stop unreviewed account substitution while pause and cancel remain available.",
   );
+  const pendingPath = path + "/jobs/" + archiveJob;
+  const original = await api(pendingPath + "/approval");
+  await reviewUnlinked("archive", "Archive");
+  const oneOffImpact = await impact(archive);
+  assert.deepEqual(oneOffImpact.schedules, []);
+  assert.equal(oneOffImpact.pending_runs, true);
+  assert.equal((await api(pendingPath)).job.account_change, "relink");
+  assert.match(await removal.innerText(), /pending run/i);
+  assert.match(await removal.innerText(), /new review/i);
+  await removal.getByRole("button", { name: "Remove account", exact: true }).click();
+  await removal.waitFor({ state: "hidden" });
+  assert.equal((await api(pendingPath)).job.account_change, "replace");
+  const recreated = await connect("Archive", "archive");
+  assert.equal((await impact(recreated)).pending_runs, undefined);
+  assert.match((await api(pendingPath + "/approve", "POST", { token: original.token }, 409)).error, /request a new run/);
+  console.log("PASS last unlink warns about pinned schedules and one-off runs. Recreating the account cannot restore a review.");
+
+  const queued = await api(path + "/jobs", "POST", {
+    tool: "report", input: {}, run_as: "personal", due_at: Date.now() + 3_600_000, approval_required: true,
+  });
+  const queuedPath = path + "/jobs/" + queued.id;
+  assert.equal(queued.state, "awaiting_approval");
+  assert.equal((await impact(recreated)).pending_runs, undefined);
+  await page.goto(origin + "/apps?app=" + app + "&view=runs&run=" + queued.id);
+  const queuedRow = page.locator("#run-" + queued.id);
+  await queuedRow.getByRole("button", { name: "Review run input" }).click();
+  await queuedRow.getByRole("button", { name: "Approve run" }).waitFor();
+  assert.match(await queuedRow.innerText(), /Archive/);
+  if (evidence) await queuedRow.screenshot({ path: evidence + "/one-time-review.png" });
+  await queuedRow.getByRole("button", { name: "Approve run" }).click();
+  await wait(queuedPath, ({ job }) => job.state === "pending");
+  await reviewUnlinked("archive", "Archive", "approved-run");
+  assert.equal((await impact(recreated)).pending_runs, true);
+  assert.match(await removal.innerText(), /pending run/i);
+  await removal.getByRole("button", { name: "Cancel" }).click();
+  await api(queuedPath, "DELETE", undefined, 204);
+  assert.equal((await impact(recreated)).pending_runs, undefined);
+  assert.deepEqual(await runs(), Array(3).fill(accounts));
+  console.log("PASS a one-time personal write pins its accounts only after approval and releases them on cancellation.");
 }

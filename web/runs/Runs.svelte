@@ -375,6 +375,9 @@
                 {:else if scheduleDetail(s)}
                   <span class="muted">{scheduleDetail(s)}</span>
                 {/if}
+                {#if s.last_job && !s.last_workflow}
+                  <a class="w-fit text-[13px]" href={runsUrl(app.id, s.last_job)}>View last run</a>
+                {/if}
                 <Identifier label="Schedule ID" value={s.id}/>
               </div>
               <RunState state={scheduleState(s)}/>
@@ -382,7 +385,7 @@
             </div>
             {@render plan(s)}
             {#if s.steps && (s.last_workflow || openPlan !== s.id)}
-              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} {standalone} runs={workflows} refresh={refreshRuns}/>
+              <WorkflowPlan {base} steps={s.steps} last={s.last_workflow} edited={s.edited_since_last_run} {standalone} runs={workflows} refresh={refreshRuns}/>
             {/if}
           </li>
         {/each}

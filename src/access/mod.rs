@@ -12,7 +12,7 @@ mod tool_scope;
 pub mod users;
 
 pub use pairing::Principal;
-pub(crate) use pairing::{Pairing, digest, local_routes, random_secret};
+pub(crate) use pairing::{Pairing, digest, local_routes, random_secret, secret_syntax};
 
 pub use account_policy::ConnectionAccount;
 pub use accounts::{
@@ -21,13 +21,15 @@ pub use accounts::{
 pub(crate) use accounts::{
     AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, PersonalLabels, ReviewLink,
 };
-pub(crate) use accounts::{AppAccess, Vault, can_use};
+pub(crate) use accounts::{AccountSelection, bot::LinkedBot};
+pub(crate) use accounts::{AppAccess, can_use};
 pub(crate) use accounts::{
     DeployScope, DeployToken, DeployTokenInfo, IssuedDeployToken, Publication, ResultSources,
     SourceAccount,
 };
 pub(crate) use provider_oauth::server::OAuthAccount;
 
+pub(crate) use grants::CONNECTION_TTL_MS;
 pub use grants::{
     AgentPermission, AgentPermissions, AuthorizedAgent, GrantScope, IssuedGrant, ToolAccess,
     Transport,

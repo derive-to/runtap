@@ -235,6 +235,9 @@ try {
   await browserSignIn(one, "browser");
   const who = JSON.parse((await run(one, ["whoami"])).out);
   assert.equal(who.origin, host);
+  assert.equal(who.workspace, "Runtap");
+  assert.equal((await api("/api/instance", "PUT", { name: "Acme Labs" })).status, 204);
+  assert.equal(JSON.parse((await run(one, ["whoami"])).out).workspace, "Acme Labs");
   assert.equal(who.role, "operator");
   assert.equal(who.scope.approval_mode, "browser");
   assert.deepEqual(who.apps, ["notes"]);
@@ -242,7 +245,9 @@ try {
   try {
     assert.equal(JSON.parse((await run(one, ["whoami"])).out).origin, host);
     const local = ["--host", "local"];
-    assert.equal(JSON.parse((await run(one, [...local, "whoami"])).out).mode, "local");
+    const here = JSON.parse((await run(one, [...local, "whoami"])).out);
+    assert.equal(here.mode, "local");
+    assert.equal(here.workspace, "Runtap");
     await run(one, [...local, "app", "install", "ledger", "notes"]);
     const message = "Offline notebook";
     const write = await run(one, [...local, "app", "call", "notes", "record", "--input", JSON.stringify({ message })]);
@@ -404,6 +409,7 @@ try {
   const memberProfile = path.join(root, "member");
   await browserSignIn(memberProfile, "browser");
   const memberScope = JSON.parse((await run(memberProfile, ["whoami"])).out);
+  assert.equal(memberScope.workspace, "Acme Labs");
   assert.equal(memberScope.role, "member");
   assert.deepEqual(memberScope.apps, ["notes"]);
   await run(memberProfile, ["app", "call", "notes", "list"]);

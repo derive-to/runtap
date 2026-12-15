@@ -34,7 +34,7 @@ use std::{
 use tower::ServiceExt;
 
 const TOOL: &str = "linear.get_issue";
-const CATALOG: &str = "af21686038a7612988ffdf725e75bef5e15c45fc3c68cf1df838728fb92040c7";
+const CATALOG: &str = "542f2dd64f900d6cfe12a6b825f49d1ce8228289a23decfb73990bb42c533a26";
 
 struct Runtime {
     runner: Runner,

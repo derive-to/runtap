@@ -6,26 +6,28 @@
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
-  import { expireRequests, report, session, refreshAt, refreshInbox } from "../session.svelte";
-  import { approvalGrants, approvalPath as path, followApproval, requestedBy } from "../approval";
+  import { expireRequests, report, session, refreshAt, refreshInbox, pageSignal } from "../session.svelte";
+  import { approvalGrants, approvalPath as path, followApproval, requestedBy, type Review } from "../approval";
   import { planLabel } from "../runs/workflows";
-  import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
+  import ActionPreview, { needsExact } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
   import DecisionDeadline from "./DecisionDeadline.svelte";
   import type { Grant } from "./client-scope";
   import ToolPrompt from "../apps/ToolPrompt.svelte";
 
   let grants = $state<Grant[]>([]);
-  type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
+  type Approval = Review & { requester: string; created_at: number };
   let approvals = $state<Approval[]>([]);
-  let loaded = $state(false);
+  let loadState = $state<"checking" | "ready" | "failed">("checking");
+  let focused = false;
+  const signal = pageSignal();
   const otherRequests = $derived(!!session.inbox?.requests.length || !!session.inbox?.jobs.length);
   let drafts = $state<Record<string, string>>({});
   let pending = $state<Record<string, boolean>>({});
   let active = $state<string>();
   const actions: Record<string, string> = {
     install: "Install", access: "Change access to", deploy: "Deploy", workflow: "Schedule work in", control: "Update automation in",
-    pause: "Pause schedule in", resume: "Resume schedule in", cancel: "Cancel schedule in", run: "Run schedule in",
+    change: "Change schedule in", pause: "Pause schedule in", resume: "Resume schedule in", cancel: "Cancel schedule in", run: "Run schedule in",
   };
   const requested = new URLSearchParams(location.search).get("approval");
   let generation = 0;
@@ -35,26 +37,31 @@
     const current = ++generation;
     const user = session.user;
     if (!user) return;
-    void refreshInbox();
+    const inbox = refreshInbox();
     void approvalGrants().then(items => { if (current === generation) grants = items; });
-    const listed = await api<Approval[]>("/api/mcp/approvals?" + new URLSearchParams({subject:user.subject})).catch(error => {
-      if (current !== generation || user !== session.user) return;
-      if (!(error instanceof RequestError && error.status === 401)) throw error;
-      session.user = undefined;
-      session.message = "Your session changed. Refresh to continue.";
+    const path = "/api/mcp/approvals?" + new URLSearchParams({subject:user.subject});
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+    const listed = await api<Approval[]>(path, "GET", undefined, deadline).catch(error => {
+      if (signal.aborted || current !== generation || user !== session.user) return;
+      if (error instanceof RequestError && error.status === 401) {
+        session.user = undefined;
+        session.message = "Your session changed. Refresh to continue.";
+      } else loadState = "failed";
     });
-    if (!listed || current !== generation || user !== session.user) return;
+    if (!listed || signal.aborted || current !== generation || user !== session.user) return;
     approvals = listed.sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting"));
     const next: Record<string, string> = {};
     for (const approval of listed) {
       if (approval.state === "waiting") next[approval.id] = drafts[approval.id] ?? JSON.stringify(approval.input, null, 2);
     }
     drafts = next;
-    if (requested && !loaded) {
+    if (requested && !focused) {
+      focused = true;
       await tick();
       document.getElementById(`approval-${requested}`)?.focus();
     }
-    loaded = true;
+    await inbox;
+    if (current === generation) loadState = "ready";
   }
 
   onMount(() => {
@@ -87,8 +94,11 @@
     controller = request;
     active = id;
     try {
-      await followApproval(id, request.signal, 400);
-      if (!request.signal.aborted) await load();
+      const outcome = await followApproval(id, request.signal, 400);
+      if (request.signal.aborted || signal.aborted) return;
+      const current = approvals.find(item => item.id === id);
+      if (current) current.state = outcome.state;
+      await load();
     } catch (error) {
       if (!request.signal.aborted) report(error);
     } finally {
@@ -111,11 +121,23 @@
       const edited = drafts[id] !== JSON.stringify(original, null, 2);
       const body = decision === "approve" ? (edited ? { input: JSON.parse(drafts[id]) } : {}) : undefined;
       await api(path(id) + "/" + decision, "POST", body);
+      if (signal.aborted) return;
+      generation++;
+      const current = approvals.find(item => item.id === id);
+      if (current) {
+        current.state = decision === "approve" ? "running" : "denied";
+        if (body && "input" in body) {
+          current.input = body.input;
+          current.input_json = JSON.stringify(body.input);
+        }
+      }
       session.message = decision === "approve" ? "Tool call approved." : "Tool call denied.";
-      await load();
-      if (decision === "approve") void follow(id);
+      if (decision === "approve") {
+        void follow(id);
+        void refreshInbox();
+      } else await load();
     } catch (error) {
-      report(error);
+      if (!signal.aborted) report(error);
     } finally {
       pending[id] = false;
     }
@@ -182,10 +204,14 @@
     {#if !otherRequests || approvals.length || requested}
       <h2 class="pr-10 text-base">Tool approvals</h2>
     {/if}
-    {#if loaded && requested && !approvals.some(item => item.id === requested)}
+    {#if loadState === "failed"}
+      <p role="alert">Couldn’t load tool approvals. Refresh approvals to try again.</p>
+    {:else if loadState === "ready" && requested && !approvals.some(item => item.id === requested)}
       <p role="status">This request is no longer in your approval list.</p>
-    {:else if loaded && !approvals.length && !otherRequests}
+    {:else if loadState === "ready" && !approvals.length && !otherRequests && session.inbox?.tools === 0}
       <p class="muted"><strong>No tool approvals.</strong> New requests appear here automatically.</p>
+    {:else if !otherRequests && !approvals.length && session.inbox !== null}
+      <p class="muted" role="status">Checking approvals…</p>
     {/if}
     <ul id="approval-list" class="record-list empty:hidden" aria-label="Tool approvals">
       {#each approvals as approval (approval.id)}

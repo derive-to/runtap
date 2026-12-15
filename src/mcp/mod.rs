@@ -107,6 +107,21 @@ fn outside_grant() -> ErrorData {
     )
 }
 
+fn with_account(
+    actor: &AuthorizedAgent,
+    tool: &str,
+    account: &str,
+) -> Result<AuthorizedAgent, ErrorData> {
+    let (app, _) = tool.split_once('.').ok_or_else(outside_grant)?;
+    if crate::remote::connector_id(app) {
+        return Err(ErrorData::invalid_params(
+            "Remote tools use the connection’s linked account. Omit account.",
+            None,
+        ));
+    }
+    Ok(actor.select_account(app, account))
+}
+
 fn tool_result(value: Value) -> CallToolResult {
     if value.is_object() {
         CallToolResult::structured(value)
@@ -130,6 +145,14 @@ impl Mcp {
         self.accounts
             .check_agent_tool(actor, app, tool, Some(info.read_only()))
             .map_err(|_| outside_grant())?;
+        if !info.current(&self.accounts, actor, app) {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "The version changed for {app}. Request access to the current tools with runtap_request."
+                ),
+                None,
+            ));
+        }
         Ok((access, info))
     }
 
@@ -254,6 +277,12 @@ impl Mcp {
                 after.is_none_or(|cursor| (app, name) > cursor)
                     && mode.map_or_else(|| names.contains(name), |mode| mode.includes(read_only))
             });
+            if selected
+                .first()
+                .is_some_and(|(_, info)| !info.current(&self.accounts, actor, app))
+            {
+                continue;
+            }
             selected.sort_unstable_by(|(a, _), (b, _)| a.tool.cmp(&b.tool));
             for entry in selected {
                 if matches!(listing, ToolListing::Page { .. }) {
@@ -318,15 +347,20 @@ impl Mcp {
 
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
+        let title = self
+            .dispatch
+            .workspace
+            .as_deref()
+            .and_then(workspace::Workspace::title);
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_prompts()
                 .build(),
         )
-        .with_instructions("For saved data or connected integrations, start with runtap_search if listed. Otherwise call listed tools directly. Stay within this connection. End your turn with action_url for account setup or approval_url for review. Never ask for credentials. Check the returned status tool instead of retrying a write. If available, __runtap.execute runs multiple calls. Earlier calls can commit before a pause.")
+        .with_instructions("Search for the named integration or task with runtap_search if listed. Otherwise use listed tools directly. Request related tools together in one runtap_request. Give the user action_url for setup or approval_url for review, then stop. Never ask for credentials. Check status instead of repeating a write. Use __runtap.execute when available to combine calls. Earlier calls can commit before a pause.")
         .with_server_info(
-            Implementation::new("runtap", env!("RUNTAP_VERSION")).with_title("Runtap"),
+            Implementation::new("runtap", env!("RUNTAP_VERSION")).with_title(title.as_deref().unwrap_or("Runtap")),
         )
     }
 
@@ -432,6 +466,9 @@ impl ServerHandler for Mcp {
         {
             let mut tools = workspace::definitions();
             tools.push(approvals::status_tool());
+            if self.dispatch.programs().is_some() {
+                tools.extend(programs::definitions("app.tool"));
+            }
             return Ok(ListToolsResult::with_all_items(tools).with_ttl_ms(0));
         }
         let granted = self.tools(actor, None, ToolListing::Page { after })?;
@@ -484,7 +521,8 @@ impl ServerHandler for Mcp {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let actor = self.actor(&context)?;
+        let mut actor = self.actor(&context)?;
+        let selected;
         let query = request.name == workspace::QUERY;
         let wrapped = query || request.name == workspace::CALL;
         if wrapped {
@@ -497,6 +535,10 @@ impl ServerHandler for Mcp {
                             None,
                         )
                     })?;
+            if let Some(account) = call.account {
+                selected = with_account(actor, &call.tool, &account)?;
+                actor = &selected;
+            }
             request.name = call.tool.into();
             request.arguments = Some(call.input);
         }

@@ -111,6 +111,82 @@ export async function planRecovery({ page, origin, call }) {
   assert.equal(suspended.next_due, null);
   const saved = path + "/schedules/" + suspended.id;
   assert.deepEqual((await api(saved)).plan, { ...plan, due_at: plan.due_at + 4 * hour });
+  const inspect = async () => (await call("runtap_read", { topic: "schedules", schedule: suspended.id })).schedules[0];
+  const change = async tool => {
+    const request = await call("runtap_request", { action: "workflow", app,
+      plan: { schedule: suspended.id, steps: [{ tool, input: {} }] },
+    });
+    await page.goto(request.approval_url);
+    await page.getByRole("button", { name: "Approve request", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+    const receipt = await call("runtap_status", { request_id: request.request_id });
+    assert.equal(receipt.id, suspended.id);
+    await page.goto(receipt.runs_url);
+    const row = page.locator("#schedule-" + suspended.id);
+    await row.getByText(/Last run ·|Waiting for the first run/).first().waitFor();
+    assert.equal(await row.getByText("Waiting for the first run").count(), 0);
+    const planned = row.getByRole("list", { name: "Scheduled steps" });
+    await planned.locator(`[title="${app}.${tool}"]`).waitFor();
+    assert.doesNotMatch(await planned.innerText(), /Completed|Failed|View result|View details/i);
+    return row.getByRole("link", { name: /^View (result|details)$/ }).evaluateAll(links =>
+      links.map(link => [link.closest("li").querySelector("span[title]").title, link.getAttribute("href")]));
+  };
+  const results = run => run.steps.map(step => [step.app_id + "." + step.tool,
+    "/apps?app=" + step.app_id + "&view=runs&run=" + step.id]);
+  const failedRun = await api(path + "/workflows/" + suspended.last_workflow);
+  const before = await inspect();
+  assert.deepEqual(before.last_run.steps.map(step => step.state), ["completed", "failed"]);
+  const repaired = await change("summarize");
+  const after = await inspect();
+  assert.equal(after.paused, false);
+  assert.ok(after.next_due > Date.now());
+  await api(saved + "/run", "POST");
+  const deadline = AbortSignal.timeout(10000);
+  let [completed] = await api(path + "/schedules");
+  while (completed.last_state !== "completed") {
+    await delay(50, undefined, { signal: deadline });
+    [completed] = await api(path + "/schedules");
+  }
+  const completedRun = await api(path + "/workflows/" + completed.last_workflow);
+  const edited = await change("rejected");
+  assert.deepEqual({ repaired, edited, history: after.last_run }, {
+    repaired: results(failedRun), edited: results(completedRun), history: before.last_run,
+  });
+  assert.equal(after.last_failure, "invalid_input");
+  assert.equal(after.edited_since_last_run, true);
+  assert.equal(completed.edited_since_last_run, undefined);
+  assert.equal(after.issue, undefined);
+  console.log("PASS Repairs preserved earlier results in Runs and MCP. Changing a completed schedule kept the old result on the tool that ran.");
   await api(saved, "DELETE");
   console.log("PASS Overdue replacement showed its catch-up before approval. The suspended plan kept its next interval after the missed runs.");
+
+  const standalone = await api(path + "/schedules", "POST", {
+    name: "First draft", run_as: "personal", due_at: Date.now() + 3600000,
+    every_seconds: 3600, tool: "summarize", input: { title: "Original" },
+  });
+  const controlPath = path + "/schedules/" + standalone.id;
+  await api(controlPath + "/run", "POST");
+  const until = AbortSignal.timeout(10000);
+  let result;
+  do {
+    await delay(50, undefined, { signal: until });
+    result = (await api(path + "/schedules")).find(r => r.id === standalone.id);
+  } while (result.last_state !== "completed");
+  const edit = await call("runtap_request", { action: "workflow", app, plan: {
+    schedule: standalone.id, steps: [{ tool: "rejected", input: {} }, { tool: "summarize", input: {} }],
+  }});
+  await page.goto(edit.approval_url);
+  await page.getByRole("button", { name: "Approve request", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Request approved" }).waitFor();
+  const status = await call("runtap_status", { request_id: edit.request_id });
+  assert.equal(status.id, standalone.id);
+  const detail = await call("runtap_read", { topic: "schedules", schedule: standalone.id });
+  await page.goto(detail.runs_url);
+  const current = page.locator("#schedule-" + standalone.id);
+  await current.getByText("Scheduled steps", { exact: true }).waitFor();
+  assert.deepEqual(detail.schedules[0].last_run?.steps.map(s => [s.tool, s.state]), [[app + ".summarize", "completed"]]);
+  await current.getByRole("link", { name: "View last run" }).click();
+  await page.locator("#run-" + result.last_job).getByText(/Original/).first().waitFor();
+  await api(controlPath, "DELETE");
+  console.log("PASS Editing a one-tool schedule kept its original run separate from the new workflow in MCP and Runs.");
 }

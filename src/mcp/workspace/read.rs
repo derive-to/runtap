@@ -25,7 +25,8 @@ pub(super) enum Read {
         app: String,
     },
     Schedules {
-        app: String,
+        app: Option<String>,
+        schedule: Option<String>,
         after: Option<String>,
     },
     App {
@@ -74,9 +75,33 @@ impl Workspace {
                 self.require_editor(actor, &app)?;
                 Ok(json!({"app":app,"base":base,"active":summary.active,"files":files}))
             }
-            Read::Schedules { app, after } => {
-                let mut page = crate::jobs::workspace_schedules(host, actor, &app, after).await?;
-                page["runs_url"] = json!(format!("{}/apps?app={app}&view=runs", host.origin()));
+            Read::Schedules {
+                app,
+                schedule,
+                after,
+            } => {
+                let mut page = if let Some(app) = &app
+                    && schedule.is_none()
+                {
+                    let mut page =
+                        crate::jobs::workspace_schedules(host, actor, app, after).await?;
+                    page["runs_url"] = json!(format!("{}/apps?app={app}&view=runs", host.origin()));
+                    page
+                } else {
+                    crate::jobs::web::workspace_automations(
+                        host.clone(),
+                        actor.clone(),
+                        app,
+                        schedule,
+                        after,
+                    )
+                    .await?
+                };
+                if !host.is_hosted() {
+                    page["execution"] = json!(
+                        "Local schedules run while this computer is awake and Runtap is running."
+                    );
+                }
                 Ok(page)
             }
             Read::App { app, tool, origin } => {
@@ -185,22 +210,69 @@ impl Workspace {
             .ok_or_else(ApiError::internal)?
             .to_owned();
         let accounts = &self.host.accounts;
-        let state = match (requirements.preview(&name), version) {
-            (Connect, Some(version))
-                if accounts.workspace_covers(actor, app, version, &[&name], false)? =>
-            {
+        let preview = requirements.preview(&name);
+        let mut permissions = BTreeMap::new();
+        for slot in requirements.permitted_accounts(&name) {
+            let declaration = &manifest["accounts"][slot];
+            let access = if declaration["scope"] == "app" {
+                "shared"
+            } else {
+                "personal"
+            };
+            let mut details = json!({"access": access});
+            if let Some(purpose) = declaration.get("purpose") {
+                details["purpose"] = purpose.clone();
+            }
+            let oauth = &declaration["oauth"];
+            if let Some(scopes) = oauth.get("scopes") {
+                details["scopes"] = scopes.clone();
+            }
+            if let Some(optional) = oauth.get("optionalScopes") {
+                details["optional_scopes"] = optional.clone();
+            }
+            permissions.insert(slot, details);
+        }
+        if !permissions.is_empty() && super::fits(&permissions) {
+            response["requested_permissions"] = json!(permissions);
+        }
+        let personal = requirements.personal_slot(&name);
+        let granted = match version {
+            Some(version) if preview == Connect || personal.is_some() => {
+                accounts.workspace_covers(actor, app, version, &[&name], false)?
+            }
+            _ => false,
+        };
+        let mut state = match (preview, version) {
+            (Connect, Some(version)) if granted => {
                 let states = requirements.resolve(
                     accounts,
                     crate::access::Caller::Agent(actor),
                     app,
                     version,
-                    false,
+                    manifest::ConnectionView::Member,
                 )?;
                 *states.tools.get(&name).ok_or_else(ApiError::internal)?
             }
             (Connect, Some(_)) => MayUse,
             (state, _) => state,
         };
+        if granted && let Some(slot) = personal {
+            let choices = accounts.agent_account_choices(actor, app, &slot)?;
+            if !choices.is_empty() {
+                if choices.len() > 1 {
+                    if state == MayUse {
+                        state = Choose;
+                    }
+                    response["next"] = json!(
+                        "Set account to the requested personal account ID beside tool and input. Ask which one to use if unclear."
+                    );
+                }
+                response["accounts"] = choices
+                    .iter()
+                    .map(|link| json!({"id":link.id, "label":link.label}))
+                    .collect();
+            }
+        }
         response["account"] = json!(state);
         if matches!(state, NoAccount | Connected | Choose | Shared) {
             return Ok(());

@@ -261,9 +261,13 @@ impl PreparedInvocation {
             Sha256::digest(serde_json::to_vec(&bindings).map_err(|_| InvocationError::Input)?);
         let display = json!({"accounts":labels, "public_origins":origins});
         self.approved_bindings = Some(bindings);
-        Ok(Some(
-            json!({"display":display, "fingerprint":hex::encode(digest)}).to_string(),
-        ))
+        let mut snapshot = json!({"display":display, "fingerprint":hex::encode(digest)});
+        if let InvokeAs::Agent(actor) = &self.caller
+            && let Some(id) = actor.selected_account(&self.app)
+        {
+            snapshot["account"] = json!(id);
+        }
+        Ok(Some(snapshot.to_string()))
     }
 
     pub(crate) fn with_forms(mut self, forms: Option<Arc<dyn FormDelivery>>) -> Self {
@@ -925,6 +929,23 @@ impl AppRuntime {
         }
         caller.confirm(&self.accounts, &app, &tool, Some(tool_definition.read_only))?;
         validate_tool_input(&tool_definition.input, &input)?;
+        if let InvokeAs::Agent(agent) = &caller {
+            let choice = agent.selected_account(&app);
+            if let Some(slot) = super::manifest::personal_slot(&manifest.accounts, tool_definition)
+            {
+                let allowed =
+                    self.accounts
+                        .authorized_accounts(&app, AccountCaller::Agent(agent), &slot)?;
+                if allowed.len() > 1 {
+                    return Err(AccountError::ChooseAccount.into());
+                }
+                if choice.is_some() && allowed.is_empty() {
+                    return Err(AccountError::OutsideConnection.into());
+                }
+            } else if choice.is_some() {
+                return Err(AccountError::OutsideConnection.into());
+            }
+        }
         Ok(PreparedInvocation {
             sources: ResultSources::new(),
             app,
@@ -1944,6 +1965,15 @@ impl ApplicationContext {
                         approved_binding.as_deref(),
                     )
                     .await?;
+                let tool = || match self.authority {
+                    ExecutionAuthority::Active => {
+                        self.manifest.tools.iter().find(|t| t.name == self.tool)
+                    }
+                    _ => None,
+                };
+                if !selected.allows_request(account, tool, url.as_str(), &init) {
+                    return Err(InvocationError::Forbidden);
+                }
                 self.track_accounts(&slot_requirement, std::slice::from_ref(&selected.id))?;
                 (
                     &account.origin,

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
-    access::{Caller, Principal, SlotScope},
+    access::{AccountError, Caller, Principal, SlotScope},
     apps::{
         StoreError,
         runtime::{
@@ -615,19 +615,45 @@ pub(crate) async fn before_app_retirement(host: &Host, app: &str) -> Reply<i64> 
     jobs.count_managed_hooks(app).map_err(api_error)
 }
 
-pub(crate) async fn before_unlink(host: &Host, actor: &Principal, app: &str, slot: &str) {
-    let Ok(shared) = scope(host, app, actor) else {
-        return;
+pub(crate) async fn change_links<T, E: From<AccountError>>(
+    host: &Host,
+    actor: &Principal,
+    app: &str,
+    slots: &[&str],
+    save: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let shared = host.accounts.can_edit(app, actor)?;
+    let Ok((jobs, runtime)) = services(host) else {
+        return save.await;
     };
-    let Ok((jobs, _)) = services(host) else {
-        return;
-    };
-    let Ok(rows) = jobs.managed_hooks(app, actor.subject(), shared, Some(slot)) else {
-        return;
-    };
+    let mut rows = Vec::new();
+    for slot in slots {
+        rows.extend(
+            jobs.managed_hooks(app, actor.subject(), shared, Some(slot))
+                .map_err(|_| AccountError::Store)?,
+        );
+    }
+    let mut manual = Vec::new();
     for hook in rows {
+        let configured = runtime
+            .managed_hook_manifest(app, &hook.version)
+            .is_ok_and(|manifest| {
+                manifest
+                    .webhooks
+                    .get(&hook.name)
+                    .is_some_and(|definition| definition.setup.is_some())
+            });
+        if configured {
+            manual.push(hook);
+        } else {
+            disable_for_disconnect(host, jobs, hook).await;
+        }
+    }
+    let result = save.await?;
+    for hook in manual {
         disable_for_disconnect(host, jobs, hook).await;
     }
+    Ok(result)
 }
 
 pub(crate) async fn before_account_revoke(host: &Host, account: &str) -> Reply<()> {

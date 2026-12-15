@@ -13,6 +13,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 import { authoredChildren } from "./authored-children.mjs";
 import { dashboardSession } from "./dashboard.mjs";
+import { firstLink } from "./first-link.mjs";
+import { personalIdentities } from "./personal-identities.mjs";
 import { planRecovery } from "./plan-recovery.mjs";
 import { selectedWorkflows } from "./selected-workflows.mjs";
 
@@ -122,6 +124,7 @@ try {
   const { notes } = await call("runtap_query", { tool: app + ".list" });
   assert.deepEqual(notes.map(note => note.message), [input.message]);
   console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
+  await checkPartialAccess();
   await checkReceiptRecovery(app);
   await planRecovery({ page, origin, call });
   await selectedWorkflows({ page, origin, call, profileDatabase, restart: async () => {
@@ -129,6 +132,8 @@ try {
     await start();
   }});
   await authoredChildren({ browser, page, origin, profileDatabase });
+  await firstLink(page, origin);
+  await personalIdentities(page, origin);
   await page.clock.install();
   await checkReceipts(app);
   await checkDeadlines(app);
@@ -139,15 +144,108 @@ try {
   await rm(home, { recursive: true, force: true });
 }
 
+function cli(...args) {
+  const output = spawnSync(binary, ["--profile", join(home, "profile"), "app", ...args], {
+    env: { ...process.env, HOME: home }, encoding: "utf8",
+  });
+  assert.equal(output.status, 0, output.stderr);
+  return { rows: JSON.parse(output.stdout), after: output.stderr.match(/--after (\S+)/)?.[1] };
+}
+
+async function checkPartialAccess() {
+  const apps = ["archive", "briefing", "drafts", "minutes"];
+  for (const app of apps) cli("install", "ledger", app);
+  const request = names => call("runtap_request", { action: "access", tools: names.map(name => name + ".list") });
+  const first = await request(["briefing"]);
+  const group = await request(apps);
+  const status = () => call("runtap_status", { request_id: group.request_id });
+  const ids = group.request_id.split(".");
+  assert.equal(ids.length, 4);
+  assert.equal(ids[1], first.request_id);
+  const pending = app => ({ app, action: "access", tools: ["list"] });
+  assert.deepEqual(group.pending, apps.map(pending));
+  await page.goto(group.approval_url);
+  const decide = (tool, action) => page.getByLabel("Agent request", { exact: true })
+    .filter({ hasText: tool }).getByRole("button", { name: action + " request" }).click();
+  await decide("archive.list", "Approve");
+  await page.getByText("Request approved", { exact: true }).waitFor();
+  await decide("drafts.list", "Deny");
+  await page.getByText("Request denied", { exact: true }).waitFor();
+  setExpiry(first, Date.now() - 1000);
+  const remaining = await status();
+  assert.equal(remaining.status, "pending");
+  assert.equal(remaining.request_id, ids[3]);
+  assert.deepEqual(remaining.pending, [pending("minutes")]);
+  assert.deepEqual((await call("runtap_status", { request_id: ids[3] })).pending, [pending("minutes")]);
+  assert.equal(new URL(remaining.approval_url).searchParams.get("request"), ids[3]);
+  const outcomes = r => r.results.map(({ app, status }) => [app, status]);
+  const done = [["archive", "approved"], ["briefing", "expired"], ["drafts", "denied"]];
+  assert.deepEqual(outcomes(remaining), done);
+  assert.deepEqual(remaining.results[1].tools, ["list"]);
+  assert.deepEqual(remaining.results[2].tools, ["list"]);
+  const offline = profileDatabase("apps/briefing.sqlite3");
+  offline.exec("ALTER TABLE __runtap_app RENAME COLUMN active_digest TO unavailable");
+  try {
+    const degraded = await status();
+    assert.deepEqual(outcomes(degraded), done);
+    assert.equal(degraded.approval_url, remaining.approval_url);
+    assert.match(degraded.results[1].next, /couldn.t verify/i);
+  } finally {
+    offline.exec("ALTER TABLE __runtap_app RENAME COLUMN unavailable TO active_digest");
+    offline.close();
+  }
+  await stop();
+  await start();
+  assert.deepEqual(await status(), remaining);
+  const late = await page.request.post(origin + "/api/mcp/requests/" + first.request_id,
+    { headers: { origin }, data: { approve: true } });
+  assert.equal(late.status(), 404);
+  await page.goto(remaining.approval_url);
+  await decide("minutes.list", "Approve");
+  await page.getByText("Request approved", { exact: true }).waitFor();
+  const final = await status();
+  assert.equal(final.status, "partial");
+  assert.equal(final.pending, undefined);
+  assert.deepEqual(outcomes(final), [...done, ["minutes", "approved"]]);
+  const retry = await request(["archive", "briefing", "minutes"]);
+  assert.notEqual(retry.request_id, first.request_id);
+  assert.equal(retry.request_id.split(".").length, 1);
+  assert.deepEqual(outcomes(retry), [["archive", "approved"], ["minutes", "approved"]]);
+  assert.deepEqual(await status(), final);
+  setExpiry(first, Date.now() - 86_400_001);
+  const old = await status();
+  assert.deepEqual(outcomes(old), [done[0], [undefined, "unavailable"], done[2], ["minutes", "approved"]]);
+  assert.equal(old.results[1].request_id, first.request_id);
+  await page.goto(retry.approval_url);
+  await decide("briefing.list", "Approve");
+  await page.getByText("Request approved", { exact: true }).waitFor();
+  assert.deepEqual(await call("runtap_query", {tool:"briefing.list"}), {notes:[]});
+  const extend = () => call("runtap_request", {action:"access",tools:["archive.list","archive.record"]});
+  const extra = await extend();
+  const details = await page.request.get(origin + "/api/mcp/requests/" + extra.request_id);
+  const { review } = await details.json();
+  assert.deepEqual(review.tools, ["record"]);
+  assert.deepEqual(review.manifest.tools.map(tool => tool.name), ["record"]);
+  setExpiry(extra, Date.now() - 1000);
+  const install = await call("runtap_request", {action:"install",app:"notebook",entry:"ledger",tools:["list"]});
+  setExpiry(install, Date.now() - 1000);
+  const expired = () => call("runtap_status", {request_id: extra.request_id + "." + install.request_id});
+  const missed = await expired();
+  assert.deepEqual(missed.results[0].tools, ["record"]);
+  assert.equal(missed.results[1].entry, "ledger");
+  assert.equal(missed.results[1].app, "notebook");
+  const renewed = await extend();
+  assert.deepEqual(await expired(), missed);
+  await page.goto(renewed.approval_url);
+  await decide("archive.record", "Approve");
+  await page.getByText("Request approved", { exact: true }).waitFor();
+  assert.equal((await extend()).already_granted, true);
+  assert.deepEqual((await expired()).results[0].tools, []);
+  console.log("PASS one expired item preserved approved, denied and pending results after restart. Only the missing tool needed review.");
+}
+
 async function checkSchedulePages() {
   const app = "rotations";
-  const cli = (...args) => {
-    const output = spawnSync(binary, ["--profile", join(home, "profile"), "app", ...args], {
-      env: { ...process.env, HOME: home }, encoding: "utf8",
-    });
-    assert.equal(output.status, 0, output.stderr);
-    return { rows: JSON.parse(output.stdout), after: output.stderr.match(/--after (\S+)/)?.[1] };
-  };
   cli("install", "ledger", app);
   const create = async run_as => {
     const data = { run_as, tool: "list", input: {}, due_at: Date.now() + 3600000, every_seconds: 3600 };
