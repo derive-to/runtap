@@ -734,6 +734,7 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     let before = refreshes().await;
     read_channels(&host, "inbox", owner).await;
     assert_eq!(refreshes().await, before + 1);
+    assert_eq!(api(AUTHORIZE).await["bots"][0]["workspace"], "Acme Labs");
     let health = format!("{publishing}/health/{id}");
     let (status, verified) = host.post(&health, owner, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{verified}");

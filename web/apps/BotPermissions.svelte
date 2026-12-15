@@ -29,7 +29,8 @@
     const workspace = workspaces.size === 1 ? [...workspaces][0] : undefined;
     const name = slackConnection(account.label, service, workspace);
     const label = identity?.startsWith(name + " · ") ? identity : name;
-    return [{ id: installation, installation, account, owned, linked, health, identity, label, reconnect: linked.some(p => p.reconnect) }];
+    const split = permissions.some(p => p.account?.id === account.id && p.installation !== installation);
+    return [{ id: split ? installation : account.id, installation, account, owned, linked, health, identity, label, reconnect: linked.some(p => p.reconnect) }];
   }));
   const display = $derived(accountNames(bots));
   type Bot = typeof bots[number];
@@ -53,21 +54,18 @@
     return manifest.accounts[name].purpose ?? displayName(name);
   }
 
-  function edit(next?: Action, bot?: Bot, extra: string[] = []) {
+  function edit(next?: Action, bot?: Bot) {
     menu = undefined;
     failure = "";
     action = next;
     editing = bot?.installation;
-    checked = next === "disconnect" ? [] : [...(bot?.linked.map(p => p.name) ?? []), ...extra];
+    checked = next === "disconnect" ? [] : bot?.linked.map(p => p.name) ?? [];
   }
 
   untrack(() => {
     const requested = permissions.find(p => p.name === target && !p.account);
-    if (!bots.length) edit("connect", undefined, requested ? [requested.name] : []);
-    else if (requested) {
-      if (bots.length === 1 && bots[0].owned) edit("manage", bots[0], [requested.name]);
-      else edit("connect", undefined, [requested.name]);
-    }
+    if (!bots.length || requested) edit("connect");
+    if (requested) checked = [requested.name];
   });
   onDestroy(() => { locked = false; });
 
@@ -157,7 +155,7 @@
     {#if current && action === "disconnect"}
       <p class="text-sm leading-relaxed wrap-anywhere">Everyone using this integration will lose the permissions below for <bdi class="font-medium">{display(current)}</bdi>. The account stays saved in Connections. Other integrations won’t change.</p>
     {:else if current && action === "switch"}
-      <p class="text-sm leading-relaxed wrap-anywhere">Move the selected permissions from <bdi class="font-medium">{display(current)}</bdi> to another connection for everyone. Unchecked permissions stay here.</p>
+      <p class="text-sm leading-relaxed">Move the selected permissions for everyone. Unchecked permissions stay on the current connection.</p>
     {:else if current}
       <p class="text-sm leading-relaxed wrap-anywhere">Changes to <bdi class="font-medium">{display(current)}</bdi> apply to everyone using this integration.</p>
     {:else}
@@ -198,7 +196,7 @@
       {/if}
     {:else if checked.length}
       <BotConsent {app} {service} {path} {manifest} {permissions} {resumed} {before} {checked}
-        fixed={action === "switch" ? undefined : current?.installation} exclude={action === "switch" ? current?.installation : undefined}
+        fixed={action === "switch" ? undefined : current?.installation} switching={action === "switch" ? current : undefined}
         reconnect={action === "reconnect"} bind:locked {save} {onChanged} onError={failed}/>
     {/if}
   {/if}

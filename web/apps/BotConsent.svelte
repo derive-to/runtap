@@ -9,10 +9,11 @@
   import type { BotPermission, Failure, Manifest } from "./model";
   import AppOAuth from "./AppOAuth.svelte";
 
-  let { app, service, path, manifest, permissions, resumed, before, checked, fixed, exclude, reconnect,
+  let { app, service, path, manifest, permissions, resumed, before, checked, fixed, switching, reconnect,
     locked = $bindable(false), save, onChanged, onError }: {
     app: string; service: string; path: string; manifest: Manifest; permissions: BotPermission[]; resumed: number;
-    before: Record<string, string>; checked: string[]; fixed?: string; exclude?: string; reconnect: boolean;
+    before: Record<string, string>; checked: string[]; fixed?: string; reconnect: boolean;
+    switching?: { installation: string; id: string; label: string };
     locked?: boolean; save: (account: string, installation: string) => Promise<void>;
     onChanged: () => Promise<void>; onError: Failure;
   } = $props();
@@ -26,7 +27,7 @@
   const current = $derived(permissions.find(p => p.name === primary)?.account);
   const bots = $derived((oauth?.bots ?? []).flatMap(bot => {
     const account = oauth?.accounts.find(a => a.id === bot.account);
-    if (!account || bot.installation === exclude) return [];
+    if (!account || bot.installation === switching?.installation) return [];
     const retained = permissions.filter(p => bot.grants.includes(manifest.accounts[p.name].provider ?? ""));
     if (checked.some(name => account.grants?.includes(manifest.accounts[name].provider ?? "") && !retained.some(p => p.name === name))) return [];
     const name = slackConnection(account.label, service, bot.workspace);
@@ -37,10 +38,10 @@
       : setup !== "slack.com" && setup !== name && setup !== account.label ? setup : "";
     const label = detail ? name + " · " + detail : name;
     const grants = retained.map(p => p.name);
-    return [{...bot, id: bot.installation, retained: grants, label, covered: checked.every(name => grants.includes(name))}];
+    return [{...bot, id: split ? bot.installation : bot.account, retained: grants, label, covered: checked.every(name => grants.includes(name))}];
   }));
-  const display = $derived(accountNames(bots));
-  const single = $derived(!fixed && !exclude && bots.length === 1 ? bots[0] : undefined);
+  const display = $derived(accountNames(switching ? [switching, ...bots] : bots));
+  const single = $derived(!fixed && !switching && bots.length === 1 ? bots[0] : undefined);
   const selection = $derived(fixed ?? choice ?? (bots.length ? "choose" : ""));
   const bot = $derived(bots.find(item => item.installation === selection));
   const include = $derived([...new Set([...checked, ...(bot?.retained ?? [])])].filter(name => name !== primary).sort());
@@ -85,6 +86,9 @@
   <p role="alert">{failure}</p>
   <Button variant="outline" onclick={load}>Check again</Button>
 {:else if options}
+  {#if switching}
+    <p class="text-sm wrap-anywhere">Switch from <bdi class="font-medium">{display(switching)}</bdi></p>
+  {/if}
   {#if single}
     {#if selection === "choose"}
       {@const saved = single}
@@ -116,7 +120,7 @@
   {/if}
   {#if bot?.covered && !reconnect}
     <Button disabled={locked || pending} onclick={() => save(bot!.account, bot!.installation)}>
-      {fixed ? "Save permissions" : exclude ? "Switch connection" : "Use saved connection"}
+      {fixed ? "Save permissions" : switching ? "Switch connection" : "Use saved connection"}
     </Button>
   {:else if bot || !selection}
     {#if bot?.retained.some(name => !checked.includes(name))}

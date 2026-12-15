@@ -241,4 +241,46 @@ export async function slackConsent(origin, page, member) {
     assert.equal((await read(page, "apps/chat/accounts/" + slot)).id, original.bot);
   }
   console.log("PASS two Slack apps on one workspace stay distinct and only the selected account is linked");
+
+  await page.goto(origin + "/accounts");
+  await button(page, "Rename Team updates").click();
+  await page.getByLabel("New account name", { exact: true }).fill("Slack");
+  await button(page, "Rename").click();
+  for (const id of [original.bot, second]) await button(page, "Rename Slack · " + id.slice(0, 8)).waitFor();
+  await page.goto(access);
+  await button(page, "More actions").click();
+  await button(page, "Switch connection").click();
+  const name = id => "Acme Labs · " + id.slice(0, 8);
+  await connections.waitFor();
+  await page.getByText(name(original.bot), { exact: true }).waitFor();
+  assert.deepEqual(await connections.locator("option").allTextContents(), ["Choose a connection", name(second), "Connect another"]);
+  await connections.selectOption({label: name(second)});
+  await capture(page, "switch-same-name");
+  await button(page, "Switch connection").click();
+  await button(page, "Manage permissions").waitFor();
+  for (const slot of ["slack", "publishing", "reactions"]) {
+    assert.equal((await read(page, "apps/chat/accounts/" + slot)).id, second);
+  }
+  await disconnect();
+  await connections.waitFor();
+  for (const id of [original.bot, second]) await connections.selectOption({label: name(id)});
+  await capture(page, "same-name");
+  console.log("PASS identically named Slack connections keep the same reference during switching and reuse as in Connections");
+  for (const title of ["Post and edit messages", "Add reactions"]) {
+    await permissions.getByRole("checkbox", { name: title }).uncheck();
+  }
+  await use.click();
+  await button(page, "Manage permissions").waitFor();
+  assert.equal((await read(page, "apps/chat/accounts/slack")).id, second);
+  await page.goto(access + "&purpose=publishing");
+  await connections.waitFor();
+  assert.equal(await connections.inputValue(), "choose");
+  await connections.selectOption({label: name(original.bot)});
+  await capture(page, "missing-permission");
+  await use.click();
+  await button(page, "Manage permissions").first().waitFor();
+  assert.equal((await read(page, "apps/chat/accounts/slack")).id, second);
+  assert.equal((await read(page, "apps/chat/accounts/publishing")).id, original.bot);
+  assert.equal(await read(page, "apps/chat/accounts/reactions"), null);
+  console.log("PASS a missing permission can reuse a second connection without moving existing permissions");
 }
