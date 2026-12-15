@@ -100,9 +100,11 @@ export async function slackConsent(origin, page, member) {
   await button(page, "More actions").click();
   await button(page, "Switch connection").waitFor();
   await button(page, "Reconnect").waitFor();
-  await button(page, "Disconnect").click();
-  await button(page, "Disconnect Slack").waitFor();
-  await capture(page, "disconnect");
+  await button(page, "Unlink account").click();
+  await page.getByRole("heading", { name: "Unlink account?", exact: true }).waitFor();
+  await button(page, "Unlink account").waitFor();
+  await page.getByText("The account stays saved in Runtap.", { exact: false }).waitFor();
+  await capture(page, "unlink");
   await button(page, "Cancel").click();
   assert.deepEqual(await linked([...initial, "Add reactions"]), original);
   assert.equal(new URL(page.url()).searchParams.get("purpose"), "slack");
@@ -125,16 +127,18 @@ export async function slackConsent(origin, page, member) {
   console.log("PASS one Slack bot and setup, two reviewed consents, three editor-managed permissions");
 
   const all = [...initial, "Add reactions"];
-  async function disconnect() {
+  async function unlink() {
     await button(page, "More actions").click();
-    await button(page, "Disconnect").click();
-    await button(page, "Disconnect Slack").click();
+    await button(page, "Unlink account").click();
+    await page.getByRole("heading", { name: "Unlink account?", exact: true }).waitFor();
+    await button(page, "Unlink account").click();
     for (const title of all) await choose(title);
     for (const slot of ["slack", "publishing", "reactions"]) {
       assert.equal(await read(page, "apps/chat/accounts/" + slot), null);
     }
   }
-  await disconnect();
+  await unlink();
+  assert.ok((await read(page, "accounts")).some(account => account.id === original.bot));
   const use = button(page, "Use saved connection");
   await use.waitFor();
   await page.getByText("Acme Labs", { exact: true }).waitFor();
@@ -217,7 +221,7 @@ export async function slackConsent(origin, page, member) {
   console.log("PASS bot renewal and administrator handoff exclude an unrelated Slack app with an identical callback");
 
   await page.goto(access);
-  await disconnect();
+  await unlink();
   await button(page, "Connect another").click();
   await page.getByLabel("Connection name", { exact: true }).fill("Team updates");
   await button(page, "Connect Slack").click();
@@ -228,7 +232,7 @@ export async function slackConsent(origin, page, member) {
   await page.getByRole("heading", { name: "Acme Labs · Team updates", exact: true }).waitFor();
   const second = (await read(page, "apps/chat/accounts/slack")).id;
   assert.notEqual(second, original.bot);
-  await disconnect();
+  await unlink();
   const connections = page.getByRole("combobox", { name: "Slack connection", exact: true });
   assert.equal(await connections.inputValue(), "choose");
   assert.equal(await use.count(), 0);
@@ -261,7 +265,7 @@ export async function slackConsent(origin, page, member) {
   for (const slot of ["slack", "publishing", "reactions"]) {
     assert.equal((await read(page, "apps/chat/accounts/" + slot)).id, second);
   }
-  await disconnect();
+  await unlink();
   await connections.waitFor();
   for (const id of [original.bot, second]) await connections.selectOption({label: name(id)});
   await capture(page, "same-name");

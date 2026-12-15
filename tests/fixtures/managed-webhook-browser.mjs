@@ -92,7 +92,7 @@ try {
   assert.equal((await deliver(signature)).status, 200);
   const rows = await request("POST", app + "/tools/deliveries", {}, 200);
   assert.deepEqual(rows, [{ message: "manual signed record" }]);
-  await access.getByRole("button", { name: "Unlink Separate identity" }).click();
+  await access.getByRole("button", { name: "Unlink account Separate identity" }).click();
   await access.getByText("Currently linked · Fixture account", { exact: true }).waitFor();
   assert.equal((await linked()).id, account.id);
   await access.close();

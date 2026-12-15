@@ -264,15 +264,17 @@ export async function teamConsent(origin, admin, alice, morgan) {
   assert.doesNotMatch(JSON.stringify(current), /Morgan only|private input|work:read/);
   const impact = "/api/accounts/" + first + "/impact";
   assert.equal(await morgan.evaluate(async path => (await fetch(path)).status, impact), 404);
-  await button(alice, "Disconnect Team Inbox").click();
+  await button(alice, "Remove account Team Inbox").click();
   const preview = alice.getByRole("dialog");
   await text(preview, "team-report").waitFor();
   await text(preview, "team-inbox").waitFor();
   await text(preview, "My inbox check").waitFor();
   assert.match(await preview.innerText(), /Personal/);
   assert.doesNotMatch(await preview.innerText(), /first-fixture-user|second-fixture-user|work:read/);
-  await button(preview, "Disconnect").click();
-  await button(alice, "Disconnect Team Inbox").waitFor({ state: "detached" });
+  await preview.getByRole("heading", { name: "Remove Team Inbox from Runtap?", exact: true }).waitFor();
+  await capture(alice, "remove-account", 390);
+  await button(preview, "Remove account").click();
+  await button(alice, "Remove account Team Inbox").waitFor({ state: "detached" });
   assert.deepEqual(await read(alice, "accounts"), []);
   for (const app of ["team-report", "team-inbox"]) {
     assert.equal(await read(alice, "apps/" + app + "/accounts/work"), null);
@@ -288,7 +290,7 @@ export async function teamConsent(origin, admin, alice, morgan) {
   await whoami(alice, "first-fixture-user");
   assert.equal(await read(alice, "apps/team-report/accounts/work"), null);
   assert.equal((await read(admin, "provider-oauth/clients")).clients.length, 1);
-  console.log("PASS removing setup eligibility blocks new consent, disconnect clears both links, a fresh connection leaves other links untouched");
+  console.log("PASS removing setup eligibility blocks new consent, removal clears both links, a fresh connection leaves other links untouched");
 
   await admin.goto(origin + "/accounts");
   await text(admin, "Provider setup").click();

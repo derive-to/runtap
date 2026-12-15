@@ -105,7 +105,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     const link = async (label) => {
       await page.getByLabel("Add a connected account").selectOption({ label });
       await page.getByRole("button", { name: "Link account", exact: true }).click();
-      await page.getByRole("button", { name: "Unlink " + label, exact: true }).waitFor();
+      await page.getByRole("button", { name: "Unlink account " + label, exact: true }).waitFor();
     };
     await page.goto(access);
     const slot = page.getByLabel("Account purpose", { exact: true });
@@ -254,12 +254,12 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     const other = await page.context().newPage();
     await other.goto(access);
     await other.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Board · Shared" });
-    const unlink = other.getByRole("button", { name: "Unlink Team", exact: true });
+    const unlink = other.getByRole("button", { name: "Unlink account Team", exact: true });
     await unlink.click();
     await unlink.waitFor({ state: "detached" });
     await other.getByLabel("Add a connected account").selectOption({ label: "Personal" });
     await other.getByRole("button", { name: "Link account", exact: true }).click();
-    await other.getByRole("button", { name: "Unlink Personal", exact: true }).waitFor();
+    await other.getByRole("button", { name: "Unlink account Personal", exact: true }).waitFor();
     await other.close();
     const decision = await change(id);
     console.log("After shared identity switched, approval HTTP", decision);

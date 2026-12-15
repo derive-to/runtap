@@ -18,7 +18,7 @@
   let dialog = $state<HTMLDialogElement>();
   let account = $state<Account>();
   let name = $state("");
-  let edit = $state<"Rename" | "Replace token" | "Disconnect">("Rename");
+  let edit = $state<"Rename" | "Replace token" | "Remove account">("Rename");
   let value = $state("");
   let error = $state("");
   let busy = $state(false);
@@ -66,7 +66,7 @@
     busy = true;
     error = "";
     try {
-      if (edit === "Disconnect") await api(path, "DELETE");
+      if (edit === "Remove account") await api(path, "DELETE");
       else if (edit === "Rename") await api(path, "PUT", { label: value.trim() });
       else {
         const token = value;
@@ -74,7 +74,7 @@
         await api(path, "PUT", { token });
       }
       if (signal.aborted) return;
-      session.message = edit === "Disconnect" ? "Account disconnected." : edit === "Rename" ? "Account renamed." : "Token replaced.";
+      session.message = edit === "Remove account" ? "Account removed from Runtap." : edit === "Rename" ? "Account renamed." : "Token replaced.";
       try { await onSaved(account); } finally { dialog?.close(); }
     } catch (cause) {
       if (signal.aborted) return;
@@ -87,12 +87,16 @@
 <Dialog bind:ref={dialog} aria-labelledby="account-edit-title" oncancel={e => { if (busy) e.preventDefault(); }} onclose={closed}>
   {#if account}
     <form method="post" onsubmit={save}>
-      <h2 id="account-edit-title">{edit === "Replace token" ? "Replace token for" : edit} <bdi>{name}</bdi>{edit === "Disconnect" ? "?" : ""}</h2>
+      <h2 id="account-edit-title">
+        {#if edit === "Remove account"}Remove <bdi>{name}</bdi> from Runtap?
+        {:else}{edit === "Replace token" ? "Replace token for" : "Rename"} <bdi>{name}</bdi>{/if}
+      </h2>
       {#if edit === "Rename"}
         <Label>New account name<Input required maxlength={160} bind:value /></Label>
       {:else}
-        {#if edit === "Disconnect"}
-          <p>Disconnecting removes this account from all linked apps. Work that depends on it may stop.</p>
+        {#if edit === "Remove account"}
+          <p>All linked apps and integrations will lose access to this account. Automations that use it may stop.</p>
+          {#if account.oauth}<p class="muted">To revoke consent as well, use the provider’s settings.</p>{/if}
         {:else}
           <p>Use a token for the same identity at <strong>{account.provider.split("#")[0]}</strong>. All linked apps will use it. Scheduled runs may need approval again.</p>
         {/if}
@@ -147,7 +151,7 @@
       <p class="tool-error" role="status">{error}</p>
       <div class="actions justify-end pt-2 max-sm:[&>button]:flex-1">
         <Button variant="outline" type="button" disabled={busy} onclick={() => dialog?.close()}>Cancel</Button>
-        <Button variant={edit === "Disconnect" ? "destructive" : "default"} type="submit" {disabled}>{edit}</Button>
+        <Button variant={edit === "Remove account" ? "destructive" : "default"} type="submit" {disabled}>{edit}</Button>
       </div>
     </form>
   {/if}

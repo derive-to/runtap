@@ -118,6 +118,12 @@ try {
     await page.getByLabel("Provider access token", { exact: true }).fill("browser-fixture-token");
     await page.getByRole("button", { name: "Save token account" }).click();
     await page.getByRole("button", { name: "Save account link" }).click();
+    await page.getByText("Account link updated.", { exact: true }).waitFor();
+    const picker = page.getByLabel("Connected account", { exact: true });
+    await picker.selectOption({ label: "No account" });
+    await page.getByRole("button", { name: "Unlink account", exact: true }).waitFor();
+    await picker.selectOption({ label: "Browser URL token" });
+    assert.ok(await page.getByRole("button", { name: "Save account link", exact: true }).isDisabled());
     await page.getByRole("button", { name: "Tools", exact: true }).click();
     await page.getByRole("button", { name: "Run tool", exact: true }).click();
     await page.getByText("path-token fixture", { exact: true }).waitFor();
@@ -128,16 +134,16 @@ try {
     await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     const accounts = page.getByRole("list", { name: "Linked accounts" });
     await accounts.getByText("Signed in as Owner A", { exact: true }).waitFor();
-    await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
     await page.getByLabel("Add a connected account").selectOption({ label: "Browser" });
     await page.getByRole("button", { name: "Link account", exact: true }).click();
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
     await page.goto(access);
     await page.getByLabel("Account purpose", { exact: true }).selectOption({ label: "Personal account" });
     await accounts.getByText("Signed in as Browser", { exact: true }).waitFor();
-    await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).click();
-    await accounts.getByRole("button", { name: "Unlink Browser", exact: true }).waitFor({ state: "detached" });
-    await accounts.getByRole("button", { name: "Unlink Owner B" }).waitFor();
+    await accounts.getByRole("button", { name: "Unlink account Browser", exact: true }).click();
+    await accounts.getByRole("button", { name: "Unlink account Browser", exact: true }).waitFor({ state: "detached" });
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).waitFor();
     console.log("Chromium added a third personal link, showed its authenticated identity, reopened the app and removed that link while keeping the other two.");
 
     await page.setViewportSize({ width: 360, height: 800 });
@@ -152,7 +158,7 @@ try {
     await page.reload();
     await accounts.getByRole("button", { name: "Make Owner B default" }).click();
     await row("Owner B").getByText("Default", { exact: true }).waitFor();
-    await accounts.getByRole("button", { name: "Unlink Owner B" }).click();
+    await accounts.getByRole("button", { name: "Unlink account Owner B" }).click();
     await page.getByText("No default account.", { exact: false }).waitFor();
     await accounts.getByRole("button", { name: "Make Rejected default" }).click();
     await page.getByText("Currently linked · Rejected", { exact: true }).waitFor();

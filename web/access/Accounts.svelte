@@ -206,7 +206,7 @@
             {#if tokenAccount}
               <Button size="sm" variant="outline" aria-label={`Replace token for ${name}`} onclick={() => editor.open(account, name, "Replace token")}>Replace token</Button>
             {/if}
-            <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label={`Disconnect ${name}`} onclick={() => editor.open(account, name, "Disconnect")}>Disconnect</Button>
+            <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label={`Remove account ${name}`} onclick={() => editor.open(account, name, "Remove account")}>Remove account</Button>
           </div>
         </li>
       {/each}

@@ -28,7 +28,7 @@ which identity an authorized agent uses. Review
 [personal account access for each agent](mcp-connection-accounts.md#edit-account-access)
 and ask an editor to change a shared account.
 
-If a call fails, [check the linked account](provider-oauth.md#repair-or-disconnect-an-account).
+If a call fails, [check the linked account](provider-oauth.md#repair-unlink-or-remove-an-account).
 For a pasted token, use **Replace token** only for the same identity.
 
 Before approving a call, check the requester, accounts, destinations and

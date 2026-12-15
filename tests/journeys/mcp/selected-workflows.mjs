@@ -248,7 +248,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     assert.ok(await preview.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
     if (evidence) await preview.screenshot({path: evidence + "/replace-token-impact.png"});
     await preview.getByRole("button", { name: "Cancel", exact: true }).click();
-    await page.getByRole("button", { name: "Disconnect Team", exact: true }).click();
+    await page.getByRole("button", { name: "Remove account Team", exact: true }).click();
     await preview.getByText("Shared · board", { exact: true }).waitFor();
     assert.match(await preview.innerText(), /everyone who uses/);
     await preview.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -593,7 +593,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
   assert.equal(await picker.inputValue(), "");
   await picker.selectOption({ label: "Work" });
   await page.getByRole("button", { name: "Link account", exact: true }).click();
-  await page.getByRole("button", {name:"Unlink Work"}).waitFor();
+  await page.getByRole("button", {name:"Unlink account Work"}).waitFor();
   await page.goBack();
   await digestRow.getByRole("button", { name: "Review run input" }).waitFor();
   assert.equal((await api(delayedPath + "/approval")).token, before.token);

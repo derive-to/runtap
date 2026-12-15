@@ -91,7 +91,7 @@ permission sets become private.
   you remove the setup. Ask members to reconnect each affected purpose
   before retiring the old credentials at the provider.
 
-## Repair or disconnect an account
+## Repair, unlink or remove an account
 
 If a tool fails, follow **Fix account access** or **Check account links**.
 Use **Check connection** when available. To renew access, expand
@@ -102,11 +102,14 @@ If setup changed during sign-in, reopen the integration and review the
 current permissions. If the provider returned extra permissions, ask your
 administrator to check what the integration requested.
 
-To unlink one purpose, choose **No account** and **Save account link**, or
-**Unlink** for a list of accounts. To remove an account from all linked apps
-and automations, open **Connections → Integrations** and select **Disconnect**
-under **Connected accounts**. Revoke consent at the provider to invalidate
-its tokens.
+- **Unlink account** stops an app or integration from using the account.
+  On Slack, open **More actions → Unlink account**. If an app shows an account
+  picker, choose **No account** first. The account stays saved in Runtap and
+  other apps keep their access.
+- **Remove account** deletes the saved account from Runtap. Open
+  **Connections → Integrations → Connected accounts**, choose **Remove account**
+  and review the affected apps and schedules before confirming.
+  To revoke the provider’s authorization too, use the provider’s settings.
 
 ## Use automatic registration or your own client
 

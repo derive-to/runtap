@@ -275,7 +275,7 @@
             <p>{#if previous.name}<bdi>{previous.name}</bdi>{" · "}{/if}{cadence(previous)}</p>
             {#each previous.steps ?? [] as step}
               {#each step.accounts ?? [] as account}
-                <p><bdi>{step.app_name || step.app_id}</bdi> · <bdi>{account.label || "Account unavailable"}</bdi>{account.change === "replace" ? " · Credentials changed" : account.change ? " · Disconnected" : ""}</p>
+                <p><bdi>{step.app_name || step.app_id}</bdi> · <bdi>{account.label || "Account unavailable"}</bdi>{account.change === "replace" ? " · Credentials changed" : account.change ? " · Needs original account link" : ""}</p>
               {/each}
             {/each}
           </div>

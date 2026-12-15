@@ -17,7 +17,7 @@
     resumed: number; locked?: boolean; onChanged: () => Promise<void>; onReset: () => void; onError: Failure;
   } = $props();
 
-  type Action = "manage" | "connect" | "switch" | "reconnect" | "disconnect" | "check";
+  type Action = "manage" | "connect" | "switch" | "reconnect" | "unlink" | "check";
   const path = $derived(appPath(app) + "/accounts");
   const bots = $derived(permissions.flatMap(({ installation, account, owned }, index) => {
     if (!account || !installation || permissions.findIndex(p => p.installation === installation) !== index) return [];
@@ -60,7 +60,7 @@
     failure = "";
     action = next;
     editing = bot?.installation;
-    checked = next === "disconnect" ? [] : bot?.linked.map(p => p.name) ?? [];
+    checked = next === "unlink" ? [] : bot?.linked.map(p => p.name) ?? [];
   }
 
   untrack(() => {
@@ -85,7 +85,7 @@
     try {
       await api(path, "PUT", { version: manifest.digest, account_id: account, bot }, signal);
       if (signal.aborted) return;
-      session.message = checked.length ? "Slack permissions saved." : "Slack disconnected. The account stays saved in Connections.";
+      session.message = checked.length ? "Slack permissions saved." : "Account unlinked. It’s still saved in Runtap.";
       if (target && removing.some(p => p.name === target)) onReset();
       await onChanged();
     } catch (error) { failed(error); }
@@ -127,7 +127,7 @@
               {#if permissions.some(p => !p.account)}
                 <Button variant="ghost" onclick={() => edit("connect")}>Connect another</Button>
               {/if}
-              <Button variant="ghost" class="text-destructive hover:text-destructive" onclick={() => edit("disconnect", bot)}>Disconnect</Button>
+              <Button variant="ghost" class="text-destructive hover:text-destructive" onclick={() => edit("unlink", bot)}>Unlink account</Button>
             </div>
           {/if}
         </div>
@@ -144,7 +144,7 @@
 {:else}
   <div class="flex items-center justify-between gap-2">
     <h3>{action === "connect" ? "Shared Slack connection" : action === "switch" ? "Switch connection" : action === "check" ? "Connection status"
-      : action === "disconnect" ? "Disconnect Slack?" : action === "reconnect" ? "Reconnect Slack" : "Manage permissions"}</h3>
+      : action === "unlink" ? "Unlink account?" : action === "reconnect" ? "Reconnect Slack" : "Manage permissions"}</h3>
     {#if bots.length}
       <Button variant="ghost" disabled={locked} onclick={() => edit()}>{action === "check" ? "Done" : "Cancel"}</Button>
     {/if}
@@ -153,8 +153,8 @@
     <AccountHealth path={path + "/" + encodeURIComponent(current.health.name)}
       account={{...current.account, oauth:true}} verify {onChanged} onError={failed} reconnect={() => edit("reconnect", current)}/>
   {:else}
-    {#if current && action === "disconnect"}
-      <p class="text-sm leading-relaxed wrap-anywhere">Everyone using this integration will lose the permissions below for <bdi class="font-medium">{display(current)}</bdi>. The account stays saved in Connections. Other integrations won’t change.</p>
+    {#if current && action === "unlink"}
+      <p class="text-sm leading-relaxed wrap-anywhere">Everyone using this integration will lose the permissions below for <bdi class="font-medium">{display(current)}</bdi>. The account stays saved in Runtap. Other apps keep their access.</p>
     {:else if current && action === "switch"}
       <p class="text-sm leading-relaxed">Move the selected permissions for everyone. Unchecked permissions stay on the current connection.</p>
     {:else if current}
@@ -162,7 +162,7 @@
     {:else}
       <p class="text-sm leading-relaxed text-muted-foreground">Choose what everyone with access can do through the Slack app.</p>
     {/if}
-    {#if current && (action === "disconnect" || action === "reconnect")}
+    {#if current && (action === "unlink" || action === "reconnect")}
       {@render details(current.linked)}
     {:else}
       <ul class="divide-y border-y" aria-label="Slack permissions">
@@ -186,14 +186,14 @@
     {#if checked.some(name => manifest.replacements?.includes(name))}
       <p role="status">Choosing a connection replaces earlier links that don’t match this version. Your saved accounts stay in Connections.</p>
     {/if}
-    {#if action === "disconnect"}
-      <Button variant="destructive" disabled={locked} onclick={() => save(null, null)}>Disconnect Slack</Button>
+    {#if action === "unlink"}
+      <Button variant="destructive" disabled={locked} onclick={() => save(null, null)}>Unlink account</Button>
     {:else if action === "manage" && current && !adding.length}
       {#if checked.length}
         {#if removing.length}<p class="text-sm text-muted-foreground">Turning off a permission in Runtap keeps the app’s access in Slack.</p>{/if}
         <Button disabled={locked || !removing.length} onclick={() => save(current!.account.id, current!.installation)}>Save permissions</Button>
       {:else}
-        <Button variant="outline" onclick={() => edit("disconnect", current)}>Disconnect…</Button>
+        <Button variant="outline" onclick={() => edit("unlink", current)}>Unlink account…</Button>
       {/if}
     {:else if checked.length}
       <BotConsent {app} {service} {path} {manifest} {permissions} {resumed} {before} {checked}

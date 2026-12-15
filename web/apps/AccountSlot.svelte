@@ -136,7 +136,10 @@
       await api(path, "PUT", { ...data, version, expected_link: expectedLink }, signal);
       if (signal.aborted) return;
       await changed(check);
-      if (!signal.aborted && !failed) session.message = "Account link updated.";
+      if (!signal.aborted && !failed) {
+        session.message = "unlink" in data || ("account" in data && data.account === null)
+          ? "Account unlinked. It’s still saved in Runtap." : "Account link updated.";
+      }
     } catch (error) {
       linkError(error);
     } finally { if (!signal.aborted) locked = false; }
@@ -234,7 +237,7 @@
               {#if personal && account.alternative}
                 <Button variant="outline" type="button" aria-label={`Make ${display(account)} default`} disabled={locked || loading || stale} onclick={() => update({ default: account.id })}>Make default</Button>
               {/if}
-              <Button variant="outline" type="button" aria-label={`Unlink ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink</Button>
+              <Button variant="outline" type="button" aria-label={`Unlink account ${display(account)}`} disabled={locked || loading || stale} onclick={() => update({ unlink: account.id })}>Unlink account</Button>
             </div>
           </div>
           {@render health(account)}
@@ -263,7 +266,12 @@
   {:else if !loading && !stale && selected !== current && primary}
     <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(primary)}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
   {/if}
-  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>{definition.many ? "Link account" : addSaved || multiple ? "Add account" : "Save account link"}</Button>
+  <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>
+    {#if current && !selected}Unlink account
+    {:else if definition.many}Link account
+    {:else if addSaved || multiple}Add account
+    {:else}Save account link{/if}
+  </Button>
   </form>
   {/if}
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load(undefined, true)}>Retry account lookup</Button>{/if}
