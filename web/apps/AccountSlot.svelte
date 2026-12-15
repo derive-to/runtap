@@ -66,6 +66,9 @@
     status = "";
     let linksLoaded = false;
     try {
+      const discovery = definition.oauth
+        ? api<OAuth>(path + "/authorize", "GET", undefined, read).catch((error: unknown) => ({ error }))
+        : undefined;
       const [saved, links] = await Promise.all([
         api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, read),
         api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, read),
@@ -82,9 +85,10 @@
       verify = check;
       if (check) healthRevision++;
       loading = false;
-      if (definition.oauth) {
-        const options = await api<OAuth>(path + "/authorize", "GET", undefined, read);
+      if (discovery) {
+        const options = await discovery;
         if (read.aborted) return;
+        if ("error" in options) throw options.error;
         if (options.version !== version) {
           stale = true;
           throw new RequestError(409, "This app changed. Review the current account and permissions before connecting.");
@@ -269,7 +273,9 @@
   {/if}
   {#if failed}<Button variant="outline" type="button" id="retry-account-link" onclick={() => load(undefined, true)}>Retry account lookup</Button>{/if}
   <p id="account-link-status" class="text-sm empty:hidden" role="status">{status}</p>
-  {#if !loading && (!definition.oauth || oauth)}
+  {#if !loading && !failed && definition.oauth && !oauth}
+    <p role="status" class="text-sm text-muted-foreground">Checking connection options…</p>
+  {:else if !loading && (!definition.oauth || oauth)}
     <details hidden={stale || failed} class={collapsible ? "border-t pt-2" : ""} open={!collapsible || adding}
       ontoggle={event => { if (collapsible) adding = event.currentTarget.open; }}>
       <summary class:hidden={!collapsible}>
