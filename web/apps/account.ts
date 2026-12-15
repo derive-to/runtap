@@ -10,6 +10,7 @@ export function connectionLabel({linked, total, reconnect, optional}: NonNullabl
 }
 
 export type AccountLink = { id: string; label: string; alternative?: boolean };
+export type BotEdit = { before: Record<string, string>; enabled: string[]; installation: string | null };
 export type Account = AccountLink & { provider: string; oauth: boolean; grants?: string[] };
 export type OAuth = {
   version: string;
@@ -22,7 +23,7 @@ export type OAuth = {
   grant: string;
   scopes: string[];
   accounts: Account[];
-  bots?: {account: string; grants: string[]; clients: string[]}[];
+  bots?: {installation: string; account: string; grants: string[]; clients: string[]}[];
   token_endpoint?: string;
   server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
   discovered?: boolean;

@@ -71,6 +71,8 @@ pub(crate) struct BotPermission {
     name: String,
     #[serde(flatten)]
     linked: Option<LinkedBot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
     reconnect: bool,
 }
 
@@ -177,6 +179,7 @@ impl Requirements {
             }
             result.total += 1;
             let mut linked = None;
+            let mut identity = None;
             let ids = if result.optional {
                 linked = accounts.linked_bot(app, actor, &slot)?;
                 linked.iter().map(|link| link.account.id.clone()).collect()
@@ -209,6 +212,11 @@ impl Requirements {
                         };
                         match accounts.account_health(&check) {
                             Ok(Some(health))
+                                if result.optional && health.state == HealthState::Healthy =>
+                            {
+                                identity = health.display_name;
+                            }
+                            Ok(Some(health))
                                 if matches!(
                                     health.state,
                                     HealthState::Rejected | HealthState::MissingPermissions
@@ -234,6 +242,7 @@ impl Requirements {
                 result.bot.push(BotPermission {
                     name: name.clone(),
                     linked,
+                    identity,
                     reconnect: state == Reconnect,
                 });
             }

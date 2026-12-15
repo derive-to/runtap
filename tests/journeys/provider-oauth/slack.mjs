@@ -37,16 +37,22 @@ export async function slackConsent(origin, page, member) {
     await approve.click();
     await page.getByText("Your account is connected.", { exact: true }).waitFor();
     await page.getByRole("link", { name: "Return to app access" }).click();
-    await page.getByText("Connected · Slack", { exact: true }).waitFor();
+    await button(page, "Manage permissions").waitFor();
+    await page.getByText("Connected", { exact: true }).first().waitFor();
   }
 
-  async function linked(titles) {
-    for (const title of titles) await button(permissions, "Manage " + title).waitFor();
+  async function linked(titles, grants = titles.length) {
+    await button(page, "Manage permissions").waitFor();
+    assert.equal(await button(page, "More actions").count(), 1);
+    for (const title of titles) await permissions.getByText(title, { exact: true }).waitFor();
+    assert.equal(await permissions.getByRole("listitem").count(), titles.length);
+    assert.equal(await permissions.getByRole("button").count(), 0);
+    assert.equal(await permissions.getByRole("checkbox").count(), 0);
     const accounts = await read(page, "accounts");
     assert.equal(accounts.length, 1);
     const [bot] = accounts;
     assert.equal(bot.label, "Slack");
-    assert.equal(bot.grants.length, titles.length);
+    assert.equal(bot.grants.length, grants);
     for (const slot of ["slack", "publishing", "reactions"]) {
       const link = await read(page, "apps/chat/accounts/" + slot);
       if (slot === "reactions" && titles.length === 2) assert.equal(link, null);
@@ -71,15 +77,33 @@ export async function slackConsent(origin, page, member) {
   const original = await linked(initial);
   await capture(page, "connected");
 
+  await button(page, "Manage permissions").click();
   await choose("Add reactions");
-  await page.getByRole("combobox", { name: "Account", exact: true }).selectOption({ label: "Slack" });
   await button(page, "Review bot setup").click();
+  assert.equal(await page.getByRole("combobox", { name: "Account", exact: true }).count(), 0);
   await button(form, "Save setup").waitFor();
   assert.equal(await form.getByLabel("Client secret", { exact: true }).count(), 0);
   await button(form, "Save setup").click();
   await connect([...scopes, "reactions:write"].sort(), "Update Slack access", "upgrade");
   assert.deepEqual(await linked([...initial, "Add reactions"]), original);
   await capture(page, "expanded");
+  await button(page, "Manage permissions").click();
+  await permissions.getByRole("checkbox", { name: "Add reactions" }).uncheck();
+  await capture(page, "edit");
+  await button(page, "Save permissions").click();
+  assert.deepEqual(await linked(initial, 3), original);
+  await button(page, "Manage permissions").click();
+  await choose("Add reactions");
+  await button(page, "Save permissions").click();
+  assert.deepEqual(await linked([...initial, "Add reactions"]), original);
+  await button(page, "More actions").click();
+  await button(page, "Switch bot").waitFor();
+  await button(page, "Reconnect").waitFor();
+  await button(page, "Disconnect").click();
+  await button(page, "Disconnect bot").waitFor();
+  await capture(page, "disconnect");
+  await button(page, "Cancel").click();
+  assert.deepEqual(await linked([...initial, "Add reactions"]), original);
 
   await member.goto(access + "&purpose=slack");
   await member.getByText("Ask an app editor to check the shared account.", { exact: true }).waitFor();

@@ -64,15 +64,14 @@
   </NativeSelect>
 {/snippet}
 
-{#snippet account(current: [string, Slot], checked?: string[])}
+{#snippet account(current: [string, Slot])}
   {#if manifest}
     {@const [key, definition] = current}
     {#key JSON.stringify([key, manifest.digest])}
       <AccountSlot {resumed} replacement={manifest.replacements?.includes(key)} version={manifest.digest} path={appPath(app.id) + "/accounts/" + encodeURIComponent(key)}
         name={names[slots.indexOf(current)]} service={app.name ?? manifest.name ?? app.id}
         request={new URL("/apps?" + new URLSearchParams({ app: app.id, view: "access", purpose: key }), location.origin).href}
-        setup={app.integration && !checked ? setup : undefined} {definition}
-        bot={checked ? {checked, accounts:manifest.accounts, link:manifest.bot?.find(p => p.name === key)?.account} : undefined}
+        setup={app.integration ? setup : undefined} {definition}
         bind:locked {onChanged} {onError}/>
     {/key}
   {/if}
@@ -108,8 +107,9 @@
           <Button variant="outline" onclick={onReset}>Back to permissions</Button>
         {/await}
       {:else if manifest.bot}
-        {#key JSON.stringify([manifest.digest, target, manifest.bot])}
-          <BotPermissions permissions={manifest.bot} {slots} {target} {locked} {account}/>
+        {#key JSON.stringify([manifest.digest, target, manifest.bot.map(p => [p.name, p.installation, p.owned])])}
+          <BotPermissions app={app.id} service={app.name ?? manifest.name ?? app.id} {manifest}
+            permissions={manifest.bot} {target} {resumed} bind:locked {onChanged} {onError}/>
         {/key}
       {:else}
         <h3>{slot[1].scope === "app" ? "Shared account" : "Personal account"}</h3>
@@ -150,8 +150,8 @@
   {/if}
   {#if app.owned}
     {#if app.integration && slot}
-      <details bind:open={sharing} class="group border-t pt-3">
-        <summary>Sharing and permissions</summary>
+      <details bind:open={sharing} class="group max-w-3xl border-t pt-3">
+        <summary>{manifest?.bot ? "Who can use this integration" : "Sharing and permissions"}</summary>
         {#if sharing}<Sharing path={appPath(app.id)} {onError} />{/if}
       </details>
     {:else}

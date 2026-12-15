@@ -11,11 +11,11 @@
   import { api } from "../api";
   import { session, pageSignal } from "../session.svelte";
   import type { Failure } from "./model";
-  import type { Account, AccountLink, OAuth } from "./account";
+  import type { Account, AccountLink, BotEdit, OAuth } from "./account";
 
-  let { path, name, purpose, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError, include, pending }: {
+  let { path, name, purpose, service, request, refresh, setup, target = $bindable(), locked = $bindable(false), options, display, linked, many, shared, onConnected, onError, include, bot, pending = false }: {
     path: string; name: string; purpose?: string; service: string; request: string; refresh: () => Promise<void>; setup?: string; target: string; locked?: boolean; options: OAuth; display: (account: AccountLink) => string;
-    linked: AccountLink[]; many?: boolean; shared: boolean; include?: string[]; pending: boolean;
+    linked: AccountLink[]; many?: boolean; shared: boolean; include?: string[]; bot?: BotEdit; pending?: boolean;
     onConnected: (id: string) => Promise<void>; onError: Failure;
   } = $props();
   const machine = $derived(options.grant === "client_credentials");
@@ -55,6 +55,7 @@
       const result = await api<{ authorization_url: string } | { account: Account }>(path, "POST", {
         version: options.version,
         include,
+        bot,
         configuration: options.configuration,
         return_tool: new URLSearchParams(location.search).get("tool"),
         expected_link: reviewed?.id ?? "",
@@ -137,7 +138,7 @@
         <p role="status" class="text-sm">{existing ? "Reconnecting keeps your current links." : "Approve this account on each agent connection that needs it."}</p>
       {:else if many && target && !reviewed}
         <p role="status">Connecting adds this account {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
-      {:else if current && target !== current.id}
+      {:else if !bot && current && target !== current.id}
         <p role="status">Connecting {target ? "the selected account" : "a new account"} replaces <bdi>{display(current)}</bdi> {shared ? "for everyone using this app" : "for your calls in this app"}.</p>
       {/if}
       <div class="actions">
@@ -198,6 +199,6 @@
 {/snippet}
 
 {#snippet accountName()}
-  <Label for="custom-oauth-label">New account name</Label>
-  <Input id="custom-oauth-label" placeholder={options.accounts.length ? "e.g. Work or Personal" : service} required autocomplete="off" maxlength={160} bind:value={label} />
+  <Label for="custom-oauth-label">{bot ? "Bot name" : "New account name"}</Label>
+  <Input id="custom-oauth-label" placeholder={bot ? "e.g. Team updates" : options.accounts.length ? "e.g. Work or Personal" : service} required autocomplete="off" maxlength={160} bind:value={label} />
 {/snippet}
