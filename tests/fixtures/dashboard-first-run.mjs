@@ -66,6 +66,19 @@ try {
   }
   await screenshot(page, "01-overview");
 
+  if (!baseline && !invite && process.env.RUNTAP_CATALOG_DIR) {
+    await page.evaluate(() => { window.homeRail = document.querySelector("#navigation"); });
+    const search = page.getByRole("searchbox", { name: "Find an integration" });
+    await search.fill("GitHub");
+    await search.press("Enter");
+    await byButton("Install GitHub").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("q"), "GitHub");
+    assert.ok(await page.evaluate(() => window.homeRail?.isConnected));
+    await page.goBack();
+    await byButton("Install Ledger").waitFor();
+    assert.ok(await page.evaluate(() => window.homeRail?.isConnected));
+  }
+
   if (baseline) {
     await byLink("Catalog").click();
     await byButton("Install Ledger").click();
@@ -175,8 +188,10 @@ try {
       await byLink("Integrations").click();
       await byLink("Add integration").click();
       await byButton("Install GitHub").click();
+      await page.evaluate(() => { window.catalogRail = document.querySelector("#navigation"); });
       await page.locator("#install-catalog").getByRole("button", { name: "Install GitHub", exact: true }).click();
       await page.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => window.catalogRail?.isConnected));
       assert.equal(await byLink("Integrations").getAttribute("aria-current"), "page");
       await byLink("Apps").click();
       await byButton("Details for ledger").waitFor();

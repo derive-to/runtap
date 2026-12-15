@@ -125,6 +125,11 @@ workspace("Dense workspace", async ({ page, url, button, cli, out }) => {
     await page.locator("#app-list li:only-child").waitFor();
     await page.screenshot({ path: out + "/filter-" + width + ".png" });
   }
+  await page.getByRole("button", { name: "Details for notes-4", exact: true }).click();
+  await page.locator("#run-tool").waitFor();
+  await page.goBack();
+  await page.locator("#app-list li:only-child").waitFor();
+  assert.equal(await find.inputValue(), "notes-4");
   console.log("PASS touch and desktop actions, app search and filtering at 320, 390 and 1366");
 });
 
