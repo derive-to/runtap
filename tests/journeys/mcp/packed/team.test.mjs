@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { workspace } from "./workspace.mjs";
 import { join } from "node:path";
+import { hold } from "../../../fixtures/dashboard-stability.mjs";
 async function invite(page, browser, origin) {
   await page.getByLabel("Name", { exact: true }).fill("Mira");
   await page.getByRole("button", { name: "Create invitation" }).click();
@@ -256,8 +257,13 @@ workspace("Operate a busy workspace", async ({ page, url, api, browser, out, cap
     assert.deepEqual(services.find((x) => x.id === app).connection, { total: 1, linked: 0, reconnect: 0 });
     const pending = await (await member.request.get(origin + "/api/mcp/pending")).json();
     assert.deepEqual(pending, { subject, jobs: [], requests: [], tools: 0 });
-    await member.getByRole("link", { name: "Connect account", exact: true }).click();
+    await hold(member, "**/api/apps/project/manifest",
+      () => member.getByRole("link", { name: "Connect account", exact: true }).click(), async () => {
+        assert.equal(await member.locator('[data-app-view="tools"][aria-pressed="true"]').count(), 0);
+        await member.getByRole("status", { name: "Loading accounts…" }).waitFor();
+      });
     await member.waitForURL(/app=project&view=access/);
+    await member.getByRole("heading", { name: "Personal account" }).waitFor();
     console.log("PASS shared app connection for member, private slot only and zero leaked requests");
   }
 });

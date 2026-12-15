@@ -41,6 +41,13 @@ export async function stableNavigation(page, origin) {
   await heading("Connections");
   await page.getByRole("button", { name: "Connect Codex", exact: true }).waitFor();
   await checkRail();
+  await page.evaluate(() => { location.hash = "connection-setup"; });
+  await paint(page);
+  assert.equal(new URL(page.url()).hash, "#connection-setup");
+  await page.goBack();
+  await paint(page);
+  assert.equal(new URL(page.url()).hash, "");
+  await checkRail();
   await link("Integrations").click();
   await page.locator("#accounts").waitFor();
   await page.goBack();

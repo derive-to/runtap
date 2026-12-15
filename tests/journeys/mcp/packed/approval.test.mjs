@@ -269,8 +269,12 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert.deepEqual(proposed.destinations.accounts.map((x) => x.label).sort(), ["Team", "Work"]);
     assert(!JSON.stringify(proposed).includes("fingerprint"));
     assert(!tokens.some((t) => JSON.stringify(proposed).includes(t)));
+    await page.route("**/api/mcp/approvals?*", route => route.fulfill({ status: 503 }), { times: 1 });
     await row.getByRole("button", { name: "Deny call" }).click();
     await page.getByText("Tool call denied.", { exact: true }).waitFor();
+    await page.getByText(/Couldn’t load tool approvals/).waitFor();
+    assert.equal(await row.getByRole("button").count(), 0);
+    assert.deepEqual((await invoke("history")).rows, []);
     const next = await request();
     assert.notEqual(next, id);
     await page.getByRole("link", { name: "Approvals", exact: true }).click();
