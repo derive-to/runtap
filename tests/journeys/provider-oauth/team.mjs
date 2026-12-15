@@ -94,8 +94,17 @@ async function mcpWhoami(page, expected) {
 }
 
 export async function automaticConsent(origin, page) {
-  await page.goto(origin + "/apps?app=auto-inbox&view=access");
+  const options = Promise.withResolvers();
+  await page.route("**/work/authorize", async route => {
+    await options.promise;
+    await route.fallback();
+  }, { times: 1 });
   const connect = button(page, "Connect Auto Inbox");
+  try {
+    await page.goto(origin + "/apps?app=auto-inbox&view=access");
+    await text(page, "Checking connection options…").waitFor();
+    assert.equal(await connect.count(), 0);
+  } finally { options.resolve(); }
   await connect.waitFor();
   await expectMemberView(page);
   await capture(page, "automatic", 390);
