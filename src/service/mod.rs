@@ -1,5 +1,6 @@
 pub(crate) mod api;
 mod control;
+mod embedded;
 mod profile;
 mod updates;
 pub(crate) mod web;
@@ -232,6 +233,16 @@ async fn serve_instance(
     public: Option<(String, String)>,
     public_http: crate::net::PublicHttp,
 ) -> Result<()> {
+    if let Some(mode) = std::env::var_os("RUNTAP_MODE") {
+        if mode != "embedded-fixture"
+            || public.is_none()
+            || !bind.ip().is_loopback()
+            || std::env::var_os("RUNTAP_RESTORE_HOLD").is_some()
+        {
+            return Err("Embedded fixture requires a private, loopback host.".into());
+        }
+        return embedded::serve(profile, bind).await;
+    }
     let new_profile = profile.bind_mode(public.as_ref().map(|(origin, _)| origin.as_str()))?;
     profile.clear_registration()?;
     let terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;

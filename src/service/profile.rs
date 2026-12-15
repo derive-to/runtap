@@ -133,7 +133,7 @@ impl Profile {
 
     pub(crate) fn read_mode(&self) -> Result<Option<(String, bool)>> {
         let marker = self.dir().join("instance-mode");
-        let mut stores = STORES.into_iter().chain(["vault-id"]);
+        let mut stores = STORES.into_iter().chain(["vault-id", "embedded.sqlite"]);
         if !marker.try_exists()?
             && stores.all(|name| matches!(self.dir().join(name).try_exists(), Ok(false)))
         {

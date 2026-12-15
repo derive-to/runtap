@@ -13,6 +13,14 @@ use std::collections::{HashMap, HashSet};
 use url::Url;
 pub(crate) use web::routes;
 
+pub(crate) fn pinned_source(id: &str, digest: &str) -> Result<Vec<SourceFile>> {
+    let feed = directory::load()?;
+    if feed.digest() != digest {
+        return Err(CatalogError::SourceMismatch);
+    }
+    directory::source(feed.get(id)?)
+}
+
 const NATIVE_FORMAT: u32 = 1;
 const MAX_INDEX_BYTES: usize = 512 * 1024;
 const BUNDLED_INDEX: &[u8] = include_bytes!("../../catalog/index.json");
