@@ -32,13 +32,14 @@
   const purposes = $derived(tool ? tool.network?.accounts ?? Object.keys(manifest?.accounts ?? {}) : []);
   const target = $derived(selected || (purposes.length === 1 ? purposes[0] : undefined));
   const signal = pageSignal();
-  const requested = $derived.by(() => {
+  const setupPath = $derived.by(() => {
     if (!manifest?.bot || !target || !session.operator) return;
     const include = new URLSearchParams(location.search).get("permissions");
-    if (!include) return;
-    return api<OAuth>(appPath(app.id) + "/accounts/" + encodeURIComponent(target)
-      + "/authorize?include=" + encodeURIComponent(include), "GET", undefined, signal);
+    if (include === null) return;
+    return appPath(app.id) + "/accounts/" + encodeURIComponent(target) + "/authorize"
+      + (include ? "?include=" + encodeURIComponent(include) : "");
   });
+  const requested = $derived(setupPath && api<OAuth>(setupPath, "GET", undefined, signal));
   const slot = $derived(target || requestedTool ? slots.find(([name]) => name === target) : slots[0]);
   const available = $derived(manifest?.tools.filter(tool => tool.readOnly && manifest?.connections?.[tool.name] === "no_account") ?? []);
   const purpose = $derived(manifest?.tools.filter(tool => slot && tool.network?.accounts.includes(slot[0])) ?? []);

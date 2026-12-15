@@ -354,7 +354,7 @@
   {#if options}
     {#key JSON.stringify([bot ? target : options.configuration, options.clients, options.automatic, options.accounts])}
       <AppOAuth purpose={definition.purpose} bind:target bind:locked {linked} many={definition.many} {display} path={path + "/authorize"} name={bot ? service : name} {service} {setup} {options} refresh={() => load()}
-        request={bot && review ? request + "&permissions=" + encodeURIComponent(review) : request}
+        request={bot ? request + "&permissions=" + encodeURIComponent(review) : request}
         include={bot ? include : undefined} pending={review !== reviewed}
         shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
     {/key}

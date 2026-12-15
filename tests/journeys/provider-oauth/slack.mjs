@@ -87,15 +87,28 @@ export async function slackConsent(origin, page, member) {
   console.log("PASS one Slack bot and setup, two reviewed consents, three editor-managed permissions");
 
   await member.goto(origin + "/apps?app=team-slack&view=access");
-  for (const name of [...initial, "Add reactions"]) {
+  const setup = member.getByRole("link", { name: "this setup link" });
+  const review = page.getByRole("heading", { name: "Review Slack setup" });
+  await member.getByRole("checkbox", { name: "Post and edit messages", exact: true }).check();
+  await page.goto(await setup.getAttribute("href"));
+  await review.waitFor();
+  await form.getByText("chat:write", { exact: true }).waitFor();
+  const audience = form.getByLabel("Who can connect");
+  await audience.selectOption("everyone");
+  const refreshed = await page.waitForResponse(r => new URL(r.url()).pathname === "/api/apps");
+  await refreshed.finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await audience.inputValue(), "everyone");
+  await button(form, "Cancel").click();
+  await permissions.waitFor();
+  assert.equal(await read(page, "apps/team-slack/accounts/publishing"), null);
+  for (const name of ["Read conversations", "Add reactions"]) {
     await member.getByRole("checkbox", { name, exact: true }).check();
   }
-  const setup = member.getByRole("link", { name: "this setup link" });
-  const link = await setup.getAttribute("href");
-  await page.goto(link);
-  await page.getByRole("heading", { name: "Review Slack setup" }).waitFor();
+  await page.goto(await setup.getAttribute("href"));
+  await review.waitFor();
   await form.getByText([...scopes, "reactions:write"].sort().join(", "), { exact: true }).waitFor();
-  await form.getByLabel("Who can connect").selectOption("everyone");
+  await audience.selectOption("everyone");
   await button(form, "Save setup").click();
   await permissions.waitFor();
   for (const slot of ["slack", "publishing", "reactions"]) {
@@ -108,6 +121,5 @@ export async function slackConsent(origin, page, member) {
   const [teamBot] = await read(member, "accounts");
   assert.notEqual(teamBot.id, original.bot);
   assert.equal(teamBot.grants.length, 3);
-  console.log("PASS the setup link preserves all requested permissions without connecting the administrator’s account");
-
+  console.log("PASS single and combined setup links preserve review across refresh without connecting the administrator’s account");
 }
