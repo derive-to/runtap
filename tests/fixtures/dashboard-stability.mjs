@@ -41,6 +41,11 @@ export async function stableNavigation(page, origin) {
   await heading("Connections");
   await page.getByRole("button", { name: "Connect Codex", exact: true }).waitFor();
   await checkRail();
+  const setup = await page.locator("#connection-setup").elementHandle();
+  await link("Connections").click();
+  await paint(page);
+  assert.ok(await setup.evaluate(node => node.isConnected && !node.closest("[inert]")),
+    "choosing the current section must not replace its contents");
   await page.evaluate(() => { location.hash = "connection-setup"; });
   await paint(page);
   assert.equal(new URL(page.url()).hash, "#connection-setup");
