@@ -41,8 +41,13 @@ export async function refreshInbox() {
     expireRequests(inbox);
     session.inbox = inbox;
     return inbox;
-  } catch {
-    if (identity === session.user && current === revision) session.inbox = null;
+  } catch (error) {
+    if (identity !== session.user || current !== revision) return;
+    session.inbox = null;
+    if (error instanceof RequestError && error.status === 401) {
+      session.user = undefined;
+      session.message = "Your session ended. Sign in again to continue.";
+    }
   }
 }
 

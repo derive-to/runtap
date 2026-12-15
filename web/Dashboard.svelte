@@ -9,7 +9,7 @@
   import { onMount, tick, type Component } from "svelte";
   import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
-  import { dashboardLink, destination, setNavigation } from "./navigation";
+  import { addressChanged, commitAddress, dashboardLink, destination, setNavigation } from "./navigation";
   import { beginVisit, session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
@@ -107,6 +107,7 @@
   setNavigation((path, mode = "push") => navigate(new URL(path, location.origin), mode));
 
   async function navigate(url: URL, mode: "push" | "replace" | "pop") {
+    if (mode === "pop" && !navigating && !addressChanged()) return;
     const user = session.user;
     if (!user || busy || url.hash) return location.reload();
     const next = destination(url);
@@ -126,12 +127,11 @@
       const route = await loading;
       if (signal.aborted || user !== session.user) return;
       if (!route || (mode === "pop" && location.href !== url.href)) return location.assign(url);
-      if (mode === "push") history.pushState(null, "", url);
-      if (mode === "replace") history.replaceState(null, "", url);
+      commitAddress(url, mode);
       openingFrom = section === "/accounts" || section === "/apps" ? section : "";
       page = next;
       Page = route.default;
-      session.user = viewer;
+      Object.assign(user, viewer);
       session.message = `Signed in as ${viewer.label}.`;
       navigating = false;
       await tick();
@@ -150,8 +150,10 @@
   async function connect() {
     if (busy || issued) return;
     const hash = entry;
-    if (location.hash && location.hash !== "#provider-client-settings") history.replaceState(null, "", location.pathname + location.search);
-    page = destination(new URL(location.href));
+    const url = new URL(location.href);
+    if (hash.has("pair") || hash.has("invite") || hash.has("enroll")) url.hash = "";
+    commitAddress(url, url.href === location.href ? "pop" : "replace");
+    page = destination(url);
     openingFrom = "";
     busy = true;
     ready = false;

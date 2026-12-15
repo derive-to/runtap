@@ -119,6 +119,14 @@
       const body = decision === "approve" ? (edited ? { input: JSON.parse(drafts[id]) } : {}) : undefined;
       await api(path(id) + "/" + decision, "POST", body);
       if (signal.aborted) return;
+      const current = approvals.find(item => item.id === id);
+      if (current) {
+        current.state = decision === "approve" ? "approved" : "denied";
+        if (body && "input" in body) {
+          current.input = body.input;
+          current.input_json = JSON.stringify(body.input);
+        }
+      }
       session.message = decision === "approve" ? "Tool call approved." : "Tool call denied.";
       await load();
       if (!signal.aborted && decision === "approve") void follow(id);

@@ -29,7 +29,7 @@
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPageUrl, appPath, appUrl, errorMessage, RequestError } from "./api";
   import { session, pageSignal } from "./session.svelte";
-  import { getNavigation } from "./navigation";
+  import { commitAddress, getNavigation } from "./navigation";
   import { displayName, type App, type Manifest, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
   import ActivationReview from "./apps/ActivationReview.svelte";
@@ -220,7 +220,7 @@
       params.delete("review");
       params.delete("install");
       params.delete("tool");
-      history.replaceState(null, "", "/catalog");
+      commitAddress("/catalog");
     }
     if (trigger?.isConnected && trigger !== document.body) trigger.focus();
     else finder?.focus();

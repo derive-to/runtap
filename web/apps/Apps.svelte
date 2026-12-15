@@ -8,7 +8,7 @@
   import { onMount, tick } from "svelte";
   import { api, appPageUrl, appUrl, RequestError } from "../api";
   import { listFilters } from "../filters.svelte";
-  import { getNavigation } from "../navigation";
+  import { commitAddress, getNavigation } from "../navigation";
   import { report, session, pageSignal } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
@@ -125,7 +125,7 @@
     expandSchedule = false;
     const url = new URL(appUrl(id), location.origin);
     if (view) url.searchParams.set("view", view);
-    history.pushState(null, "", url);
+    commitAddress(url, "push");
   }
 
   async function open(id: string, view = "") {
@@ -173,7 +173,7 @@
       url.searchParams.delete("run");
     }
     if (detail?.run) url.searchParams.set("run", detail.run);
-    history.replaceState(null, "", url);
+    commitAddress(url);
     if (view !== "tools") expandSchedule = false;
   }
 
@@ -200,7 +200,7 @@
     apps = apps?.filter(item => item.id !== app.id);
     selected = null;
     pane = "";
-    history.replaceState(null, "", "/apps");
+    commitAddress("/apps");
     session.message = providerCleanup > 0
       ? `${app.name ?? app.id} was deleted. Remove ${providerCleanup} remaining webhook ${providerCleanup === 1 ? "registration" : "registrations"} in the provider settings.`
       : `${app.name ?? app.id} was deleted.`;

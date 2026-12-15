@@ -2,6 +2,19 @@ import { createContext, type Component } from "svelte";
 
 export const [getNavigation, setNavigation] = createContext<(path: string, mode?: "push" | "replace") => Promise<void>>();
 
+const address = () => location.pathname + location.search;
+let displayed = address();
+
+export function addressChanged() {
+  return displayed !== address();
+}
+
+export function commitAddress(url: URL | string, mode: "push" | "replace" | "pop" = "replace") {
+  if (mode === "push") history.pushState(null, "", url);
+  if (mode === "replace") history.replaceState(null, "", url);
+  displayed = address();
+}
+
 const pages: Record<string, () => Promise<{ default: Component }>> = {
   "/apps": () => import("./apps/Apps.svelte"),
   "/automations": () => import("./runs/Automations.svelte"),

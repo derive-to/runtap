@@ -32,7 +32,7 @@
   const stale = $derived(toolVersion && toolVersion.manifest.digest !== version);
   let load: AbortController | undefined;
   const signal = pageSignal();
-  const access = $derived(app.owned || handoff
+  const access = $derived(app.owned || handoff || (resolving && requestedPane === "access")
     || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
   const overview = $derived(app.integration && app.active && access);
   const sections = $derived([
