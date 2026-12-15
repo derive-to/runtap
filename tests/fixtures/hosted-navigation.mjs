@@ -3,10 +3,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { hosted } from "./hosted.mjs";
+import { stableNavigation } from "./dashboard-stability.mjs";
 
 const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
 if (screens) await mkdir(screens, { recursive: true });
 await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
+  await stableNavigation(operator, origin);
   await sharedRegistration(origin, operator, member, operatorId, memberId);
   await member.goto(origin + "/connection");
   await member.getByRole("link", { name: "Runtap", exact: true }).waitFor();
