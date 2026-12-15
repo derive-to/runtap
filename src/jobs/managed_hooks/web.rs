@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
-    access::{Caller, Principal, SlotScope},
+    access::{AccountError, Caller, Principal, SlotScope},
     apps::{
         StoreError,
         runtime::{
@@ -615,25 +615,23 @@ pub(crate) async fn before_app_retirement(host: &Host, app: &str) -> Reply<i64> 
     jobs.count_managed_hooks(app).map_err(api_error)
 }
 
-pub(crate) async fn change_links<T, E>(
+pub(crate) async fn change_links<T, E: From<AccountError>>(
     host: &Host,
     actor: &Principal,
     app: &str,
     slots: &[&str],
     save: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
-    let Ok(shared) = scope(host, app, actor) else {
-        return save.await;
-    };
+    let shared = host.accounts.can_edit(app, actor)?;
     let Ok((jobs, runtime)) = services(host) else {
         return save.await;
     };
     let mut rows = Vec::new();
     for slot in slots {
-        let Ok(current) = jobs.managed_hooks(app, actor.subject(), shared, Some(slot)) else {
-            return save.await;
-        };
-        rows.extend(current);
+        rows.extend(
+            jobs.managed_hooks(app, actor.subject(), shared, Some(slot))
+                .map_err(|_| AccountError::Store)?,
+        );
     }
     let mut manual = Vec::new();
     for hook in rows {

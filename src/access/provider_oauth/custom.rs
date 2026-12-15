@@ -744,10 +744,9 @@ impl ProviderOAuth {
                 }
                 other => other,
             })?;
-        let replacing = consent.bot
-            && consent
-                .linked
-                .is_some_and(|id| !matches!(&flow.target, Target::Existing(next) if next == id));
+        let changing_bot = consent.bot
+            && !consent.additional
+            && !matches!((&flow.target, consent.linked), (Target::Existing(next), Some(id)) if next == id);
         let save = || {
             self.save_custom_account(
                 state,
@@ -758,7 +757,7 @@ impl ProviderOAuth {
                 bundle,
             )
         };
-        let account = if replacing || context.edit.is_some() {
+        let account = if changing_bot || context.edit.is_some() {
             drop(_permit);
             drop(_operation);
             let _change = state.lock_app_lifecycle(&pending.app).await;
@@ -781,7 +780,8 @@ impl ProviderOAuth {
                 plan.check_links(accounts, &*accounts.db()?, &pending.app, actor)?;
                 (plan.removed(), plan.added().collect())
             } else {
-                (vec![pending.slot.as_str()], vec![pending.slot.as_str()])
+                let slot = pending.slot.as_str();
+                (pending.linked.iter().map(|_| slot).collect(), vec![slot])
             };
             change_bot(state, actor, &pending.app, removed, added, async {
                 let _operation = self.lock_consent(&flow.target).await?;

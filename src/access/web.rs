@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    Account, AppRole, Principal, Slot, SlotScope,
+    Account, AccountError, AppRole, Principal, Slot, SlotScope,
     accounts::{LinkChange, bot::BotEdit},
 };
 
@@ -279,6 +279,13 @@ async fn link(
                 })
             })
     });
+    if changing && eligible && declaration.shared_bot() {
+        let removed = linked.map(|_| slot.as_str()).into_iter().collect();
+        let added = next.map(|_| slot.as_str()).into_iter().collect();
+        return change_bot(&state, &actor, &id, removed, added, async { save() })
+            .await
+            .map(|()| StatusCode::NO_CONTENT);
+    }
     let saved = if changing && eligible {
         crate::jobs::managed_hooks::web::change_links(&state, &actor, &id, &[&slot], async {
             save()
@@ -345,7 +352,7 @@ async fn edit_bot(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn change_bot<T, E>(
+pub(super) async fn change_bot<T, E: From<AccountError>>(
     state: &HostState,
     actor: &Principal,
     app: &str,
@@ -354,6 +361,17 @@ pub(super) async fn change_bot<T, E>(
     save: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
     use crate::jobs::managed_hooks::web::{after_link, change_links};
+    if !state.accounts.can_edit(app, actor)? {
+        return Err(AccountError::Forbidden.into());
+    }
+    for slot in added.iter().filter(|name| !removed.contains(name)) {
+        state
+            .jobs
+            .as_ref()
+            .ok_or(AccountError::Store)?
+            .retire_unlinked_hooks(app, slot)
+            .map_err(|_| AccountError::Store)?;
+    }
     let result = change_links(state, actor, app, &removed, save).await;
     for name in if result.is_ok() { added } else { removed } {
         tokio::spawn(after_link(

@@ -195,7 +195,17 @@ async fn connect(
     input: Value,
     scenario: &str,
 ) -> (StatusCode, Value) {
-    let (status, started) = host.post(path, &host.owner, input).await;
+    connect_as(host, &host.owner, path, input, scenario).await
+}
+
+async fn connect_as(
+    host: &HostFixture,
+    actor: &Login,
+    path: &str,
+    input: Value,
+    scenario: &str,
+) -> (StatusCode, Value) {
+    let (status, started) = host.post(path, actor, input).await;
     assert_eq!(status, StatusCode::OK, "{started}");
     let mut url = Url::parse(started["authorization_url"].as_str().unwrap()).unwrap();
     assert_eq!(
@@ -209,7 +219,7 @@ async fn connect(
         .unwrap();
     url.query_pairs_mut().append_pair("scenario", scenario);
     let response = get(&host.http, &url).await;
-    host.post(callback.path(), &host.owner, response).await
+    host.post(callback.path(), actor, response).await
 }
 
 fn slack_provider() -> PublicHttp {
@@ -288,6 +298,107 @@ fn switch_to_new_bot(review: &Value, id: &str, before: Value, client: &str) -> V
 
 fn account_sql(host: &HostFixture, sql: &str) {
     host.accounts.db().unwrap().execute_batch(sql).unwrap();
+}
+
+async fn active_messages(host: &HostFixture) -> (String, Url) {
+    let hooks = "/api/apps/chat/managed-webhooks";
+    let (status, hook) = host
+        .post(
+            hooks,
+            &host.owner,
+            json!({"name":"messages","config":{"channel":"C1"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{hook}");
+    let control = format!("{hooks}/{}", hook["id"].as_str().unwrap());
+    let (status, active) = host
+        .post(
+            &format!("{control}/setup"),
+            &host.owner,
+            json!({
+                "action":"finish", "confirmed":true, "secret":"test-only", "state":null
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    assert_eq!(active["status"], "active");
+    let callback = Url::parse(active["callback"].as_str().unwrap()).unwrap();
+    (control, callback)
+}
+
+async fn deliver_message(host: &HostFixture, callback: &Url) -> (StatusCode, Value) {
+    host.send(
+        Request::post(callback.path()).header("x-fixture", "test-only"),
+        None,
+        ORIGIN,
+        json!({}),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires the HTTPS provider fixture and runner assets"]
+async fn restoring_access_to_a_saved_bot_does_not_restore_an_old_webhook() {
+    let host = slack_host(slack_provider(), "").await;
+    let member = &host.member;
+    let role = |role| {
+        host.accounts
+            .set_role("chat", &host.owner.principal, &member.principal, Some(role))
+            .unwrap()
+    };
+    let api = async |path: &str| {
+        let (status, body) = host
+            .request(Method::GET, path, Some(member), ORIGIN, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    role(AppRole::Editor);
+    let mut read = consent(&api(PUBLISH).await, None);
+    read["client"]["client_id"] = json!("slack-browser-0000000000000007");
+    read["include"] = json!(["publishing"]);
+    let (status, saved) = connect_as(&host, member, AUTHORIZE, read, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let manifest = api(MANIFEST).await;
+    let restore = json!({
+        "version": manifest["digest"], "account_id": saved["account"]["id"],
+        "bot":{"before":{}, "enabled":["slack"], "installation":installation(&manifest,"slack")}
+    });
+    let (control, callback) = active_messages(&host).await;
+    let mut keep_read = restore.clone();
+    let key = installation(&manifest, "slack");
+    keep_read["bot"]["before"] = json!({"slack":key, "publishing":key});
+    assert_eq!(
+        edit_bot(&host, member, &keep_read).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        deliver_message(&host, &callback).await,
+        (StatusCode::OK, json!("C1"))
+    );
+    role(AppRole::User);
+    assert!(!deliver_message(&host, &callback).await.0.is_success());
+    role(AppRole::Editor);
+    assert_eq!(api("/api/apps/chat/accounts/slack").await, Value::Null);
+    let jobs = rusqlite::Connection::open(host.path.path().join("jobs.sqlite")).unwrap();
+    jobs.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE UPDATE ON managed_webhooks
+         BEGIN SELECT RAISE(FAIL,'fixture');END;",
+    )
+    .unwrap();
+    assert_eq!(
+        edit_bot(&host, member, &restore).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(api("/api/apps/chat/accounts/slack").await, Value::Null);
+    jobs.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+    assert_eq!(
+        edit_bot(&host, member, &restore).await,
+        StatusCode::NO_CONTENT
+    );
+    read_channels(&host, "chat", member).await;
+    assert_eq!(deliver_message(&host, &callback).await.0, StatusCode::GONE);
+    assert_eq!(api(&control).await["status"], "removal_required");
 }
 
 #[tokio::test]
@@ -388,37 +499,8 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         StatusCode::BAD_REQUEST
     );
     assert_eq!(api("/api/apps/chat/accounts/slack").await["id"], id);
-    let hooks = "/api/apps/chat/managed-webhooks";
-    let (status, hook) = host
-        .post(
-            hooks,
-            owner,
-            json!({"name":"messages","config":{"channel":"C1"}}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{hook}");
-    let control = format!("{hooks}/{}", hook["id"].as_str().unwrap());
-    let (status, active) = host
-        .post(
-            &format!("{control}/setup"),
-            owner,
-            json!({
-                "action":"finish", "confirmed":true, "secret":"test-only", "state":null
-            }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{active}");
-    assert_eq!(active["status"], "active");
-    let callback = Url::parse(active["callback"].as_str().unwrap()).unwrap();
-    let deliver = async || {
-        host.send(
-            Request::post(callback.path()).header("x-fixture", "test-only"),
-            None,
-            ORIGIN,
-            json!({}),
-        )
-        .await
-    };
+    let (control, callback) = active_messages(&host).await;
+    let deliver = || deliver_message(&host, &callback);
     assert_eq!(deliver().await, (StatusCode::OK, json!("C1")));
     let before = api("/api/accounts").await;
     let grouped = switch_to_new_bot(
