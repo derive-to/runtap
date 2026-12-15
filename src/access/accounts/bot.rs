@@ -23,6 +23,8 @@ pub(crate) struct LinkedBot {
     pub(crate) account: LinkedAccount,
     installation: String,
     owned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
 }
 
 impl Accounts {
@@ -50,9 +52,11 @@ impl Accounts {
         };
         let (_, grant) =
             self.open_grant(db, &row.account, &row.owner, slot.provider, row.sealed)?;
+        let owned = row.owner == actor.subject();
         Ok(Some(LinkedBot {
             installation: installation(&row.account, grant.client_id()),
-            owned: row.owner == actor.subject(),
+            owned,
+            workspace: grant.workspace().filter(|_| owned).map(str::to_owned),
             account: LinkedAccount {
                 id: row.account,
                 label: row.label,
@@ -193,6 +197,7 @@ impl BotPlan {
             .ok_or(AccountError::Forbidden)?;
         let covered = self.added().all(|name| {
             grants
+                .providers
                 .iter()
                 .any(|grant| grant == self.slots[name].provider())
         });

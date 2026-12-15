@@ -15,7 +15,13 @@ pub(super) mod provider_clients;
 pub(super) use event_access::advance_event_epoch;
 pub(crate) use event_access::{ResultSources, SourceAccount};
 
-use std::{collections::BTreeMap, io, path::Path, sync::Mutex, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    sync::Mutex,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -133,6 +139,12 @@ pub struct Account {
     pub oauth: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) grants: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct BotGrants {
+    pub providers: Vec<String>,
+    pub workspaces: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -1565,14 +1577,14 @@ impl Accounts {
         &self,
         actor: &Principal,
         id: &str,
-    ) -> Result<BTreeMap<String, Vec<String>>> {
+    ) -> Result<BTreeMap<String, BotGrants>> {
         let db = self.db()?;
         let mut query = db.prepare(
             "SELECT g.provider,g.nonce,g.ciphertext FROM provider_oauth_grants g
              JOIN provider_accounts a ON g.account=a.id WHERE a.owner=?1 AND g.account=?2
              ORDER BY g.provider",
         )?;
-        let mut groups = BTreeMap::<String, Vec<String>>::new();
+        let mut groups = BTreeMap::<String, BotGrants>::new();
         let mut rows = query.query(params![actor.subject(), id])?;
         while let Some(row) = rows.next()? {
             let provider: String = row.get(0)?;
@@ -1581,10 +1593,11 @@ impl Accounts {
                 ciphertext: row.get(2)?,
             };
             let (_, grant) = self.open_grant(&db, id, actor.subject(), &provider, sealed)?;
-            groups
-                .entry(grant.client_id().into())
-                .or_default()
-                .push(provider);
+            let group = groups.entry(grant.client_id().into()).or_default();
+            group.providers.push(provider);
+            if let Some(name) = grant.workspace() {
+                group.workspaces.insert(name.to_owned());
+            }
         }
         Ok(groups)
     }

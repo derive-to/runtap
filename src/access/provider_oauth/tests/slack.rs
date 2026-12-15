@@ -521,6 +521,7 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         let review = api(path).await;
         assert_eq!(review["bots"][0]["account"], id);
         assert_eq!(review["bots"][0]["installation"], key);
+        assert_eq!(review["bots"][0]["workspace"], "Acme Labs");
     }
     let mixed = json!({
         "version": manifest["digest"], "account_id": null,
@@ -643,6 +644,14 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
         assert_eq!(api("/api/apps/chat/accounts/reactions").await, Value::Null);
     };
     assert_eq!(first["account"]["grants"].as_array().unwrap().len(), 1);
+    assert!(!first["account"].to_string().contains("Acme Labs"));
+    assert!(
+        api(MANIFEST).await["bot"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "slack" && entry["workspace"] == "Acme Labs")
+    );
     check(&first["account"], &Value::Null).await;
     let personal = slack_source(r#"slack: {...read, scope: "personal"}"#);
     deploy_source(&host, "inbox", &personal).await;
@@ -782,6 +791,12 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
         )
         .unwrap();
     assert!(edit_bot(&host, member, &restore).await.is_client_error());
+    let (status, editor) = host
+        .request(Method::GET, MANIFEST, Some(member), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(installation(&editor, "slack"), key);
+    assert!(!editor.to_string().contains("Acme Labs"));
     let mut stale = restore.clone();
     stale["version"] = json!("0".repeat(64));
     assert_eq!(apply(&stale).await, StatusCode::CONFLICT);
@@ -816,6 +831,7 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     assert_eq!(api("/api/accounts").await, json!([saved["account"]]));
     read_channels(&host, "inbox", owner).await;
     assert_eq!(api(AUTHORIZE).await["bots"][0]["installation"], key);
+    assert_eq!(api(AUTHORIZE).await["bots"][0]["workspace"], "Acme Labs");
     let relink = edit(json!({}), &["slack", "publishing"]);
     assert_eq!(apply(&relink).await, StatusCode::NO_CONTENT);
     check(&saved["account"], &team).await;

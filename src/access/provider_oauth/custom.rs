@@ -91,6 +91,8 @@ struct Bot {
     account: String,
     installation: String,
     registration: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
     grants: Vec<String>,
     clients: Vec<String>,
 }
@@ -177,12 +179,15 @@ pub(super) async fn options<'a>(
             .provider_clients(actor, Some((&server, &request)))?;
         if account.slot.shared_bot() {
             for existing in &reusable_accounts {
-                for (id, grants) in state.accounts.bot_grants(actor, &existing.id)? {
+                for (id, mut grants) in state.accounts.bot_grants(actor, &existing.id)? {
                     if existing
                         .grants
                         .iter()
                         .any(|key| key == account.slot.provider())
-                        && !grants.iter().any(|key| key == account.slot.provider())
+                        && !grants
+                            .providers
+                            .iter()
+                            .any(|key| key == account.slot.provider())
                     {
                         continue;
                     }
@@ -190,7 +195,12 @@ pub(super) async fn options<'a>(
                         account: existing.id.clone(),
                         installation: installation(&existing.id, &id),
                         registration: registration(&id),
-                        grants,
+                        workspace: if grants.workspaces.len() == 1 {
+                            grants.workspaces.pop_first()
+                        } else {
+                            None
+                        },
+                        grants: grants.providers,
                         clients: clients
                             .iter()
                             .filter(|client| client.client_id == id)
@@ -406,6 +416,7 @@ impl ProviderOAuth {
             let _permit = self.exchanges.try_acquire().map_err(|_| Error::Busy)?;
             let grant = CustomGrant {
                 kind: GrantKind::ClientCredentials,
+                workspace: None,
                 combined: false,
                 provider: account.slot.provider().into(),
                 token_endpoint: server.token_endpoint,
@@ -481,9 +492,9 @@ impl ProviderOAuth {
         {
             let grants = state.accounts.bot_grants(actor, id)?;
             if (account.slot.shared_bot() && !grants.contains_key(&client_id))
-                || grants.iter().any(|(client, providers)| {
+                || grants.iter().any(|(client, group)| {
                     *client != client_id
-                        && providers.iter().any(|key| {
+                        && group.providers.iter().any(|key| {
                             key == account.slot.provider()
                                 || account.included.iter().any(|p| p.slot.provider() == key)
                         })
@@ -711,6 +722,7 @@ impl ProviderOAuth {
         }
         let grant = CustomGrant {
             kind: GrantKind::AuthorizationCode,
+            workspace: None,
             combined: !pending.included.is_empty(),
             provider: slot.provider.into(),
             token_endpoint: pending.server.token_endpoint,
@@ -856,6 +868,8 @@ pub(super) enum Started {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct CustomGrant {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
     #[serde(default, skip_serializing_if = "GrantKind::is_code")]
     kind: GrantKind,
     pub(super) provider: String,
@@ -887,6 +901,10 @@ impl TokenBundle {
         &self.grant.client.client_id
     }
 
+    pub(in crate::access) fn workspace(&self) -> Option<&str> {
+        self.grant.workspace.as_deref()
+    }
+
     pub(in crate::access) fn check_replacement(
         &self,
         next: &Self,
@@ -894,10 +912,7 @@ impl TokenBundle {
         if self.can_refresh() && next.expires_without_refresh() {
             return Err(AccountError::MissingRenewal);
         }
-        if matches!(self.grant.token_type, TokenType::Bot)
-            && self.grant.token_endpoint == "https://slack.com/api/oauth.v2.access"
-            && self.client_id() != next.client_id()
-        {
+        if self.grant.slack_bot() && self.client_id() != next.client_id() {
             return Err(AccountError::IdentityMismatch);
         }
         if (self.grant.combined || next.grant.combined)
@@ -914,12 +929,17 @@ impl TokenBundle {
 }
 
 impl CustomGrant {
+    fn slack_bot(&self) -> bool {
+        matches!(self.token_type, TokenType::Bot)
+            && self.token_endpoint == "https://slack.com/api/oauth.v2.access"
+    }
+
     pub(super) fn requires_refresh_token(&self) -> bool {
         self.kind.is_code()
     }
 
     async fn issue(
-        self,
+        mut self,
         http: &PublicHttp,
         declaration: &OAuthAccount,
         grant: Grant<'_>,
@@ -929,6 +949,14 @@ impl CustomGrant {
             self.exchange(http, grant, require_granted_scope).await?;
         let identity = if let Some(pointer) = &declaration.token_identity_field {
             let value: Value = serde_json::from_slice(&payload).map_err(|_| Error::Rejected)?;
+            if self.slack_bot() && pointer == "/team/id" {
+                self.workspace = value
+                    .pointer("/team/name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 160 && !s.contains(char::is_control))
+                    .map(str::to_owned);
+            }
             identity_value(value.pointer(pointer))?
         } else if self.kind == GrantKind::ClientCredentials
             && declaration.profile_endpoint.is_none()

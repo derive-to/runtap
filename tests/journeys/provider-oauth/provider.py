@@ -430,8 +430,10 @@ class Provider(BaseHTTPRequestHandler):
             granted.add("reactions:write")
         elif scenario in {"ok", "rotate", "renewed"}:
             installed.update(granted)
-        tokens = {"ok": True, "token_type": "bot", "team": {"id": team},
+        tokens = {"ok": True, "token_type": "bot", "team": {"id": team, "name": "Acme Labs"},
                   "access_token": "fixture-slack-" + secrets.token_urlsafe(18)}
+        if scenario == "renewed":
+            del tokens["team"]["name"]
         if scenario != "missing_scope":
             tokens["scope"] = ",".join(sorted(granted))
         if scenario in {"rotate", "renewed"}:
