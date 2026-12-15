@@ -47,7 +47,7 @@ def prepare(out, catalog, revision):
         COPYFILE_DISABLE="1",
         CARGO_HOME=env.get("CARGO_HOME", str(Path.home() / ".cargo")),
         RUSTUP_HOME=env.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
-        CARGO_TARGET_DIR=str(ROOT / "target"), CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0",
+        CARGO_TARGET_DIR=str(ROOT / "target/verify/cargo"), CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0",
         CARGO_INCREMENTAL="0", CARGO_TERM_COLOR="never", RUNTAP_REVISION=revision,
         npm_config_cache=env.get("npm_config_cache", str(Path.home() / ".npm")),
     )
