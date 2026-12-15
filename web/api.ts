@@ -9,12 +9,23 @@ export class RequestError extends Error {
   }
 }
 
+let browser: string | undefined;
+
+export function bindBrowser(id?: string) {
+  browser = id;
+}
+
 export async function api<T = void>(
   path: string, method = "GET", data?: unknown, signal?: AbortSignal, headers?: Record<string, string>
 ): Promise<T> {
+  const jsonBody = data !== undefined && !(data instanceof Blob);
   const response = await fetch(path, {
-    method, signal, body: JSON.stringify(data),
-    headers: data === undefined ? headers : { "Content-Type": "application/json", ...headers },
+    method, signal, body: jsonBody ? JSON.stringify(data) : data,
+    headers: {
+      ...(jsonBody && { "Content-Type": "application/json" }),
+      ...(browser && { "X-Runtap-Session": browser }),
+      ...headers,
+    },
   });
   const json = response.headers.get("content-type")?.includes("application/json");
   if (!response.ok) {

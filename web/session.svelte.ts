@@ -2,7 +2,7 @@ import { onDestroy } from "svelte";
 import type { PlanPosition } from "./runs/workflows";
 import { api, errorMessage, RequestError } from "./api";
 
-export type Identity = {catalog?:string; subject: string; label: string; role: string; profile: string; local_profile: string | null; origin: string; restoring: boolean};
+export type Identity = {catalog?:string; browser: string; subject: string; label: string; role: string; profile: string; local_profile: string | null; origin: string; restoring: boolean};
 export type Instance = {version: string; name: string; hosted: boolean; sso: boolean; icon_version: number | null};
 
 export type DecisionTime = { decision_due_at: number; server_time: number };

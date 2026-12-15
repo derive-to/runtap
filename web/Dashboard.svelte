@@ -8,7 +8,7 @@
   import Input from "./ui/input.svelte";
   import { onMount, tick, type Component } from "svelte";
   import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
-  import { api, RequestError } from "./api";
+  import { api, bindBrowser, RequestError } from "./api";
   import { addressChanged, commitAddress, dashboardLink, destination, setNavigation } from "./navigation";
   import { beginVisit, session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
@@ -93,7 +93,8 @@
   const instanceInfo = () => api<Instance>("/api/instance", "GET", undefined, AbortSignal.timeout(10000));
 
   function sameSession(user: Identity, viewer?: Identity): viewer is Identity {
-    return viewer?.subject === user.subject && viewer.role === user.role && viewer.restoring === user.restoring;
+    return viewer?.subject === user.subject && viewer.browser === user.browser &&
+      viewer.role === user.role && viewer.restoring === user.restoring;
   }
 
   function follow(event: MouseEvent) {
@@ -101,10 +102,7 @@
     const url = dashboardLink(event);
     if (!url) return;
     event.preventDefault();
-    if (!navigating && url.href === location.href && event.target instanceof Element && event.target.closest("#navigation")) {
-      menu = false;
-      return;
-    }
+    if (!navigating && !location.hash && url.pathname === path && url.search === location.search) return closeMenu();
     void navigate(url, "push");
   }
 
@@ -153,6 +151,7 @@
 
   async function connect() {
     if (busy || issued) return;
+    bindBrowser();
     const hash = entry;
     const url = new URL(location.href);
     if (hash.has("pair") || hash.has("invite") || hash.has("enroll")) url.hash = "";
@@ -190,6 +189,7 @@
       }
       const user = hash.has("pair") ? await identity() : viewer;
       if (!user) {
+        if (location.hash) commitAddress(location.pathname + location.search);
         session.message = authorize ? "Sign in to review this agent’s request."
           : instance.sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
         return;
@@ -197,6 +197,7 @@
       if (authorize) return location.replace(path + location.search);
       if (path === "/workspace" && user.role === "member") return location.replace("/apps");
       Page = (await route)?.default;
+      bindBrowser(user.browser);
       session.user = user;
       session.message = `Signed in as ${user.label}.`;
     } catch (e) {
@@ -209,6 +210,12 @@
 
   function resumePairing() {
     if (authorize && ready && !document.hidden && !session.instance?.hosted) void connect();
+  }
+
+  function closeMenu() {
+    if (!menu) return;
+    menu = false;
+    document.getElementById("menu")?.focus();
   }
 
   async function returnToWorkspace() {
@@ -310,10 +317,7 @@
   onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
   hint = "";
-  if (menu) {
-    menu = false;
-    document.getElementById("menu")?.focus();
-  }
+    closeMenu();
 }}/>
 {#if unavailable}
   <div class="grid justify-items-center gap-3 pt-[15vh]" role="alert">

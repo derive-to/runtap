@@ -51,7 +51,20 @@ pub(super) async fn authenticate(state: &Host, headers: &HeaderMap) -> Reply<Pri
             .to_owned(),
     );
     let users = state.users().clone();
-    blocking(move || users.browser_principal(&token, now_secs())).await
+    let actor = blocking(move || users.browser_principal(&token, now_secs())).await?;
+    if let Some(expected) = headers.get("x-runtap-session")
+        && browser_id(&actor).as_deref() != expected.to_str().ok()
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(actor)
+}
+
+fn browser_id(actor: &Principal) -> Option<String> {
+    actor
+        .browser_session
+        .as_ref()
+        .map(|digest| super::users::profile::session_id(digest))
 }
 
 #[derive(Deserialize)]
@@ -94,6 +107,7 @@ async fn enroll(
 
 async fn session(State(state): State<HostState>, actor: Principal) -> Reply<Json<Value>> {
     let users = state.users().clone();
+    let browser = browser_id(&actor);
     let user: User = blocking(move || users.active_user(actor.subject()))
         .await?
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -108,6 +122,7 @@ async fn session(State(state): State<HostState>, actor: Principal) -> Reply<Json
     Ok(Json(json!({
         "catalog": crate::catalog::suggested(),
         "subject": user.id,
+        "browser": browser,
         "profile": state.profile_name(),
         "local_profile": local_profile,
         "origin": state.origin(),

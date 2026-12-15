@@ -271,7 +271,7 @@ fn browser<'a>(db: &Connection, actor: &'a Principal) -> Result<&'a [u8; 32]> {
     actor.current_browser(db)?.ok_or(UserError::Denied)
 }
 
-fn session_id(digest: &[u8]) -> String {
+pub(in crate::access) fn session_id(digest: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"runtap-session-id");
     hash.update(digest);

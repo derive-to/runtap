@@ -58,8 +58,7 @@
         context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         const body = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve));
         if (!body) throw new Error("Could not read the selected image.");
-        const response = await fetch("/api/instance/icon", { method: "PUT", body });
-        if (!response.ok) throw new Error("Could not save this icon.");
+        await api("/api/instance/icon", "PUT", body);
       } finally {
         bitmap.close();
       }
