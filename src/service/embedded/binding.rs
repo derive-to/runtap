@@ -65,18 +65,19 @@ impl Store {
         let marker = format!("embedded-fixture/1\n{}", binding.installation);
         let file = profile.dir().join("instance-mode");
         let fresh = !file.try_exists()?;
-        if fresh {
+        let vault = Vault::embedded(key);
+        if !fresh && fs::read_to_string(&file)? != marker {
+            return Err("Wrong fixture profile".into());
+        }
+        if fresh && !path.try_exists()? {
             if profile.read_mode()?.is_some() {
                 return Err("Use a new fixture profile".into());
             }
-            profile.write_durable("instance-mode", marker.as_bytes())?;
-        } else if fs::read_to_string(file)? != marker {
-            return Err("Wrong fixture profile".into());
-        }
-        let mut db = sqlite::connect(&path, fresh)?;
-        let tx = db.transaction()?;
-        let vault = Vault::embedded(key);
-        if fresh {
+            // Publish the committed DB before its mode marker. On interruption,
+            // reopen only that exact DB. Never seed over a missing or revoked row.
+            let stage = tempfile::NamedTempFile::new_in(profile.dir())?;
+            let mut db = sqlite::connect(stage.path(), false)?;
+            let tx = db.transaction()?;
             tx.execute_batch("CREATE TABLE binding(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE credential(id INTEGER PRIMARY KEY REFERENCES binding(id),sealed BLOB NOT NULL);")?;
 
@@ -84,8 +85,10 @@ impl Store {
             let sealed = vault.seal_blob(identity.as_bytes(), secret.as_bytes())?;
             tx.execute("INSERT INTO binding(id,identity) VALUES(1,?)", [&identity])?;
             tx.execute("INSERT INTO credential VALUES(1,?)", [sealed])?;
+            tx.commit()?;
+            drop(db);
+            stage.persist_noclobber(&path)?;
         }
-        tx.commit()?;
         let store = Self {
             binding,
             path,
@@ -95,6 +98,9 @@ impl Store {
         store.resolve().map_err(
             |_| "Fixture expired, changed, or unavailable. Check the original binding and vault.",
         )?;
+        if fresh {
+            profile.write_durable("instance-mode", marker.as_bytes())?;
+        }
         Ok(store)
     }
 
