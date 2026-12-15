@@ -39,6 +39,13 @@ export function slackConnection(label: string, service: string, workspace?: stri
   return nickname && nickname !== workspace ? workspace + " · " + nickname : workspace;
 }
 
+export function slackNames(connections: (AccountLink & { savedName: string })[]) {
+  return accountNames(connections.map(({ id, label, savedName }) => {
+    const ambiguous = connections.some(other => other.label === label && other.savedName !== savedName);
+    return { id, label: ambiguous && savedName !== label ? label + " · " + savedName : label };
+  }));
+}
+
 export function accountNames(accounts: AccountLink[]) {
   const names = new Map(accounts.map(({ id, label }) => [id, label]));
   const key = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();

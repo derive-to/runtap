@@ -283,4 +283,23 @@ export async function slackConsent(origin, page, member) {
   assert.equal((await read(page, "apps/chat/accounts/publishing")).id, original.bot);
   assert.equal(await read(page, "apps/chat/accounts/reactions"), null);
   console.log("PASS a missing permission can reuse a second connection without moving existing permissions");
+
+  await page.goto(origin + "/accounts");
+  await button(page, "Rename Slack · " + second.slice(0, 8)).click();
+  await page.getByLabel("New account name", { exact: true }).fill("Acme Labs");
+  await button(page, "Rename").click();
+  await button(page, "Rename Acme Labs").waitFor();
+  await button(page, "Rename Slack").waitFor();
+  await page.goto(access + "&purpose=reactions");
+  await connections.waitFor();
+  assert.equal(await connections.inputValue(), "choose");
+  const choices = await connections.locator("option").allTextContents();
+  assert.ok(choices.includes("Acme Labs") && choices.includes("Acme Labs · Slack"), JSON.stringify(choices));
+  await connections.selectOption({label: "Acme Labs · Slack"});
+  await capture(page, "workspace-nickname");
+  await use.click();
+  await button(page, "Manage permissions").first().waitFor();
+  assert.equal((await read(page, "apps/chat/accounts/reactions")).id, original.bot);
+  assert.equal((await read(page, "apps/chat/accounts/slack")).id, second);
+  console.log("PASS a nickname matching the workspace stays distinct from the default Slack account");
 }

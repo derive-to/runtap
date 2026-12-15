@@ -5,7 +5,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import { api, errorMessage } from "../api";
   import { pageSignal } from "../session.svelte";
-  import { accountNames, slackConnection, type OAuth } from "./account";
+  import { slackConnection, slackNames, type OAuth } from "./account";
   import type { BotPermission, Failure, Manifest } from "./model";
   import AppOAuth from "./AppOAuth.svelte";
 
@@ -13,7 +13,7 @@
     locked = $bindable(false), save, onChanged, onError }: {
     app: string; service: string; path: string; manifest: Manifest; permissions: BotPermission[]; resumed: number;
     before: Record<string, string>; checked: string[]; fixed?: string; reconnect: boolean;
-    switching?: { installation: string; id: string; label: string };
+    switching?: { installation: string; id: string; label: string; savedName: string };
     locked?: boolean; save: (account: string, installation: string) => Promise<void>;
     onChanged: () => Promise<void>; onError: Failure;
   } = $props();
@@ -38,9 +38,10 @@
       : setup !== "slack.com" && setup !== name && setup !== account.label ? setup : "";
     const label = detail ? name + " · " + detail : name;
     const grants = retained.map(p => p.name);
-    return [{...bot, id: split ? bot.installation : bot.account, retained: grants, label, covered: checked.every(name => grants.includes(name))}];
+    return [{ ...bot, id: split ? bot.installation : bot.account, label, savedName: account.label,
+      retained: grants, covered: checked.every(name => grants.includes(name)) }];
   }));
-  const display = $derived(accountNames(switching ? [switching, ...bots] : bots));
+  const display = $derived(slackNames(switching ? [switching, ...bots] : bots));
   const single = $derived(!fixed && !switching && bots.length === 1 ? bots[0] : undefined);
   const selection = $derived(fixed ?? choice ?? (bots.length ? "choose" : ""));
   const bot = $derived(bots.find(item => item.installation === selection));

@@ -7,7 +7,7 @@
   import Label from "../ui/label.svelte";
   import { api, appPath, errorMessage, RequestError } from "../api";
   import { pageSignal, session } from "../session.svelte";
-  import { accountNames, slackConnection, type BotEdit } from "./account";
+  import { slackConnection, slackNames, type BotEdit } from "./account";
   import { displayName, type BotPermission, type Failure, type Manifest } from "./model";
   import AccountHealth from "./AccountHealth.svelte";
   import BotConsent from "./BotConsent.svelte";
@@ -30,9 +30,10 @@
     const name = slackConnection(account.label, service, workspace);
     const label = identity?.startsWith(name + " · ") ? identity : name;
     const split = permissions.some(p => p.account?.id === account.id && p.installation !== installation);
-    return [{ id: split ? installation : account.id, installation, account, owned, linked, health, identity, label, reconnect: linked.some(p => p.reconnect) }];
+    return [{ id: split ? installation : account.id, installation, account, owned, linked, health,
+      identity, label, savedName: account.label, reconnect: linked.some(p => p.reconnect) }];
   }));
-  const display = $derived(accountNames(bots));
+  const display = $derived(slackNames(bots));
   type Bot = typeof bots[number];
   const signal = pageSignal();
   let action = $state<Action>();
