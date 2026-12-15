@@ -86,6 +86,7 @@ pub(super) async fn serve(profile: Profile, bind: SocketAddrV4) -> Result<()> {
         store,
     }));
     let handler = state.clone();
+    // rmcp uses its stateless POST path for all protocol versions in this mode.
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -100,7 +101,15 @@ pub(super) async fn serve(profile: Profile, bind: SocketAddrV4) -> Result<()> {
         .route("/ready", get(ready))
         .layer(Extension(mcp))
         .layer(Extension(state));
-    axum::serve(tokio::net::TcpListener::bind(bind).await?, router).await?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    axum::serve(tokio::net::TcpListener::bind(bind).await?, router)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = terminate.recv()=>{},
+                _ = tokio::signal::ctrl_c()=>{},
+            }
+        })
+        .await?;
     Ok(())
 }
 

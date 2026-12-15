@@ -9,9 +9,12 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::PathBuf,
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 #[derive(Serialize, Deserialize)]
@@ -30,6 +33,8 @@ type Decision<T> = std::result::Result<T, StatusCode>;
 pub(super) struct Store {
     pub binding: Binding,
     path: PathBuf,
+    inode: (u64, u64),
+    db: Mutex<rusqlite::Connection>,
     vault: Vault,
     identity: String,
 }
@@ -46,7 +51,11 @@ impl Store {
             &binding.binding,
             &binding.token_hash,
         ] {
-            if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if value.len() != 64
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
                 return Err("Invalid fixture identity".into());
             }
         }
@@ -89,7 +98,13 @@ impl Store {
             drop(db);
             stage.persist_noclobber(&path)?;
         }
+        let db = sqlite::connect(&path, false)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        let meta = path.symlink_metadata()?;
         let store = Self {
+            db: Mutex::new(db),
+            inode: (meta.dev(), meta.ino()),
             binding,
             path,
             vault,
@@ -105,9 +120,13 @@ impl Store {
     }
 
     pub fn authorize(&self, token: &str, owner: &str) -> Decision<()> {
-        if self.binding.owner != owner
-            || hex::encode(digest(token.as_bytes())) != self.binding.token_hash
-        {
+        let matches = self.binding.owner.as_bytes().ct_eq(owner.as_bytes())
+            & self
+                .binding
+                .token_hash
+                .as_bytes()
+                .ct_eq(hex::encode(digest(token.as_bytes())).as_bytes());
+        if !bool::from(matches) {
             return Err(StatusCode::UNAUTHORIZED);
         }
         self.confirm()
@@ -123,16 +142,21 @@ impl Store {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
     fn check(&self, credential: bool) -> Decision<Vec<u8>> {
-        // Fail promptly on contention. Never hold the SQLite connection over a runner await.
-        let db = sqlite::connect_with_timeout(&self.path, false, std::time::Duration::ZERO)
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        // Pin the open file. A missing or replaced store must not authorize from an old inode.
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let meta = self.path.symlink_metadata().map_err(|_| unavailable)?;
+        if (meta.dev(), meta.ino()) != self.inode {
+            return Err(unavailable);
+        }
+        // One indexed lookup. Never hold the lock across an await.
+        let db = self.db.lock().map_err(|_| unavailable)?;
         let row = db
-            .query_row(
+            .prepare_cached(
                 "SELECT CASE WHEN ? THEN sealed ELSE x'' END
             FROM binding JOIN credential USING(id) WHERE id=1 AND revoked=0 AND identity=?",
-                params![credential, self.identity],
-                |r| r.get(0),
             )
+            .map_err(|_| unavailable)?
+            .query_row(params![credential, self.identity], |r| r.get(0))
             .optional()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             .ok_or(StatusCode::UNAUTHORIZED)?;
