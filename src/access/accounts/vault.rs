@@ -116,9 +116,14 @@ impl Sealed {
 }
 
 #[derive(Default)]
-pub(super) struct Vault(Mutex<Option<VaultKey>>);
+pub(crate) struct Vault(Mutex<Option<VaultKey>>);
 
 impl Vault {
+    // The single embedded credential authenticates the key when the profile opens.
+    pub(crate) fn embedded(key: VaultKey) -> Self {
+        Self(Mutex::new(Some(key)))
+    }
+
     pub(super) fn unlock(&self, db: &Connection, key: VaultKey) -> Result<()> {
         if !VaultKey::verify(db, Some(&key))? {
             let sealed = Sealed::encrypt(&key, KEY_CHECK, KEY_CHECK)?;
@@ -150,7 +155,7 @@ impl Vault {
         self.with_key(|key| Sealed::decrypt(key, aad, &sealed.nonce, &sealed.ciphertext))
     }
 
-    pub(super) fn seal_blob(&self, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn seal_blob(&self, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
         let Sealed {
             mut nonce,
             ciphertext,
@@ -159,7 +164,7 @@ impl Vault {
         Ok(nonce)
     }
 
-    pub(super) fn open_blob(&self, aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    pub(crate) fn open_blob(&self, aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let (nonce, ciphertext) = blob
             .split_at_checked(NONCE_BYTES)
             .ok_or(AccountError::Cipher)?;

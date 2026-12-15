@@ -21,7 +21,7 @@ pub use accounts::{
 pub(crate) use accounts::{
     AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, PersonalLabels, ReviewLink,
 };
-pub(crate) use accounts::{AppAccess, can_use};
+pub(crate) use accounts::{AppAccess, Vault, can_use};
 pub(crate) use accounts::{
     DeployScope, DeployToken, DeployTokenInfo, IssuedDeployToken, Publication, ResultSources,
     SourceAccount,

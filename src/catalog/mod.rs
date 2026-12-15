@@ -13,6 +13,14 @@ use std::collections::HashSet;
 use url::Url;
 pub(crate) use web::routes;
 
+pub(crate) fn pinned_source(id: &str, digest: &str) -> Result<Vec<SourceFile>> {
+    let feed = directory::load()?;
+    if feed.digest() != digest {
+        return Err(CatalogError::SourceMismatch);
+    }
+    directory::source(feed.get(id)?)
+}
+
 const CATALOG_VERSION: u32 = 1;
 const NATIVE_FORMAT: u32 = 1;
 const MAX_INDEX_BYTES: usize = 512 * 1024;
