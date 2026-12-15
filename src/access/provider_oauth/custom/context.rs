@@ -7,6 +7,7 @@ use crate::{
         AccountError, Principal,
         accounts::{
             LinkedAccount, OAuthConsent,
+            bot::{BotEdit, BotPlan},
             provider_clients::{Audience, ClientAccess},
             require_current_browser_session,
         },
@@ -20,6 +21,7 @@ use url::Url;
 pub(super) struct AppAccount {
     linked: Vec<LinkedAccount>,
     pub(super) included: Vec<Permission>,
+    pub(super) edit: Option<BotPlan>,
     pub(super) additional: bool,
     pub(super) app: String,
     pub(super) name: String,
@@ -41,6 +43,7 @@ impl AppAccount {
         slot_name: &str,
         additional: bool,
         include: impl Iterator<Item = &'a str>,
+        edit: Option<BotEdit>,
     ) -> Result<Self> {
         {
             let db = state.accounts.db()?;
@@ -99,9 +102,14 @@ impl AppAccount {
                 linked: current.into_iter().next().map(|account| account.id),
             });
         }
+        let edit = edit.map(|input| input.prepare(&manifest)).transpose()?;
+        if let Some(plan) = &edit {
+            plan.check_links(&state.accounts, &*state.accounts.db()?, app, actor)?;
+        }
         Ok(Self {
             linked,
             included,
+            edit,
             additional,
             app: app.into(),
             name: slot_name.into(),
@@ -124,7 +132,7 @@ impl AppAccount {
         if expected.is_some_and(|id| self.reviewed_link(target).unwrap_or_default() != id) {
             return Err(Error::ConfigurationChanged);
         }
-        if self.slot.shared_bot() {
+        if self.slot.shared_bot() && self.edit.is_none() {
             let matches = |id: &str| matches!(target, Target::Existing(account) if account == id);
             if self.single_link().is_some_and(|id| {
                 !matches(id) && (expected != Some(id) || !self.included.is_empty())
@@ -183,6 +191,7 @@ impl AppAccount {
             linked: self.reviewed_link(target),
             slot: slot_for(&self.name, &self.slot),
             bot: self.slot.shared_bot(),
+            edit: self.edit.as_ref(),
             included: self
                 .included
                 .iter()

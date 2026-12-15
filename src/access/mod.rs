@@ -15,14 +15,13 @@ pub use pairing::Principal;
 pub(crate) use pairing::{Pairing, digest, local_routes, random_secret, secret_syntax};
 
 pub use account_policy::ConnectionAccount;
-pub(crate) use accounts::AccountSelection;
 pub use accounts::{
     Account, AccountError, Accounts, AppRole, Caller, ResolvedAccount, Slot, SlotScope, VaultKey,
 };
 pub(crate) use accounts::{
-    AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, LinkedAccount,
-    PersonalLabels, ReviewLink,
+    AccountHealth, HealthBinding, HealthCheck, HealthState, JobLinks, PersonalLabels, ReviewLink,
 };
+pub(crate) use accounts::{AccountSelection, bot::LinkedBot};
 pub(crate) use accounts::{AppAccess, can_use};
 pub(crate) use accounts::{
     DeployScope, DeployToken, DeployTokenInfo, IssuedDeployToken, Publication, ResultSources,

@@ -2,6 +2,9 @@ use super::*;
 
 const AUTHORIZE: &str = "/api/apps/chat/accounts/slack/authorize";
 const PUBLISH: &str = "/api/apps/chat/accounts/slack/authorize?include=publishing";
+const REACT: &str = "/api/apps/chat/accounts/slack/authorize?include=reactions";
+const MANIFEST: &str = "/api/apps/chat/manifest";
+const ACCOUNTS: &str = "/api/apps/chat/accounts";
 
 const SHARED: &str = r#"
     slack: read,
@@ -256,6 +259,37 @@ async fn read_channels(host: &HostFixture, app: &str, actor: &Login) {
     );
 }
 
+fn installation<'a>(manifest: &'a Value, action: &str) -> &'a str {
+    manifest["bot"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == action)
+        .unwrap()["installation"]
+        .as_str()
+        .unwrap()
+}
+
+async fn edit_bot(host: &HostFixture, actor: &Login, input: &Value) -> StatusCode {
+    host.request(Method::PUT, ACCOUNTS, Some(actor), ORIGIN, input.clone())
+        .await
+        .0
+}
+
+fn switch_to_new_bot(review: &Value, id: &str, before: Value, client: &str) -> Value {
+    let mut switch = consent(review, None);
+    switch["label"] = json!("Replacement");
+    switch["client"]["client_id"] = json!(client);
+    switch["expected_link"] = json!(id);
+    switch["include"] = json!(["reactions"]);
+    switch["bot"] = json!({"before":before, "enabled":["slack","reactions"], "installation":null});
+    switch
+}
+
+fn account_sql(host: &HostFixture, sql: &str) {
+    host.accounts.db().unwrap().execute_batch(sql).unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires the HTTPS provider fixture and runner assets"]
 async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime() {
@@ -299,6 +333,24 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         assert_eq!(status, StatusCode::OK, "{result}");
         assert_eq!(result["account"]["id"], id);
     }
+
+    let manifest = api(MANIFEST).await;
+    let reading = installation(&manifest, "slack");
+    let publishing = installation(&manifest, "publishing");
+    assert_ne!(reading, publishing);
+    assert!(!reading.contains(read));
+    assert!(!publishing.contains(post));
+    for (path, key) in [(AUTHORIZE, reading), (publish, publishing)] {
+        let review = api(path).await;
+        assert_eq!(review["bots"][0]["account"], id);
+        assert_eq!(review["bots"][0]["installation"], key);
+    }
+    let mixed = json!({
+        "version": manifest["digest"], "account_id": null,
+        "bot": {"before":{"slack":reading, "publishing":publishing}, "enabled":[], "installation":null}
+    });
+    assert!(edit_bot(&host, owner, &mixed).await.is_client_error());
+    assert_eq!(api(MANIFEST).await["bot"], manifest["bot"]);
 
     let inbox = "/api/apps/inbox/accounts/publishing/authorize";
     let mut mismatch = consent(&api(inbox).await, Some(id));
@@ -357,6 +409,27 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
     };
     assert_eq!(deliver().await, (StatusCode::OK, json!("C1")));
     let before = api("/api/accounts").await;
+    let grouped = switch_to_new_bot(
+        &api(REACT).await,
+        id,
+        json!({"slack":reading}),
+        "slack-browser-0000000000000004",
+    );
+    account_sql(
+        &host,
+        "CREATE TRIGGER reject_second BEFORE INSERT ON account_links
+         WHEN NEW.app='chat' AND EXISTS (
+             SELECT 1 FROM account_links WHERE app='chat' AND account=NEW.account AND slot<>NEW.slot
+         ) BEGIN SELECT RAISE(FAIL,'fixture');END;",
+    );
+    let (status, error) = connect(&host, AUTHORIZE, grouped.clone(), "ok").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    account_sql(&host, "DROP TRIGGER reject_second");
+    assert_eq!(api("/api/accounts").await, before);
+    assert_eq!(api(MANIFEST).await["bot"], manifest["bot"]);
+    assert_eq!(api(&control).await["status"], "active");
+    assert_eq!(deliver().await, (StatusCode::OK, json!("C1")));
+
     host.accounts
         .db()
         .unwrap()
@@ -391,6 +464,10 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
     assert_eq!(api("/api/apps/chat/accounts/publishing").await["id"], id);
     assert_eq!(api(&control).await["status"], "removal_required");
     assert_eq!(deliver().await.0, StatusCode::GONE);
+    assert_eq!(
+        host.post(AUTHORIZE, owner, grouped).await.0,
+        StatusCode::CONFLICT
+    );
 }
 
 #[tokio::test]
@@ -523,4 +600,105 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     let (status, renewed) = connect(&host, AUTHORIZE, renew, "ok").await;
     assert_eq!(status, StatusCode::OK, "{renewed}");
     check(&saved["account"], &Value::Null).await;
+
+    let manifest = api(MANIFEST).await;
+    let key = installation(&manifest, "slack");
+    let both = json!({"slack":key, "publishing":key});
+    let edit = |before: Value, enabled: &[&str]| {
+        let connected = !enabled.is_empty();
+        json!({
+            "version":manifest["digest"], "account_id":connected.then_some(id),
+            "bot":{"before":before, "enabled":enabled, "installation":connected.then_some(key)}
+        })
+    };
+    let restore = edit(json!({"slack":key}), &["slack", "publishing"]);
+    let disable = edit(both.clone(), &["slack"]);
+    let disconnect = edit(both.clone(), &[]);
+    let apply = async |input: &Value| edit_bot(&host, owner, input).await;
+    let member = &host.member;
+    let (status, preview) = host
+        .request(Method::GET, MANIFEST, Some(member), ORIGIN, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(preview.get("bot").is_none());
+    assert_eq!(
+        edit_bot(&host, member, &restore).await,
+        StatusCode::NOT_FOUND
+    );
+    host.accounts
+        .set_role(
+            "chat",
+            &owner.principal,
+            &member.principal,
+            Some(AppRole::Editor),
+        )
+        .unwrap();
+    assert!(edit_bot(&host, member, &restore).await.is_client_error());
+    let mut stale = restore.clone();
+    stale["version"] = json!("0".repeat(64));
+    assert_eq!(apply(&stale).await, StatusCode::CONFLICT);
+    check(&saved["account"], &Value::Null).await;
+
+    assert_eq!(apply(&restore).await, StatusCode::NO_CONTENT);
+    let linked = api(MANIFEST).await;
+    assert_eq!(installation(&linked, "publishing"), key);
+    assert_eq!(installation(&linked, "slack"), key);
+    assert_eq!(apply(&disable).await, StatusCode::NO_CONTENT);
+    assert_eq!(apply(&disconnect).await, StatusCode::CONFLICT);
+    check(&saved["account"], &Value::Null).await;
+    assert_eq!(apply(&restore).await, StatusCode::NO_CONTENT);
+    account_sql(
+        &host,
+        "CREATE TRIGGER reject_last BEFORE DELETE ON account_links
+         WHEN OLD.app='chat' AND (SELECT count(*) FROM account_links WHERE app='chat')=1
+         BEGIN SELECT RAISE(FAIL,'fixture');END;",
+    );
+    assert_eq!(apply(&disconnect).await, StatusCode::INTERNAL_SERVER_ERROR);
+    account_sql(&host, "DROP TRIGGER reject_last");
+    check(&saved["account"], &team).await;
+    assert_eq!(
+        edit_bot(&host, member, &disconnect).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(api("/api/apps/chat/accounts/slack").await, Value::Null);
+    assert_eq!(api(publishing).await, Value::Null);
+    assert_eq!(api("/api/accounts").await, json!([saved["account"]]));
+    read_channels(&host, "inbox", owner).await;
+    assert_eq!(api(AUTHORIZE).await["bots"][0]["installation"], key);
+    let relink = edit(json!({}), &["slack", "publishing"]);
+    assert_eq!(apply(&relink).await, StatusCode::NO_CONTENT);
+    check(&saved["account"], &team).await;
+
+    let mut manage = consent(&api(&format!("{PUBLISH},reactions")).await, Some(id));
+    manage["expected_link"] = json!(id);
+    manage["include"] = json!(["publishing", "reactions"]);
+    manage["bot"] = json!({"before":both, "enabled":["slack","reactions"], "installation":key});
+    let (status, changed) = connect(&host, AUTHORIZE, manage, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["account"]["grants"].as_array().unwrap().len(), 3);
+    assert_eq!(api(publishing).await, Value::Null);
+    let reactions = "/api/apps/chat/accounts/reactions";
+    assert_eq!(api(reactions).await, team);
+    assert_eq!(api("/api/apps/chat/accounts/slack").await, team);
+
+    let mut publisher = consent(&api(post).await, None);
+    publisher["label"] = json!("Publisher");
+    publisher["client"]["client_id"] = json!("slack-browser-0000000000000006");
+    let (status, separate) = connect(&host, post, publisher, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{separate}");
+    let switch = switch_to_new_bot(
+        &api(REACT).await,
+        id,
+        json!({"slack":key, "reactions":key}),
+        "slack-browser-0000000000000005",
+    );
+    let (status, switched) = connect(&host, AUTHORIZE, switch, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    let next = &switched["account"]["id"];
+    assert_ne!(next, id);
+    assert_eq!(api("/api/apps/chat/accounts/slack").await["id"], *next);
+    assert_eq!(api(reactions).await["id"], *next);
+    assert_eq!(api(publishing).await["id"], separate["account"]["id"]);
+    read_channels(&host, "chat", owner).await;
+    read_channels(&host, "inbox", owner).await;
 }

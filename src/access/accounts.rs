@@ -1,4 +1,5 @@
 mod app_lifecycle;
+pub(super) mod bot;
 mod deploy_tokens;
 pub(crate) use deploy_tokens::{
     DeployScope, DeployToken, DeployTokenInfo, IssuedDeployToken, Publication,
@@ -231,6 +232,7 @@ pub(super) struct OAuthConsent<'a> {
     pub(super) slot: Slot<'a>,
     pub(super) included: Vec<(Slot<'a>, Option<&'a str>)>,
     pub(super) bot: bool,
+    pub(super) edit: Option<&'a bot::BotPlan>,
     pub(super) target: &'a Target,
     pub(super) client_revision: Option<(&'a str, i64, &'a provider_clients::ClientAccess)>,
     pub(super) allowed_origins: &'a [String],
@@ -1598,6 +1600,9 @@ impl Accounts {
         let encoded = bundle.encode()?;
         self.write(|tx| {
             let resources = save.check(tx, actor)?;
+            if let Some(plan) = save.edit {
+                plan.check_links(self, tx, save.app, actor)?;
+            }
             if save.grant_revision(tx)? != grant_revision {
                 return Err(AccountError::StaleApproval);
             }
@@ -1633,7 +1638,8 @@ impl Accounts {
             for (slot, linked) in save.permissions() {
                 let current = sealed_grant(tx, &account.id, slot.provider)?;
                 let primary = slot.provider == save.slot.provider;
-                if linked != Some(&account.id)
+                if save.edit.is_none()
+                    && linked != Some(&account.id)
                     && (primary || (current.is_none() && linked.is_none()))
                 {
                     attach.push(slot);
@@ -1669,6 +1675,9 @@ impl Accounts {
             }
             for slot in attach {
                 write_link(tx, save.app, actor, slot, &account.id, save.additional)?;
+            }
+            if let Some(plan) = save.edit {
+                plan.apply(self, tx, save.app, actor, Some(&account.id))?;
             }
             account.grants = tx
                 .prepare(
@@ -1768,7 +1777,8 @@ impl OAuthConsent<'_> {
         }
         for (slot, linked) in &self.included {
             Accounts::check_link(tx, self.app, actor, slot, None, linked.unwrap_or_default())?;
-            if linked.is_some()
+            if self.edit.is_none()
+                && linked.is_some()
                 && let Target::Existing(id) = self.target
                 && sealed_grant(tx, id, slot.provider)?.is_none()
             {

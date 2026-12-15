@@ -18,9 +18,10 @@ use crate::{
         Account, AccountError, Principal,
         accounts::{
             OAuthConsent,
+            bot::{BotEdit, installation},
             provider_clients::{Audience, Authentication, CreateClient, validate_client_id},
         },
-        web::slot_for,
+        web::{change_bot, slot_for},
     },
     net::PublicHttp,
     service::HostState,
@@ -44,6 +45,7 @@ pub(super) struct Connect {
     configuration: String,
     #[serde(default)]
     include: Vec<String>,
+    bot: Option<BotEdit>,
     expected_link: Option<String>,
     #[serde(default)]
     add: bool,
@@ -87,6 +89,7 @@ struct Automatic {
 #[derive(Serialize)]
 struct Bot {
     account: String,
+    installation: String,
     grants: Vec<String>,
     clients: Vec<String>,
 }
@@ -133,7 +136,7 @@ pub(super) async fn options<'a>(
     slot: &str,
     include: impl Iterator<Item = &'a str>,
 ) -> Result<Options> {
-    let account = AppAccount::load(state, actor, app, slot, false, include)?;
+    let account = AppAccount::load(state, actor, app, slot, false, include, None)?;
     let declaration = account.declaration()?;
     let reusable_accounts = if can_reconnect(declaration) {
         let family = declaration.family(&account.slot.origin)?;
@@ -184,6 +187,7 @@ pub(super) async fn options<'a>(
                     }
                     bots.push(Bot {
                         account: existing.id.clone(),
+                        installation: installation(&existing.id, &id),
                         grants,
                         clients: clients
                             .iter()
@@ -244,6 +248,7 @@ pub(super) struct Connected {
 }
 
 pub(super) struct CustomPending {
+    bot: Option<BotEdit>,
     additional: bool,
     linked: Option<String>,
     included: Vec<(String, Option<String>)>,
@@ -340,12 +345,16 @@ impl ProviderOAuth {
             &slot,
             input.add,
             input.include.iter().map(String::as_str),
+            input.bot,
         )?;
         if account.version != input.version {
             return Err(Error::Version);
         }
-        let declaration = account.declaration()?;
+        let declaration = account.slot.oauth.as_ref().ok_or(Error::Unconfigured)?;
         let machine = declaration.grant == GrantKind::ClientCredentials;
+        if account.edit.is_some() && !account.slot.shared_bot() {
+            return Err(AccountError::Invalid.into());
+        }
         let target = match (input.label, input.account_id) {
             (Some(label), None) if !label.trim().is_empty() && label.len() <= 160 => {
                 Target::New(label)
@@ -458,6 +467,13 @@ impl ProviderOAuth {
                 (PendingClient::Entered(credentials), client_id)
             }
         };
+        if let Some(plan) = &account.edit {
+            let existing = match &target {
+                Target::Existing(id) => Some((id.as_str(), client_id.as_str())),
+                Target::New(_) => None,
+            };
+            plan.check_consent(&account.name, &input.include, existing)?;
+        }
         if account.slot.slack_permission().is_some()
             && let Target::Existing(id) = &target
         {
@@ -499,6 +515,7 @@ impl ProviderOAuth {
                 response_issuer: discovery.response_issuer,
                 grant_revision,
                 version: account.version.clone(),
+                bot: account.edit.map(|plan| plan.edit),
             },
             target,
             redirect,
@@ -645,6 +662,7 @@ impl ProviderOAuth {
             &pending.slot,
             pending.additional,
             pending.included.iter().map(|(name, _)| name.as_str()),
+            pending.bot,
         )?;
         if context.version != pending.version {
             return Err(Error::State);
@@ -738,8 +756,7 @@ impl ProviderOAuth {
                 bundle,
             )
         };
-        let account = if replacing {
-            use crate::jobs::managed_hooks::web::{after_link, change_link};
+        let account = if replacing || context.edit.is_some() {
             drop(_permit);
             drop(_operation);
             let _change = state.lock_app_lifecycle(&pending.app).await;
@@ -749,25 +766,26 @@ impl ProviderOAuth {
                 &pending.app,
                 &pending.slot,
                 false,
-                std::iter::empty(),
+                pending.included.iter().map(|(name, _)| name.as_str()),
+                None,
             )?;
             if current.version != pending.version
                 || current.reviewed_link(&flow.target) != pending.linked.as_deref()
+                || current.reviewed_permissions() != pending.included
             {
                 return Err(Error::ConfigurationChanged);
             }
-            let saved = change_link(state, actor, &pending.app, &pending.slot, async {
+            let (removed, added) = if let Some(plan) = &context.edit {
+                plan.check_links(accounts, &*accounts.db()?, &pending.app, actor)?;
+                (plan.removed(), plan.added().collect())
+            } else {
+                (vec![pending.slot.as_str()], vec![pending.slot.as_str()])
+            };
+            change_bot(state, actor, &pending.app, removed, added, async {
                 let _operation = self.lock_consent(&flow.target).await?;
                 save()
             })
-            .await;
-            tokio::spawn(after_link(
-                state.clone(),
-                actor.clone(),
-                pending.app.clone(),
-                pending.slot.clone(),
-            ));
-            saved?
+            .await?
         } else {
             save()?
         };

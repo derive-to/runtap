@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     access::{
-        AccountError, Accounts, Caller, HealthCheck, HealthState, LinkedAccount, Slot, SlotScope,
+        AccountError, Accounts, Caller, HealthCheck, HealthState, LinkedBot, Slot, SlotScope,
     },
     runner::{AccountSlot, ToolDefinition},
 };
@@ -69,7 +69,8 @@ pub(crate) struct Connections {
 #[derive(Serialize)]
 pub(crate) struct BotPermission {
     name: String,
-    account: Option<LinkedAccount>,
+    #[serde(flatten)]
+    linked: Option<LinkedBot>,
     reconnect: bool,
 }
 
@@ -177,8 +178,8 @@ impl Requirements {
             result.total += 1;
             let mut linked = None;
             let ids = if result.optional {
-                linked = accounts.linked_accounts(app, actor, &slot)?.pop();
-                linked.iter().map(|link| link.id.clone()).collect()
+                linked = accounts.linked_bot(app, actor, &slot)?;
+                linked.iter().map(|link| link.account.id.clone()).collect()
             } else {
                 match accounts.linked_account_ids(app, caller, &slot) {
                     Err(AccountError::OutsideConnection) => Vec::new(),
@@ -232,7 +233,7 @@ impl Requirements {
             if result.optional {
                 result.bot.push(BotPermission {
                     name: name.clone(),
-                    account: linked,
+                    linked,
                     reconnect: state == Reconnect,
                 });
             }

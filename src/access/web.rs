@@ -14,13 +14,17 @@ use crate::{
     service::api::{ApiError, Reply},
 };
 
-use super::{Account, AppRole, Principal, Slot, SlotScope, accounts::LinkChange};
+use super::{
+    Account, AppRole, Principal, Slot, SlotScope,
+    accounts::{LinkChange, bot::BotEdit},
+};
 
 pub(crate) fn routes() -> Router<HostState> {
     Router::new()
         .merge(super::provider_oauth::web::routes())
         .route("/api/accounts", get(list).post(add))
         .route("/api/accounts/{id}", put(update).delete(remove))
+        .route("/api/apps/{id}/accounts", put(edit_bot))
         .route(
             "/api/accounts/{id}/impact",
             get(super::accounts::impact::read),
@@ -276,8 +280,10 @@ async fn link(
             })
     });
     let saved = if changing && eligible {
-        crate::jobs::managed_hooks::web::change_link(&state, &actor, &id, &slot, async { save() })
-            .await
+        crate::jobs::managed_hooks::web::change_links(&state, &actor, &id, &[&slot], async {
+            save()
+        })
+        .await
     } else {
         save()
     };
@@ -288,6 +294,76 @@ async fn link(
         ));
     }
     saved.map(|()| StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotSelection {
+    version: String,
+    account_id: Option<String>,
+    bot: BotEdit,
+}
+
+async fn edit_bot(
+    State(state): State<HostState>,
+    actor: Principal,
+    Path(app): Path<String>,
+    Json(input): Json<BotSelection>,
+) -> Reply<StatusCode> {
+    if !state.accounts.can_edit(&app, &actor)? {
+        return Err(ApiError::not_found());
+    }
+    let _change = state.lock_app_lifecycle(&app).await;
+    let (version, manifest) = state.runtime()?.active_manifest(&app)?;
+    if version != input.version {
+        return Err(crate::apps::StoreError::StaleVersion.into());
+    }
+    let plan = input.bot.prepare(&manifest)?;
+    let accounts = &state.accounts;
+    let id = input.account_id.as_deref();
+    plan.check_links(accounts, &*accounts.db()?, &app, &actor)
+        .map_err(link_error)?;
+    plan.check_saved(accounts, &actor, id)?;
+    change_bot(
+        &state,
+        &actor,
+        &app,
+        plan.removed(),
+        plan.added().collect(),
+        async {
+            state.apps.pin_versions([(app.clone(), version)], || {
+                accounts
+                    .write(|tx| {
+                        plan.check_links(accounts, tx, &app, &actor)?;
+                        plan.apply(accounts, tx, &app, &actor, id)
+                    })
+                    .map_err(link_error)
+            })?
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn change_bot<T, E>(
+    state: &HostState,
+    actor: &Principal,
+    app: &str,
+    removed: Vec<&str>,
+    added: Vec<&str>,
+    save: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    use crate::jobs::managed_hooks::web::{after_link, change_links};
+    let result = change_links(state, actor, app, &removed, save).await;
+    for name in if result.is_ok() { added } else { removed } {
+        tokio::spawn(after_link(
+            state.clone(),
+            actor.clone(),
+            app.to_owned(),
+            name.to_owned(),
+        ));
+    }
+    result
 }
 
 #[derive(Deserialize)]

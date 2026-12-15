@@ -615,11 +615,11 @@ pub(crate) async fn before_app_retirement(host: &Host, app: &str) -> Reply<i64> 
     jobs.count_managed_hooks(app).map_err(api_error)
 }
 
-pub(crate) async fn change_link<T, E>(
+pub(crate) async fn change_links<T, E>(
     host: &Host,
     actor: &Principal,
     app: &str,
-    slot: &str,
+    slots: &[&str],
     save: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
     let Ok(shared) = scope(host, app, actor) else {
@@ -628,9 +628,13 @@ pub(crate) async fn change_link<T, E>(
     let Ok((jobs, runtime)) = services(host) else {
         return save.await;
     };
-    let Ok(rows) = jobs.managed_hooks(app, actor.subject(), shared, Some(slot)) else {
-        return save.await;
-    };
+    let mut rows = Vec::new();
+    for slot in slots {
+        let Ok(current) = jobs.managed_hooks(app, actor.subject(), shared, Some(slot)) else {
+            return save.await;
+        };
+        rows.extend(current);
+    }
     let mut manual = Vec::new();
     for hook in rows {
         let configured = runtime
