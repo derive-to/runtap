@@ -4,16 +4,23 @@ const paint = page => page.evaluate(() => new Promise(done => requestAnimationFr
 
 export async function hold(page, pattern, navigate, check) {
   const { promise, resolve } = Promise.withResolvers();
-  await page.route(pattern, resolve, { times: 1 });
+  let first = true;
+  const intercept = route => {
+    if (!first) return route.fallback();
+    first = false;
+    resolve(route);
+  };
+  await page.route(pattern, intercept);
   await Promise.all([page.waitForRequest(pattern), navigate()]);
-  const request = await promise;
+  const route = await promise;
   try {
     await paint(page);
     await check();
   } finally {
-    await request.continue();
+    await route.continue();
+    await page.unroute(pattern, intercept);
   }
-  const response = await request.request().response();
+  const response = await route.request().response();
   await response?.finished();
   await paint(page);
 }
@@ -83,13 +90,14 @@ export async function leaveDuringLookup(page, memberId) {
 }
 
 export async function sessionRecovery(page, origin) {
+  const slow = () => {};
+  await page.route("**/api/instance", slow);
   await page.route("**/api/session", route => route.fulfill({ status: 401 }), { times: 1 });
-  await page.route("**/api/instance", () => {}, { times: 1 });
-  await Promise.all([
-    page.waitForRequest("**/api/instance"),
+  await Promise.all([page.waitForRequest("**/api/instance"),
     page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame(), timeout: 4000 }),
     page.evaluate(() => window.dispatchEvent(new Event("focus"))),
   ]);
+  await page.unroute("**/api/instance", slow);
   await page.locator("#navigation").waitFor();
   await page.route("**/api/instance", route => route.fulfill({ status: 503 }), { times: 1 });
   await page.goto(origin + "/#enroll=test&invite=example");
