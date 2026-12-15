@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { hold } from "./dashboard-stability.mjs";
 import { createInterface } from "node:readline";
 
 const binary = resolve(process.argv[2] ?? "target/release/runtap");
@@ -234,6 +235,13 @@ try {
   const incomplete = page.getByText(/Installation details are temporarily unavailable for reserved-name/);
   await incomplete.waitFor();
   assert.equal(await page.getByText("No integrations installed.").count(), 0);
+  const connect = page.getByRole("link", { name: "Connect account", exact: true });
+  await connect.focus();
+  await hold(page, "**/api/apps?connections=true", () =>
+    page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))), async () => {
+    assert.ok(await connect.isVisible());
+    assert.ok(await connect.evaluate(row => document.activeElement === row));
+  });
   assert.equal(await page.getByRole("link", { name: "Connect account", exact: true }).getAttribute("href"), "/apps?app=board&view=access");
   assert.equal(await page.locator('#accounts a[href*="reserved-name"]').count(), 0);
   await page.getByRole("link", { name: /Unlinked HTTP token.*status/ }).click({ timeout: 5000 });

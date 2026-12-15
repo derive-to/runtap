@@ -3,12 +3,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { hosted } from "./hosted.mjs";
-import { stableNavigation } from "./dashboard-stability.mjs";
+import { loadingStates, stableNavigation, steadyChooser } from "./dashboard-stability.mjs";
 
 const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
 if (screens) await mkdir(screens, { recursive: true });
 await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
   await stableNavigation(operator, origin);
+  await loadingStates(operator, origin);
   await sharedRegistration(origin, operator, member, operatorId, memberId);
   await member.goto(origin + "/connection");
   await member.getByRole("link", { name: "Runtap", exact: true }).waitFor();
@@ -209,6 +210,7 @@ async function sharedRegistration(origin, operator, member, operatorId, memberId
     };
   };
   const [first, second] = await Promise.all([connect(operator, 48171, operatorId), connect(member, 48172, memberId)]);
+  await steadyChooser(operator, origin);
   assert.notEqual(first.policy, second.policy);
   assert.equal((await operator.request.get(first.policy + "/accounts")).status(), 200);
   assert.equal((await member.request.get(second.policy + "/accounts")).status(), 200);
