@@ -4,10 +4,12 @@
   import Button from "../ui/button.svelte";
   import { api, appPageUrl, errorMessage, RequestError } from "../api";
   import { report, untilUnmount } from "../session.svelte";
+  import { getNavigation } from "../navigation";
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
 
   const signal = untilUnmount();
+  const navigate = getNavigation();
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
   let installing = $state(false);
 
@@ -19,7 +21,7 @@
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof RequestError && [404, 409].includes(error.status)) {
-        location.assign("/catalog?" + new URLSearchParams({ install: entry.id }));
+        await navigate("/catalog?" + new URLSearchParams({ install: entry.id }));
       } else {
         report(error);
         installing = false;

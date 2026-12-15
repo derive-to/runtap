@@ -9,7 +9,7 @@
   import { onMount, tick, type Component } from "svelte";
   import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
-  import { dashboardLink, destination } from "./navigation";
+  import { dashboardLink, destination, setNavigation } from "./navigation";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
@@ -95,10 +95,12 @@
     const url = dashboardLink(event);
     if (!url) return;
     event.preventDefault();
-    void navigate(url, true);
+    void navigate(url, "push");
   }
 
-  async function navigate(url: URL, push: boolean) {
+  setNavigation((path, mode = "push") => navigate(new URL(path, location.origin), mode));
+
+  async function navigate(url: URL, mode: "push" | "replace" | "pop") {
     const user = session.user;
     if (!user || busy || url.hash) return location.reload();
     const next = destination(url);
@@ -109,12 +111,13 @@
     try {
       const [viewer, route] = await Promise.all([identity(), next.load()]);
       if (current !== visit || user !== session.user) return;
-      if (!push && location.href !== url.href) return location.reload();
+      if (mode === "pop" && location.href !== url.href) return location.reload();
       if (!sameSession(user, viewer) || (next.path === "/workspace" && viewer.role === "member")) {
         ready = false;
         return location.replace(url);
       }
-      if (push) history.pushState(null, "", url);
+      if (mode === "push") history.pushState(null, "", url);
+      if (mode === "replace") history.replaceState(null, "", url);
       page = next;
       Page = route.default;
       session.user = viewer;
@@ -124,7 +127,7 @@
       const main = document.getElementById("workspace");
       if (!main?.contains(document.activeElement)) {
         main?.focus({ preventScroll: true });
-        if (push) window.scrollTo(0, 0);
+        if (mode !== "pop") window.scrollTo(0, 0);
       }
     } catch {
       if (current === visit && user === session.user) location.assign(url);
@@ -278,7 +281,7 @@
 
 <svelte:head><title>{title ? title + " · " + workspace : workspace}</title></svelte:head>
 <svelte:document onvisibilitychange={resumePairing}/>
-<svelte:window onclick={follow} onpopstate={() => navigate(new URL(location.href), false)}
+<svelte:window onclick={follow} onpopstate={() => navigate(new URL(location.href), "pop")}
   onfocus={returnToWorkspace} onhashchange={() => { if (/^#(pair|invite|enroll)=/.test(location.hash)) location.reload(); }}
   onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;

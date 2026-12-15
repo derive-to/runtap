@@ -1,4 +1,6 @@
-import type { Component } from "svelte";
+import { createContext, type Component } from "svelte";
+
+export const [getNavigation, setNavigation] = createContext<(path: string, mode?: "push" | "replace") => Promise<void>>();
 
 const pages: Record<string, () => Promise<{ default: Component }>> = {
   "/apps": () => import("./apps/Apps.svelte"),

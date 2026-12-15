@@ -9,6 +9,7 @@
   import { ArrowRight, ChevronRight, Search } from "@lucide/svelte";
   import { api } from "../api";
   import { session } from "../session.svelte";
+  import { getNavigation } from "../navigation";
   import type { CatalogEntry } from "../Catalog.svelte";
 
   import { searchCatalog } from "../catalog/search";
@@ -45,6 +46,11 @@
   });
 
   let query = $state("");
+  const navigate = getNavigation();
+  function search(event: SubmitEvent) {
+    event.preventDefault();
+    void navigate("/catalog?" + new URLSearchParams({ q: query }));
+  }
 </script>
 
 <svelte:document onvisibilitychange={() => { if (!document.hidden) void checkAccess(); }} />
@@ -105,7 +111,7 @@
         <h3 class="text-base font-semibold">Explore integrations</h3>
         <Button variant="ghost" size="sm" class="-mr-2" href="/catalog">Browse catalog <ArrowRight/></Button>
       </div>
-      <form action="/catalog" class="relative">
+      <form action="/catalog" class="relative" onsubmit={search}>
         <Search aria-hidden="true" size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"/>
         <Input type="search" class="pl-9 pr-12" aria-label="Find an integration" name="q" bind:value={query} placeholder="Search integrations or tasks" maxlength={100} />
         <Button class="absolute top-1/2 right-px -translate-y-1/2" variant="ghost" size="icon" type="submit" aria-label="Search catalog"><ArrowRight/></Button>

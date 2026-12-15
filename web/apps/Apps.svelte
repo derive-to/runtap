@@ -8,6 +8,7 @@
   import { onMount, tick } from "svelte";
   import { api, appPageUrl, appUrl, RequestError } from "../api";
   import { listFilters } from "../filters.svelte";
+  import { getNavigation } from "../navigation";
   import { report, session, untilUnmount } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
@@ -19,6 +20,7 @@
   import type { App, UnavailableApp } from "./model";
 
   const params = new URLSearchParams(location.search);
+  const navigate = getNavigation();
   const signal = untilUnmount();
   let apps = $state<(App | UnavailableApp)[]>();
   let initialFailure = $state("");
@@ -186,8 +188,7 @@
   async function removed(app: App, providerCleanup: number) {
     if (signal.aborted) return;
     if (app.integration && !providerCleanup) {
-      location.replace("/accounts");
-      return;
+      return navigate("/accounts", "replace");
     }
     apps = apps?.filter(item => item.id !== app.id);
     selected = null;

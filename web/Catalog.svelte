@@ -29,6 +29,7 @@
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPageUrl, appPath, appUrl, errorMessage, RequestError } from "./api";
   import { session, untilUnmount } from "./session.svelte";
+  import { getNavigation } from "./navigation";
   import { displayName, type App, type Manifest, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
   import ActivationReview from "./apps/ActivationReview.svelte";
@@ -47,6 +48,7 @@
     }}>;
   };
   const signal = untilUnmount();
+  const navigate = getNavigation();
   const params = new URLSearchParams(location.search);
   const titleOf = (source?:string) => source === "local" ? "Runtap catalog" : source ? new URL(source).hostname : "Sample apps";
   const pageSize = 48;
@@ -194,7 +196,7 @@
         heading?.focus();
       } else {
         const connect = !current && preview && Object.keys(preview.accounts).length && !preview.publicOrigins?.length;
-        location.assign(reviewedTool ? toolUrl(id, reviewedTool.name) : appUrl(id) + (connect ? "&view=access" : ""));
+        await navigate(reviewedTool ? toolUrl(id, reviewedTool.name) : appUrl(id) + (connect ? "&view=access" : ""));
       }
     } catch (e) {
       review = undefined;
