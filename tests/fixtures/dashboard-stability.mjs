@@ -28,6 +28,12 @@ export async function hold(page, pattern, navigate, check) {
 export async function stableNavigation(page, origin) {
   const link = name => page.getByRole("link", { name, exact: true });
   const heading = name => page.getByRole("heading", { name, level: 1, exact: true }).waitFor();
+  await page.goto(origin + "/");
+  await page.getByText("New app", { exact: true }).click();
+  await page.locator("#app-id").fill("draft");
+  await link("Apps").click();
+  await paint(page);
+  assert.ok(await page.locator("#app-id").evaluate(field => field.value === "draft" && !field.closest("[inert]")));
   await hold(page, "**/api/session", () => page.goto(origin + "/apps"), async () => {
     assert.doesNotMatch(await page.locator("body").innerText(), /Connect your browser|Sign in to/);
     assert.equal(await page.locator("#sign-in").count(), 0);
@@ -81,6 +87,35 @@ export async function stableNavigation(page, origin) {
     assert.equal(await page.getByRole("dialog").count(), 0, "Back left the previous page’s dialog active");
   });
   await heading("Activity");
+}
+
+export async function changedSignIn({ operator, member, origin }) {
+  await operator.getByLabel("Name", { exact: true }).fill("Second member");
+  await operator.getByRole("button", { name: "Create invitation" }).click();
+  const invite = operator.locator("#invite-link").filter({ hasText: /^https:\/\// });
+  await invite.waitFor();
+  await member.goto(origin + "/apps");
+  await member.getByText("New app", { exact: true }).waitFor();
+  const other = await member.context().newPage();
+  await other.goto(await invite.textContent());
+  for (const name of ["Accept invitation", "Continue to sign in", "Sign in"]) {
+    await other.getByRole("button", { name, exact: true }).click();
+  }
+  await other.getByText("Signed in as Second member.", { exact: true }).waitFor();
+  await other.getByText("New app", { exact: true }).click();
+  await other.locator("#app-id").fill("second-private");
+  await other.locator("#create-app button[type=submit]").click();
+  await other.waitForURL(/app=second-private/);
+  const response = member.waitForResponse(r => r.url() === origin + "/api/apps");
+  await member.route("**/api/mcp/pending", route => route.abort());
+  await member.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const apps = await response;
+  assert.equal(apps.status(), 401, "a different sign-in must not return private workspace data to the old tab");
+  await member.locator("#navigation").waitFor({ state: "detached" });
+  assert.equal(await member.getByText("second-private").count(), 0);
+  await other.locator("#app-detail-title").waitFor();
+  assert.equal((await other.request.get(origin + "/api/session")).status(), 200);
+  console.log("PASS a new sign-in in another tab cannot populate the previous member’s screen");
 }
 
 export async function leaveDuringLookup(page, memberId) {

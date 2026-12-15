@@ -3,10 +3,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { hosted } from "./hosted.mjs";
-import { leaveDuringLookup, loadingStates, sessionRecovery, stableNavigation, steadyChooser } from "./dashboard-stability.mjs";
+import { changedSignIn, leaveDuringLookup, loadingStates, sessionRecovery, stableNavigation, steadyChooser } from "./dashboard-stability.mjs";
 
 const screens = process.env.RUNTAP_DASHBOARD_SCREENSHOTS;
 if (screens) await mkdir(screens, { recursive: true });
+await hosted(resolve(process.argv[2]), changedSignIn);
 await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, operatorId, origin }) => {
   await stableNavigation(operator, origin);
   await leaveDuringLookup(operator, memberId);

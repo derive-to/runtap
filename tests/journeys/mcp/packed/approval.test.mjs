@@ -301,6 +301,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert.equal(await field.inputValue(), edited.message);
     assert.deepEqual(JSON.parse(await text.inputValue()), edited);
     await shot("edited");
+    await page.route("**/api/mcp/approvals?*", route => route.fulfill({ status: 503 }));
     assert.equal(await change(next), 202);
     await page.getByText("Tool call approved.", { exact: true }).waitFor();
     const replay = await page.request.post(origin + "/api/mcp/approvals/" + next + "/approve", {
@@ -310,6 +311,8 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     assert.equal(replay.status(), 409);
     await page.waitForTimeout(500);
     assert.deepEqual((await invoke("history")).rows, [{ message: edited.message, destination: "Book dentist" }]);
+    await updated.getByText("succeeded", { exact: true }).waitFor();
+    await page.getByText(/Couldn’t load tool approvals/).waitFor();
     console.log(
       "PASS stale account 409, zero writes, reviewed labels only, edited content delivered to replacement fixture, replay 409, one write.",
     );
