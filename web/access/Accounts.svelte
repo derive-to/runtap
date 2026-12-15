@@ -4,9 +4,10 @@
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
+  import LoadingRows from "../ui/LoadingRows.svelte";
   import { onMount } from "svelte";
   import { api, appPageUrl, appUrl, RequestError } from "../api";
-  import { accountActions, session } from "../session.svelte";
+  import { accountActions, session, untilUnmount } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
   import { accountNames, connectionLabel, type Account } from "../apps/account";
@@ -39,42 +40,46 @@
   let unavailable = $state(false);
   let ready = $state(false);
   const { action, fail, pending } = accountActions();
+  const signal = untilUnmount();
 
   let accountRevision = 0;
   async function load() {
     const current = ++accountRevision;
-    unavailable = false;
     try {
-      const updated = await api<Account[]>("/api/accounts");
+      const updated = await api<Account[]>("/api/accounts", "GET", undefined, signal);
       if (current !== accountRevision) return;
       accounts = updated;
+      unavailable = false;
       ready = true;
     } catch (error) {
-      if (current !== accountRevision) return;
+      if (current !== accountRevision || signal.aborted) return;
       accounts = [];
       unavailable = true;
       throw error;
     }
   }
 
-  let revision = 0;
+  let reading: AbortController | undefined;
   async function loadAccess(retry = false) {
-    const current = retry ? revision : ++revision;
-    async function read<T>(path: string, update: (data: T[] | null | undefined) => void) {
-      update(undefined);
+    reading?.abort();
+    const request = reading = new AbortController();
+    const stop = AbortSignal.any([signal, request.signal]);
+    const deadline = AbortSignal.any([stop, AbortSignal.timeout(15000)]);
+    async function read<T>(path: string) {
       try {
-        const data = await api<T[]>(path, "GET", undefined, AbortSignal.timeout(15000));
-        if (current === revision) update(data);
+        return await api<T[]>(path, "GET", undefined, deadline);
       } catch (error) {
-        if (current !== revision) return;
-        if (error instanceof RequestError && error.status === 401) fail(error);
-        update(null);
+        if (!stop.aborted && error instanceof RequestError && error.status === 401) fail(error);
+        return null;
       }
     }
-    await Promise.all([
-      (!retry || apps === null) && read<InstallationEntry>("/api/apps?connections=true", data => apps = data),
-      (!retry || grants === null) && read<Grant>("/api/mcp/grants", data => grants = data),
+    const [nextApps, nextGrants] = await Promise.all([
+      retry && apps ? apps : read<InstallationEntry>("/api/apps?connections=true"),
+      retry && grants ? grants : read<Grant>("/api/mcp/grants"),
     ]);
+    if (stop.aborted) return;
+    apps = nextApps;
+    grants = nextGrants;
   }
 
   async function reload() {
@@ -112,10 +117,6 @@
       <Button variant="outline" onclick={() => loadAccess(true)}>Retry loading access</Button>
     </div>
   {/if}
-  {#if apps === undefined || grants === undefined}
-    <p role="status">{apps === undefined ? "Loading integrations…" : "Loading agent access…"}</p>
-  {/if}
-  {#if access.size}<p class="muted">Select an agent to review its permissions. Connecting an account doesn’t grant agent access.</p>{/if}
   {#snippet rows(ids: string[], label: string)}
     <ul class="record-list" aria-label={label}>
       {#each ids as id (id)}
@@ -165,7 +166,10 @@
     {#if warning}
       <p class="wrap-anywhere text-sm" role="status">{warning} <Button size="sm" variant="link" onclick={() => loadAccess()}>Retry</Button></p>
     {/if}
-    {#if integrations.length}
+    {#if access.size}<p class="muted">Select an agent to review its permissions. Connecting an account doesn’t grant agent access.</p>{/if}
+    {#if apps === undefined}
+      <LoadingRows label="Loading integrations…"/>
+    {:else if integrations.length}
       {@render rows(integrations, "Installed integrations")}
       {#if grants && !access.size && !warning}<small class="block">No active agent grants for these integrations.</small>{/if}
     {:else if apps && !warning}
@@ -179,7 +183,7 @@
       {@render rows(otherAccess, label)}
     </Card>
   {/if}
-  {#if !ready || unavailable || accounts.length || !listed.size}
+  {#if unavailable || accounts.length || (apps !== undefined && !listed.size)}
   <Card>
     <h2>Connected accounts</h2>
     {#if unavailable}<Button variant="outline" onclick={() => load().catch(fail)}>Retry account lookup</Button>

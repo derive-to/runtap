@@ -126,8 +126,9 @@
   }
 
   async function open(id: string, view = "") {
+    if (!available.some(app => app.id === id)) await refresh();
+    if (signal.aborted) return;
     selectApp(id, view);
-    if (!app) await refresh();
     await tick();
     if (selected === id && !signal.aborted) document.getElementById("app-detail-title")?.focus({ preventScroll: true });
   }
@@ -204,8 +205,17 @@
 {#snippet unavailableMessage(item: UnavailableApp)}
   <bdi>{item.name ? item.name + " (" + item.id + ")" : item.id}</bdi> is temporarily unavailable.
 {/snippet}
-<section id="apps" class:apps-layout={!!app} class:directory={!app} aria-labelledby="heading">
-  {#if selected && apps && !app}
+<section id="apps" class:apps-layout={!!app || (!!selected && !apps && !initialFailure)} class:directory={!selected} aria-labelledby="heading">
+  {#if !apps}
+    {#if initialFailure}
+      <div role="alert" class="stack justify-items-start">
+        <p>Couldn’t load your apps. {initialFailure}</p>
+        <Button variant="outline" onclick={() => {initialFailure = ""; void refresh()}}>Retry loading apps</Button>
+      </div>
+    {:else}
+      <LoadingRows label={selected ? "Loading app…" : "Loading apps…"}/>
+    {/if}
+  {:else if selected && !app}
     <section class="grid max-w-md justify-items-start gap-2 py-4" role="status">
       <h2>App unavailable</h2>
       <p class="wrap-anywhere text-sm leading-relaxed text-muted-foreground">
@@ -221,20 +231,10 @@
     </section>
   {:else if !app}
   <aside class="grid gap-4" aria-label="App directory">
-    {#if apps}
-      {#if apps.length}<AutomationSummary/>{/if}
-      {#if !appCount}<Starter installed={available}/>{/if}
-    {:else if initialFailure}
-      <div role="alert" class="stack justify-items-start">
-        <p>Couldn’t load your apps. {initialFailure}</p>
-        <Button variant="outline" onclick={() => {initialFailure = ""; void refresh()}}>Retry loading apps</Button>
-      </div>
-    {:else}
-      <LoadingRows label="Loading apps…"/>
-    {/if}
     {#if appCount > 5 || filters.text}
       <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filters.text} /></Label>
     {/if}
+    {#if !appCount}<Starter installed={available}/>{/if}
     <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
@@ -277,7 +277,7 @@
       <div class="my-3 rounded-lg bg-muted/60 p-4">
         <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
       </div>
-      {#if !appCount && apps?.length}<Sample/>{/if}
+      {#if !appCount && apps.length}<Sample/>{/if}
       <form id="create-app" method="post" onsubmit={create} aria-labelledby="git-title">
         <div class="space-y-1">
           <h3 id="git-title" class="text-sm">Deploy from Git</h3>
@@ -288,6 +288,7 @@
         <Button variant="outline" type="submit" disabled={creating}>Reserve app ID</Button>
       </form>
     </details>
+    {#if apps.length}<AutomationSummary/>{/if}
   </aside>
   {:else}
     {#key JSON.stringify([app.id, app.editable, app.owned])}

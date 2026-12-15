@@ -63,7 +63,10 @@
 
 <section class="grid gap-3">
   <div class="space-y-1">
-    <h2>{grants?.length ? "Connect another agent" : "Choose your agent"}</h2>
+    <div class="flex min-h-(--control) items-center justify-between gap-2">
+      <h2>Connect an agent</h2>
+      {#if grants?.length}<Button size="sm" variant="link" onclick={viewAccess}>Active access</Button>{/if}
+    </div>
     <p class="text-muted-foreground">Agents can discover your apps. You decide which tools they can use.</p>
   </div>
   <div class="grid gap-2 min-[600px]:grid-cols-2 min-[900px]:grid-cols-3">

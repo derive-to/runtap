@@ -261,6 +261,10 @@
       {#if revoked}
         <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
       {/if}
+      {#if !grantResult}
+        <AgentSetup grants={grantsLoaded && !grantsStale ? workspace : undefined} refresh={() => loadGrants().catch(fail)}
+          connectDesktop={mode => issue("stdio", mode)} issuing={!!pending.issue} {hosted} url={mcpUrl} />
+      {/if}
       {#if grantResult?.desktop}
         <Card as="section" class="stack">{@render credentials(grantResult)}</Card>
       {:else if !grantResult && authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
@@ -334,10 +338,6 @@
       {/if}
       {#if clientsFailed}
         <Button variant="outline" onclick={() => loadClients().catch(fail)}>Retry agent setup</Button>
-      {/if}
-      {#if !grantResult}
-        <AgentSetup grants={grantsLoaded && !grantsStale ? workspace : undefined} refresh={() => loadGrants().catch(fail)}
-          connectDesktop={mode => issue("stdio", mode)} issuing={!!pending.issue} {hosted} url={mcpUrl} />
       {/if}
       <details class="border-t pt-2" bind:open={advanced}>
         <summary class="text-muted-foreground hover:text-foreground">Advanced setup</summary>

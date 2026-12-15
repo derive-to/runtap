@@ -6,7 +6,7 @@
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
-  import { expireRequests, report, session, refreshAt, refreshInbox } from "../session.svelte";
+  import { expireRequests, report, session, refreshAt, refreshInbox, untilUnmount } from "../session.svelte";
   import { approvalGrants, approvalPath as path, followApproval, requestedBy } from "../approval";
   import { planLabel } from "../runs/workflows";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
@@ -19,6 +19,8 @@
   type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
   let approvals = $state<Approval[]>([]);
   let loaded = $state(false);
+  let checkedInbox = $state(false);
+  const signal = untilUnmount();
   const otherRequests = $derived(!!session.inbox?.requests.length || !!session.inbox?.jobs.length);
   let drafts = $state<Record<string, string>>({});
   let pending = $state<Record<string, boolean>>({});
@@ -35,7 +37,9 @@
     const current = ++generation;
     const user = session.user;
     if (!user) return;
-    void refreshInbox();
+    void refreshInbox().then(inbox => {
+      if (current === generation && inbox) checkedInbox = true;
+    });
     void approvalGrants().then(items => { if (current === generation) grants = items; });
     const listed = await api<Approval[]>("/api/mcp/approvals?" + new URLSearchParams({subject:user.subject})).catch(error => {
       if (current !== generation || user !== session.user) return;
@@ -111,11 +115,12 @@
       const edited = drafts[id] !== JSON.stringify(original, null, 2);
       const body = decision === "approve" ? (edited ? { input: JSON.parse(drafts[id]) } : {}) : undefined;
       await api(path(id) + "/" + decision, "POST", body);
+      if (signal.aborted) return;
       session.message = decision === "approve" ? "Tool call approved." : "Tool call denied.";
       await load();
-      if (decision === "approve") void follow(id);
+      if (!signal.aborted && decision === "approve") void follow(id);
     } catch (error) {
-      report(error);
+      if (!signal.aborted) report(error);
     } finally {
       pending[id] = false;
     }
@@ -184,8 +189,10 @@
     {/if}
     {#if loaded && requested && !approvals.some(item => item.id === requested)}
       <p role="status">This request is no longer in your approval list.</p>
-    {:else if loaded && !approvals.length && !otherRequests}
+    {:else if loaded && !approvals.length && !otherRequests && checkedInbox && session.inbox}
       <p class="muted"><strong>No tool approvals.</strong> New requests appear here automatically.</p>
+    {:else if !otherRequests && !approvals.length && session.inbox !== null && (!loaded || !checkedInbox)}
+      <p class="muted" role="status">Checking approvals…</p>
     {/if}
     <ul id="approval-list" class="record-list empty:hidden" aria-label="Tool approvals">
       {#each approvals as approval (approval.id)}
