@@ -12,6 +12,9 @@ in chat.
 ## Work through MCP alone
 
 When `runtap_search` is listed, use it with a short integration or task query.
+For a category such as `Team chat`, choose a service and search again.
+If only `suggestion` is returned, search for `suggestion.id` and confirm the
+requested action exists before asking for access. Never infer a grant from a suggestion.
 An exact name like `github.get_public_repository` also works. Omit the query
 to browse integration descriptions, installed apps and current grants. If the result includes `tool`, use its input schema and follow
 `next` without a second lookup. When `granted_tools` is present, choose the matching definition there and use its input schema directly. For other matches inspect the installed tool from
@@ -22,7 +25,10 @@ an optional tool name to inspect its schema. For example, use
 `{"topic":"app","app":"ledger","tool":"ledger.record"}`. Omit `tool` to
 list valid names. When the overview fits in 8 KiB, `capabilities` describes
 each tool and its declared read-only and approval flags. Use it to compare
-tools without fetching each schema. Check `granted` before using a tool.
+tools without fetching each schema. For a single tool, `requested_permissions`
+summarizes its declared personal or shared access when the list fits.
+Explain the purpose and requested scopes to the user. Check `granted`
+separately before using the tool.
 If configuration is
 required, ask which service origin to use and supply it when inspecting
 and installing.

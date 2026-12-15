@@ -211,6 +211,32 @@ impl Workspace {
             .to_owned();
         let accounts = &self.host.accounts;
         let preview = requirements.preview(&name);
+        if let Some(slots) = response["tool"]["network"]["accounts"].as_array() {
+            let mut permissions = BTreeMap::new();
+            for slot in slots.iter().filter_map(Value::as_str) {
+                let declaration = &manifest["accounts"][slot];
+                let access = if declaration["scope"] == "app" {
+                    "shared"
+                } else {
+                    "personal"
+                };
+                let mut details = json!({"access": access});
+                if let Some(purpose) = declaration.get("purpose") {
+                    details["purpose"] = purpose.clone();
+                }
+                let oauth = &declaration["oauth"];
+                if let Some(scopes) = oauth.get("scopes") {
+                    details["scopes"] = scopes.clone();
+                }
+                if let Some(optional) = oauth.get("optionalScopes") {
+                    details["optional_scopes"] = optional.clone();
+                }
+                permissions.insert(slot, details);
+            }
+            if !permissions.is_empty() && super::fits(&permissions) {
+                response["requested_permissions"] = json!(permissions);
+            }
+        }
         let personal = requirements.personal_slot(&name);
         let granted = match version {
             Some(version) if preview == Connect || personal.is_some() => {
