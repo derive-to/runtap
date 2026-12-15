@@ -94,6 +94,7 @@ async fn instance(State(state): State<HostState>) -> Reply<Json<Value>> {
     let identity = blocking(move || users.workspace_identity()).await?;
     Ok(Json(json!({
         "hosted": state.is_hosted(),
+        "sso": state.is_hosted() && state.users().company_sso.configured(),
         "version": env!("RUNTAP_VERSION"),
         "name": identity.name, "icon_version": identity.icon_version,
     })))

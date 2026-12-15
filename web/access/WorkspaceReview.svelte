@@ -11,7 +11,7 @@
   import { accountNames, type AccountLink } from "../apps/account";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
-  import { refreshAt, session, type DecisionTime } from "../session.svelte";
+  import { refreshAt, session, untilUnmount, type DecisionTime } from "../session.svelte";
   import type { Manifest, Slot } from "../apps/model";
   import PlanPreview, { type Workflow } from "../runs/PlanPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
@@ -57,6 +57,7 @@
   );
 
   let { id, grouped = false }: { id: string; grouped?: boolean } = $props();
+  const signal = untilUnmount();
   let request = $state.raw<Request>();
   let busy = $state(false);
   let selected = $state<string[]>([]);
@@ -99,9 +100,10 @@
       const path = "/api/mcp/requests/" + id;
       const revision = request?.review.account_options?.revision;
       const accounts = approve && revision && selected.length ? { revision, ids: selected } : undefined;
-      request = approve === undefined ? await api<Request>(path) : await api<Request>(path, "POST", { approve, accounts });
+      request = approve === undefined ? await api<Request>(path, "GET", undefined, signal) : await api<Request>(path, "POST", { approve, accounts });
       if (request.review.account_options?.revision !== revision) selected = [];
     } catch (error) {
+      if (signal.aborted) return;
       request = undefined;
       if (error instanceof RequestError && error.status === 401) {
         session.user = undefined;

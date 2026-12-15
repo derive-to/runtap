@@ -8,7 +8,7 @@
   import LoadingRows from "./ui/LoadingRows.svelte";
   import { Activity, Check, Copy, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
   import { api, appPath, runsUrl, errorMessage, RequestError } from "./api";
-  import { listFilters } from "./runs/filters.svelte";
+  import { listFilters } from "./filters.svelte";
   import Outcome from "./runs/Outcome.svelte";
   import { session } from "./session.svelte";
 

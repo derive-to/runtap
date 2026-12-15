@@ -6,12 +6,13 @@
   import Identifier from "../ui/identifier.svelte";
   import { onMount, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
-  import { report, session } from "../session.svelte";
+  import { report, session, untilUnmount } from "../session.svelte";
 
   type BrowserSession = { id: string; signed_in_at: number; device: string; current: boolean };
   type Profile = { label: string; can_rotate_key: boolean; sessions: BrowserSession[] };
 
   let profile = $state<Profile>();
+  const signal = untilUnmount();
   let label = $state(session.user?.label ?? "");
   let current = $state("");
   let key = $state("");
@@ -42,7 +43,7 @@
 
   async function saveName() {
     await api("/api/profile", "PATCH", { label });
-    if (session.user) {
+    if (!signal.aborted && session.user) {
       session.user.label = label.trim();
       session.message = `Signed in as ${session.user.label}.`;
     }

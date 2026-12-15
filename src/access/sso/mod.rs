@@ -71,7 +71,7 @@ impl CompanySso {
         }
     }
 
-    fn configured(&self) -> bool {
+    pub(super) fn configured(&self) -> bool {
         self.configuration.is_some()
     }
 

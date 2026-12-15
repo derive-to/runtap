@@ -3,10 +3,11 @@
   import Card from "../ui/card.svelte";
   import Button from "../ui/button.svelte";
   import { api, appPageUrl, errorMessage, RequestError } from "../api";
-  import { report } from "../session.svelte";
+  import { report, untilUnmount } from "../session.svelte";
   import type { CatalogEntry } from "../Catalog.svelte";
   import Mark from "../catalog/Mark.svelte";
 
+  const signal = untilUnmount();
   const suggestion = api<CatalogEntry[]>("/api/catalog").then(entries => entries.find(entry => entry.onboarding));
   let installing = $state(false);
 
@@ -14,8 +15,9 @@
     installing = true;
     try {
       const app = await api<{ id: string }>("/api/catalog/install", "POST", { entry: entry.id, id: entry.id });
-      location.assign(appPageUrl(app.id));
+      if (!signal.aborted) location.assign(appPageUrl(app.id));
     } catch (error) {
+      if (signal.aborted) return;
       if (error instanceof RequestError && [404, 409].includes(error.status)) {
         location.assign("/catalog?" + new URLSearchParams({ install: entry.id }));
       } else {

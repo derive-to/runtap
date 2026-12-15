@@ -7,7 +7,8 @@
   import Input from "../ui/input.svelte";
   import { onMount, tick } from "svelte";
   import { api, appPageUrl, appUrl, RequestError } from "../api";
-  import { report, session } from "../session.svelte";
+  import { listFilters } from "../filters.svelte";
+  import { report, session, untilUnmount } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
   import { localCatalog } from "../catalog/installed.svelte";
@@ -18,8 +19,7 @@
   import type { App, UnavailableApp } from "./model";
 
   const params = new URLSearchParams(location.search);
-  const lifecycle = new AbortController();
-  const { signal } = lifecycle;
+  const signal = untilUnmount();
   let apps = $state<(App | UnavailableApp)[]>();
   let initialFailure = $state("");
   let lost = $state<string>();
@@ -29,7 +29,7 @@
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
   let creating = $state(false);
-  let filter = $state("");
+  const filters = listFilters();
   let newId = $state("");
   let resumed = $state(0);
   let resumePending = false;
@@ -49,7 +49,7 @@
 
   const entryFor = localCatalog(() => app ? [app] : directory);
   const matches = (...values: (string | undefined)[]) =>
-    values.some(value => value?.toLowerCase().includes(filter.trim().toLowerCase()));
+    values.some(value => value?.toLowerCase().includes(filters.text.trim().toLowerCase()));
   const visibleApps = $derived(directory.filter(item =>
     matches(item.name, item.id, entryFor(item)?.title)
   ).sort((a,b) => Number(!!b.page) - Number(!!a.page)));
@@ -102,16 +102,6 @@
     if (!document.hidden) void refresh();
   }
 
-  function navigate() {
-    const params = new URLSearchParams(location.search);
-    selected = params.get("app");
-    purpose = params.get("purpose") ?? "";
-    tool = params.get("tool") ?? "";
-    pane = params.get("view") ?? (params.has("run") ? "runs" : "");
-    expandSchedule = false;
-    visible();
-  }
-
   function resume() {
     if (document.hidden) return;
     resumePending = true;
@@ -121,7 +111,7 @@
   onMount(() => {
     void refresh();
     const timer = setInterval(visible, 5000);
-    return () => { clearInterval(timer); lifecycle.abort(); };
+    return () => clearInterval(timer);
   });
 
   function selectApp(id: string, view = "") {
@@ -185,6 +175,7 @@
   }
 
   async function scheduled(runId: string | undefined, review: boolean) {
+    if (signal.aborted) return;
     changePane("runs", {run: runId});
     session.message = review ? "Review the input to approve this run." : "Tool scheduled.";
     await tick();
@@ -192,6 +183,7 @@
   }
 
   async function removed(app: App, providerCleanup: number) {
+    if (signal.aborted) return;
     if (app.integration && !providerCleanup) {
       location.replace("/accounts");
       return;
@@ -208,7 +200,7 @@
 </script>
 
 <svelte:document onvisibilitychange={resume} />
-<svelte:window onpageshow={event => { if (event.persisted) resume(); }} onpopstate={navigate} />
+<svelte:window onpageshow={event => { if (event.persisted) resume(); }} />
 {#snippet unavailableMessage(item: UnavailableApp)}
   <bdi>{item.name ? item.name + " (" + item.id + ")" : item.id}</bdi> is temporarily unavailable.
 {/snippet}
@@ -240,8 +232,8 @@
     {:else}
       <LoadingRows label="Loading apps…"/>
     {/if}
-    {#if appCount > 5 || filter}
-      <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filter} /></Label>
+    {#if appCount > 5 || filters.text}
+      <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filters.text} /></Label>
     {/if}
     <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}
@@ -279,7 +271,7 @@
         <li class="wrap-anywhere px-2 py-4 text-sm text-muted-foreground"><p role="status">{@render unavailableMessage(item)}</p></li>
       {/each}
     </ul>
-    {#if filter && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filter = ""}>Clear search</Button></p>{/if}
+    {#if filters.text && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filters.text = ""}>Clear search</Button></p>{/if}
     <details id="create-app-options" class="group w-full max-w-sm">
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
       <div class="my-3 rounded-lg bg-muted/60 p-4">

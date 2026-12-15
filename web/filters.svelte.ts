@@ -1,4 +1,4 @@
-import { session } from "../session.svelte";
+import { session } from "./session.svelte";
 
 export function listFilters() {
   const subject = session.user?.subject;

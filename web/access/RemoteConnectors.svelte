@@ -33,7 +33,10 @@
     connectors = await api<Connector[]>("/api/remote");
   }
 
-  onMount(() => { void load().catch(report); });
+  onMount(() => {
+    void load().catch(report);
+    return () => { selection++; };
+  });
 
   function chooseTool(name: string) {
     toolName = name;

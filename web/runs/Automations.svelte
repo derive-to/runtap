@@ -9,7 +9,7 @@
   import LoadingRows from "../ui/LoadingRows.svelte";
   import { ChevronRight, CircleAlert, Pause, Play } from "@lucide/svelte";
   import { api, appPath, runsUrl } from "../api";
-  import { listFilters } from "./filters.svelte";
+  import { listFilters } from "../filters.svelte";
   import { displayName } from "../apps/model";
   import { cadence, weekdayTerms, type Schedule } from "./cadence";
   import { panel } from "./panel.svelte";

@@ -5,10 +5,10 @@
   import NativeSelect from "../ui/native-select.svelte";
   import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
-  import { onDestroy, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { api, appPageUrl, appPath, RequestError, workflowTarget } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
-  import { report, session } from "../session.svelte";
+  import { report, session, untilUnmount } from "../session.svelte";
   import type { App, Manifest } from "./model";
 
   let {
@@ -30,8 +30,7 @@
   let touched = $state(false);
   const stale = $derived(toolVersion && toolVersion.manifest.digest !== version);
   let load: AbortController | undefined;
-  const scope = new AbortController();
-  const { signal } = scope;
+  const signal = untilUnmount();
   const access = $derived(app.owned || handoff
     || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
   const overview = $derived(app.integration && app.active && access);
@@ -65,11 +64,11 @@
     if (!digest) return;
     const request = new AbortController();
     load = request;
-    const signal = AbortSignal.any([scope.signal, request.signal]);
+    const read = AbortSignal.any([signal, request.signal]);
     loadError = false;
     try {
-      const result = await api<Manifest>(appPath(app.id) + "/manifest", "GET", undefined, signal);
-      if (signal.aborted) return;
+      const result = await api<Manifest>(appPath(app.id) + "/manifest", "GET", undefined, read);
+      if (read.aborted) return;
       if (result.digest !== digest) {
         loadError = true;
         refreshPermissions();
@@ -77,7 +76,7 @@
       }
       manifest = result;
     } catch (error) {
-      if (signal.aborted) return;
+      if (read.aborted) return;
       loadError = true;
       failure(error);
     }
@@ -103,7 +102,6 @@
       toolVersion = {manifest, initial};
     }
   });
-  onDestroy(() => scope.abort());
 </script>
 
 <div id="app-workspace" class="app-workspace">

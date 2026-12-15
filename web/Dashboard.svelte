@@ -6,19 +6,20 @@
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, type Component } from "svelte";
   import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
+  import { dashboardLink, destination } from "./navigation";
   import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
-  const path = location.pathname === "/" ? "/apps" : location.pathname;
-  const authorize = path === "/oauth/authorize";
-  const params = new URLSearchParams(location.search);
-  const review = path === "/connection" && !params.has("request") && (params.has("approval") || params.get("view") === "approvals");
-  const view = review ? "approvals" : params.get("view");
+  let page = $state.raw(destination(new URL(location.href)));
+  const { path, request, review, view } = $derived(page);
+  const authorize = location.pathname === "/oauth/authorize";
+  let Page = $state.raw<Component>();
+  let ready = $state(false);
+  let unavailable = $state(false);
   const inbox = "/connection?view=approvals";
-  const request = path === "/connection" && params.has("request");
   const primary = [
     ["/apps", "Apps", LayoutGrid], ["/automations", "Automations", CalendarClock],
     ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
@@ -37,7 +38,7 @@
   let issued = $state("");
   const workspace = $derived(session.instance?.name ?? "Runtap");
   const iconVersion = $derived(session.instance?.icon_version);
-  const title = $derived(invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
+  const title = $derived(!ready || unavailable ? "" : invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
     : !session.user ? session.instance?.hosted || subject ? `Sign in to ${workspace}` : "Connect your browser"
     : path === "/activity" && session.operator && view === "workspace" ? "Workspace activity"
     : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
@@ -57,7 +58,6 @@
 
   const pending = $derived(count ? String(count) + (session.inbox?.jobs.length === 100 ? "+" : "") : "");
 
-  let sso = $state(false);
   let busy = $state(false);
   function sidebarPreference() {
     try { return localStorage.getItem("runtap.sidebar") === "compact"; }
@@ -76,20 +76,81 @@
   function dismiss(event: Event) {
     if (menu && event.target instanceof Element && !event.target.closest("#preferences")) menu = false;
   }
-  let ready = $state(false);
+  let navigating = $state(false);
+  let visit = 0;
+
+  async function identity() {
+    try { return await api<Identity>("/api/session"); }
+    catch (error) {
+      if (!(error instanceof RequestError && error.status === 401)) throw error;
+    }
+  }
+
+  function sameSession(user: Identity, viewer?: Identity): viewer is Identity {
+    return viewer?.subject === user.subject && viewer.role === user.role && viewer.restoring === user.restoring;
+  }
+
+  function follow(event: MouseEvent) {
+    if (!session.user || busy || path === "/device") return;
+    const url = dashboardLink(event);
+    if (!url) return;
+    event.preventDefault();
+    void navigate(url, true);
+  }
+
+  async function navigate(url: URL, push: boolean) {
+    const user = session.user;
+    if (!user || busy || url.hash) return location.reload();
+    const next = destination(url);
+    const current = ++visit;
+    menu = false;
+    hint = "";
+    navigating = true;
+    try {
+      const [viewer, route] = await Promise.all([identity(), next.load()]);
+      if (current !== visit || user !== session.user) return;
+      if (!push && location.href !== url.href) return location.reload();
+      if (!sameSession(user, viewer) || (next.path === "/workspace" && viewer.role === "member")) {
+        ready = false;
+        return location.replace(url);
+      }
+      if (push) history.pushState(null, "", url);
+      page = next;
+      Page = route.default;
+      session.user = viewer;
+      session.message = `Signed in as ${viewer.label}.`;
+      navigating = false;
+      await tick();
+      const main = document.getElementById("workspace");
+      if (!main?.contains(document.activeElement)) {
+        main?.focus({ preventScroll: true });
+        if (push) window.scrollTo(0, 0);
+      }
+    } catch {
+      if (current === visit && user === session.user) location.assign(url);
+    } finally {
+      if (current === visit) navigating = false;
+    }
+  }
 
   async function connect() {
     const hash = new URLSearchParams(authorize ? "" : location.hash.slice(1));
     if (location.hash && location.hash !== "#provider-client-settings") history.replaceState(null, "", location.pathname + location.search);
     if (busy || issued) return;
     busy = true;
+    unavailable = false;
     try {
       session.user = undefined;
       session.inbox = undefined;
       invitation = undefined;
-      const instance = session.instance = await api<Instance>("/api/instance");
-      sso = instance.hosted && (await api<{configured: boolean}>("/api/sso")).configured;
-      if (hash.has("invite") && hash.has("enroll")) {
+      const enrolling = hash.has("invite") && hash.has("enroll");
+      const route = authorize || enrolling ? undefined : page.load().catch(() => undefined);
+      const [instance, viewer] = await Promise.all([
+        api<Instance>("/api/instance"),
+        enrolling || hash.has("pair") ? undefined : identity(),
+      ]);
+      session.instance = instance;
+      if (enrolling) {
         invitation = {subject: hash.get("enroll")!, key: hash.get("invite")!};
         session.message = "";
         return;
@@ -103,16 +164,19 @@
           return;
         }
       }
-      const user = await api<Identity>("/api/session");
+      const user = hash.has("pair") ? await identity() : viewer;
+      if (!user) {
+        session.message = authorize ? "Sign in to review this agent’s request."
+          : instance.sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
+        return;
+      }
       if (authorize) return location.replace(path + location.search);
       if (path === "/workspace" && user.role === "member") return location.replace("/apps");
+      Page = (await route)?.default;
       session.user = user;
       session.message = `Signed in as ${user.label}.`;
     } catch (e) {
-      if (e instanceof RequestError && e.status === 401) {
-        session.message = authorize ? "Sign in to review this agent’s request."
-          : sso ? "Choose how to sign in." : "Enter your user ID and sign-in key.";
-      } else report(e);
+      unavailable = true;
     } finally {
       ready = true;
       busy = false;
@@ -124,10 +188,16 @@
   }
 
   async function returnToWorkspace() {
-    if (!session.user) return resumePairing();
+    const user = session.user;
+    if (!user) return resumePairing();
     const previous = session.instance;
-    const updated = await api<Instance>("/api/instance").catch(() => undefined);
-    if (updated && session.instance === previous) session.instance = updated;
+    const [updated, viewer] = await Promise.allSettled([api<Instance>("/api/instance"), identity()]);
+    if (user !== session.user || busy) return;
+    if (viewer.status === "fulfilled" && !sameSession(user, viewer.value)) {
+      ready = false;
+      return location.reload();
+    }
+    if (updated.status === "fulfilled" && session.instance === previous) session.instance = updated.value;
   }
 
   async function authenticate(event: SubmitEvent) {
@@ -161,6 +231,8 @@
   }
 
   async function leave() {
+    visit++;
+    navigating = false;
     busy = true;
     try {
       await api("/api/session", "DELETE");
@@ -172,6 +244,7 @@
     menu = false;
     hint = "";
     session.user = undefined;
+    session.inbox = undefined;
     session.message = "You’re signed out.";
   }
 
@@ -203,9 +276,11 @@
   });
 </script>
 
-<svelte:head><title>{title} · {workspace}</title></svelte:head>
+<svelte:head><title>{title ? title + " · " + workspace : workspace}</title></svelte:head>
 <svelte:document onvisibilitychange={resumePairing}/>
-<svelte:window onfocus={returnToWorkspace} onhashchange={connect} onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
+<svelte:window onclick={follow} onpopstate={() => navigate(new URL(location.href), false)}
+  onfocus={returnToWorkspace} onhashchange={() => { if (/^#(pair|invite|enroll)=/.test(location.hash)) location.reload(); }}
+  onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
   hint = "";
   if (menu) {
@@ -213,6 +288,14 @@
     document.getElementById("menu")?.focus();
   }
 }}/>
+{#if unavailable}
+  <div class="grid justify-items-center gap-3 pt-[15vh]" role="alert">
+    <p>Couldn’t open this workspace. Check your connection and try again.</p>
+    <Button variant="outline" onclick={() => location.reload()}>Try again</Button>
+  </div>
+{:else if !ready}
+  <p class="pt-[15vh] text-center text-sm text-muted-foreground" role="status">Opening workspace…</p>
+{:else}
 <div class="shell" class:compact={compact && !!session.user} class:guest={!session.user}>
   <a class="skip-link" href="#workspace" onclick={e => {e.preventDefault(); document.getElementById("workspace")?.focus()}}>Skip to content</a>
   <header class="bar"><div class="rail">
@@ -275,7 +358,7 @@
       {#if session.instance?.hosted && session.operator}<Release/>{/if}
     {/if}
   </div></header>
-  <main id="workspace" tabindex="-1">
+  <main id="workspace" tabindex="-1" aria-busy={navigating} inert={navigating}>
     <h1 id="heading" class="page-title w-fit max-w-full wrap-anywhere">{title}</h1>
     {#if session.user && (request || (review && workspace !== "Runtap"))}
       <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi>{#if workspace !== "Runtap"}{" in "}<bdi>{workspace}</bdi>{/if}</p>
@@ -301,22 +384,12 @@
     {/if}
     <p id="message" role="status" class="muted" class:quiet={session.user && session.message === `Signed in as ${session.user.label}.`}>{session.message}</p>
     {#if session.user}
-      {#await (path === "/apps" ? import("./apps/Apps.svelte")
-        : review ? import("./access/Approvals.svelte")
-        : path === "/workspace" && session.operator ? import("./access/Workspace.svelte")
-        : path === "/connection" ? import("./access/Connection.svelte")
-        : path === "/device" && session.instance?.hosted ? import("./access/Device.svelte")
-        : path === "/accounts" ? import("./access/Accounts.svelte")
-        : path === "/automations" ? import("./runs/Automations.svelte")
-        : path === "/activity" ? import("./Activity.svelte")
-        : import("./Catalog.svelte"))}
-        <p>Loading…</p>
-      {:then route}
-        <route.default/>
-      {:catch}
+      {#if Page}
+        {#key page}<Page/>{/key}
+      {:else}
         <p>Couldn’t load this page. Refresh to try again.</p>
-      {/await}
-    {:else if ready}
+      {/if}
+    {:else}
       <Card as="section" id="sign-in-help" class="stack">
         {#if issued}
           <div id="enrollment-key" class="stack">
@@ -335,7 +408,7 @@
             <p id="pairing-help"><strong>Local operator</strong> · Run <code>runtap pair</code> in your terminal, then
               {authorize ? "open the link in a new tab and return here." : "open the link it prints here."}</p>
           {/if}
-          {#if sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
+          {#if session.instance?.sso}<Button variant="outline" id="sso-sign-in" disabled={busy} onclick={companyLogin}>Sign in with company SSO</Button>{/if}
           <form id="sign-in" method="post" onsubmit={authenticate}>
             <Label>User ID<Input id="subject" bind:value={subject} autocomplete="username" required /></Label>
             <Label>Sign-in key<Input id="sign-in-key" bind:value={key} type="password" autocomplete="current-password" required /></Label>
@@ -346,3 +419,4 @@
     {/if}
   </main>
 </div>
+{/if}

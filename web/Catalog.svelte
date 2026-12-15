@@ -28,7 +28,7 @@
   import Logo from "./ui/logo.svelte";
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPageUrl, appPath, appUrl, errorMessage, RequestError } from "./api";
-  import { session } from "./session.svelte";
+  import { session, untilUnmount } from "./session.svelte";
   import { displayName, type App, type Manifest, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
   import ActivationReview from "./apps/ActivationReview.svelte";
@@ -46,6 +46,7 @@
       scopes?:string[];optionalScopes?:string[];authorizationEndpoint?:string;tokenEndpoint:string;allowedOrigins?:string[]
     }}>;
   };
+  const signal = untilUnmount();
   const params = new URLSearchParams(location.search);
   const titleOf = (source?:string) => source === "local" ? "Runtap catalog" : source ? new URL(source).hostname : "Sample apps";
   const pageSize = 48;
@@ -98,7 +99,7 @@
     return a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
   }
 
-  const installations = () => api<InstallationEntry[]>("/api/apps?connections=true");
+  const installations = () => api<InstallationEntry[]>("/api/apps?connections=true", "GET", undefined, signal);
 
   async function refresh() {
     if (pending || failure || document.hidden) return;
@@ -186,6 +187,7 @@
         : current
           ? api<Version | {review:Review}>("/api/catalog/update","POST",{...body, active:current.active?.digest})
           : api<{id:string}>("/api/catalog/install","POST",body));
+      if (signal.aborted) return;
       if ("review" in result) {
         review = result.review;
         await tick();
@@ -211,6 +213,7 @@
   async function back() {
     selected = undefined;
     await tick();
+    if (signal.aborted) return;
     if (params.has("review") || params.has("install")) {
       params.delete("review");
       params.delete("install");

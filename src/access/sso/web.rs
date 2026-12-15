@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -25,16 +25,11 @@ const COOKIE: &str = "__Host-runtap-sso";
 
 pub(in crate::access) fn routes() -> Router<HostState> {
     Router::new()
-        .route("/api/sso", get(configured))
         .route(
             "/api/sso/start",
             post(start).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(CALLBACK, get(callback).post(finish))
-}
-
-async fn configured(State(state): State<HostState>) -> Json<Value> {
-    Json(json!({"configured": state.is_hosted() && state.users().company_sso.configured()}))
 }
 
 #[derive(Deserialize)]
