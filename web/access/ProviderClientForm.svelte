@@ -117,7 +117,7 @@
           {#if !preset.registration}<option value="">Use a new provider app</option>{/if}
         </NativeSelect>
       {:else if preset.registration}
-        <p class="text-sm">Use the same Slack app you used to connect this bot.</p>
+        <p class="text-sm">Use the original Slack app for this connection.</p>
       {/if}
       <div class="grid gap-1 text-sm wrap-anywhere">
         <p>Sign in at <bdi class="font-medium">{new URL(server.authorizationEndpoint).host}</bdi>. Runtap sends credentials to <bdi class="font-medium">{new URL(server.tokenEndpoint).host}</bdi>.</p>

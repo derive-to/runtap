@@ -23,7 +23,7 @@ export type OAuth = {
   grant: string;
   scopes: string[];
   accounts: Account[];
-  bots?: {installation: string; registration: string; account: string; grants: string[]; clients: string[]}[];
+  bots?: {installation: string; registration: string; account: string; grants: string[]; clients: string[]; workspace?: string}[];
   registration?: string;
   token_endpoint?: string;
   server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
@@ -32,6 +32,12 @@ export type OAuth = {
   automatic?: boolean;
   clients?: { id: string; label: string; revision: number; personal: boolean; also_shared?: "everyone" | "groups" }[];
 };
+
+export function slackConnection(label: string, service: string, workspace?: string) {
+  const nickname = label !== service && label !== "Slack" ? label : "";
+  if (!workspace) return nickname || "Slack connection";
+  return nickname && nickname !== workspace ? workspace + " · " + nickname : workspace;
+}
 
 export function accountNames(accounts: AccountLink[]) {
   const names = new Map(accounts.map(({ id, label }) => [id, label]));

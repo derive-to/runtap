@@ -91,13 +91,13 @@
     <Card as="section" id="link-account" class="min-w-0 max-w-3xl sm:p-5">
       {#if requested}
         <h3>Review Slack setup</h3>
-        <p class="text-sm text-muted-foreground">Choose who can connect with these permissions. Include the editor who sent you this link. Saving won’t connect a bot or change any account links.</p>
+        <p class="text-sm text-muted-foreground">Choose who can connect with these permissions. Include the editor who sent you this link. Saving won’t connect Slack or change any account links.</p>
         {#await requested}
           <p role="status">Checking permissions…</p>
         {:then guide}
           {#if guide.version === manifest.digest}
             <ProviderClients {guide} onCancel={onReset} onSaved={async () => {
-              session.message = "Setup saved. The editor can now check access and connect the bot.";
+              session.message = "Setup saved. The editor can now check access and connect Slack.";
               onReset();
             }}/>
           {:else}

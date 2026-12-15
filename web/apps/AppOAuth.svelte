@@ -83,10 +83,10 @@
   {:else if missing}
     {#if session.operator}
       <p class="text-sm leading-relaxed">
-        {#if include}{target ? "Review the additional permissions for the same bot." : "Set up one Slack app for the selected permissions. You’ll need an HTTPS callback URL."}
+        {#if include}{target ? "Review the additional permissions for this Slack app." : "Set up one Slack app for the selected permissions. You’ll need an HTTPS callback URL."}
         {:else}Set up {service} once so people can connect their own accounts.{/if}
       </p>
-      <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>{include && target ? "Review bot setup" : "Set up for workspace"}</Button>
+      <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>{include && target ? "Review Slack setup" : "Set up for workspace"}</Button>
     {:else}
       <p class="text-sm leading-relaxed">{#if purpose}“<bdi>{purpose}</bdi>”{:else}<bdi>{service}</bdi>{/if} isn’t available to you yet. Send <a class="font-medium underline underline-offset-2" href={request}>this setup link</a> to your workspace administrator.</p>
       <div class="flex flex-wrap items-center gap-2 max-sm:[&_button]:flex-1">
@@ -199,6 +199,6 @@
 {/snippet}
 
 {#snippet accountName()}
-  <Label for="custom-oauth-label">{bot ? "Bot name" : "New account name"}</Label>
+  <Label for="custom-oauth-label">{bot ? "Connection name" : "New account name"}</Label>
   <Input id="custom-oauth-label" placeholder={bot ? "e.g. Team updates" : options.accounts.length ? "e.g. Work or Personal" : service} required autocomplete="off" maxlength={160} bind:value={label} />
 {/snippet}

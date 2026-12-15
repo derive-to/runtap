@@ -5,7 +5,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import { api, errorMessage } from "../api";
   import { pageSignal } from "../session.svelte";
-  import { accountNames, type OAuth } from "./account";
+  import { accountNames, slackConnection, type OAuth } from "./account";
   import type { BotPermission, Failure, Manifest } from "./model";
   import AppOAuth from "./AppOAuth.svelte";
 
@@ -24,16 +24,23 @@
   const primary = $derived(checked[0]);
   const endpoint = $derived(path + "/" + encodeURIComponent(primary) + "/authorize");
   const current = $derived(permissions.find(p => p.name === primary)?.account);
-  const display = $derived(accountNames(oauth?.accounts ?? []));
   const bots = $derived((oauth?.bots ?? []).flatMap(bot => {
     const account = oauth?.accounts.find(a => a.id === bot.account);
     if (!account || bot.installation === exclude) return [];
     const retained = permissions.filter(p => bot.grants.includes(manifest.accounts[p.name].provider ?? ""));
     if (checked.some(name => account.grants?.includes(manifest.accounts[name].provider ?? "") && !retained.some(p => p.name === name))) return [];
+    const name = slackConnection(account.label, service, bot.workspace);
+    const setups = oauth?.clients?.filter(c => bot.clients.includes(c.id)) ?? [];
+    const setup = setups.length === 1 ? setups[0].label : "";
     const split = oauth?.bots?.some(other => other !== bot && other.account === bot.account);
-    const label = display(account) + (split ? " · " + retained.map(p => manifest.accounts[p.name].purpose).join(", ") : "");
-    return [{...bot, retained: retained.map(p => p.name), label}];
+    const detail = split ? retained.map(p => manifest.accounts[p.name].purpose).join(", ")
+      : setup !== "slack.com" && setup !== name && setup !== account.label ? setup : "";
+    const label = detail ? name + " · " + detail : name;
+    const grants = retained.map(p => p.name);
+    return [{...bot, id: bot.installation, retained: grants, label, covered: checked.every(name => grants.includes(name))}];
   }));
+  const display = $derived(accountNames(bots));
+  const single = $derived(!fixed && !exclude && bots.length === 1 ? bots[0] : undefined);
   const selection = $derived(fixed ?? choice ?? (bots.length ? "choose" : ""));
   const bot = $derived(bots.find(item => item.installation === selection));
   const include = $derived([...new Set([...checked, ...(bot?.retained ?? [])])].filter(name => name !== primary).sort());
@@ -78,23 +85,42 @@
   <p role="alert">{failure}</p>
   <Button variant="outline" onclick={load}>Check again</Button>
 {:else if options}
-  {#if !fixed && (bots.length || selection)}
-    <Label for="bot-selection">Bot</Label>
-    <NativeSelect id="bot-selection" value={selection && !bot ? "choose" : selection} disabled={locked || pending} onchange={event => choice = event.currentTarget.value}>
-      <option value="choose" disabled>Choose a bot</option>
+  {#if single}
+    {#if selection === "choose"}
+      {@const saved = single}
+      {#if saved.label !== "Slack connection"}
+        <p class="text-sm wrap-anywhere">Saved connection · <bdi class="font-medium">{saved.label}</bdi></p>
+      {/if}
+      <div class="flex flex-wrap gap-2 max-sm:flex-col">
+        <Button disabled={locked || pending} onclick={() => {
+          if (saved.covered) void save(saved.account, saved.installation);
+          else choice = saved.installation;
+        }}>{saved.covered ? "Use saved connection" : "Review additional access"}</Button>
+        <Button variant="outline" disabled={locked || pending} onclick={() => choice = ""}>Connect another</Button>
+      </div>
+    {:else}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-sm font-medium wrap-anywhere"><bdi>{bot?.label ?? "New Slack connection"}</bdi></span>
+        <Button variant="link" disabled={locked || pending} onclick={() => choice = undefined}>Change</Button>
+      </div>
+    {/if}
+  {:else if !fixed && (bots.length || selection)}
+    <Label for="slack-connection">Slack connection</Label>
+    <NativeSelect id="slack-connection" value={selection && !bot ? "choose" : selection} disabled={locked || pending} onchange={event => choice = event.currentTarget.value}>
+      <option value="choose" disabled>Choose a connection</option>
       {#each bots as item (item.installation)}
-        <option value={item.installation}>{item.label}</option>
+        <option value={item.installation}>{display(item)}</option>
       {/each}
-      <option value="">Connect a new bot</option>
+      <option value="">Connect another</option>
     </NativeSelect>
   {/if}
-  {#if bot && !reconnect && checked.every(name => bot.retained.includes(name))}
+  {#if bot?.covered && !reconnect}
     <Button disabled={locked || pending} onclick={() => save(bot!.account, bot!.installation)}>
-      {fixed ? "Save permissions" : exclude ? "Switch bot" : "Use this bot"}
+      {fixed ? "Save permissions" : exclude ? "Switch connection" : "Use saved connection"}
     </Button>
   {:else if bot || !selection}
     {#if bot?.retained.some(name => !checked.includes(name))}
-      <p class="text-sm text-muted-foreground">Slack will also ask to keep the bot’s existing access. Only the permissions selected here will be enabled.</p>
+      <p class="text-sm text-muted-foreground">Slack also asks to keep existing access. Runtap enables only the permissions you select here.</p>
     {/if}
     {#key JSON.stringify([selection, options.clients, options.automatic, options.accounts])}
       <AppOAuth path={endpoint} name={service} {service} {request} refresh={load} target={bot?.account ?? ""}
@@ -103,7 +129,7 @@
         bind:locked onConnected={onChanged} {onError}/>
     {/key}
   {:else if selection !== "choose" && !pending}
-    <p role="status">This bot isn’t available for the selected permissions. Choose a different bot or check the saved account in Connections.</p>
+    <p role="status">This connection isn’t available for the selected permissions. Choose another or check the saved account in Connections.</p>
   {/if}
 {:else}
   <p role="status" class="text-sm text-muted-foreground">Checking permissions…</p>

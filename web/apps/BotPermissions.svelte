@@ -7,7 +7,7 @@
   import Label from "../ui/label.svelte";
   import { api, appPath, errorMessage, RequestError } from "../api";
   import { pageSignal, session } from "../session.svelte";
-  import { accountNames, type BotEdit } from "./account";
+  import { accountNames, slackConnection, type BotEdit } from "./account";
   import { displayName, type BotPermission, type Failure, type Manifest } from "./model";
   import AccountHealth from "./AccountHealth.svelte";
   import BotConsent from "./BotConsent.svelte";
@@ -19,15 +19,19 @@
 
   type Action = "manage" | "connect" | "switch" | "reconnect" | "disconnect" | "check";
   const path = $derived(appPath(app) + "/accounts");
-  const display = $derived(accountNames(permissions.flatMap(p => p.account ?? [])));
   const bots = $derived(permissions.flatMap(({ installation, account, owned }, index) => {
     if (!account || !installation || permissions.findIndex(p => p.installation === installation) !== index) return [];
     const linked = permissions.filter(p => p.installation === installation);
     const health = linked.find(p => p.reconnect && manifest.accounts[p.name].health)
       ?? linked.find(p => manifest.accounts[p.name].health);
     const identity = linked.find(p => p.identity)?.identity;
-    return [{ installation, account, owned, linked, health, identity, reconnect: linked.some(p => p.reconnect) }];
+    const workspaces = new Set(linked.map(p => p.workspace).filter(Boolean));
+    const workspace = workspaces.size === 1 ? [...workspaces][0] : undefined;
+    const name = slackConnection(account.label, service, workspace);
+    const label = identity?.startsWith(name + " · ") ? identity : name;
+    return [{ id: installation, installation, account, owned, linked, health, identity, label, reconnect: linked.some(p => p.reconnect) }];
   }));
+  const display = $derived(accountNames(bots));
   type Bot = typeof bots[number];
   const signal = pageSignal();
   let action = $state<Action>();
@@ -82,7 +86,7 @@
     try {
       await api(path, "PUT", { version: manifest.digest, account_id: account, bot }, signal);
       if (signal.aborted) return;
-      session.message = checked.length ? "Bot permissions saved." : "Bot disconnected. The saved account is still in Connections.";
+      session.message = checked.length ? "Slack permissions saved." : "Slack disconnected. The account stays saved in Connections.";
       if (target && removing.some(p => p.name === target)) onReset();
       await onChanged();
     } catch (error) { failed(error); }
@@ -101,15 +105,15 @@
 {#if !action}
   {#each bots as bot (bot.installation)}
     {@const open = menu?.dataset.bot === bot.installation}
-    <section class="grid min-w-0 gap-3 border-b pb-4 last:border-b-0 last:pb-0" aria-label={display(bot.account)}>
+    <section class="grid min-w-0 gap-3 border-b pb-4 last:border-b-0 last:pb-0" aria-label={display(bot)}>
       <div class="flex items-start justify-between gap-2">
         <div class="grid min-w-0 gap-1">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 class="wrap-anywhere"><bdi>{display(bot.account)}</bdi>{display(bot.account) === service ? " bot" : ""}</h3>
+            <h3 class="wrap-anywhere"><bdi>{display(bot)}</bdi></h3>
             <Badge variant={bot.reconnect ? "destructive" : "secondary"}>{bot.reconnect ? "Needs attention" : "Connected"}</Badge>
           </div>
-          {#if bot.identity}<p class="text-sm wrap-anywhere"><bdi>{bot.identity}</bdi></p>{/if}
-          <p class="text-sm text-muted-foreground">Everyone with access to this integration can use this bot.</p>
+          {#if bot.identity && bot.identity !== bot.label}<p class="text-sm wrap-anywhere"><bdi>{bot.identity}</bdi></p>{/if}
+          <p class="text-sm text-muted-foreground">Shared with everyone who has access to this integration.</p>
         </div>
         <div class="relative">
           <Button size="icon" variant="ghost" aria-label="More actions" aria-expanded={open} data-bot={bot.installation}
@@ -120,9 +124,9 @@
                 {#if bot.health}<Button variant="ghost" onclick={() => edit("check", bot)}>Check connection</Button>{/if}
                 <Button variant="ghost" onclick={() => edit("reconnect", bot)}>Reconnect</Button>
               {/if}
-              <Button variant="ghost" onclick={() => edit("switch", bot)}>Switch bot</Button>
+              <Button variant="ghost" onclick={() => edit("switch", bot)}>Switch connection</Button>
               {#if permissions.some(p => !p.account)}
-                <Button variant="ghost" onclick={() => edit("connect")}>Connect another bot</Button>
+                <Button variant="ghost" onclick={() => edit("connect")}>Connect another</Button>
               {/if}
               <Button variant="ghost" class="text-destructive hover:text-destructive" onclick={() => edit("disconnect", bot)}>Disconnect</Button>
             </div>
@@ -140,8 +144,8 @@
   {/each}
 {:else}
   <div class="flex items-center justify-between gap-2">
-    <h3>{action === "connect" ? "Shared account" : action === "switch" ? "Switch bot" : action === "check" ? "Connection status"
-      : action === "disconnect" ? "Disconnect bot?" : action === "reconnect" ? "Reconnect bot" : "Manage permissions"}</h3>
+    <h3>{action === "connect" ? "Shared Slack connection" : action === "switch" ? "Switch connection" : action === "check" ? "Connection status"
+      : action === "disconnect" ? "Disconnect Slack?" : action === "reconnect" ? "Reconnect Slack" : "Manage permissions"}</h3>
     {#if bots.length}
       <Button variant="ghost" disabled={locked} onclick={() => edit()}>{action === "check" ? "Done" : "Cancel"}</Button>
     {/if}
@@ -151,18 +155,18 @@
       account={{...current.account, oauth:true}} verify {onChanged} onError={failed} reconnect={() => edit("reconnect", current)}/>
   {:else}
     {#if current && action === "disconnect"}
-      <p class="text-sm leading-relaxed">Everyone using this integration will lose these permissions from <bdi class="font-medium">{display(current.account)}</bdi>. The account stays saved in Connections. Other integrations won’t change.</p>
+      <p class="text-sm leading-relaxed wrap-anywhere">Everyone using this integration will lose the permissions below for <bdi class="font-medium">{display(current)}</bdi>. The account stays saved in Connections. Other integrations won’t change.</p>
     {:else if current && action === "switch"}
-      <p class="text-sm leading-relaxed">Move the selected permissions from <bdi class="font-medium">{display(current.account)}</bdi> to another bot for everyone. Unchecked permissions stay with this bot.</p>
+      <p class="text-sm leading-relaxed wrap-anywhere">Move the selected permissions from <bdi class="font-medium">{display(current)}</bdi> to another connection for everyone. Unchecked permissions stay here.</p>
     {:else if current}
-      <p class="text-sm leading-relaxed">Changes to <bdi class="font-medium">{display(current.account)}</bdi> apply to everyone using this integration.</p>
+      <p class="text-sm leading-relaxed wrap-anywhere">Changes to <bdi class="font-medium">{display(current)}</bdi> apply to everyone using this integration.</p>
     {:else}
-      <p class="text-sm leading-relaxed text-muted-foreground">Choose what everyone with access to this integration can do. Connect the bot once.</p>
+      <p class="text-sm leading-relaxed text-muted-foreground">Choose what everyone with access can do through the Slack app.</p>
     {/if}
     {#if current && (action === "disconnect" || action === "reconnect")}
       {@render details(current.linked)}
     {:else}
-      <ul class="divide-y border-y" aria-label="Bot permissions">
+      <ul class="divide-y border-y" aria-label="Slack permissions">
         {#each available as permission (permission.name)}
           {@const restricted = current && !current.owned && !permission.account}
           <li>
@@ -174,20 +178,20 @@
         {/each}
       </ul>
       {#if current && !current.owned && available.some(p => !p.account)}
-        <p class="text-sm text-muted-foreground">Only the person who connected this bot can add permissions.</p>
+        <p class="text-sm text-muted-foreground">Only the person who connected this Slack account can add permissions.</p>
       {:else if action === "connect"}
-        <p class="text-sm text-muted-foreground">Invite the bot to the channels it needs. Each post, edit or reaction needs approval.</p>
+        <p class="text-sm text-muted-foreground">Invite the Slack app to the channels it needs. Each post, edit or reaction needs approval.</p>
       {/if}
     {/if}
     {#if hooks}<p class="text-sm">Any event subscriptions using these permissions will stop. Set them up again to resume delivery.</p>{/if}
     {#if checked.some(name => manifest.replacements?.includes(name))}
-      <p role="status">Choosing a bot replaces earlier links that don’t match this version. Your saved accounts stay in Connections.</p>
+      <p role="status">Choosing a connection replaces earlier links that don’t match this version. Your saved accounts stay in Connections.</p>
     {/if}
     {#if action === "disconnect"}
-      <Button variant="destructive" disabled={locked} onclick={() => save(null, null)}>Disconnect bot</Button>
+      <Button variant="destructive" disabled={locked} onclick={() => save(null, null)}>Disconnect Slack</Button>
     {:else if action === "manage" && current && !adding.length}
       {#if checked.length}
-        {#if removing.length}<p class="text-sm text-muted-foreground">Turning off a permission here keeps the bot’s access in Slack.</p>{/if}
+        {#if removing.length}<p class="text-sm text-muted-foreground">Turning off a permission in Runtap keeps the app’s access in Slack.</p>{/if}
         <Button disabled={locked || !removing.length} onclick={() => save(current!.account.id, current!.installation)}>Save permissions</Button>
       {:else}
         <Button variant="outline" onclick={() => edit("disconnect", current)}>Disconnect…</Button>
@@ -202,7 +206,7 @@
 {/if}
 
 {#snippet details(linked: BotPermission[])}
-  <ul class="grid gap-2 py-1 text-sm" aria-label="Bot permissions">
+  <ul class="grid gap-2 py-1 text-sm" aria-label="Slack permissions">
     {#each linked as p (p.name)}
       <li class="flex items-center gap-2">
         {#if p.reconnect}<CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true"/>

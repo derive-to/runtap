@@ -699,7 +699,7 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
     let message = error["error"].as_str().unwrap();
     assert!(message.contains("additional permissions"));
-    assert!(message.contains("saved bot"));
+    assert!(message.contains("saved connection"));
     check(&first["account"], &Value::Null).await;
 
     let review = api(&format!("{post}?include=slack")).await;

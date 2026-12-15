@@ -27,7 +27,7 @@ export type Slot = {
 };
 export type BotPermission = {
   name: string; account?: {id: string; label: string}; installation?: string;
-  owned?: boolean; identity?: string; reconnect: boolean;
+  owned?: boolean; workspace?: string; identity?: string; reconnect: boolean;
 };
 export type Manifest = {
   digest: string;

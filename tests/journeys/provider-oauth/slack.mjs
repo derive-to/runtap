@@ -19,7 +19,7 @@ async function capture(page, name) {
 export async function slackConsent(origin, page, member) {
   const access = origin + "/apps?app=chat&view=access";
   const client = "slack-browser-" + randomBytes(8).toString("hex");
-  const permissions = page.getByRole("list", { name: "Bot permissions" });
+  const permissions = page.getByRole("list", { name: "Slack permissions" });
   const choose = name => permissions.getByRole("checkbox", { name, exact: true }).check();
   const scopes = ["channels:history", "channels:read", "chat:write", "groups:history",
     "groups:read", "im:history", "im:read", "users:read"];
@@ -43,6 +43,7 @@ export async function slackConsent(origin, page, member) {
 
   async function linked(titles, grants = titles.length) {
     await button(page, "Manage permissions").waitFor();
+    await page.getByRole("heading", { name: "Acme Labs", exact: true }).waitFor();
     assert.equal(await button(page, "More actions").count(), 1);
     for (const title of titles) await permissions.getByText(title, { exact: true }).waitFor();
     assert.equal(await permissions.getByRole("listitem").count(), titles.length);
@@ -79,7 +80,7 @@ export async function slackConsent(origin, page, member) {
 
   await button(page, "Manage permissions").click();
   await choose("Add reactions");
-  await button(page, "Review bot setup").click();
+  await button(page, "Review Slack setup").click();
   assert.equal(await page.getByRole("combobox", { name: "Account", exact: true }).count(), 0);
   await button(form, "Save setup").waitFor();
   assert.equal(await form.getByLabel("Client secret", { exact: true }).count(), 0);
@@ -97,10 +98,10 @@ export async function slackConsent(origin, page, member) {
   await button(page, "Save permissions").click();
   assert.deepEqual(await linked([...initial, "Add reactions"]), original);
   await button(page, "More actions").click();
-  await button(page, "Switch bot").waitFor();
+  await button(page, "Switch connection").waitFor();
   await button(page, "Reconnect").waitFor();
   await button(page, "Disconnect").click();
-  await button(page, "Disconnect bot").waitFor();
+  await button(page, "Disconnect Slack").waitFor();
   await capture(page, "disconnect");
   await button(page, "Cancel").click();
   assert.deepEqual(await linked([...initial, "Add reactions"]), original);
@@ -119,8 +120,32 @@ export async function slackConsent(origin, page, member) {
 
   await member.goto(access + "&purpose=slack");
   await member.getByText("Ask an app editor to check the shared account.", { exact: true }).waitFor();
-  assert.equal(await member.getByRole("list", { name: "Bot permissions" }).count(), 0);
+  assert.equal(await member.getByRole("list", { name: "Slack permissions" }).count(), 0);
+  assert.equal(await member.getByText("Acme Labs", { exact: true }).count(), 0);
   console.log("PASS one Slack bot and setup, two reviewed consents, three editor-managed permissions");
+
+  const all = [...initial, "Add reactions"];
+  async function disconnect() {
+    await button(page, "More actions").click();
+    await button(page, "Disconnect").click();
+    await button(page, "Disconnect Slack").click();
+    for (const title of all) await choose(title);
+    for (const slot of ["slack", "publishing", "reactions"]) {
+      assert.equal(await read(page, "apps/chat/accounts/" + slot), null);
+    }
+  }
+  await disconnect();
+  const use = button(page, "Use saved connection");
+  await use.waitFor();
+  await page.getByText("Acme Labs", { exact: true }).waitFor();
+  assert.equal(await page.locator("#link-account").getByRole("combobox").count(), 0);
+  await capture(page, "saved");
+  await button(page, "Connect another").click();
+  await page.getByLabel("Connection name", { exact: true }).waitFor();
+  await button(page, "Change").click();
+  await use.press("Enter");
+  assert.deepEqual(await linked(all), original);
+  console.log("PASS restored the named Slack connection with one keyboard action and no new provider authorization");
 
   await member.goto(origin + "/apps?app=team-slack&view=access");
   const setup = member.getByRole("link", { name: "this setup link" });
@@ -172,7 +197,7 @@ export async function slackConsent(origin, page, member) {
   await page.goto(access);
   await button(page, "More actions").click();
   await button(page, "Reconnect").click();
-  await button(page, "Review bot setup").click();
+  await button(page, "Review Slack setup").click();
   await button(form, "Save setup").waitFor();
   assert.equal(await form.getByLabel("Provider setup", {exact:true}).count(), 0);
   await form.getByLabel("Client ID", {exact:true}).waitFor();
@@ -190,4 +215,30 @@ export async function slackConsent(origin, page, member) {
   await form.getByText(/Use the Slack app that issued/).waitFor();
   assert.deepEqual(await read(page, "provider-oauth/clients"), unrelated);
   console.log("PASS bot renewal and administrator handoff exclude an unrelated Slack app with an identical callback");
+
+  await page.goto(access);
+  await disconnect();
+  await button(page, "Connect another").click();
+  await page.getByLabel("Connection name", { exact: true }).fill("Team updates");
+  await button(page, "Connect Slack").click();
+  await page.getByRole("link", { name: "Authorize fixture account" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("client_id"), replacement);
+  await page.getByRole("link", { name: "Authorize fixture account" }).click();
+  await page.getByRole("link", { name: "Return to app access" }).click();
+  await page.getByRole("heading", { name: "Acme Labs · Team updates", exact: true }).waitFor();
+  const second = (await read(page, "apps/chat/accounts/slack")).id;
+  assert.notEqual(second, original.bot);
+  await disconnect();
+  const connections = page.getByRole("combobox", { name: "Slack connection", exact: true });
+  assert.equal(await connections.inputValue(), "choose");
+  assert.equal(await use.count(), 0);
+  await capture(page, "multiple");
+  await connections.selectOption({ label: "Acme Labs · Team updates" });
+  await connections.selectOption({ label: "Acme Labs" });
+  await use.click();
+  await button(page, "Manage permissions").waitFor();
+  for (const slot of ["slack", "publishing", "reactions"]) {
+    assert.equal((await read(page, "apps/chat/accounts/" + slot)).id, original.bot);
+  }
+  console.log("PASS two Slack apps on one workspace stay distinct and only the selected account is linked");
 }
