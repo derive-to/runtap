@@ -41,7 +41,8 @@
     ...(access && !overview ? [["access", "Access"]] as const : []),
     ...(app.editable ? [["deployments", "Deployments"], ["settings", "Settings"]] as const : []),
   ]);
-  const pane = $derived(sections.some(([id]) => id === requestedPane) ? requestedPane :
+  const pane = $derived(resolving && app.integration && !app.owned && !requestedPane ? undefined :
+    sections.some(([id]) => id === requestedPane) ? requestedPane :
     overview ? "access" : app.active ? "tools" : app.editable ? "deployments" : sections[0]?.[0]);
   const preferred = $derived(app.integration && manifest?.tools.find(tool =>
     tool.readOnly && manifest?.connections?.[tool.name] === "no_account"));
@@ -135,11 +136,15 @@
   {#if app.integration && entry?.description && pane === "access"}
     <p class="max-w-prose text-sm text-muted-foreground">{entry.description}</p>
   {/if}
+  {#if !pane && resolving}
+    <LoadingRows label="Loading integration…"/>
+  {:else}
   <div id="app-views" class="tabs max-sm:w-full" aria-label="App sections" role="group">
     {#each sections as [id, label] (id)}
       <Button variant="tab" size="compact" class="max-sm:px-1 max-[380px]:px-0.5 max-[380px]:text-xs" data-app-view={id} aria-pressed={pane === id} onclick={() => onPane(id)}>{label}</Button>
     {/each}
   </div>
+  {/if}
   {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
   {#if pane === "tools" || toolVersion}
     {#await import("./Tools.svelte")}

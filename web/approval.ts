@@ -16,7 +16,7 @@ export function requestedBy(id: string, grants: Grant[]) {
 }
 
 export type Review = {
-  app: string; tool: string; state: string; id: string; input: unknown; input_json: string;
+  app: string; tool: string; state: "waiting" | "running" | "succeeded" | "uncertain" | "denied"; id: string; input: unknown; input_json: string;
   destinations?: Destinations; result?: unknown;
 } & ({ result_omitted: true; message: string } | { result_omitted?: false });
 

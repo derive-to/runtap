@@ -7,16 +7,16 @@
   import { onMount, tick } from "svelte";
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
   import { expireRequests, report, session, refreshAt, refreshInbox, pageSignal } from "../session.svelte";
-  import { approvalGrants, approvalPath as path, followApproval, requestedBy } from "../approval";
+  import { approvalGrants, approvalPath as path, followApproval, requestedBy, type Review } from "../approval";
   import { planLabel } from "../runs/workflows";
-  import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
+  import ActionPreview, { needsExact } from "../ActionPreview.svelte";
   import { isRecord } from "../apps/model";
   import DecisionDeadline from "./DecisionDeadline.svelte";
   import type { Grant } from "./client-scope";
   import ToolPrompt from "../apps/ToolPrompt.svelte";
 
   let grants = $state<Grant[]>([]);
-  type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
+  type Approval = Review & { requester: string; created_at: number };
   let approvals = $state<Approval[]>([]);
   let loadState = $state<"checking" | "ready" | "failed">("checking");
   let focused = false;
@@ -94,8 +94,11 @@
     controller = request;
     active = id;
     try {
-      await followApproval(id, request.signal, 400);
-      if (!request.signal.aborted) await load();
+      const outcome = await followApproval(id, request.signal, 400);
+      if (request.signal.aborted || signal.aborted) return;
+      const current = approvals.find(item => item.id === id);
+      if (current) current.state = outcome.state;
+      await load();
     } catch (error) {
       if (!request.signal.aborted) report(error);
     } finally {
@@ -119,17 +122,20 @@
       const body = decision === "approve" ? (edited ? { input: JSON.parse(drafts[id]) } : {}) : undefined;
       await api(path(id) + "/" + decision, "POST", body);
       if (signal.aborted) return;
+      generation++;
       const current = approvals.find(item => item.id === id);
       if (current) {
-        current.state = decision === "approve" ? "approved" : "denied";
+        current.state = decision === "approve" ? "running" : "denied";
         if (body && "input" in body) {
           current.input = body.input;
           current.input_json = JSON.stringify(body.input);
         }
       }
       session.message = decision === "approve" ? "Tool call approved." : "Tool call denied.";
-      await load();
-      if (!signal.aborted && decision === "approve") void follow(id);
+      if (decision === "approve") {
+        void follow(id);
+        void refreshInbox();
+      } else await load();
     } catch (error) {
       if (!signal.aborted) report(error);
     } finally {
