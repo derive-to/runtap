@@ -610,7 +610,7 @@ impl ProgramCalls {
         } else if !search.browse() {
             tools.retain(|(access, tool)| {
                 let description = tool.definition.description.as_deref().unwrap_or_default();
-                search.matches(&access.app, &format!("{} {description}", access.tool))
+                search.matches(&access.app, &access.tool, description, tool.read_only())
             });
             tools.sort_by_key(|(access, _)| {
                 (

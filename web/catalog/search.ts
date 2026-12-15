@@ -59,6 +59,7 @@ export function searchCatalog<T extends Searchable>(entries: T[], query: string)
     const scoped = names.some(name => mentions(phrase, name));
     const task = terms.filter(term => scoped
       ? !["a", "an", "the", "to"].includes(term) && !names.some(name => mentions(name, term))
+        && !(term === "mail" && (names.some(name => name.includes(term)) || mentions(description, "email")))
       : !names.some(name => contains(name, term)));
     const matchesTerm = scoped ? startsWord : contains;
     const required: string[] = [];

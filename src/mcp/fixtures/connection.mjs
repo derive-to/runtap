@@ -117,6 +117,11 @@ try {
       ["get_repository", ["github"], "get_repository"],
       ["google-calendar.free_busy", ["google-calendar"], "free_busy"],
       ["find send-email", ["gmail", "microsoft-365"]],
+      ["search Gmail email", ["gmail"], "search_messages"],
+      ["send email Gmail", ["gmail"], "send_draft"],
+      ["Gmail send email draft", ["gmail"], "send_draft"],
+      ["send email Microsoft 365", ["microsoft-365"], "send_message"],
+      ["Gmail replace an email draft", [], undefined, "gmail"],
       ["post_message", ["discord", "slack"]],
       ["googlecalendar", ["google-calendar"]],
       ["google-drive export files", ["google-drive"]],
@@ -133,8 +138,11 @@ try {
       ["read Slack channels", [], undefined, "slack"],
       ["read Slack", [], undefined, "slack"],
       ["update Airtable table", [], undefined, "airtable"],
+      ["create Airtable table", [], undefined, "airtable"],
       ["schedule Zoom meetings", [], undefined, "zoom"],
       ["post a message to Slack", ["slack"], "post_message"],
+      ["post the message to Slack", ["slack"], "post_message"],
+      ["update an Airtable record", ["airtable"], "update_record"],
       ["Slack update message", ["slack"], "update_message"],
       ["Airtable update record", ["airtable"], "update_record"],
       ["Zoom list meetings", ["zoom"], "list_meetings"],
@@ -348,6 +356,45 @@ try {
   assert.ok(!split.integrations.some(entry => entry.id === "ledger"));
   assert.ok(!split.matches.journal?.length);
   await maintainApp({ call, connect, context, evidence, workspace });
+  if (process.env.RUNTAP_CATALOG_DIR) {
+    for (const [entry, tool, query, unsupported] of [
+      ["airtable", "update_record", "update an Airtable record", "create Airtable table"],
+      ["gmail", "send_draft", "Gmail send email draft", "Gmail replace an email draft"],
+      ["slack", "post_message", "send a Slack message", "update Slack channel"],
+      ["microsoft-365", "send_message", "send email Microsoft 365", "delete Microsoft 365 calendar"],
+      ["github", "get_public_repository", "GitHub stars and open issues", "GitHub create pull request"],
+    ]) {
+      const request = await call("runtap_request", { action: "install", app: entry, entry, tools: [tool] });
+      assert.equal((await (await decide(request.request_id, true)).json()).status, "approved");
+      const result = await call("runtap_search", { query });
+      assert.deepEqual(result.granted, [{ app: entry, tool }], query);
+      assert.equal(result.tool.name, tool);
+      if (entry === "gmail" || entry === "slack") {
+        const phrases = entry === "gmail" ? ["send an email", "send the draft"]
+          : ["post a message in a thread", "post a thread reply", "send a Slack message to a conversation"];
+        for (const phrase of phrases) {
+          const found = await call("runtap_search", { query: phrase });
+          assert.deepEqual(found.granted, [{ app: entry, tool }], phrase);
+          assert.deepEqual(found.matches[entry], [tool], phrase);
+        }
+        const scoped = await call("__runtap.execute", {
+          tools: [entry + "." + tool],
+          code: `const hits = [];
+            for (const q of ${JSON.stringify([...phrases, unsupported])}) {
+              hits.push((await tools.search(q)).map(tool => tool.name));
+            }
+            return hits;`,
+        });
+        assert.deepEqual(scoped.result, [...phrases.map(() => [entry + "." + tool]), []]);
+      }
+      const unknown = await call("runtap_search", { query: unsupported });
+      assert.equal(unknown.suggestion.id, entry);
+      assert.deepEqual(unknown.matches, {});
+      assert.deepEqual(unknown.granted, []);
+      assert.equal(unknown.tool, undefined);
+    }
+    console.log("PASS installed actions keep the exact granted tool. Unsupported tasks only suggest the service.");
+  }
   assert.ok((await page.request.delete(origin + "/api/mcp/grants/" + secondGrant, { headers:{origin} })).ok());
   await page.getByRole("link", { name: "Connections", exact: true }).click();
   await page.getByRole("link", { name: "Integrations", exact: true }).click();

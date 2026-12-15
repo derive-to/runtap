@@ -483,9 +483,19 @@ impl Mcp {
                         for tool in definitions {
                             let description =
                                 tool.definition["description"].as_str().unwrap_or_default();
-                            if search.matches(&name, &format!("{} {description}", tool.name)) {
+                            if search.matches(&name, tool.name, description, tool.read_only()) {
                                 tools.push(tool.name.to_owned());
                             }
+                        }
+                        if tools.is_empty()
+                            && !search.unknown_app
+                            && let Some(entry) = entries.get(&app.id)
+                            && let Some(hit) = results.iter().find(|row| row["id"] == *entry)
+                            && let Some([tool]) = hit["tools"].as_array().map(Vec::as_slice)
+                            && let Some(tool) = tool.as_str()
+                            && crate::apps::manifest::tool(&manifest, tool).is_some()
+                        {
+                            tools.push(tool.to_owned());
                         }
                     }
                     if !tools.is_empty() && matched_tools.is_empty() && after.is_empty() {
@@ -494,7 +504,7 @@ impl Mcp {
                 }
                 if tools.is_empty()
                     && !ids.contains(&app.id)
-                    && (qualified.is_some() || !search.matches(&name, ""))
+                    && (qualified.is_some() || !search.matches(&name, "", "", true))
                 {
                     continue;
                 }

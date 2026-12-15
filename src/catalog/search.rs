@@ -33,6 +33,10 @@ fn starts_word(field: &str, term: &str) -> bool {
     field.split_whitespace().any(|word| word.starts_with(term))
 }
 
+fn filler(term: &str) -> bool {
+    matches!(term, "a" | "an" | "the" | "to")
+}
+
 impl<'a> Query<'a> {
     pub fn new<'b>(text: &'a str, mut ids: impl Iterator<Item = &'b str>) -> Self {
         let text = text.trim();
@@ -99,16 +103,60 @@ impl<'a> Query<'a> {
             .map(|term| if term == "email" { "mail" } else { term })
     }
 
-    pub(crate) fn matches(&self, name: &str, action: &str) -> bool {
+    fn task(&self, name: &str, description: &str) -> Vec<&str> {
+        self.terms()
+            .filter(|term| {
+                !filler(term)
+                    && !mentions(name, term)
+                    && !(*term == "mail"
+                        && (name.contains("mail") || mentions(description, "email")))
+            })
+            .collect()
+    }
+
+    pub(crate) fn matches(
+        &self,
+        name: &str,
+        tool: &str,
+        description: &str,
+        read_only: bool,
+    ) -> bool {
+        if self.phrase.is_empty() {
+            return self.browse();
+        }
         let name = words(name);
+        let label = words(tool);
+        let description = words(description);
         let named = self.terms().any(|term| mentions(&name, term));
-        let matches_term = if named { starts_word } else { contains };
-        let action = words(action);
-        self.browse()
-            || (!self.phrase.is_empty()
-                && self
-                    .terms()
-                    .all(|term| matches_term(&name, term) || matches_term(&action, term)))
+        let task = self.task(&name, "");
+        let Some(&verb) = task.first() else {
+            return self.terms().any(|term| contains(&name, term));
+        };
+        let in_label = |term: &str| {
+            if named {
+                starts_word(&label, term)
+            } else {
+                contains(&name, term) || contains(&label, term)
+            }
+        };
+        if task.iter().all(|term| in_label(term)) {
+            return true;
+        }
+        let action = label.split_whitespace().next() == Some(verb)
+            || (verb == "send" && label.starts_with("post ") && description.starts_with("send "));
+        if !read_only && !action {
+            return false;
+        }
+        if !named && (action || !self.phrase.contains(' ')) {
+            return task
+                .iter()
+                .all(|term| in_label(term) || starts_word(&description, term));
+        }
+        let mut opening = description
+            .split_whitespace()
+            .filter(|word| !filler(word) && !mentions(&name, word));
+        task.iter()
+            .all(|term| opening.next().is_some_and(|word| word.starts_with(term)))
     }
 
     pub fn entry<'b>(
@@ -144,18 +192,13 @@ impl<'a> Query<'a> {
             return Some((1, vec![name]));
         }
         let named = mentions(&self.phrase, &id) || mentions(&self.phrase, &title);
-        let task: Vec<_> = self
-            .terms()
-            .filter(|term| {
-                if named {
-                    !matches!(*term, "a" | "an" | "the" | "to")
-                        && !mentions(&id, term)
-                        && !mentions(&title, term)
-                } else {
-                    !contains(&id, term) && !contains(&title, term)
-                }
-            })
-            .collect();
+        let task = if named {
+            self.task(&format!("{id} {title}"), &description)
+        } else {
+            self.terms()
+                .filter(|term| !contains(&id, term) && !contains(&title, term))
+                .collect()
+        };
         let matches_term = if named { starts_word } else { contains };
         let mut required = Vec::new();
         for term in &task {
@@ -292,25 +335,65 @@ mod tests {
 
     #[test]
     fn named_service_words_do_not_match_inside_other_words() {
-        let matches =
-            |query, service, tool| Query::new(query, std::iter::empty()).matches(service, tool);
+        let matches = |query, service, tool, description| {
+            Query::new(query, std::iter::empty()).matches(service, tool, description, false)
+        };
         assert!(!matches(
             "update Airtable table",
             "Airtable",
-            "update_record Change Airtable fields"
+            "update_record",
+            "Change Airtable fields"
         ));
         assert!(!matches(
             "read Slack",
             "Slack",
-            "post_message Send a thread reply"
+            "post_message",
+            "Send a thread reply"
         ));
         assert!(matches(
             "update Airtable record",
             "Airtable",
-            "update_record Change Airtable fields"
+            "update_record",
+            "Change Airtable fields"
         ));
-        assert!(matches("send email", "Gmail", "send_draft"));
-        assert!(matches("cord", "Ledger", "record"));
+        assert!(!matches(
+            "create Airtable table",
+            "Airtable",
+            "create_records",
+            "Create up to ten records in one table."
+        ));
+        assert!(matches(
+            "update an Airtable record",
+            "Airtable",
+            "update_record",
+            "Change Airtable fields"
+        ));
+        assert!(matches(
+            "post the message to Slack",
+            "Slack",
+            "post_message",
+            "Send a Slack message"
+        ));
+        assert!(matches(
+            "send a Slack message",
+            "Slack",
+            "post_message",
+            "Send a Slack message to a conversation."
+        ));
+        assert!(matches("send email", "Gmail", "send_draft", ""));
+        assert!(matches("cord", "Ledger", "record", ""));
+        for query in [
+            "Gmail replace an email draft",
+            "replace a draft",
+            "replace Gmail draft",
+        ] {
+            assert!(!matches(
+                query,
+                "Gmail",
+                "send_draft",
+                "Replace a draft and send it in one Gmail request."
+            ));
+        }
     }
 
     #[test]
