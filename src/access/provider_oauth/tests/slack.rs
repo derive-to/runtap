@@ -643,6 +643,9 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     let linked = api(MANIFEST).await;
     assert_eq!(installation(&linked, "publishing"), key);
     assert_eq!(installation(&linked, "slack"), key);
+    let old_disconnect = edit(json!({"slack":key}), &[]);
+    assert_eq!(apply(&old_disconnect).await, StatusCode::CONFLICT);
+    check(&saved["account"], &team).await;
     assert_eq!(apply(&disable).await, StatusCode::NO_CONTENT);
     assert_eq!(apply(&disconnect).await, StatusCode::CONFLICT);
     check(&saved["account"], &Value::Null).await;

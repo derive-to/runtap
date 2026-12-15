@@ -12,9 +12,9 @@
   import AccountHealth from "./AccountHealth.svelte";
   import BotConsent from "./BotConsent.svelte";
 
-  let { app, service, manifest, permissions, target, resumed, locked = $bindable(false), onChanged, onError }: {
+  let { app, service, manifest, permissions, target, resumed, locked = $bindable(false), onChanged, onReset, onError }: {
     app: string; service: string; manifest: Manifest; permissions: BotPermission[]; target?: string;
-    resumed: number; locked?: boolean; onChanged: () => Promise<void>; onError: Failure;
+    resumed: number; locked?: boolean; onChanged: () => Promise<void>; onReset: () => void; onError: Failure;
   } = $props();
 
   type Action = "manage" | "connect" | "switch" | "reconnect" | "disconnect" | "check";
@@ -83,6 +83,7 @@
       await api(path, "PUT", { version: manifest.digest, account_id: account, bot }, signal);
       if (signal.aborted) return;
       session.message = checked.length ? "Bot permissions saved." : "Bot disconnected. The saved account is still in Connections.";
+      if (target && removing.some(p => p.name === target)) onReset();
       await onChanged();
     } catch (error) { failed(error); }
     finally { locked = false; }

@@ -109,7 +109,7 @@
       {:else if manifest.bot}
         {#key JSON.stringify([manifest.digest, target, manifest.bot.map(p => [p.name, p.installation, p.owned])])}
           <BotPermissions app={app.id} service={app.name ?? manifest.name ?? app.id} {manifest}
-            permissions={manifest.bot} {target} {resumed} bind:locked {onChanged} {onError}/>
+            permissions={manifest.bot} {target} {resumed} bind:locked {onChanged} {onReset} {onError}/>
         {/key}
       {:else}
         <h3>{slot[1].scope === "app" ? "Shared account" : "Personal account"}</h3>

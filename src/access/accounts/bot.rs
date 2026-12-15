@@ -73,21 +73,20 @@ pub(in crate::access) struct BotPlan {
 
 impl BotEdit {
     pub(in crate::access) fn prepare(self, manifest: &Value) -> Result<BotPlan> {
-        let mut slots = BTreeMap::<String, AccountSlot>::new();
-        for name in self.before.keys().chain(&self.enabled) {
-            if slots.contains_key(name) {
-                continue;
-            }
-            let slot: AccountSlot = serde_json::from_value(manifest["accounts"][name].clone())
-                .map_err(|_| AccountError::Invalid)?;
-            if !slot.shared_bot() || !slots.values().all(|other| slot.shares_bot(other)) {
-                return Err(AccountError::Invalid);
-            }
-            slots.insert(name.clone(), slot);
+        let slots = serde_json::from_value(manifest["accounts"].clone())
+            .map_err(|_| AccountError::Invalid)?;
+        if !AccountSlot::bot_group(&slots)
+            || self
+                .before
+                .keys()
+                .chain(&self.enabled)
+                .any(|name| !slots.contains_key(name))
+        {
+            return Err(AccountError::Invalid);
         }
         let mut sources = self.before.values();
         let source = sources.next();
-        if slots.is_empty() || sources.any(|key| Some(key) != source) {
+        if sources.any(|key| Some(key) != source) {
             return Err(AccountError::Invalid);
         }
         Ok(BotPlan { edit: self, slots })
@@ -123,10 +122,18 @@ impl BotPlan {
         actor: &Principal,
     ) -> Result<()> {
         require_app_access(db, app, actor, true)?;
+        let source = self.edit.before.values().next();
+        let entire_bot = self.edit.enabled.is_empty() || source == self.edit.installation.as_ref();
         for (name, declaration) in &self.slots {
+            let expected = self.edit.before.get(name);
+            let touched = expected.is_some() || self.edit.enabled.contains(name);
+            if !touched && (!entire_bot || source.is_none()) {
+                continue;
+            }
             let slot = Slot::for_account(name, declaration);
-            let current = accounts.bot_link(db, app, actor, &slot)?;
-            if current.as_ref().map(|bot| &bot.installation) != self.edit.before.get(name) {
+            let link = accounts.bot_link(db, app, actor, &slot)?;
+            let current = link.as_ref().map(|bot| &bot.installation);
+            if (touched && current != expected) || (!touched && current == source) {
                 return Err(AccountError::StaleApproval);
             }
         }

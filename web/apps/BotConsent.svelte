@@ -76,9 +76,9 @@
   <p role="alert">{failure}</p>
   <Button variant="outline" onclick={load}>Check again</Button>
 {:else if options}
-  {#if !fixed && bots.length}
+  {#if !fixed && (bots.length || selection)}
     <Label for="bot-selection">Bot</Label>
-    <NativeSelect id="bot-selection" value={selection} disabled={locked || pending} onchange={event => choice = event.currentTarget.value}>
+    <NativeSelect id="bot-selection" value={selection && !bot ? "choose" : selection} disabled={locked || pending} onchange={event => choice = event.currentTarget.value}>
       <option value="choose" disabled>Choose a bot</option>
       {#each bots as item (item.installation)}
         <option value={item.installation}>{item.label}</option>

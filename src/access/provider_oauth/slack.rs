@@ -20,6 +20,21 @@ pub(crate) enum SlackPermission {
 }
 
 impl AccountSlot {
+    pub(crate) fn bot_group(slots: &std::collections::BTreeMap<String, Self>) -> bool {
+        let mut group = slots.values();
+        let Some(first) = group.next() else {
+            return false;
+        };
+        (2..=3).contains(&slots.len())
+            && group.all(|slot| first.shares_bot(slot))
+            && slots
+                .values()
+                .map(Self::slack_permission)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == slots.len()
+    }
+
     pub(crate) fn shares_bot(&self, other: &Self) -> bool {
         let family = |slot: &Self| {
             if !slot.shared_bot() {

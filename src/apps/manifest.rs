@@ -96,22 +96,6 @@ pub(super) fn personal_slot<'a>(
 }
 
 impl Requirements {
-    fn shared_bot(&self) -> bool {
-        let mut slots = self.accounts.values();
-        let Some(first) = slots.next() else {
-            return false;
-        };
-        (2..=3).contains(&self.accounts.len())
-            && slots.all(|slot| first.shares_bot(slot))
-            && self
-                .accounts
-                .values()
-                .map(AccountSlot::slack_permission)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == self.accounts.len()
-    }
-
     pub(crate) fn personal_slot(&self, name: &str) -> Option<Slot<'_>> {
         personal_slot(&self.accounts, self.tools.iter().find(|t| t.name == name)?)
     }
@@ -167,7 +151,9 @@ impl Requirements {
             Caller::Background | Caller::Selected(..) => return Err(AccountError::Forbidden),
         };
         let mut result = Connections {
-            optional: editable && matches!(caller, Caller::User(_)) && self.shared_bot(),
+            optional: editable
+                && matches!(caller, Caller::User(_))
+                && AccountSlot::bot_group(&self.accounts),
             ..Default::default()
         };
         let mut states = BTreeMap::new();

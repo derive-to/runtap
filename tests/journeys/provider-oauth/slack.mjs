@@ -104,6 +104,18 @@ export async function slackConsent(origin, page, member) {
   await capture(page, "disconnect");
   await button(page, "Cancel").click();
   assert.deepEqual(await linked([...initial, "Add reactions"]), original);
+  assert.equal(new URL(page.url()).searchParams.get("purpose"), "slack");
+  await button(page, "Manage permissions").click();
+  await permissions.getByRole("checkbox", { name: initial[0] }).uncheck();
+  await button(page, "Save permissions").click();
+  await button(page, "Manage permissions").waitFor();
+  assert.equal(await read(page, "apps/chat/accounts/slack"), null);
+  for (const slot of ["publishing", "reactions"]) {
+    assert.equal((await read(page, "apps/chat/accounts/" + slot)).id, original.bot);
+  }
+  await page.reload();
+  await button(page, "Manage permissions").waitFor();
+  assert.equal(await permissions.getByRole("checkbox").count(), 0);
 
   await member.goto(access + "&purpose=slack");
   await member.getByText("Ask an app editor to check the shared account.", { exact: true }).waitFor();
