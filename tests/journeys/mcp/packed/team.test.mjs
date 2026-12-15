@@ -91,7 +91,10 @@ workspace("Share an integration", async ({ page, url, api, browser, out, capture
   await member.waitForLoadState("networkidle");
   await member.screenshot({ path: join(out, "member-integrations.png") });
   const listedIcon = await symbol(github);
-  await github.click();
+  await hold(member, "**/api/apps/github-eng/manifest", () => github.click(), async () => {
+    assert.equal(await member.locator('[data-app-view="tools"][aria-pressed="true"]').count(), 0);
+  });
+  await member.locator('[data-app-view="access"][aria-pressed="true"]').waitFor();
   await member.getByRole("heading", { name: "GitHub", exact: true }).waitFor();
   const [item] = await (await member.request.get(origin + "/api/apps")).json();
   assert.equal(item.integration, true);
