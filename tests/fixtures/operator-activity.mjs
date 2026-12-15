@@ -136,7 +136,7 @@ await hosted(binary, async ({ member, operator, memberId, operatorId, profile, o
     await operator.screenshot({ path: join(evidence, "operator-retained-diagnostics.png") });
   }
   await records.getByRole("link", { name: "Inspect tool run", exact: true }).click();
-  await operator.getByText(/ledger\.record · completed/).waitFor();
+  await operator.getByRole("list", { name: "Recent tool runs" }).getByText(/ledger\.record · completed/).waitFor();
   assert.equal(new URL(operator.url()).searchParams.get("reference"), correlated[0].id);
   assert.equal(await operator.getByRole("list", { name: "Recent tool runs" }).getByRole("listitem").count(), 1);
   for (const signal of ["requests", "logs"]) {

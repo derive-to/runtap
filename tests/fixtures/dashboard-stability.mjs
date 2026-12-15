@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
 
+const paint = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+
 export async function hold(page, pattern, navigate, check) {
   const { promise, resolve } = Promise.withResolvers();
   await page.route(pattern, resolve, { times: 1 });
   await Promise.all([page.waitForRequest(pattern), navigate()]);
   const request = await promise;
   try {
-    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await paint(page);
     await check();
   } finally {
     await request.continue();
   }
+  const response = await request.request().response();
+  await response?.finished();
+  await paint(page);
 }
 
 export async function stableNavigation(page, origin) {
@@ -47,7 +52,52 @@ export async function stableNavigation(page, origin) {
     await heading("Activity");
   });
   assert.equal(new URL(page.url()).pathname, "/activity");
+  assert.equal(await page.locator("#heading").innerText(), "Activity");
   await checkRail();
+
+  await link("Connections").click();
+  await page.getByRole("button", { name: "Connect Codex", exact: true }).click();
+  await page.getByRole("dialog").waitFor();
+  await hold(page, "**/api/session", () => page.goBack(), async () => {
+    assert.equal(await page.getByRole("dialog").count(), 0, "Back left the previous page’s dialog active");
+  });
+  await heading("Activity");
+}
+
+export async function leaveDuringLookup(page, memberId) {
+  await page.getByRole("link", { name: "Workspace", exact: true }).click();
+  const dialogs = [];
+  const dismiss = async dialog => {
+    dialogs.push(dialog.type());
+    await dialog.dismiss();
+  };
+  page.on("dialog", dismiss);
+  const member = page.locator(`[data-directory-key="member:${memberId}"]`);
+  await hold(page, "**/api/members/" + memberId,
+    () => member.getByRole("button", { name: /^Revoke Taylor · / }).click(), async () => {
+      await page.getByRole("link", { name: "Apps", exact: true }).click();
+      await page.locator("#apps").waitFor();
+    });
+  page.off("dialog", dismiss);
+  assert.deepEqual(dialogs, [], "a stale lookup prompted for revocation in Apps");
+}
+
+export async function sessionRecovery(page, origin) {
+  await page.route("**/api/session", route => route.fulfill({ status: 401 }), { times: 1 });
+  await page.route("**/api/instance", () => {}, { times: 1 });
+  await Promise.all([
+    page.waitForRequest("**/api/instance"),
+    page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame(), timeout: 4000 }),
+    page.evaluate(() => window.dispatchEvent(new Event("focus"))),
+  ]);
+  await page.locator("#navigation").waitFor();
+  await page.route("**/api/instance", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto(origin + "/#enroll=test&invite=example");
+  await page.getByRole("button", { name: "Try again" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("button", { name: "Accept invitation" }).waitFor();
+  assert.equal(await page.locator("#sign-in").count(), 0);
 }
 
 export async function loadingStates(page, origin) {
@@ -58,6 +108,12 @@ export async function loadingStates(page, origin) {
   }, async () => {
     assert.equal(await page.getByText("No tool approvals.", { exact: true }).count(), 0);
   });
+  await page.getByText("No tool approvals.", { exact: true }).waitFor();
+  await page.route("**/api/mcp/approvals?*", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.getByRole("button", { name: "Refresh approvals" }).click();
+  await page.getByText(/Couldn’t load tool approvals/).waitFor();
+  assert.equal(await page.getByText("No tool approvals.", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Refresh approvals" }).click();
   await page.getByText("No tool approvals.", { exact: true }).waitFor();
 
   await hold(page, "**/api/apps", () => page.goto(origin + "/apps?app=absent"), async () => {

@@ -233,6 +233,7 @@ try {
   assert.equal(reused.approval_url, undefined);
   const user = await (await page.request.get(origin + "/api/session")).json();
   assert.deepEqual(await (await page.request.get(origin + "/api/mcp/pending")).json(), { subject:user.subject, tools: 0, requests: [], jobs: [] });
+  await page.getByRole("link", { name: "Approvals", exact: true }).waitFor();
   assert.equal((await decide(proposed.request_id, true)).status(), 409);
   assert.equal((await call("runtap_status", { request_id: proposed.request_id })).status, "approved");
   assert.deepEqual(await call("runtap_call", { tool: "journal.list" }), { notes: [] });
@@ -315,6 +316,8 @@ try {
   await created.getByText("Version changed").waitFor();
   await created.getByText("Paused", {exact:true}).waitFor();
   await page.getByRole("link", {name:"Show all automations"}).click();
+  await page.waitForURL(origin + "/automations");
+  await created.waitFor();
   assert.equal(new URL(page.url()).search, "");
   console.log("PASS empty workspace discovered the catalog and started with no app access. Revocation ended access.");
   console.log("PASS the owner could identify the disconnected agent’s paused, superseded work without restoring its grant.");

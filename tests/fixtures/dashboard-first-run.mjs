@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { hold } from "./dashboard-stability.mjs";
 
 const { chromium } = await import(pathToFileURL(process.env.RUNTAP_BROWSER_MODULE));
 const binary = resolve(process.argv[2] ?? "target/debug/runtap");
@@ -88,6 +89,14 @@ try {
     await byButton("ledger").click();
   } else {
     await page.waitForFunction(() => !document.getElementById("install-ledger")?.disabled);
+    if (!invite) {
+      await page.route("**/api/catalog/install", async route => {
+        const response = await route.fetch();
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await byButton("Details for ledger").waitFor();
+        await route.fulfill({ response });
+      }, { times: 1 });
+    }
     await byButton("Install Ledger").press("Enter");
     await page.frameLocator("iframe").getByText("No notes yet.").waitFor();
     await byLink("App details").click();
@@ -201,7 +210,9 @@ try {
       const integrations = page.getByRole("list", { name: "Installed integrations" });
       await integrations.getByRole("link", { name: "GitHub", exact: true }).waitFor();
       assert.equal(await integrations.getByRole("listitem").count(), 1);
-      await integrations.getByRole("link", { name: "Connect account" }).click();
+      await hold(page, "**/api/apps", () => integrations.getByRole("link", { name: "Connect account" }).click(), async () => {
+        assert.equal(await byLink("Connections").getAttribute("aria-current"), "page");
+      });
       await page.waitForURL(url => url.searchParams.get("app") === "github" && url.searchParams.get("view") === "access");
       console.log("PASS installed GitHub from Connections, kept Ledger separate and opened account setup");
     }
