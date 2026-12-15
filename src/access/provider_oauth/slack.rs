@@ -62,6 +62,12 @@ impl AccountSlot {
 }
 
 impl ResolvedAccount {
+    pub(crate) fn allows_health_check(&self, url: &str, init: &FetchOptions) -> bool {
+        !self.combined
+            || (url == "https://slack.com/api/auth.test"
+                && init.method.as_deref().unwrap_or("GET") == "GET")
+    }
+
     pub(crate) fn allows_request<'a>(
         &self,
         slot: &AccountSlot,
@@ -69,7 +75,7 @@ impl ResolvedAccount {
         url: &str,
         init: &FetchOptions,
     ) -> bool {
-        if !self.combined {
+        if self.allows_health_check(url, init) {
             return true;
         }
         let Some(permission) = slot.slack_permission() else {
@@ -79,10 +85,6 @@ impl ResolvedAccount {
             return false;
         };
         let method = init.method.as_deref().unwrap_or("GET");
-        if api == "auth.test" && method == "GET" {
-            return true;
-        }
-        let Some(tool) = tool() else { return false };
         if method == "GET" {
             let path = api.split('?').next().unwrap_or_default();
             return permission == SlackPermission::Read
@@ -96,6 +98,7 @@ impl ResolvedAccount {
                         | "chat.getPermalink"
                 );
         }
+        let Some(tool) = tool() else { return false };
         method == "POST"
             && !tool.read_only
             && tool.static_approval()
@@ -185,7 +188,10 @@ mod tests {
         assert!(allows(&react, Some(&approved), "reactions.add", &post));
         assert!(!allows(&react, Some(&approved), "chat.update", &post));
         assert!(allows(&publish, None, "auth.test", &get));
-        assert!(!allows(&read, None, "users.info", &get));
+        assert!(account.allows_health_check("https://slack.com/api/auth.test", &get));
+        assert!(!account.allows_health_check("https://slack.com/api/users.info", &get));
+        assert!(allows(&read, None, "conversations.list", &get));
+        assert!(!allows(&publish, None, "chat.postMessage", &post));
         post.headers
             .as_mut()
             .unwrap()

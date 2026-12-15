@@ -12,7 +12,7 @@ const SHARED: &str = r#"
 fn slack_source(slots: &str) -> String {
     [
         r#"
-        import { defineApp, type AccountHealthContext } from "@runtap/sdk";
+        import { defineApp, workflow, type AccountHealthContext } from "@runtap/sdk";
 
         function bot(
             purpose: string, scopes: string[], origin = "https://slack.com",
@@ -43,6 +43,13 @@ fn slack_source(slots: &str) -> String {
         "#,
         slots,
         r#"
+            },
+            workflows: {
+                watch: workflow({input:{type:"object"}}, async ({step}) =>
+                    step.do("read", async ctx => {
+                        const reply = await ctx.account("slack").fetch("https://slack.com/api/conversations.list");
+                        return reply.json();
+                    })),
             },
             tools: {
                 channels: {
@@ -283,6 +290,14 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         assert_eq!(result["account"]["id"], id);
     }
 
+    let inbox = "/api/apps/inbox/accounts/publishing/authorize";
+    let mut mismatch = consent(&api(inbox).await, Some(id));
+    mismatch["client"]["client_id"] = json!(read);
+    assert_eq!(
+        host.post(inbox, owner, mismatch).await.0,
+        StatusCode::CONFLICT
+    );
+
     let mut switch = consent(&api(AUTHORIZE).await, None);
     switch["expected_link"] = json!(id);
     switch["label"] = json!("Another bot");
@@ -299,6 +314,29 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         StatusCode::BAD_REQUEST
     );
     assert_eq!(api("/api/apps/chat/accounts/slack").await["id"], id);
+    let before = api("/api/accounts").await;
+    host.accounts
+        .db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_switch BEFORE INSERT ON account_links
+         BEGIN SELECT RAISE(FAIL,'fixture');END;",
+        )
+        .unwrap();
+    assert!(
+        !connect(&host, AUTHORIZE, switch.clone(), "ok")
+            .await
+            .0
+            .is_success()
+    );
+    host.accounts
+        .db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_switch")
+        .unwrap();
+    assert_eq!(api("/api/accounts").await, before);
+    assert_eq!(api("/api/apps/chat/accounts/slack").await["id"], id);
+    read_channels(&host, "chat", owner).await;
     let (status, result) = connect(&host, AUTHORIZE, switch, "ok").await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_ne!(result["account"]["id"], id);
@@ -350,6 +388,30 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{result}");
     read_channels(&host, "inbox", owner).await;
     read_channels(&host, "chat", &host.member).await;
+    let scheduler = crate::jobs::Scheduler::spawn(
+        host.host.jobs.clone().unwrap(),
+        host.runtime.clone().unwrap(),
+    )
+    .unwrap();
+    let watch = async || {
+        let path = "/api/apps/inbox/workflow-runs";
+        let (status, started) = host
+            .post(path, owner, json!({"workflow":"watch","input":{}}))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{started}");
+        let run = format!("{path}/{}", started["id"].as_str().unwrap());
+        for _ in 0..100 {
+            let result = api(&run).await;
+            assert!(result["error"].is_null(), "{result}");
+            if let Some(output) = result.get("output") {
+                assert_eq!(output["channels"][0]["id"], "C1");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("Slack workflow did not finish: {}", api(&run).await);
+    };
+    watch().await;
 
     let post = "/api/apps/chat/accounts/publishing/authorize";
     let alone = consent(&api(post).await, Some(id));
@@ -398,6 +460,8 @@ async fn expanding_a_slack_installation_preserves_the_editors_links() {
     assert_eq!(verified["display_name"], "Updates");
     read_channels(&host, "chat", &host.member).await;
     assert_eq!(refreshes().await, before + 1);
+    watch().await;
+    scheduler.stop().await;
     let member_link = host
         .request(Method::GET, inbox, Some(&host.member), ORIGIN, Value::Null)
         .await;

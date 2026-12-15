@@ -1633,9 +1633,8 @@ impl Accounts {
             for (slot, linked) in save.permissions() {
                 let current = sealed_grant(tx, &account.id, slot.provider)?;
                 let primary = slot.provider == save.slot.provider;
-                if (primary || current.is_none())
-                    && linked != Some(&account.id)
-                    && !(save.bot && linked.is_some())
+                if linked != Some(&account.id)
+                    && (primary || (current.is_none() && linked.is_none()))
                 {
                     attach.push(slot);
                 }

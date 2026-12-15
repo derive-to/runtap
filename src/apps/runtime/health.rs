@@ -237,7 +237,7 @@ impl HealthCapabilities {
                 }
                 _ => {}
             })?;
-        if !resolved.allows_request(&self.declaration, || None, target.as_str(), &init) {
+        if !resolved.allows_health_check(target.as_str(), &init) {
             return Err(InvocationError::Forbidden);
         }
         let secret = resolved.broker_secret();

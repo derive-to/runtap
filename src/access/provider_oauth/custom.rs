@@ -458,11 +458,11 @@ impl ProviderOAuth {
                 (PendingClient::Entered(credentials), client_id)
             }
         };
-        if account.slot.shared_bot()
+        if account.slot.slack_permission().is_some()
             && let Target::Existing(id) = &target
         {
             let grants = state.accounts.bot_grants(actor, id)?;
-            if !grants.contains_key(&client_id)
+            if (account.slot.shared_bot() && !grants.contains_key(&client_id))
                 || grants.iter().any(|(client, providers)| {
                     *client != client_id
                         && providers.iter().any(|key| {
@@ -724,30 +724,51 @@ impl ProviderOAuth {
                 }
                 other => other,
             })?;
-        let account = self.save_custom_account(
-            state,
-            actor,
-            &context,
-            consent,
-            pending.grant_revision,
-            bundle,
-        )?;
-        if context.slot.shared_bot()
-            && let Some(previous) = pending.linked
-            && previous != account.id
-        {
-            crate::access::web::switch_bot(
+        let replacing = consent.bot
+            && consent
+                .linked
+                .is_some_and(|id| !matches!(&flow.target, Target::Existing(next) if next == id));
+        let save = || {
+            self.save_custom_account(
+                state,
+                actor,
+                &context,
+                consent,
+                pending.grant_revision,
+                bundle,
+            )
+        };
+        let account = if replacing {
+            use crate::jobs::managed_hooks::web::{after_link, before_unlink};
+            drop(_permit);
+            drop(_operation);
+            let _change = state.lock_app_lifecycle(&pending.app).await;
+            let current = AppAccount::load(
+                state,
+                actor,
+                &pending.app,
+                &pending.slot,
+                false,
+                std::iter::empty(),
+            )?;
+            if current.version != pending.version
+                || current.reviewed_link(&flow.target) != pending.linked.as_deref()
+            {
+                return Err(Error::ConfigurationChanged);
+            }
+            before_unlink(state, actor, &pending.app, &pending.slot).await;
+            let _operation = self.lock_consent(&flow.target).await?;
+            let saved = save();
+            tokio::spawn(after_link(
                 state.clone(),
                 actor.clone(),
                 pending.app.clone(),
                 pending.slot.clone(),
-                pending.version,
-                previous,
-                account.id.clone(),
-            )
-            .await
-            .map_err(|_| Error::ConfigurationChanged)?;
-        }
+            ));
+            saved?
+        } else {
+            save()?
+        };
         Ok(Connected {
             account,
             app: pending.app,
@@ -848,18 +869,20 @@ impl TokenBundle {
         if self.can_refresh() && next.expires_without_refresh() {
             return Err(AccountError::MissingRenewal);
         }
-        if self.grant.combined || next.grant.combined {
-            if self.grant.client.client_id != next.grant.client.client_id {
-                return Err(AccountError::IdentityMismatch);
-            }
-            if self
+        if matches!(self.grant.token_type, TokenType::Bot)
+            && self.grant.token_endpoint == "https://slack.com/api/oauth.v2.access"
+            && self.client_id() != next.client_id()
+        {
+            return Err(AccountError::IdentityMismatch);
+        }
+        if (self.grant.combined || next.grant.combined)
+            && self
                 .grant
                 .scopes
                 .iter()
                 .any(|scope| !next.grant.scopes.contains(scope))
-            {
-                return Err(AccountError::IncompleteGrant);
-            }
+        {
+            return Err(AccountError::IncompleteGrant);
         }
         Ok(())
     }
