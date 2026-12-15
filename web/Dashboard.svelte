@@ -10,12 +10,13 @@
   import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
   import { api, RequestError } from "./api";
   import { dashboardLink, destination, setNavigation } from "./navigation";
-  import { session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
+  import { beginVisit, session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
   import Release from "./Release.svelte";
 
   let page = $state.raw(destination(new URL(location.href)));
   const { path, request, review, view } = $derived(page);
   const authorize = location.pathname === "/oauth/authorize";
+  let entry = new URLSearchParams(authorize ? "" : location.hash.slice(1));
   let Page = $state.raw<Component>();
   let ready = $state(false);
   let unavailable = $state(false);
@@ -28,7 +29,10 @@
   const workspaceLink = ["/workspace", "Workspace", Users] as const;
   const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
   const tabs = [["/connection","Agents"],["/accounts","Integrations"]];
-  const section = $derived(path === "/catalog" || session.integrationOpen ? "/accounts" : path);
+  let openingFrom = $state("");
+  const opening = $derived(page.detail && session.integrationOpen === undefined);
+  const integration = $derived(session.integrationOpen ?? (opening && openingFrom === "/accounts"));
+  const section = $derived(path === "/catalog" || integration ? "/accounts" : opening ? openingFrom : path);
   const nav = $derived([...primary, approvalsLink, ...(session.operator ? [workspaceLink] : []), profileLink]);
   const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
     ?? nav.find(([url]) => url === (tabs.some(([href]) => href === section) ? "/connection" : section)));
@@ -41,7 +45,7 @@
   const title = $derived(!ready || unavailable ? "" : invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
     : !session.user ? session.instance?.hosted || subject ? `Sign in to ${workspace}` : "Connect your browser"
     : path === "/activity" && session.operator && view === "workspace" ? "Workspace activity"
-    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
+    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : opening ? "Opening…" : "Apps"));
   const count = $derived(session.inbox ? session.inbox.tools + session.inbox.requests.length + session.inbox.jobs.length : 0);
 
   $effect(() => {
@@ -77,14 +81,16 @@
     if (menu && event.target instanceof Element && !event.target.closest("#preferences")) menu = false;
   }
   let navigating = $state(false);
-  let visit = 0;
 
-  async function identity() {
-    try { return await api<Identity>("/api/session"); }
+  async function identity(signal?: AbortSignal) {
+    const deadline = AbortSignal.timeout(10000);
+    try { return await api<Identity>("/api/session", "GET", undefined, signal ? AbortSignal.any([signal, deadline]) : deadline); }
     catch (error) {
       if (!(error instanceof RequestError && error.status === 401)) throw error;
     }
   }
+
+  const instanceInfo = () => api<Instance>("/api/instance", "GET", undefined, AbortSignal.timeout(10000));
 
   function sameSession(user: Identity, viewer?: Identity): viewer is Identity {
     return viewer?.subject === user.subject && viewer.role === user.role && viewer.restoring === user.restoring;
@@ -104,20 +110,25 @@
     const user = session.user;
     if (!user || busy || url.hash) return location.reload();
     const next = destination(url);
-    const current = ++visit;
+    const signal = beginVisit();
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>("#workspace dialog[open]")) dialog.close();
     menu = false;
     hint = "";
     navigating = true;
     try {
-      const [viewer, route] = await Promise.all([identity(), next.load()]);
-      if (current !== visit || user !== session.user) return;
-      if (mode === "pop" && location.href !== url.href) return location.reload();
+      const loading = next.load().catch(() => undefined);
+      const viewer = await identity(signal);
+      if (signal.aborted || user !== session.user) return;
       if (!sameSession(user, viewer) || (next.path === "/workspace" && viewer.role === "member")) {
         ready = false;
         return location.replace(url);
       }
+      const route = await loading;
+      if (signal.aborted || user !== session.user) return;
+      if (!route || (mode === "pop" && location.href !== url.href)) return location.assign(url);
       if (mode === "push") history.pushState(null, "", url);
       if (mode === "replace") history.replaceState(null, "", url);
+      openingFrom = section === "/accounts" || section === "/apps" ? section : "";
       page = next;
       Page = route.default;
       session.user = viewer;
@@ -130,17 +141,20 @@
         if (mode !== "pop") window.scrollTo(0, 0);
       }
     } catch {
-      if (current === visit && user === session.user) location.assign(url);
+      if (!signal.aborted && user === session.user) location.assign(url);
     } finally {
-      if (current === visit) navigating = false;
+      if (!signal.aborted) navigating = false;
     }
   }
 
   async function connect() {
-    const hash = new URLSearchParams(authorize ? "" : location.hash.slice(1));
-    if (location.hash && location.hash !== "#provider-client-settings") history.replaceState(null, "", location.pathname + location.search);
     if (busy || issued) return;
+    const hash = entry;
+    if (location.hash && location.hash !== "#provider-client-settings") history.replaceState(null, "", location.pathname + location.search);
+    page = destination(new URL(location.href));
+    openingFrom = "";
     busy = true;
+    ready = false;
     unavailable = false;
     try {
       session.user = undefined;
@@ -149,10 +163,11 @@
       const enrolling = hash.has("invite") && hash.has("enroll");
       const route = authorize || enrolling ? undefined : page.load().catch(() => undefined);
       const [instance, viewer] = await Promise.all([
-        api<Instance>("/api/instance"),
+        instanceInfo(),
         enrolling || hash.has("pair") ? undefined : identity(),
       ]);
       session.instance = instance;
+      entry = new URLSearchParams();
       if (enrolling) {
         invitation = {subject: hash.get("enroll")!, key: hash.get("invite")!};
         session.message = "";
@@ -194,13 +209,16 @@
     const user = session.user;
     if (!user) return resumePairing();
     const previous = session.instance;
-    const [updated, viewer] = await Promise.allSettled([api<Instance>("/api/instance"), identity()]);
-    if (user !== session.user || busy) return;
-    if (viewer.status === "fulfilled" && !sameSession(user, viewer.value)) {
+    void instanceInfo().then(updated => {
+      if (user === session.user && session.instance === previous) session.instance = updated;
+    }).catch(() => {});
+    try {
+      const viewer = await identity();
+      if (user !== session.user || busy || sameSession(user, viewer)) return;
+      beginVisit();
       ready = false;
-      return location.reload();
-    }
-    if (updated.status === "fulfilled" && session.instance === previous) session.instance = updated.value;
+      location.reload();
+    } catch { return; }
   }
 
   async function authenticate(event: SubmitEvent) {
@@ -234,8 +252,6 @@
   }
 
   async function leave() {
-    visit++;
-    navigating = false;
     busy = true;
     try {
       await api("/api/session", "DELETE");
@@ -244,6 +260,8 @@
     } finally {
       busy = false;
     }
+    beginVisit();
+    navigating = false;
     menu = false;
     hint = "";
     session.user = undefined;
@@ -294,7 +312,7 @@
 {#if unavailable}
   <div class="grid justify-items-center gap-3 pt-[15vh]" role="alert">
     <p>Couldn’t open this workspace. Check your connection and try again.</p>
-    <Button variant="outline" onclick={() => location.reload()}>Try again</Button>
+    <Button variant="outline" onclick={connect}>Try again</Button>
   </div>
 {:else if !ready}
   <p class="pt-[15vh] text-center text-sm text-muted-foreground" role="status">Opening workspace…</p>
@@ -361,7 +379,7 @@
       {#if session.instance?.hosted && session.operator}<Release/>{/if}
     {/if}
   </div></header>
-  <main id="workspace" tabindex="-1" aria-busy={navigating} inert={navigating}>
+  <main id="workspace" tabindex="-1" aria-busy={navigating} inert={navigating || (busy && !!session.user)}>
     <h1 id="heading" class="page-title w-fit max-w-full wrap-anywhere">{title}</h1>
     {#if session.user && (request || (review && workspace !== "Runtap"))}
       <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi>{#if workspace !== "Runtap"}{" in "}<bdi>{workspace}</bdi>{/if}</p>
@@ -376,7 +394,7 @@
         {/if}
       </p>
     {/if}
-    {#if session.user && session.integrationOpen}
+    {#if session.user && integration}
       <a href="/accounts" aria-current="page" class="mb-3 inline-flex min-h-(--control) items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft size={15}/>Integrations</a>
     {:else if session.user && title === "Connections"}
       <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">

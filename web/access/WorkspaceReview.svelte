@@ -11,7 +11,7 @@
   import { accountNames, type AccountLink } from "../apps/account";
   import { onMount, tick } from "svelte";
   import { api, appUrl, errorMessage, RequestError, runsUrl } from "../api";
-  import { refreshAt, session, untilUnmount, type DecisionTime } from "../session.svelte";
+  import { pageSignal, refreshAt, refreshInbox, session, type DecisionTime } from "../session.svelte";
   import type { Manifest, Slot } from "../apps/model";
   import PlanPreview, { type Workflow } from "../runs/PlanPreview.svelte";
   import ActivationReview from "../apps/ActivationReview.svelte";
@@ -57,7 +57,7 @@
   );
 
   let { id, grouped = false }: { id: string; grouped?: boolean } = $props();
-  const signal = untilUnmount();
+  const signal = pageSignal();
   let request = $state.raw<Request>();
   let busy = $state(false);
   let selected = $state<string[]>([]);
@@ -131,6 +131,7 @@
         }
       }
       busy = false;
+      if (!signal.aborted && session.user && !pending) void refreshInbox();
       if (approve !== undefined) {
         await tick();
         result?.focus();

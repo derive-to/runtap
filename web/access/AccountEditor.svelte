@@ -5,7 +5,7 @@
   import Input from "../ui/input.svelte";
   import { tick } from "svelte";
   import { api, errorMessage, RequestError, runsUrl } from "../api";
-  import { session } from "../session.svelte";
+  import { pageSignal, session } from "../session.svelte";
   import type { Account } from "../apps/account";
 
   type Impact = {
@@ -27,14 +27,15 @@
   const disabled = $derived(busy || (edit === "Rename" ? !value.trim() || value.trim() === account?.label : !impact));
 
   let revision = 0;
+  const signal = pageSignal();
   async function loadImpact() {
     const current = ++revision;
     error = "";
     try {
-      const result = await api<Impact>(path + "/impact", "GET", undefined, AbortSignal.timeout(15000));
+      const result = await api<Impact>(path + "/impact", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
       if (current === revision) impact = result;
     } catch (cause) {
-      if (current !== revision) return;
+      if (signal.aborted || current !== revision) return;
       error = "Couldn’t load linked apps and schedules.";
       if (cause instanceof RequestError && cause.status === 401) onError(cause);
     }
@@ -56,7 +57,7 @@
     impact = undefined;
     if (edit !== "Rename") void loadImpact();
     await tick();
-    dialog?.showModal();
+    if (!signal.aborted) dialog?.showModal();
   }
 
   async function save(event: SubmitEvent) {
@@ -72,9 +73,11 @@
         value = "";
         await api(path, "PUT", { token });
       }
+      if (signal.aborted) return;
       session.message = edit === "Disconnect" ? "Account disconnected." : edit === "Rename" ? "Account renamed." : "Token replaced.";
       try { await onSaved(account); } finally { dialog?.close(); }
     } catch (cause) {
+      if (signal.aborted) return;
       error = errorMessage(cause);
       onError(cause);
     } finally { busy = false; }

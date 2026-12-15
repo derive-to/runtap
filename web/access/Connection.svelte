@@ -66,7 +66,7 @@
   let registrationResult = $state("");
   let revoked = $state<string>();
   let grantResult = $state<GrantResult>();
-  const { action, fail, pending } = accountActions();
+  const { action, fail, pending, signal } = accountActions();
 
   let clientRevision = 0;
   let clientsLoaded = $state(false);
@@ -309,7 +309,7 @@
                       await api(`/api/mcp/grants/${encodeURIComponent(grant.id)}`, "DELETE");
                       if (grantResult?.id === grant.id) grantResult = undefined;
                       revoked = grant.workspace ? grant.id : undefined;
-                      if (!revoked) session.message = "Access revoked.";
+                      if (!signal.aborted && !revoked) session.message = "Access revoked.";
                       await loadGrants();
                     })}>Revoke access</Button>
                   </div>

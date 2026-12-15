@@ -31,7 +31,7 @@
   let groupName = $state("");
   let selected = $state(params.get("group"));
   let successors = $state<Record<string, string>>({});
-  const { action, fail, pending } = accountActions();
+  const { action, fail, pending, signal } = accountActions();
   let invite = $state<Invite>();
   const inviteLabel = $derived(invite && memberById.get(invite.id)?.label);
   let inviteStatus = $state("");
@@ -42,8 +42,10 @@
   let reading = $state(false);
 
   function load(): Promise<void> {
+    signal.throwIfAborted();
     reading = true;
     const request: Promise<void> = Promise.allSettled([listMembers(), api<Group[]>("/api/groups")]).then(([people, roster]) => {
+      signal.throwIfAborted();
       if (latest !== request) return latest;
       if (people.status === "rejected") throw people.reason;
       members = people.value;
@@ -148,7 +150,7 @@
           return showInvite(issued, trigger);
         }
         await api(path, "DELETE", undefined, undefined, headers);
-        session.message = "Invitation cancelled.";
+        if (!signal.aborted) session.message = "Invitation cancelled.";
       } catch (error) {
         if (!(error instanceof RequestError && error.status === 409)) throw error;
         await refreshMember(member);
@@ -162,7 +164,8 @@
   }
 
   async function revoke(member: Member) {
-    const { access, work } = await api<Impact>(memberPath(member));
+    const { access, work } = await api<Impact>(memberPath(member), "GET", undefined, signal);
+    if (signal.aborted) return;
     const links = [count(access.groups, "group membership"), count(access.agents, "agent connection"),
       count(access.shared_accounts, "shared account"), count(access.shared_clients, "shared OAuth client")].filter(Boolean);
     const jobs = work && [count(work.schedules, "schedule"), count(work.queued, "queued run")].filter(Boolean);

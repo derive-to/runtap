@@ -8,7 +8,7 @@
   import { untrack } from "svelte";
   import { api, appPageUrl, appPath, RequestError, workflowTarget } from "../api";
   import { ArrowUpRight, Cable, ChevronsUpDown } from "@lucide/svelte";
-  import { report, session, untilUnmount } from "../session.svelte";
+  import { report, session, pageSignal } from "../session.svelte";
   import type { App, Manifest } from "./model";
 
   let {
@@ -31,7 +31,7 @@
   let touched = $state(false);
   const stale = $derived(toolVersion && toolVersion.manifest.digest !== version);
   let load: AbortController | undefined;
-  const signal = untilUnmount();
+  const signal = pageSignal();
   const access = $derived(app.owned || handoff
     || (manifest && Object.values(manifest.accounts).some(slot => slot.scope === "personal" || app.editable)));
   const overview = $derived(app.integration && app.active && access);

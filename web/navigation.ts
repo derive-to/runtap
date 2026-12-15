@@ -21,7 +21,8 @@ export function destination(url: URL) {
   const load = review ? () => import("./access/Approvals.svelte")
     : path === "/device" ? () => import("./access/Device.svelte")
     : pages[path];
-  return { path, view, request, review, load };
+  const detail = path === "/apps" && !!url.searchParams.get("app");
+  return { path, view, request, review, load, detail };
 }
 
 export function dashboardLink(event: MouseEvent) {

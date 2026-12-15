@@ -9,7 +9,7 @@
   import Button from "../ui/button.svelte";
   import { untrack } from "svelte";
   import { api } from "../api";
-  import { session, untilUnmount } from "../session.svelte";
+  import { session, pageSignal } from "../session.svelte";
   import type { Failure } from "./model";
   import type { Account, AccountLink, OAuth } from "./account";
 
@@ -42,7 +42,7 @@
   const endpoint = $derived(machine ? exchange : options.server?.authorizationEndpoint);
   const provider = $derived(endpoint ? new URL(endpoint).host : options.origin);
   const recipient = $derived(exchange && new URL(exchange).host);
-  const signal = untilUnmount();
+  const signal = pageSignal();
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();

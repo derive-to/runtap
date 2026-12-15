@@ -7,7 +7,7 @@
   import LoadingRows from "../ui/LoadingRows.svelte";
   import { onMount } from "svelte";
   import { api, appPageUrl, appUrl, RequestError } from "../api";
-  import { accountActions, session, untilUnmount } from "../session.svelte";
+  import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
   import { accountNames, connectionLabel, type Account } from "../apps/account";
@@ -39,8 +39,7 @@
   let pathPrefix = $state("");
   let unavailable = $state(false);
   let ready = $state(false);
-  const { action, fail, pending } = accountActions();
-  const signal = untilUnmount();
+  const { action, fail, pending, signal } = accountActions();
 
   let accountRevision = 0;
   async function load() {
@@ -60,7 +59,7 @@
   }
 
   let reading: AbortController | undefined;
-  async function loadAccess(retry = false) {
+  async function loadAccess() {
     reading?.abort();
     const request = reading = new AbortController();
     const stop = AbortSignal.any([signal, request.signal]);
@@ -74,8 +73,8 @@
       }
     }
     const [nextApps, nextGrants] = await Promise.all([
-      retry && apps ? apps : read<InstallationEntry>("/api/apps?connections=true"),
-      retry && grants ? grants : read<Grant>("/api/mcp/grants"),
+      read<InstallationEntry>("/api/apps?connections=true"),
+      read<Grant>("/api/mcp/grants"),
     ]);
     if (stop.aborted) return;
     apps = nextApps;
@@ -101,6 +100,7 @@
       await api("/api/accounts", "POST", {
         label, origin, token: submitted, path_prefix: pathPrefix.trim() || undefined,
       });
+      if (signal.aborted) return;
       label = "";
       session.message = "Account connected.";
       await load();
@@ -114,7 +114,7 @@
     <div role="alert">
       {apps === null ? "Integration details unavailable." : ""}
       {grants === null ? "Agent access unavailable." : ""}
-      <Button variant="outline" onclick={() => loadAccess(true)}>Retry loading access</Button>
+      <Button variant="outline" onclick={loadAccess}>Retry loading access</Button>
     </div>
   {/if}
   {#snippet rows(ids: string[], label: string)}

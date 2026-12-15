@@ -28,7 +28,7 @@
   import Logo from "./ui/logo.svelte";
   import { ArrowLeft, ArrowUpRight, Ellipsis, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPageUrl, appPath, appUrl, errorMessage, RequestError } from "./api";
-  import { session, untilUnmount } from "./session.svelte";
+  import { session, pageSignal } from "./session.svelte";
   import { getNavigation } from "./navigation";
   import { displayName, type App, type Manifest, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
@@ -47,7 +47,7 @@
       scopes?:string[];optionalScopes?:string[];authorizationEndpoint?:string;tokenEndpoint:string;allowedOrigins?:string[]
     }}>;
   };
-  const signal = untilUnmount();
+  const signal = pageSignal();
   const navigate = getNavigation();
   const params = new URLSearchParams(location.search);
   const titleOf = (source?:string) => source === "local" ? "Runtap catalog" : source ? new URL(source).hostname : "Sample apps";
@@ -114,7 +114,7 @@
         if (selected && (current ? unavailable.has(current.id) : unknown && byEntry.has(selected.id))) await back();
       }
     } catch (error) {
-      if (inventory === previous && !pending) failure = errorMessage(error);
+      if (!signal.aborted && inventory === previous && !pending) failure = errorMessage(error);
     }
   }
 
@@ -126,7 +126,7 @@
     pending = true;
     try {
       const [list, apps] = await Promise.all([
-        api<CatalogEntry[]>(source ? "/api/catalog?" + new URLSearchParams({feed:source}) : "/api/catalog"),
+        api<CatalogEntry[]>(source ? "/api/catalog?" + new URLSearchParams({feed:source}) : "/api/catalog", "GET", undefined, signal),
         installations(),
       ]);
       entries = list.sort((a,b) => a.title.localeCompare(b.title));
@@ -143,8 +143,8 @@
         const entry = list.find(e => e.id === requested);
         if (entry) await choose(entry, { conflict, tool: params.get("tool") ?? undefined });
       }
-    } catch (e) { failure = errorMessage(e); }
-    finally { pending = false; }
+    } catch (e) { if (!signal.aborted) failure = errorMessage(e); }
+    finally { if (!signal.aborted) pending = false; }
   }
 
   function toolUrl(id: string, tool: string, view = "tools") {

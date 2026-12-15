@@ -47,7 +47,7 @@ export async function refreshInbox() {
 }
 
 export const session = $state({
-  integrationOpen: false,
+  integrationOpen: undefined as boolean | undefined,
   inbox: undefined as InboxSnapshot | null | undefined,
   user: undefined as Identity | undefined,
   instance: undefined as Instance | undefined,
@@ -61,17 +61,25 @@ export function report(error: unknown) {
   session.message = errorMessage(error);
 }
 
-export function untilUnmount() {
+let visit = new AbortController();
+export function beginVisit() {
+  visit.abort();
+  visit = new AbortController();
+  return visit.signal;
+}
+
+export function pageSignal() {
   const life = new AbortController();
   onDestroy(() => life.abort());
-  return life.signal;
+  return AbortSignal.any([visit.signal, life.signal]);
 }
 
 export function accountActions() {
   const identity = session.user;
+  const signal = pageSignal();
   const pending = $state<Record<string, boolean>>({});
   function fail(error: unknown) {
-    if (identity !== session.user) return;
+    if (signal.aborted || identity !== session.user) return;
     if (error instanceof RequestError && error.status === 401) {
       session.user = undefined;
       session.message = "Your session ended. Sign in again to continue.";
@@ -84,5 +92,5 @@ export function accountActions() {
     catch (error) { fail(error); }
     finally { delete pending[key]; }
   }
-  return {pending, action, fail};
+  return {pending, action, fail, signal};
 }

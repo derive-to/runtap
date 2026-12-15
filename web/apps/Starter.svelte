@@ -17,7 +17,7 @@
   import { localCatalog } from "../catalog/installed.svelte";
   import type { App } from "./model";
 
-  let { installed }: { installed: App[] } = $props();
+  let { installed, signal }: { installed: App[]; signal: AbortSignal } = $props();
   const entryFor = localCatalog(() => installed);
   const catalog = $derived(!installed.length && session.user?.catalog);
   const integrations = $derived(catalog === "local" ? api<CatalogEntry[]>("/api/catalog?feed=local") : undefined);
@@ -31,12 +31,12 @@
     if (!session.user) return;
     lookup?.abort();
     lookup = new AbortController();
-    const { signal } = lookup;
+    const read = AbortSignal.any([signal, lookup.signal]);
     try {
-      const grants = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
-      if (!signal.aborted) access = grants;
+      const grants = await api<Grant[]>("/api/mcp/grants", "GET", undefined, AbortSignal.any([read, AbortSignal.timeout(5000)]));
+      if (!read.aborted) access = grants;
     } catch {
-      if (!signal.aborted) access = "unavailable";
+      if (!read.aborted) access = "unavailable";
     }
   }
 
@@ -68,35 +68,35 @@
           <div class="h-(--control) w-40 rounded-md bg-muted"></div>
         </div>
       {:else}
-      <h2 id="starter-title" class="text-2xl font-semibold tracking-tight">{installed.length ? "Your integrations" : authorized === true ? "What’s next?" : "Start with your agent"}</h2>
-      <p class="max-w-md leading-relaxed text-muted-foreground">
-        {#if installed.length}
-          {#if authorized === true}
-            {#if agents.length === 1 && agents[0].client}
-              You’ve authorized <bdi>{agents[0].client}</bdi>.
+        <h2 id="starter-title" class="text-2xl font-semibold tracking-tight">{installed.length ? "Your integrations" : authorized === true ? "What’s next?" : "Start with your agent"}</h2>
+        <p class="max-w-md leading-relaxed text-muted-foreground">
+          {#if installed.length}
+            {#if authorized === true}
+              {#if agents.length === 1 && agents[0].client}
+                You’ve authorized <bdi>{agents[0].client}</bdi>.
+              {:else}
+                You have {agents.length} active agent {agents.length === 1 ? "connection" : "connections"}.
+              {/if}
+              Review recent work or change what your agents can use.
             {:else}
-              You have {agents.length} active agent {agents.length === 1 ? "connection" : "connections"}.
+              Connect an agent to use {installed.length === 1 ? "this integration" : "these integrations"}. You choose which tools and accounts it can access.
             {/if}
-            Review recent work or change what your agents can use.
+          {:else if authorized === true}
+            Describe a task to your agent. Review access requests here, then open the app it builds.
           {:else}
-            Connect an agent to use {installed.length === 1 ? "this integration" : "these integrations"}. You choose which tools and accounts it can access.
+            Ask your agent to use integrations, build apps and schedule work. You control access.
           {/if}
-        {:else if authorized === true}
-          Describe a task to your agent. Review access requests here, then open the app it builds.
+        </p>
+        {#if authorized === "unavailable"}
+          <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
+        {:else if authorized}
+          <div class="actions">
+            {#if installed.length}<Button href="/activity">View activity <ArrowRight/></Button>{/if}
+            <Button href="/connection" variant={installed.length ? "ghost" : "outline"}>Manage agent access{#if !installed.length}<ArrowRight/>{/if}</Button>
+          </div>
         {:else}
-          Ask your agent to use integrations, build apps and schedule work. You control access.
+          <Button href="/connection">Connect an agent <ArrowRight/></Button>
         {/if}
-      </p>
-      {#if authorized === "unavailable"}
-        <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
-      {:else if authorized}
-        <div class="actions">
-          {#if installed.length}<Button href="/activity">View activity <ArrowRight/></Button>{/if}
-          <Button href="/connection" variant={installed.length ? "ghost" : "outline"}>Manage agent access{#if !installed.length}<ArrowRight/>{/if}</Button>
-        </div>
-      {:else}
-        <Button href="/connection">Connect an agent <ArrowRight/></Button>
-      {/if}
       {/if}
     </div>
     {#if installed.length}
@@ -113,7 +113,7 @@
       <div class="rounded-xl bg-muted/60 p-4"><AgentTask/></div>
     {/if}
   </div>
-  {#if !installed.length}<Sample/>{/if}
+  {#if !installed.length}<Sample {signal}/>{/if}
   {#if catalog}
     <div class="grid gap-2">
       <div class="flex flex-wrap items-center justify-between gap-x-2">

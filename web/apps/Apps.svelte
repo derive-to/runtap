@@ -9,7 +9,7 @@
   import { api, appPageUrl, appUrl, RequestError } from "../api";
   import { listFilters } from "../filters.svelte";
   import { getNavigation } from "../navigation";
-  import { report, session, untilUnmount } from "../session.svelte";
+  import { report, session, pageSignal } from "../session.svelte";
   import { Plus, Search, ChevronRight } from "@lucide/svelte";
   import AutomationSummary from "../runs/AutomationSummary.svelte";
   import { localCatalog } from "../catalog/installed.svelte";
@@ -21,7 +21,7 @@
 
   const params = new URLSearchParams(location.search);
   const navigate = getNavigation();
-  const signal = untilUnmount();
+  const signal = pageSignal();
   let apps = $state<(App | UnavailableApp)[]>();
   let initialFailure = $state("");
   let lost = $state<string>();
@@ -46,8 +46,9 @@
   const directory = $derived(available.filter(item => !item.integration));
   const appCount = $derived(directory.length + unavailable.length);
   $effect(() => {
+    if (!apps && !initialFailure) return;
     session.integrationOpen = !!app?.integration;
-    return () => { session.integrationOpen = false; };
+    return () => { session.integrationOpen = undefined; };
   });
 
   const entryFor = localCatalog(() => app ? [app] : directory);
@@ -97,7 +98,6 @@
         report(error);
       }
       return false;
-
     }
   }
 
@@ -129,7 +129,6 @@
   }
 
   async function open(id: string, view = "") {
-    if (!available.some(app => app.id === id)) await refresh();
     if (signal.aborted) return;
     selectApp(id, view);
     await tick();
@@ -144,6 +143,12 @@
       const created = await api<App>("/api/apps", "POST", { id: newId }, signal);
       if (signal.aborted) return;
       newId = "";
+      const loaded = await refresh();
+      if (signal.aborted || selected) return;
+      if (!loaded || !available.some(app => app.id === created.id)) {
+        session.message = `Reserved ${created.id}. Reload Apps to open it.`;
+        return;
+      }
       await open(created.id, "deployments");
     } catch (error) {
       if (!signal.aborted) report(error);
@@ -153,6 +158,7 @@
   }
 
   function changePane(view: string, detail?: { run?: string; purpose?: string; tool?: string }) {
+    if (signal.aborted) return;
     pane = view;
     purpose = detail?.purpose ?? purpose;
     tool = detail?.tool ?? tool;
@@ -236,7 +242,7 @@
     {#if appCount > 5 || filters.text}
       <Label class="relative"><Search class="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={16}/><Input class="mt-0 pl-9" aria-label="Filter apps" placeholder="Find an app" type="search" bind:value={filters.text} /></Label>
     {/if}
-    {#if !appCount}<Starter installed={available}/>{/if}
+    {#if !appCount}<Starter installed={available} {signal}/>{/if}
     <ul class="divide-y empty:hidden" id="app-list" aria-label="Apps">
       {#each visibleApps as item (item.id)}
         {@const entry = entryFor(item)}
@@ -279,7 +285,7 @@
       <div class="my-3 rounded-lg bg-muted/60 p-4">
         <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
       </div>
-      {#if showOptions && !appCount && apps.length}<Sample/>{/if}
+      {#if showOptions && !appCount && apps.length}<Sample {signal}/>{/if}
       <form id="create-app" method="post" onsubmit={create} aria-labelledby="git-title">
         <div class="space-y-1">
           <h3 id="git-title" class="text-sm">Deploy from Git</h3>

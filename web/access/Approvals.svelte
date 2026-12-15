@@ -6,7 +6,7 @@
   import Button from "../ui/button.svelte";
   import { onMount, tick } from "svelte";
   import { api, RequestError, runsUrl, workflowUrl } from "../api";
-  import { expireRequests, report, session, refreshAt, refreshInbox, untilUnmount } from "../session.svelte";
+  import { expireRequests, report, session, refreshAt, refreshInbox, pageSignal } from "../session.svelte";
   import { approvalGrants, approvalPath as path, followApproval, requestedBy } from "../approval";
   import { planLabel } from "../runs/workflows";
   import ActionPreview, { needsExact, type Destinations } from "../ActionPreview.svelte";
@@ -18,9 +18,9 @@
   let grants = $state<Grant[]>([]);
   type Approval = { id: string; app: string; tool: string; state: string; input: unknown; requester: string; created_at: number; input_json: string; destinations?: Destinations };
   let approvals = $state<Approval[]>([]);
-  let loaded = $state(false);
-  let checkedInbox = $state(false);
-  const signal = untilUnmount();
+  let loadState = $state<"checking" | "ready" | "failed">("checking");
+  let focused = false;
+  const signal = pageSignal();
   const otherRequests = $derived(!!session.inbox?.requests.length || !!session.inbox?.jobs.length);
   let drafts = $state<Record<string, string>>({});
   let pending = $state<Record<string, boolean>>({});
@@ -37,28 +37,31 @@
     const current = ++generation;
     const user = session.user;
     if (!user) return;
-    void refreshInbox().then(inbox => {
-      if (current === generation && inbox) checkedInbox = true;
-    });
+    const inbox = refreshInbox();
     void approvalGrants().then(items => { if (current === generation) grants = items; });
-    const listed = await api<Approval[]>("/api/mcp/approvals?" + new URLSearchParams({subject:user.subject})).catch(error => {
-      if (current !== generation || user !== session.user) return;
-      if (!(error instanceof RequestError && error.status === 401)) throw error;
-      session.user = undefined;
-      session.message = "Your session changed. Refresh to continue.";
+    const path = "/api/mcp/approvals?" + new URLSearchParams({subject:user.subject});
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+    const listed = await api<Approval[]>(path, "GET", undefined, deadline).catch(error => {
+      if (signal.aborted || current !== generation || user !== session.user) return;
+      if (error instanceof RequestError && error.status === 401) {
+        session.user = undefined;
+        session.message = "Your session changed. Refresh to continue.";
+      } else loadState = "failed";
     });
-    if (!listed || current !== generation || user !== session.user) return;
+    if (!listed || signal.aborted || current !== generation || user !== session.user) return;
     approvals = listed.sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting"));
     const next: Record<string, string> = {};
     for (const approval of listed) {
       if (approval.state === "waiting") next[approval.id] = drafts[approval.id] ?? JSON.stringify(approval.input, null, 2);
     }
     drafts = next;
-    if (requested && !loaded) {
+    if (requested && !focused) {
+      focused = true;
       await tick();
       document.getElementById(`approval-${requested}`)?.focus();
     }
-    loaded = true;
+    await inbox;
+    if (current === generation) loadState = "ready";
   }
 
   onMount(() => {
@@ -187,11 +190,13 @@
     {#if !otherRequests || approvals.length || requested}
       <h2 class="pr-10 text-base">Tool approvals</h2>
     {/if}
-    {#if loaded && requested && !approvals.some(item => item.id === requested)}
+    {#if loadState === "failed"}
+      <p role="alert">Couldn’t load tool approvals. Refresh approvals to try again.</p>
+    {:else if loadState === "ready" && requested && !approvals.some(item => item.id === requested)}
       <p role="status">This request is no longer in your approval list.</p>
-    {:else if loaded && !approvals.length && !otherRequests && checkedInbox && session.inbox}
+    {:else if loadState === "ready" && !approvals.length && !otherRequests && session.inbox?.tools === 0}
       <p class="muted"><strong>No tool approvals.</strong> New requests appear here automatically.</p>
-    {:else if !otherRequests && !approvals.length && session.inbox !== null && (!loaded || !checkedInbox)}
+    {:else if !otherRequests && !approvals.length && session.inbox !== null}
       <p class="muted" role="status">Checking approvals…</p>
     {/if}
     <ul id="approval-list" class="record-list empty:hidden" aria-label="Tool approvals">

@@ -7,7 +7,7 @@
   import ToolResult from "../apps/ToolResult.svelte";
   import ToolInput from "../apps/ToolInput.svelte";
   import { api, errorMessage } from "../api";
-  import { report } from "../session.svelte";
+  import { accountActions } from "../session.svelte";
 
   let { onSaved }: { onSaved: () => Promise<void> } = $props();
   type Tool = { name: string; description?: string; inputSchema: unknown };
@@ -28,14 +28,14 @@
   let running = $state(false);
   let generation = $state(0);
   let selection = 0;
+  const { fail, signal } = accountActions();
 
   async function load() {
-    connectors = await api<Connector[]>("/api/remote");
+    connectors = await api<Connector[]>("/api/remote", "GET", undefined, signal);
   }
 
   onMount(() => {
-    void load().catch(report);
-    return () => { selection++; };
+    void load().catch(fail);
   });
 
   function chooseTool(name: string) {
@@ -59,10 +59,11 @@
     saving = true;
     try {
       const updated = await api<Connector>(path, method, data);
+      if (signal.aborted) return;
       if (current === selection) open(updated);
       await Promise.all([load(), onSaved()]);
     } catch (error) {
-      report(error);
+      fail(error);
     } finally {
       saving = false;
     }
@@ -75,9 +76,9 @@
     connecting = true;
     try {
       const outcome = await api<{ url: string }>(remotePath + "/connect", "POST", { client_id: clientId });
-      if (current === selection) location.assign(outcome.url);
+      if (!signal.aborted && current === selection) location.assign(outcome.url);
     } catch (error) {
-      report(error);
+      fail(error);
     } finally {
       connecting = false;
     }

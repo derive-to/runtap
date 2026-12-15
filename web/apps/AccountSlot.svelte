@@ -7,7 +7,7 @@
   import NativeSelect from "../ui/native-select.svelte";
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
-  import { session } from "../session.svelte";
+  import { pageSignal, session } from "../session.svelte";
   import type { Failure, Slot } from "./model";
   import { accountNames, type Account, type AccountLink, type OAuth } from "./account";
   import AccountEditor from "../access/AccountEditor.svelte";
@@ -49,8 +49,7 @@
   const display = $derived(accountNames([...visible, ...linked]));
   const choices = $derived(multiple ? accounts.filter(account => !linked.some(item => item.id === account.id))
     : [...accounts, ...linked.filter(item => !owned.has(item.id))]);
-  const lifecycle = new AbortController();
-  const { signal } = lifecycle;
+  const signal = pageSignal();
 
   let lookup: AbortController | undefined;
   let lastResume = -1;
@@ -58,7 +57,7 @@
   async function load(check?: string, preserve = false) {
     lookup?.abort();
     lookup = new AbortController();
-    const signal = AbortSignal.any([lifecycle.signal, lookup.signal]);
+    const read = AbortSignal.any([signal, lookup.signal]);
     if (!preserve) {
       loading = true;
       oauth = undefined;
@@ -68,10 +67,10 @@
     let linksLoaded = false;
     try {
       const [saved, links] = await Promise.all([
-        api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, signal),
-        api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, signal),
+        api<Account[]>("/api/accounts" + (definition.oauth ? "?origin=" + encodeURIComponent(definition.origin) : ""), "GET", undefined, read),
+        api<AccountLink | AccountLink[] | null>(path + (personal ? "?all=true" : ""), "GET", undefined, read),
       ]);
-      if (signal.aborted) return;
+      if (read.aborted) return;
       linksLoaded = true;
       const draft = preserve && selected !== current;
       const reconnecting = linked.some(link => link.id === target);
@@ -84,8 +83,8 @@
       if (check) healthRevision++;
       loading = false;
       if (definition.oauth) {
-        const options = await api<OAuth>(path + "/authorize", "GET", undefined, signal);
-        if (signal.aborted) return;
+        const options = await api<OAuth>(path + "/authorize", "GET", undefined, read);
+        if (read.aborted) return;
         if (options.version !== version) {
           stale = true;
           throw new RequestError(409, "This app changed. Review the current account and permissions before connecting.");
@@ -94,12 +93,12 @@
         oauth = options;
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (read.aborted) return;
       failed = true;
       if (!linksLoaded) stale = true;
       status = linksLoaded ? errorMessage(error) : "Could not load the saved account link.";
       onError(error);
-    } finally { if (!signal.aborted) loading = false; }
+    } finally { if (!read.aborted) loading = false; }
   }
 
   $effect(() => {
@@ -107,7 +106,7 @@
     lastResume = resumed;
     untrack(() => void load(undefined, !loading));
   });
-  onDestroy(() => { lifecycle.abort(); locked = false; });
+  onDestroy(() => { locked = false; });
 
   async function changed(check?:string) {
     target = "";

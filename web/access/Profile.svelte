@@ -6,13 +6,13 @@
   import Identifier from "../ui/identifier.svelte";
   import { onMount, tick } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
-  import { report, session, untilUnmount } from "../session.svelte";
+  import { accountActions, session } from "../session.svelte";
 
   type BrowserSession = { id: string; signed_in_at: number; device: string; current: boolean };
   type Profile = { label: string; can_rotate_key: boolean; sessions: BrowserSession[] };
 
   let profile = $state<Profile>();
-  const signal = untilUnmount();
+  const { fail, signal } = accountActions();
   let label = $state(session.user?.label ?? "");
   let current = $state("");
   let key = $state("");
@@ -21,11 +21,11 @@
   let pending = $state<Record<string, boolean>>({});
 
   async function load() {
-    profile = await api<Profile>("/api/profile");
+    profile = await api<Profile>("/api/profile", "GET", undefined, signal);
   }
 
   onMount(() => {
-    void load().catch(report);
+    void load().catch(fail);
   });
 
   async function save(id: string, operation: () => Promise<string>) {
