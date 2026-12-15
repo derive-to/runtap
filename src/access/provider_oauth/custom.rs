@@ -44,6 +44,8 @@ pub(super) const CALLBACK: &str = "/api/provider-oauth/custom/callback/{authorit
 pub(super) struct Connect {
     version: String,
     configuration: String,
+    #[serde(default)]
+    include: Vec<String>,
     expected_link: Option<String>,
     #[serde(default)]
     add: bool,
@@ -117,13 +119,14 @@ enum GrantOptions {
     },
 }
 
-pub(super) async fn options(
+pub(super) async fn options<'a>(
     state: &HostState,
     actor: &Principal,
     app: &str,
     slot: &str,
+    include: impl Iterator<Item = &'a str>,
 ) -> Result<Options> {
-    let account = AppAccount::load(state, actor, app, slot, false)?;
+    let account = AppAccount::load(state, actor, app, slot, false, include)?;
     let declaration = account.declaration()?;
     let reusable_accounts = if can_reconnect(declaration) {
         let family = declaration.family(&account.slot.origin)?;
@@ -180,7 +183,7 @@ pub(super) async fn options(
             discovered: declaration.issuer.is_some(),
             clients: eligible,
             accounts: reusable_accounts,
-            scopes: declaration.scopes.clone(),
+            scopes: request.scopes,
             automatic: declaration.allowed_origins.is_empty()
                 && discovery.registration_endpoint.is_some()
                 && same_origin(&server, &account.slot.origin)?,
@@ -211,6 +214,7 @@ pub(super) struct Connected {
 pub(super) struct CustomPending {
     additional: bool,
     linked: Option<String>,
+    included: Vec<(String, Option<String>)>,
     return_tool: Option<String>,
     app: String,
     slot: String,
@@ -297,7 +301,14 @@ impl ProviderOAuth {
         slot: String,
         input: Connect,
     ) -> Result<Started> {
-        let account = AppAccount::load(state, actor, &app, &slot, input.add)?;
+        let account = AppAccount::load(
+            state,
+            actor,
+            &app,
+            &slot,
+            input.add,
+            input.include.iter().map(String::as_str),
+        )?;
         if account.version != input.version {
             return Err(Error::Version);
         }
@@ -324,7 +335,7 @@ impl ProviderOAuth {
         let grant_revision = state
             .accounts
             .review_oauth(actor, account.consent(&target, saved)?)?;
-        let scopes = &declaration.scopes;
+        let scopes = &request.scopes;
         let discovery = self
             .discover(
                 &state.public_http,
@@ -352,6 +363,7 @@ impl ProviderOAuth {
             let _permit = self.exchanges.try_acquire().map_err(|_| Error::Busy)?;
             let grant = CustomGrant {
                 kind: GrantKind::ClientCredentials,
+                combined: false,
                 provider: account.slot.provider().into(),
                 token_endpoint: server.token_endpoint,
                 client,
@@ -414,6 +426,11 @@ impl ProviderOAuth {
                 (PendingClient::Entered(credentials), client_id)
             }
         };
+        if account.slot.slack_permission().is_some()
+            && let Target::Existing(id) = &target
+        {
+            state.accounts.check_bot_client(actor, id, &client_id)?;
+        }
         let scopes = scopes.join(declaration.scope_separator.as_str());
         let resource = client.resource_indicator(&account.slot.origin);
         if resource.is_some() && !same_origin(&server, &account.slot.origin)? {
@@ -427,6 +444,7 @@ impl ProviderOAuth {
             CustomPending {
                 additional: account.additional,
                 linked: account.reviewed_link(&target).map(str::to_owned),
+                included: account.reviewed_permissions(),
                 return_tool: input
                     .return_tool
                     .filter(|tool| crate::runner::valid_name(tool)),
@@ -583,12 +601,15 @@ impl ProviderOAuth {
             &pending.app,
             &pending.slot,
             pending.additional,
+            pending.included.iter().map(|(name, _)| name.as_str()),
         )?;
         if context.version != pending.version {
             return Err(Error::State);
         }
         let declaration = context.declaration()?;
-        if pending.linked.as_deref() != context.reviewed_link(&flow.target) {
+        if pending.linked.as_deref() != context.reviewed_link(&flow.target)
+            || pending.included != context.reviewed_permissions()
+        {
             return Err(Error::ConfigurationChanged);
         }
         if pending.response_issuer && issuer.is_none() {
@@ -627,10 +648,11 @@ impl ProviderOAuth {
         }
         let grant = CustomGrant {
             kind: GrantKind::AuthorizationCode,
+            combined: !pending.included.is_empty(),
             provider: slot.provider.into(),
             token_endpoint: pending.server.token_endpoint,
             client,
-            scopes: declaration.scopes.clone(),
+            scopes: request.scopes.clone(),
             optional_scopes: declaration.optional_scopes.clone(),
             scope_separator: declaration.scope_separator,
             token_request_format: declaration.token_request_format,
@@ -648,7 +670,9 @@ impl ProviderOAuth {
                     verifier: &flow.verifier,
                     redirect: &flow.redirect,
                 },
-                matches!(flow.target, Target::Existing(_)) && pending.grant_revision.is_none(),
+                context.slot.slack_permission().is_some()
+                    || matches!(flow.target, Target::Existing(_))
+                        && pending.grant_revision.is_none(),
             )
             .await?;
         let account = self.save_custom_account(
@@ -703,6 +727,12 @@ impl AppAccount {
             app: &self.app,
             linked: self.reviewed_link(target),
             slot: slot_for(&self.name, &self.slot),
+            bot: self.slot.slack_permission().is_some(),
+            included: self
+                .included
+                .iter()
+                .map(|entry| (slot_for(&entry.name, &entry.slot), entry.linked.as_deref()))
+                .collect(),
             target,
             client_revision,
             allowed_origins: &declaration.allowed_origins,
@@ -719,10 +749,22 @@ impl AppAccount {
             .map(endpoint)
             .transpose()?
             .map(|url| url.origin().ascii_serialization());
+        let mut scopes = declaration.scopes.clone();
+        for permission in &self.included {
+            scopes.extend_from_slice(
+                &permission
+                    .slot
+                    .oauth
+                    .as_ref()
+                    .ok_or(Error::Rejected)?
+                    .scopes,
+            );
+        }
+        scopes.sort_unstable();
         Ok(ClientAccess {
             resource: resource.clone(),
             profile_origin,
-            scopes: declaration.scopes.clone(),
+            scopes,
             audience: Audience::Private,
         })
     }
@@ -761,6 +803,8 @@ pub(super) struct CustomGrant {
     #[serde(default, skip_serializing_if = "GrantKind::is_code")]
     kind: GrantKind,
     pub(super) provider: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) combined: bool,
     token_endpoint: String,
     client: ClientCredential,
     scopes: Vec<String>,
@@ -776,6 +820,39 @@ pub(super) struct CustomGrant {
     token_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource_indicator: Option<String>,
+}
+
+impl TokenBundle {
+    pub(in crate::access) fn provider(&self) -> &str {
+        &self.grant.provider
+    }
+
+    pub(in crate::access) fn client_id(&self) -> &str {
+        &self.grant.client.client_id
+    }
+
+    pub(in crate::access) fn check_replacement(
+        &self,
+        next: &Self,
+    ) -> std::result::Result<(), AccountError> {
+        if self.can_refresh() && next.expires_without_refresh() {
+            return Err(AccountError::MissingRenewal);
+        }
+        if self.grant.combined || next.grant.combined {
+            if self.grant.client.client_id != next.grant.client.client_id {
+                return Err(AccountError::IdentityMismatch);
+            }
+            if self
+                .grant
+                .scopes
+                .iter()
+                .any(|scope| !next.grant.scopes.contains(scope))
+            {
+                return Err(AccountError::IncompleteGrant);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CustomGrant {
@@ -914,7 +991,7 @@ impl CustomGrant {
         {
             return Err(Error::Rejected);
         }
-        if require_granted_scope && reply.scope.is_none() {
+        if (self.combined || require_granted_scope) && reply.scope.is_none() {
             return Err(Error::Rejected);
         }
         if let Some(scope) = &reply.scope {

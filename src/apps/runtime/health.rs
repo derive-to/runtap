@@ -191,7 +191,7 @@ impl HealthCapabilities {
         let origin = Url::parse(&self.declaration.origin).map_err(|_| NetworkError::Destination)?;
         check_destination(&origin, &target)?;
         let mut headers = HeaderMap::new();
-        for (name, value) in init.headers.unwrap_or_default() {
+        for (name, value) in init.headers.iter().flatten() {
             let name =
                 HeaderName::from_bytes(name.as_bytes()).map_err(|_| NetworkError::Destination)?;
             if !provider_header(name.as_str()) {
@@ -237,6 +237,9 @@ impl HealthCapabilities {
                 }
                 _ => {}
             })?;
+        if !resolved.allows_request(&self.declaration, || None, target.as_str(), &init) {
+            return Err(InvocationError::Forbidden);
+        }
         let secret = resolved.broker_secret();
         authorize_request(
             &mut target,

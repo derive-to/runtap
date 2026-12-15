@@ -15,6 +15,7 @@ use url::Url;
 
 pub(super) struct AppAccount {
     linked: Vec<LinkedAccount>,
+    pub(super) included: Vec<Permission>,
     pub(super) additional: bool,
     pub(super) app: String,
     pub(super) name: String,
@@ -22,13 +23,20 @@ pub(super) struct AppAccount {
     pub(super) slot: AccountSlot,
 }
 
+pub(super) struct Permission {
+    pub(super) name: String,
+    pub(super) slot: AccountSlot,
+    pub(super) linked: Option<String>,
+}
+
 impl AppAccount {
-    pub(super) fn load(
+    pub(super) fn load<'a>(
         state: &HostState,
         actor: &Principal,
         app: &str,
         slot_name: &str,
         additional: bool,
+        include: impl Iterator<Item = &'a str>,
     ) -> Result<Self> {
         {
             let db = state.accounts.db()?;
@@ -41,14 +49,17 @@ impl AppAccount {
         let (version, manifest) = runtime
             .active_manifest(app)
             .map_err(|_| Error::Unconfigured)?;
-        let slot: AccountSlot = serde_json::from_value(
-            manifest
-                .get("accounts")
-                .and_then(|accounts| accounts.get(slot_name))
-                .cloned()
-                .ok_or(AccountError::Forbidden)?,
-        )
-        .map_err(|_| Error::Unconfigured)?;
+        let definition = |name: &str| -> Result<AccountSlot> {
+            serde_json::from_value(
+                manifest
+                    .get("accounts")
+                    .and_then(|accounts| accounts.get(name))
+                    .cloned()
+                    .ok_or(AccountError::Forbidden)?,
+            )
+            .map_err(|_| Error::Unconfigured)
+        };
+        let slot = definition(slot_name)?;
         let oauth = slot.oauth.as_ref().ok_or(Error::Unconfigured)?;
         for destination in std::iter::once(&slot.origin)
             .chain(&oauth.allowed_origins)
@@ -65,8 +76,36 @@ impl AppAccount {
         let linked = state
             .accounts
             .linked_accounts(app, actor, &slot_for(slot_name, &slot))?;
+        let mut included = Vec::new();
+        for name in include {
+            let other = definition(name)?;
+            if slot.slack_permission().is_none()
+                || other.slack_permission().is_none()
+                || other.provider() == slot.provider()
+                || included
+                    .iter()
+                    .any(|p: &Permission| p.slot.provider() == other.provider())
+                || oauth.family(&slot.origin)?
+                    != other
+                        .oauth
+                        .as_ref()
+                        .ok_or(Error::Rejected)?
+                        .family(&other.origin)?
+            {
+                return Err(AccountError::Invalid.into());
+            }
+            let current = state
+                .accounts
+                .linked_accounts(app, actor, &slot_for(name, &other))?;
+            included.push(Permission {
+                name: name.into(),
+                slot: other,
+                linked: current.into_iter().next().map(|account| account.id),
+            });
+        }
         Ok(Self {
             linked,
+            included,
             additional,
             app: app.into(),
             name: slot_name.into(),
@@ -89,6 +128,15 @@ impl AppAccount {
         if expected.is_some_and(|id| self.reviewed_link(target).unwrap_or_default() != id) {
             return Err(Error::ConfigurationChanged);
         }
+        if self.slot.slack_permission().is_some() {
+            let matches = |id: &str| matches!(target, Target::Existing(account) if account == id);
+            if self.single_link().is_some_and(|id| !matches(id))
+                || matches!(target, Target::New(_))
+                    && self.included.iter().any(|entry| entry.linked.is_some())
+            {
+                return Err(Error::ConfigurationChanged);
+            }
+        }
         Ok(())
     }
 
@@ -110,12 +158,20 @@ impl AppAccount {
             &self.name,
             &self.version,
             self.single_link(),
+            self.reviewed_permissions(),
             &discovery.server,
             discovery.registration_endpoint.as_ref().map(Url::as_str),
             discovery.response_issuer,
         ))
         .expect("OAuth review fields serialize");
         hex::encode(digest(&binding))
+    }
+
+    pub(super) fn reviewed_permissions(&self) -> Vec<(String, Option<String>)> {
+        self.included
+            .iter()
+            .map(|item| (item.name.clone(), item.linked.clone()))
+            .collect()
     }
 
     pub(super) fn declaration(&self) -> Result<&OAuthAccount> {

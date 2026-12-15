@@ -76,6 +76,7 @@ impl TokenBundle {
         ResolvedAccount {
             id,
             oauth: true,
+            combined: self.grant.combined,
             secret: Zeroizing::new(self.material.access_token.as_bytes().to_vec()),
         }
     }

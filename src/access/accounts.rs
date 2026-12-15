@@ -177,6 +177,7 @@ impl From<Binding> for LinkedAccount {
 pub struct ResolvedAccount {
     pub id: String,
     pub(crate) oauth: bool,
+    pub(super) combined: bool,
     pub(super) secret: Zeroizing<Vec<u8>>,
 }
 
@@ -206,8 +207,15 @@ pub(super) enum AccountCredential {
     Bearer(ResolvedAccount),
     OAuth {
         version: OAuthVersion,
-        encoded: Zeroizing<Vec<u8>>,
+        bundle: Box<TokenBundle>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredGrant {
+    Shared { source: String },
+    Token(Box<TokenBundle>),
 }
 
 pub(super) struct OAuthVersion {
@@ -221,6 +229,8 @@ pub(super) struct OAuthConsent<'a> {
     pub(super) linked: Option<&'a str>,
     pub(super) app: &'a str,
     pub(super) slot: Slot<'a>,
+    pub(super) included: Vec<(Slot<'a>, Option<&'a str>)>,
+    pub(super) bot: bool,
     pub(super) target: &'a Target,
     pub(super) client_revision: Option<(&'a str, i64, &'a provider_clients::ClientAccess)>,
     pub(super) allowed_origins: &'a [String],
@@ -1158,31 +1168,62 @@ impl Accounts {
         if approved.is_some_and(|key| binding.approval_key() != key) {
             return Err(AccountError::StaleApproval);
         }
-        let secret = self.vault.open(
-            &associated_data(
+        if binding.oauth {
+            let (nonce, bundle) = self.open_grant(
+                &db,
                 &binding.account,
                 &binding.owner,
                 slot.provider,
-                binding.oauth,
-            ),
-            &binding.sealed,
-        )?;
-        if binding.oauth {
+                binding.sealed,
+            )?;
             Ok(AccountCredential::OAuth {
                 version: OAuthVersion {
                     id: binding.account,
                     owner: binding.owner,
-                    nonce: binding.sealed.nonce,
+                    nonce,
                 },
-                encoded: secret,
+                bundle,
             })
         } else {
+            let secret = self.vault.open(
+                &associated_data(&binding.account, &binding.owner, slot.provider, false),
+                &binding.sealed,
+            )?;
             Ok(AccountCredential::Bearer(ResolvedAccount {
                 id: binding.account,
                 oauth: false,
+                combined: false,
                 secret,
             }))
         }
+    }
+
+    fn open_grant(
+        &self,
+        db: &Connection,
+        account: &str,
+        owner: &str,
+        provider: &str,
+        sealed: Sealed,
+    ) -> Result<(Vec<u8>, Box<TokenBundle>)> {
+        let open = |provider: &str, sealed: &Sealed| {
+            self.vault
+                .open(&associated_data(account, owner, provider, true), sealed)
+        };
+        let stored = open(provider, &sealed)?;
+        let (source, nonce, bundle) =
+            match serde_json::from_slice(&stored).map_err(|_| AccountError::Cipher)? {
+                StoredGrant::Token(bundle) => (provider.to_owned(), sealed.nonce, bundle),
+                StoredGrant::Shared { source } => {
+                    let shared = sealed_grant(db, account, &source)?.ok_or(AccountError::Cipher)?;
+                    let bundle = TokenBundle::decode(&open(&source, &shared)?)?;
+                    (source, shared.nonce, Box::new(bundle))
+                }
+            };
+        if bundle.provider() != source {
+            return Err(AccountError::Cipher);
+        }
+        Ok((nonce, bundle))
     }
 
     pub(crate) fn with_review_links<T>(
@@ -1518,6 +1559,32 @@ impl Accounts {
         consent.grant_revision(&tx)
     }
 
+    pub(super) fn check_bot_client(
+        &self,
+        actor: &Principal,
+        id: &str,
+        client_id: &str,
+    ) -> Result<()> {
+        let db = self.db()?;
+        let mut query = db.prepare(
+            "SELECT g.provider,g.nonce,g.ciphertext FROM provider_oauth_grants g
+             JOIN provider_accounts a ON g.account=a.id WHERE a.owner=?1 AND g.account=?2",
+        )?;
+        let mut rows = query.query(params![actor.subject(), id])?;
+        while let Some(row) = rows.next()? {
+            let provider: String = row.get(0)?;
+            let sealed = Sealed {
+                nonce: row.get(1)?,
+                ciphertext: row.get(2)?,
+            };
+            let (_, grant) = self.open_grant(&db, id, actor.subject(), &provider, sealed)?;
+            if grant.client_id() != client_id {
+                return Err(AccountError::IdentityMismatch);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn save_custom_oauth(
         &self,
         actor: &Principal,
@@ -1554,47 +1621,60 @@ impl Accounts {
                     Account {
                         id: id.clone(),
                         label,
-                        provider: save.family,
+                        provider: save.family.clone(),
                         oauth: true,
                         grants: Vec::new(),
                     }
                 }
             };
-            let provider = save.slot.provider;
-            let aad = associated_data(&account.id, actor.subject(), provider, true);
-            if grant_revision.is_some() && bundle.expires_without_refresh() {
-                let current = tx.query_row(
-                    "SELECT nonce,ciphertext FROM provider_oauth_grants WHERE account=?1 AND provider=?2",
-                    params![account.id, provider],
-                    |row| Ok(Sealed { nonce: row.get(0)?, ciphertext: row.get(1)? }),
-                )?;
-                let prior = self.vault.open(&aad, &current)?;
-                if TokenBundle::decode(&prior)?.can_refresh() {
-                    return Err(AccountError::MissingRenewal);
+            let mut attach = Vec::new();
+            for (slot, linked) in save.permissions() {
+                let current = sealed_grant(tx, &account.id, slot.provider)?;
+                let primary = slot.provider == save.slot.provider;
+                if (primary || current.is_none()) && linked != Some(&account.id) {
+                    if save.bot && linked.is_some() {
+                        return Err(AccountError::StaleApproval);
+                    }
+                    attach.push(slot);
+                }
+                if let Some(current) = current {
+                    let (_, prior) =
+                        self.open_grant(tx, &account.id, actor.subject(), slot.provider, current)?;
+                    prior.check_replacement(bundle)?;
                 }
             }
-            let sealed = self.vault.seal(&aad, &encoded)?;
-            tx.execute(
-                "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(account,provider) DO UPDATE SET resources=excluded.resources,
-                     nonce=excluded.nonce, ciphertext=excluded.ciphertext",
-                params![
-                    account.id,
-                    provider,
-                    resources,
-                    sealed.nonce,
-                    sealed.ciphertext
-                ],
-            )?;
+            let reference = serde_json::to_vec(&serde_json::json!({"source": save.slot.provider}))
+                .map_err(|_| AccountError::Cipher)?;
+            for (slot, _) in save.permissions() {
+                let aad = associated_data(&account.id, actor.subject(), slot.provider, true);
+                let data = if slot.provider == save.slot.provider {
+                    &*encoded
+                } else {
+                    &reference
+                };
+                let sealed = self.vault.seal(&aad, data)?;
+                tx.execute(
+                    "INSERT INTO provider_oauth_grants VALUES (?1,?2,?3,?4,?5)
+                     ON CONFLICT(account,provider) DO UPDATE SET resources=excluded.resources,
+                         nonce=excluded.nonce, ciphertext=excluded.ciphertext",
+                    params![
+                        account.id,
+                        slot.provider,
+                        resources,
+                        sealed.nonce,
+                        sealed.ciphertext
+                    ],
+                )?;
+            }
+            for slot in attach {
+                write_link(tx, save.app, actor, slot, &account.id, save.additional)?;
+            }
             account.grants = tx
                 .prepare(
                     "SELECT provider FROM provider_oauth_grants WHERE account=?1 ORDER BY provider",
                 )?
                 .query_map([&account.id], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            if save.linked != Some(&account.id) {
-                write_link(tx, save.app, actor, &save.slot, &account.id, save.additional)?;
-            }
             Ok(account)
         })
     }
@@ -1635,10 +1715,22 @@ impl Accounts {
 }
 
 impl OAuthConsent<'_> {
+    fn permissions(&self) -> impl Iterator<Item = (&Slot<'_>, Option<&str>)> {
+        std::iter::once((&self.slot, self.linked))
+            .chain(self.included.iter().map(|(slot, linked)| (slot, *linked)))
+    }
+
     pub(super) fn grant_revision(&self, db: &Connection) -> Result<Option<i64>> {
         let Target::Existing(id) = self.target else {
             return Ok(None);
         };
+        if self.bot {
+            return Ok(Some(db.query_row(
+                "SELECT COALESCE((SELECT revision FROM oauth_consent_revision WHERE account=?1),0)",
+                [id],
+                |row| row.get(0),
+            )?));
+        }
         Ok(db
             .query_row(
                 "SELECT COALESCE(r.revision,0) FROM provider_oauth_grants g
@@ -1672,6 +1764,15 @@ impl OAuthConsent<'_> {
                 selected,
                 self.linked.unwrap_or_default(),
             )?;
+        }
+        for (slot, linked) in &self.included {
+            Accounts::check_link(tx, self.app, actor, slot, None, linked.unwrap_or_default())?;
+            if linked.is_some()
+                && let Target::Existing(id) = self.target
+                && sealed_grant(tx, id, slot.provider)?.is_none()
+            {
+                return Err(AccountError::StaleApproval);
+            }
         }
         let origin = self.slot.oauth_origin.ok_or(AccountError::Invalid)?;
         let resources = if let Some((id, revision, request)) = self.client_revision {
@@ -1708,6 +1809,21 @@ impl OAuthConsent<'_> {
         }
         Ok(resources)
     }
+}
+
+fn sealed_grant(db: &Connection, account: &str, provider: &str) -> Result<Option<Sealed>> {
+    Ok(db
+        .query_row(
+            "SELECT nonce,ciphertext FROM provider_oauth_grants WHERE account=?1 AND provider=?2",
+            params![account, provider],
+            |row| {
+                Ok(Sealed {
+                    nonce: row.get(0)?,
+                    ciphertext: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 fn owned_oauth_identity(

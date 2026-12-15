@@ -1,0 +1,245 @@
+use super::*;
+
+const AUTHORIZE: &str = "/api/apps/chat/accounts/slack/authorize";
+const PUBLISH: &str = "/api/apps/chat/accounts/slack/authorize?include=publishing";
+
+async fn slack_host(http: PublicHttp) -> HostFixture {
+    let assets = std::env::var_os("RUNTAP_TEST_ASSETS").expect("RUNTAP_TEST_ASSETS");
+    let host = HostFixture::open(http, Some(Path::new(&assets)));
+    deploy_source(
+        &host,
+        "chat",
+        r#"
+        import { defineApp } from "@runtap/sdk";
+
+        function bot(
+            purpose: string, scopes: string[], origin = "https://slack.com",
+            tokenRequestFormat: "form" | "json" = "form",
+        ) {
+            return {
+                origin, purpose, scope: "app",
+                oauth: {
+                    authorizationEndpoint: origin + "/oauth/v2/authorize",
+                    tokenEndpoint: origin + "/api/oauth.v2.access",
+                    clientAuthentication: "client_secret_basic", tokenRequestFormat,
+                    tokenType: "bot", tokenIdentityField: "/team/id", scopeSeparator: ",", scopes,
+                },
+            } as const;
+        }
+
+        export default defineApp({
+            accounts: {
+                slack: bot("Read conversations", [
+                    "channels:read", "channels:history", "groups:read", "groups:history",
+                    "im:read", "im:history", "users:read",
+                ]),
+                publishing: bot("Post and edit messages", ["chat:write"]),
+                reactions: bot("Add reactions", ["reactions:write"]),
+                other: bot("Other workspace", ["chat:write"], "https://other.test"),
+                incompatible: bot("Different OAuth setup", ["chat:write"], "https://slack.com", "json"),
+                files: bot("Upload files", ["files:write"]),
+            },
+            tools: {},
+        });
+    "#,
+    )
+    .await;
+    host
+}
+
+fn consent(review: &Value, account: Option<&str>) -> Value {
+    let mut input = json!({
+        "version": review["version"], "configuration": review["configuration"],
+        "client": {
+            "client_id": "fixture", "client_secret": "fixture", "authentication": "client_secret_basic",
+        },
+    });
+    match account {
+        Some(id) => input["account_id"] = json!(id),
+        None => input["label"] = json!("Team"),
+    }
+    input
+}
+
+#[tokio::test]
+#[ignore = "requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn slack_requests_only_the_reviewed_bot_scopes() {
+    let host = slack_host(PublicHttp::new().unwrap()).await;
+    let read = [
+        "channels:history",
+        "channels:read",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "im:read",
+        "users:read",
+    ];
+    let mut combined = read.to_vec();
+    combined.push("chat:write");
+    combined.sort_unstable();
+
+    for (path, expected) in [(AUTHORIZE, read.as_slice()), (PUBLISH, combined.as_slice())] {
+        let (status, review) = host
+            .request(Method::GET, path, Some(&host.owner), ORIGIN, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{review}");
+        assert_eq!(review["scopes"], json!(expected));
+
+        let mut input = consent(&review, None);
+        if path == PUBLISH {
+            input["include"] = json!(["publishing"]);
+        }
+        let (status, result) = host.post(AUTHORIZE, &host.owner, input).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let url = Url::parse(result["authorization_url"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            &url[..url::Position::AfterPath],
+            "https://slack.com/oauth/v2/authorize"
+        );
+        let scopes = url
+            .query_pairs()
+            .filter(|(key, _)| key == "scope" || key == "user_scope")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        assert_eq!(scopes, [("scope".to_owned(), expected.join(","))]);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires pinned runner assets in RUNTAP_TEST_ASSETS"]
+async fn only_editors_can_combine_reviewed_slack_purposes() {
+    let host = slack_host(PublicHttp::new().unwrap()).await;
+    let review = async |path: &str, login: &Login| {
+        host.request(Method::GET, path, Some(login), ORIGIN, Value::Null)
+            .await
+    };
+    let (status, options) = review(PUBLISH, &host.owner).await;
+    assert_eq!(status, StatusCode::OK, "{options}");
+    let mut input = consent(&options, None);
+    input["include"] = json!(["publishing"]);
+    assert_eq!(review(PUBLISH, &host.member).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        host.post(AUTHORIZE, &host.member, input.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    input["include"] = json!(["reactions"]);
+    let (status, error) = host.post(AUTHORIZE, &host.owner, input.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+
+    for purpose in ["other", "incompatible", "files"] {
+        let path = format!("{AUTHORIZE}?include={purpose}");
+        let (status, error) = review(&path, &host.owner).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{purpose}: {error}");
+        input["include"] = json!([purpose]);
+        let (status, error) = host.post(AUTHORIZE, &host.owner, input.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{purpose}: {error}");
+    }
+}
+
+async fn connect(
+    host: &HostFixture,
+    path: &str,
+    input: Value,
+    scenario: &str,
+) -> (StatusCode, Value) {
+    let (status, started) = host.post(path, &host.owner, input).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let mut url = Url::parse(started["authorization_url"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        &url[..url::Position::AfterPath],
+        "https://slack.com/oauth/v2/authorize"
+    );
+    let callback = url
+        .query_pairs()
+        .find(|(key, _)| key == "redirect_uri")
+        .map(|(_, value)| Url::parse(&value).unwrap())
+        .unwrap();
+    url.query_pairs_mut().append_pair("scenario", scenario);
+    let response = get(&host.http, &url).await;
+    host.post(callback.path(), &host.owner, response).await
+}
+
+#[tokio::test]
+#[ignore = "requires the HTTPS provider fixture and runner assets"]
+async fn expanding_a_slack_installation_preserves_the_editors_links() {
+    let port = std::env::var("RUNTAP_PROVIDER_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ca = fs::read(std::env::var_os("RUNTAP_PROVIDER_FIXTURE_CA").unwrap()).unwrap();
+    let host = slack_host(PublicHttp::fixture_with_hosts(
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        Certificate::from_pem(&ca).unwrap(),
+        &["slack.com"],
+    ))
+    .await;
+    let owner = &host.owner;
+    let api = async |path: &str| {
+        let (status, body) = host
+            .request(Method::GET, path, Some(owner), ORIGIN, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let read = consent(&api(AUTHORIZE).await, None);
+    let (status, first) = connect(&host, AUTHORIZE, read, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let id = first["account"]["id"].as_str().unwrap();
+    let team = json!({"id": id, "label": "Team"});
+    let publishing = "/api/apps/chat/accounts/publishing";
+    let check = async |account: &Value, post: &Value| {
+        assert_eq!(api("/api/accounts").await, json!([account]));
+        assert_eq!(api("/api/apps/chat/accounts/slack").await, team);
+        assert_eq!(&api(publishing).await, post);
+        assert_eq!(api("/api/apps/chat/accounts/reactions").await, Value::Null);
+    };
+    assert_eq!(first["account"]["grants"].as_array().unwrap().len(), 1);
+    check(&first["account"], &Value::Null).await;
+
+    let post = "/api/apps/chat/accounts/publishing/authorize";
+    let alone = consent(&api(post).await, Some(id));
+    let (status, error) = connect(&host, post, alone, "ok").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("additional permissions")
+    );
+    check(&first["account"], &Value::Null).await;
+
+    let review = api(&format!("{post}?include=slack")).await;
+    let mut expand = consent(&review, Some(id));
+    expand["include"] = json!(["slack"]);
+    let mut other = expand.clone();
+    other["client"]["client_id"] = json!("another-client");
+    let (status, error) = host.post(post, owner, other).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    for (scenario, expected) in [
+        ("missing_scope", StatusCode::BAD_REQUEST),
+        ("partial_scope", StatusCode::BAD_REQUEST),
+        ("excess_scope", StatusCode::BAD_REQUEST),
+        ("different_identity", StatusCode::CONFLICT),
+    ] {
+        let (status, error) = connect(&host, post, expand.clone(), scenario).await;
+        assert_eq!(status, expected, "{scenario}: {error}");
+        check(&first["account"], &Value::Null).await;
+    }
+    let (status, saved) = connect(&host, post, expand, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["account"]["id"], id);
+    assert_eq!(saved["account"]["grants"].as_array().unwrap().len(), 2);
+    check(&saved["account"], &team).await;
+
+    let unlink = json!({"account": null, "expected_link": id, "version": review["version"]});
+    let (status, result) = host
+        .request(Method::PUT, publishing, Some(owner), ORIGIN, unlink)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{result}");
+    let mut renew = consent(&api(PUBLISH).await, Some(id));
+    renew["include"] = json!(["publishing"]);
+    let (status, renewed) = connect(&host, AUTHORIZE, renew, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    check(&saved["account"], &Value::Null).await;
+}

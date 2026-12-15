@@ -21,6 +21,7 @@ CUSTOM_USERS = {}
 CUSTOM_SCOPES = {}
 CUSTOM_CREDENTIALS = {}
 REGISTERED_CUSTOM_CLIENTS = {}
+SLACK_INSTALLATIONS = {}
 REQUESTS = {
     "authorization_code": 0, "refresh_token": 0, "redirect_followed": 0,
     "waiting": 0,
@@ -132,16 +133,22 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({})
                 return
             try:
-                assert url.path == "/authorize/custom"
+                slack = url.path == "/oauth/v2/authorize"
+                assert slack or url.path == "/authorize/custom"
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 client = query["client_id"]
-                assert client in {"custom-client", "public-custom", "shared-client"} or client in REGISTERED_CUSTOM_CLIENTS
+                if slack:
+                    assert self.headers["Host"] == "slack.com" and client == "fixture"
+                else:
+                    assert client in {"custom-client", "public-custom", "shared-client"} or client in REGISTERED_CUSTOM_CLIENTS
                 assert re.fullmatch(r"https://runtap\.test/api/provider-oauth/custom/callback/[a-f0-9]{64}", query["redirect_uri"])
                 if client in REGISTERED_CUSTOM_CLIENTS:
                     assert query["redirect_uri"] == REGISTERED_CUSTOM_CLIENTS[client]
                     assert query["resource"] == f"https://{self.headers['Host']}"
                 assert query["response_type"] == "code"
-                if query.get("scenario") in {"implicit", "implicit_named"}:
+                if slack:
+                    assert query["scope"] and "user_scope" not in query
+                elif query.get("scenario") in {"implicit", "implicit_named"}:
                     assert "scope" not in query
                 else:
                     assert query["scope"] in {READ_SCOPE, WRITE_SCOPE, OFFLINE_WRITE_SCOPE}
@@ -149,7 +156,10 @@ class Provider(BaseHTTPRequestHandler):
                 assert len(query["code_challenge"]) == 43
                 code = secrets.token_urlsafe(27)
                 CODES[code] = query
-                self.reply({"state": query["state"], "code": code, "iss": f"https://{self.headers['Host']}/tenant"})
+                response = {"state": query["state"], "code": code}
+                if not slack:
+                    response["iss"] = f"https://{self.headers['Host']}/tenant"
+                self.reply(response)
             except (AssertionError, KeyError, ValueError):
                 self.reply({"error": "invalid_request"}, 400)
 
@@ -296,7 +306,8 @@ class Provider(BaseHTTPRequestHandler):
                 self.reply({})
                 return
             try:
-                assert self.path == "/token/custom"
+                slack = self.path == "/api/oauth.v2.access"
+                assert slack or self.path == "/token/custom"
                 content_type = self.headers["Content-Type"]
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 if content_type == "application/json":
@@ -305,11 +316,17 @@ class Provider(BaseHTTPRequestHandler):
                     assert content_type == "application/x-www-form-urlencoded"
                     form = {key: values[0] for key, values in parse_qs(body.decode()).items()}
                 authorization = self.headers.get("Authorization", "")
+                if slack:
+                    assert self.headers["Host"] == "slack.com" and authorization
+                    assert form["grant_type"] == "authorization_code"
+                    assert content_type == "application/x-www-form-urlencoded"
                 if authorization:
                     assert "client_id" not in form and "client_secret" not in form
                     assert authorization.startswith("Basic ")
                     client, secret = base64.b64decode(authorization[6:], validate=True).decode().split(":", 1)
-                    if client == "shared-client":
+                    if slack:
+                        assert (client, secret) == ("fixture", "fixture")
+                    elif client == "shared-client":
                         if secret != SHARED_SECRET:
                             self.reply({"error":"invalid_client"}, 401)
                             return
@@ -338,6 +355,9 @@ class Provider(BaseHTTPRequestHandler):
                     assert form["redirect_uri"] == auth["redirect_uri"]
                     challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
                     assert challenge == auth["code_challenge"]
+                    if slack:
+                        self.issue_slack(auth)
+                        return
                     if auth.get("access_type") == "offline":
                         assert content_type == "application/json"
                         assert self.headers["API-Version"] == "1"
@@ -378,6 +398,23 @@ class Provider(BaseHTTPRequestHandler):
                 self.issue(scenario, "renewed", 3600, client, CUSTOM_SCOPES[f"Bearer {access}"])
             except (AssertionError, KeyError, ValueError):
                 self.reply({"error": "invalid_grant"}, 400)
+
+    def issue_slack(self, auth):
+        scenario = auth["scenario"]
+        team = "T2" if scenario == "different_identity" else "T1"
+        installed = SLACK_INSTALLATIONS.setdefault((team, auth["client_id"]), set())
+        granted = installed.union(auth["scope"].split(","))
+        if scenario == "partial_scope":
+            granted.discard("chat:write")
+        elif scenario == "excess_scope":
+            granted.add("reactions:write")
+        elif scenario == "ok":
+            installed.update(granted)
+        tokens = {"ok": True, "token_type": "bot", "team": {"id": team},
+                  "access_token": "fixture-slack-" + secrets.token_urlsafe(18)}
+        if scenario != "missing_scope":
+            tokens["scope"] = ",".join(sorted(granted))
+        self.reply(tokens)
 
     def issue(self, scenario, stage, expire, client, scope):
         if scope == OFFLINE_WRITE_SCOPE:

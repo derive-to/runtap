@@ -1965,6 +1965,15 @@ impl ApplicationContext {
                         approved_binding.as_deref(),
                     )
                     .await?;
+                let tool = || match self.authority {
+                    ExecutionAuthority::Active => {
+                        self.manifest.tools.iter().find(|t| t.name == self.tool)
+                    }
+                    _ => None,
+                };
+                if !selected.allows_request(account, tool, url.as_str(), &init) {
+                    return Err(InvocationError::Forbidden);
+                }
                 self.track_accounts(&slot_requirement, std::slice::from_ref(&selected.id))?;
                 (
                     &account.origin,

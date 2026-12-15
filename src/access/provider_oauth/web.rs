@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::Html,
     routing::{get, patch},
@@ -131,12 +131,25 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct Purposes {
+    include: Option<String>,
+}
+
 async fn options(
     State(state): State<HostState>,
     actor: Principal,
     Path((app, slot)): Path<(String, String)>,
+    Query(query): Query<Purposes>,
 ) -> Reply<Json<custom::Options>> {
-    Ok(Json(custom::options(&state, &actor, &app, &slot).await?))
+    let include = query
+        .include
+        .as_deref()
+        .into_iter()
+        .flat_map(|names| names.split(','));
+    Ok(Json(
+        custom::options(&state, &actor, &app, &slot, include).await?,
+    ))
 }
 
 async fn start_custom(
