@@ -12,7 +12,7 @@ const SHARED: &str = r#"
 fn slack_source(slots: &str) -> String {
     [
         r#"
-        import { defineApp, workflow, type AccountHealthContext } from "@runtap/sdk";
+        import { defineApp, webhook, workflow, type AccountHealthContext } from "@runtap/sdk";
 
         function bot(
             purpose: string, scopes: string[], origin = "https://slack.com",
@@ -43,6 +43,16 @@ fn slack_source(slots: &str) -> String {
         "#,
         slots,
         r#"
+            },
+            webhooks: {
+                messages: webhook({
+                    account: "slack",
+                    config: {type:"object", properties:{channel:{type:"string"}}, required:["channel"]},
+                    state: {type:"null"},
+                    setup: {signingSecret:"provider", instructions:"Enter the signing secret."},
+                    verify: ({request, secret}) => request.headers.get("x-fixture") === secret,
+                    handle: async (_, {config}) => new Response(config.channel),
+                }),
             },
             workflows: {
                 watch: workflow({input:{type:"object"}}, async ({step}) =>
@@ -314,6 +324,38 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         StatusCode::BAD_REQUEST
     );
     assert_eq!(api("/api/apps/chat/accounts/slack").await["id"], id);
+    let hooks = "/api/apps/chat/managed-webhooks";
+    let (status, hook) = host
+        .post(
+            hooks,
+            owner,
+            json!({"name":"messages","config":{"channel":"C1"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{hook}");
+    let control = format!("{hooks}/{}", hook["id"].as_str().unwrap());
+    let (status, active) = host
+        .post(
+            &format!("{control}/setup"),
+            owner,
+            json!({
+                "action":"finish", "confirmed":true, "secret":"test-only", "state":null
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    assert_eq!(active["status"], "active");
+    let callback = Url::parse(active["callback"].as_str().unwrap()).unwrap();
+    let deliver = async || {
+        host.send(
+            Request::post(callback.path()).header("x-fixture", "test-only"),
+            None,
+            ORIGIN,
+            json!({}),
+        )
+        .await
+    };
+    assert_eq!(deliver().await, (StatusCode::OK, json!("C1")));
     let before = api("/api/accounts").await;
     host.accounts
         .db()
@@ -337,6 +379,8 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
     assert_eq!(api("/api/accounts").await, before);
     assert_eq!(api("/api/apps/chat/accounts/slack").await["id"], id);
     read_channels(&host, "chat", owner).await;
+    assert_eq!(deliver().await, (StatusCode::OK, json!("C1")));
+    assert_eq!(api(&control).await["status"], "active");
     let (status, result) = connect(&host, AUTHORIZE, switch, "ok").await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_ne!(result["account"]["id"], id);
@@ -345,6 +389,8 @@ async fn independent_bots_on_the_same_team_can_renew_and_switch_without_downtime
         result["account"]["id"]
     );
     assert_eq!(api("/api/apps/chat/accounts/publishing").await["id"], id);
+    assert_eq!(api(&control).await["status"], "removal_required");
+    assert_eq!(deliver().await.0, StatusCode::GONE);
 }
 
 #[tokio::test]

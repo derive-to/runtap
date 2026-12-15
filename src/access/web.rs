@@ -275,10 +275,12 @@ async fn link(
                 })
             })
     });
-    if changing && eligible {
-        crate::jobs::managed_hooks::web::before_unlink(&state, &actor, &id, &slot).await;
-    }
-    let saved = save();
+    let saved = if changing && eligible {
+        crate::jobs::managed_hooks::web::change_link(&state, &actor, &id, &slot, async { save() })
+            .await
+    } else {
+        save()
+    };
     if saved.is_ok() && next.is_some() || saved.is_err() && changing && eligible && linked.is_some()
     {
         tokio::spawn(crate::jobs::managed_hooks::web::after_link(

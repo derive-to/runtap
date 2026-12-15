@@ -739,7 +739,7 @@ impl ProviderOAuth {
             )
         };
         let account = if replacing {
-            use crate::jobs::managed_hooks::web::{after_link, before_unlink};
+            use crate::jobs::managed_hooks::web::{after_link, change_link};
             drop(_permit);
             drop(_operation);
             let _change = state.lock_app_lifecycle(&pending.app).await;
@@ -756,9 +756,11 @@ impl ProviderOAuth {
             {
                 return Err(Error::ConfigurationChanged);
             }
-            before_unlink(state, actor, &pending.app, &pending.slot).await;
-            let _operation = self.lock_consent(&flow.target).await?;
-            let saved = save();
+            let saved = change_link(state, actor, &pending.app, &pending.slot, async {
+                let _operation = self.lock_consent(&flow.target).await?;
+                save()
+            })
+            .await;
             tokio::spawn(after_link(
                 state.clone(),
                 actor.clone(),
