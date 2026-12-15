@@ -36,7 +36,7 @@
     }
   }
 
-  onMount(() => { void load(); });
+  onMount(() => { if (guide) void load(); });
 
   async function remove(client: ProviderClient) {
     if (removing || !confirm("Remove " + client.label + "? New connections and reconnections will stop. Existing accounts still use the original credentials until you retire them at the provider.")) return;
@@ -75,8 +75,12 @@
 {:else if guide}
   {#if ready}{@render form()}{:else}<p role="status">Loading provider setup…</p>{/if}
 {:else}
-  <details id="provider-client-settings" open={location.hash === "#provider-client-settings"} class="border-t pt-2">
+  <details id="provider-client-settings" open={location.hash === "#provider-client-settings"}
+    ontoggle={event => { if (event.currentTarget.open && !ready) void load(); }} class="border-t pt-2">
     <summary>{heading}</summary>
+    {#if !ready}
+      <p role="status">Loading provider setup…</p>
+    {:else}
     {#if session.operator}
       <p class="text-sm text-muted-foreground">Start from an integration to use its settings. You can also register a provider manually.</p>
     {/if}
@@ -113,5 +117,6 @@
       {#if open}{@render form()}{/if}
     </details>
     <p role="status" class="text-sm empty:hidden">{status}</p>
+    {/if}
   </details>
 {/if}

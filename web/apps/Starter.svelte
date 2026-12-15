@@ -58,6 +58,16 @@
 <section class="welcome grid gap-6" aria-labelledby="starter-title">
   <div class="grid items-center gap-5 min-[1100px]:grid-cols-2 min-[1100px]:gap-10">
     <div class="min-w-0 space-y-3">
+      {#if authorized === "loading"}
+        <div role="status" aria-label="Checking agent access" class="space-y-3">
+          <div class="flex h-8 items-center"><span class="h-5 w-48 rounded bg-muted"></span></div>
+          <div class="grid h-[2lh] max-w-md content-around text-sm leading-relaxed">
+            <span class="h-2.5 w-11/12 rounded bg-muted"></span>
+            <span class="h-2.5 w-2/3 rounded bg-muted"></span>
+          </div>
+          <div class="h-(--control) w-40 rounded-md bg-muted"></div>
+        </div>
+      {:else}
       <h2 id="starter-title" class="text-2xl font-semibold tracking-tight">{installed.length ? "Your integrations" : authorized === true ? "What’s next?" : "Start with your agent"}</h2>
       <p class="max-w-md leading-relaxed text-muted-foreground">
         {#if installed.length}
@@ -77,9 +87,7 @@
           Ask your agent to use integrations, build apps and schedule work. You control access.
         {/if}
       </p>
-      {#if authorized === "loading"}
-        <div class="h-(--control) w-40 animate-pulse rounded-md bg-muted" role="status" aria-label="Checking agent access"></div>
-      {:else if authorized === "unavailable"}
+      {#if authorized === "unavailable"}
         <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
       {:else if authorized}
         <div class="actions">
@@ -88,6 +96,7 @@
         </div>
       {:else}
         <Button href="/connection">Connect an agent <ArrowRight/></Button>
+      {/if}
       {/if}
     </div>
     {#if installed.length}

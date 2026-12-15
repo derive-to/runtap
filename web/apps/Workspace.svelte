@@ -23,7 +23,8 @@
   let manifest = $state<Manifest>();
   let loadError = $state(false);
   const switchLabel = $derived(app.integration ? "Switch integration" : "Switch app");
-  const title = $derived(app.name ?? manifest?.name ?? app.id);
+  const resolving = $derived(app.active && !manifest && !loadError);
+  const title = $derived(app.name ?? manifest?.name ?? (resolving ? "" : app.id));
   const handoff = $derived(requestedPane === "access" && !!(purpose || requestedTool));
   const version = $derived(app.active?.digest);
   let toolVersion = $state<{manifest: Manifest; initial: string}>();
@@ -108,8 +109,10 @@
   <div class="app-heading">
     <div class="switcher relative flex min-h-(--control) min-w-0 items-center gap-2 rounded-md focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 [&_[data-slot=native-select-wrapper]]:absolute [&_[data-slot=native-select-wrapper]]:inset-0 [&_[data-slot=native-select-wrapper]]:opacity-0 [&_select]:h-full">
       <Mark {entry} compact app={!app.integration}/>
-      <h2 id="app-detail-title" class="text-xl font-semibold tracking-tight" tabindex="-1">{title}</h2>
-      {#if title.toLowerCase().replace(/ +/g, "-") !== app.id}<small>{app.id}</small>{/if}
+      <h2 id="app-detail-title" class="text-xl font-semibold tracking-tight" tabindex="-1">
+        {#if title}{title}{:else}<span class="block h-5 w-28 rounded bg-muted" role="status" aria-label="Loading app…"></span>{/if}
+      </h2>
+      {#if title && title.toLowerCase().replace(/ +/g, "-") !== app.id}<small>{app.id}</small>{/if}
       {#if apps.length > 1}
         <ChevronsUpDown class="text-muted-foreground" size={16}/>
         <NativeSelect aria-label={switchLabel} title={switchLabel} value={app.id} onchange={event => onOpen(event.currentTarget.value)}>
@@ -120,10 +123,10 @@
       {/if}
     </div>
     {#if !app.integration || !app.active}<Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
-    {#if app.active && !session.user?.restoring && (!handoff || manifest?.page)}
+    {#if app.active && !session.user?.restoring && (!handoff || app.page)}
       <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
         {#if !handoff}<Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
-        {#if manifest?.page}
+        {#if app.page}
           <Button id="open-app-page" href={appPageUrl(app.id)}>Open app page <ArrowUpRight size={15}/></Button>
         {/if}
       </div>
@@ -138,54 +141,71 @@
     {/each}
   </div>
   {#if loadError}<Button variant="outline" type="button" onclick={() => loadManifest()}>Retry app lookup</Button>{/if}
-  {#if !loadError && app.active && !manifest && (pane === "access" || pane === "runs" || (pane === "tools" && !toolVersion))}
-    <LoadingRows label={pane === "access" ? "Loading accounts…" : pane === "runs" ? "Loading runs…" : "Loading tools…"}/>
-  {/if}
-  {#if toolVersion}
-    <div hidden={pane !== "tools"}>
-      {#if stale}
-        <p role="status">A new version is active. Reload tools to use it. This clears all tool drafts and the current result.</p>
-        <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
+  {#if pane === "tools" || toolVersion}
+    {#await import("./Tools.svelte")}
+      <LoadingRows label="Loading tools…"/>
+    {:then { default: Tools }}
+      {#if toolVersion}
+        <div hidden={pane !== "tools"}>
+          {#if stale}
+            <p role="status">A new version is active. Reload tools to use it. This clears all tool drafts and the current result.</p>
+            <Button variant="outline" disabled={!manifest} onclick={() => { touched = false; toolVersion = undefined; }}>Reload tools</Button>
+          {/if}
+          {#if requestedTool && !toolVersion.manifest.tools.some(tool => tool.name === requestedTool)}
+            <p role="status">This tool is unavailable in the installed version.</p>
+            {#if toolVersion.manifest.tools.length}
+              <Button variant="outline" onclick={() => explore("")}>Browse tools</Button>
+            {/if}
+          {:else}
+            {#key toolVersion.manifest.digest}
+              <Tools {app} selected={requestedTool || toolVersion.initial} onSelect={explore}
+                connections={stale ? undefined : manifest?.connections} onAccess={access ? connect : undefined}
+                manifest={toolVersion.manifest} stale={!!stale} onTouch={() => touched = true}
+                {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
+            {/key}
+          {/if}
+        </div>
+      {:else if !loadError}
+        <LoadingRows label="Loading tools…"/>
       {/if}
-      {#if requestedTool && !toolVersion.manifest.tools.some(tool => tool.name === requestedTool)}
-        <p role="status">This tool is unavailable in the installed version.</p>
-        {#if toolVersion.manifest.tools.length}
-          <Button variant="outline" onclick={() => explore("")}>Browse tools</Button>
-        {/if}
-      {:else}
-        {#key toolVersion.manifest.digest}
-          {#await import("./Tools.svelte") then { default: Tools }}
-            <Tools {app} selected={requestedTool || toolVersion.initial} onSelect={explore}
-              connections={stale ? undefined : manifest?.connections} onAccess={access ? connect : undefined}
-              manifest={toolVersion.manifest} stale={!!stale} onTouch={() => touched = true}
-              {expandSchedule} {onScheduled} onPermissionError={refreshPermissions} />
-          {/await}
-        {/key}
-      {/if}
-    </div>
+    {/await}
   {/if}
-  {#if pane === "runs" && manifest}
+  {#if pane === "runs"}
     {@const target = workflowTarget()}
     {#if target}
-      {#await import("../runs/Authored.svelte") then { default: Authored }}
-        <Authored {app} {target} onPermissionError={refreshPermissions}/>
+      {#await import("../runs/Authored.svelte")}
+        <LoadingRows label="Loading runs…"/>
+      {:then { default: Authored }}
+        {#if manifest}<Authored {app} {target} onPermissionError={refreshPermissions}/>{:else if !loadError}<LoadingRows label="Loading runs…"/>{/if}
       {/await}
     {:else}
-      {#await import("../runs/Runs.svelte") then { default: Runs }}
-        <Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />
+      {#await import("../runs/Runs.svelte")}
+        <LoadingRows label="Loading runs…"/>
+      {:then { default: Runs }}
+        {#if manifest}<Runs {app} {manifest} {onSchedule} onPermissionError={refreshPermissions} />{:else if !loadError}<LoadingRows label="Loading runs…"/>{/if}
       {/await}
     {/if}
-  {:else if pane === "access" && (manifest || !version)}
-    {#await import("./Access.svelte") then { default: Access }}
-      <Access {app} {manifest} {resumed} {requestedTool} selected={purpose} onSelect={connect}
-        onReset={browseAccounts} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={loadManifest} onError={failure} />
+  {:else if pane === "access"}
+    {#await import("./Access.svelte")}
+      <LoadingRows label="Loading accounts…"/>
+    {:then { default: Access }}
+      {#if !version || manifest}
+        <Access {app} {manifest} {resumed} {requestedTool} selected={purpose} onSelect={connect}
+          onReset={browseAccounts} setup={entry?.release === app.catalog?.release ? entry?.setup : undefined} onExplore={touched ? undefined : explore} onChanged={loadManifest} onError={failure} />
+      {:else if !loadError}
+        <LoadingRows label="Loading accounts…"/>
+      {/if}
     {/await}
   {:else if pane === "deployments"}
-    {#await import("./Deployments.svelte") then { default: Deployments }}
+    {#await import("./Deployments.svelte")}
+      <LoadingRows label="Loading deployments…"/>
+    {:then { default: Deployments }}
       <Deployments {app} {onOpen} {onRefresh} onError={failure} />
     {/await}
   {:else if pane === "settings"}
-    {#await import("./Settings.svelte") then { default: Settings }}
+    {#await import("./Settings.svelte")}
+      <LoadingRows label="Loading settings…"/>
+    {:then { default: Settings }}
       <Settings {app} {onRefresh} {onRemove} onError={failure} />
     {/await}
   {/if}

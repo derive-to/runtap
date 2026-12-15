@@ -31,7 +31,14 @@
 </script>
 
 {#await suggestion}
-  <p class="muted" role="status">Loading sample app…</p>
+  <Card role="status" aria-label="Loading sample app…" class="flex flex-wrap items-center gap-3 shadow-none">
+    <span class="size-9 rounded-md bg-muted"></span>
+    <div class="grid h-12 flex-[1_1_12rem] content-around max-sm:h-17">
+      <span class="h-3 w-1/3 rounded bg-muted"></span>
+      <span class="h-2.5 w-2/3 rounded bg-muted"></span>
+    </div>
+    <span class="h-(--control) w-28 rounded-md bg-muted max-sm:w-full"></span>
+  </Card>
 {:then starter}
   {#if starter}
     <Card as="section" aria-label="Sample app" class="flex flex-wrap items-center gap-3 shadow-none">

@@ -31,6 +31,7 @@
   let pane = $state(params.get("view") ?? (params.has("run") ? "runs" : ""));
   let expandSchedule = $state(false);
   let creating = $state(false);
+  let showOptions = $state(false);
   const filters = listFilters();
   let newId = $state("");
   let resumed = $state(0);
@@ -206,7 +207,7 @@
 {#snippet unavailableMessage(item: UnavailableApp)}
   <bdi>{item.name ? item.name + " (" + item.id + ")" : item.id}</bdi> is temporarily unavailable.
 {/snippet}
-<section id="apps" class:apps-layout={!!app || (!!selected && !apps && !initialFailure)} class:directory={!selected} aria-labelledby="heading">
+<section id="apps" class:apps-layout={!!app || (!apps && !initialFailure)} class:directory={!selected} aria-labelledby="heading">
   {#if !apps}
     {#if initialFailure}
       <div role="alert" class="stack justify-items-start">
@@ -273,12 +274,12 @@
       {/each}
     </ul>
     {#if filters.text && !visibleApps.length && !visibleUnavailable.length}<p role="status">No matching apps. <Button variant="ghost" onclick={() => filters.text = ""}>Clear search</Button></p>{/if}
-    <details id="create-app-options" class="group w-full max-w-sm">
+    <details id="create-app-options" class="group w-full max-w-sm" bind:open={showOptions}>
       <summary class="px-2 text-muted-foreground hover:bg-accent hover:text-foreground before:hidden"><Plus size={16} class="transition-transform group-open:rotate-45"/>New app</summary>
       <div class="my-3 rounded-lg bg-muted/60 p-4">
         <AgentTask title="Build with your agent" task="Help me build a private app in Runtap. Ask what I need, check for existing tools, then show me the plan and permissions before deploying."/>
       </div>
-      {#if !appCount && apps.length}<Sample/>{/if}
+      {#if showOptions && !appCount && apps.length}<Sample/>{/if}
       <form id="create-app" method="post" onsubmit={create} aria-labelledby="git-title">
         <div class="space-y-1">
           <h3 id="git-title" class="text-sm">Deploy from Git</h3>
