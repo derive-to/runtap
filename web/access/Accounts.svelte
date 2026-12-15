@@ -1,35 +1,17 @@
 <script lang="ts">
   import Label from "../ui/label.svelte";
-  import { Plus } from "@lucide/svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
   import Input from "../ui/input.svelte";
-  import LoadingRows from "../ui/LoadingRows.svelte";
   import { onMount } from "svelte";
-  import { api, appPageUrl, appUrl, RequestError } from "../api";
+  import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
   import RemoteConnectors from "./RemoteConnectors.svelte";
-  import { accountNames, connectionLabel, type Account } from "../apps/account";
-  import { installationStatus, localCatalog, type InstallationEntry } from "../catalog/installed.svelte";
-  import Mark from "../catalog/Mark.svelte";
+  import { accountNames, type Account } from "../apps/account";
   import AccountEditor from "./AccountEditor.svelte";
-  import { grantName, grantReference, accessByApp, type Grant } from "./client-scope";
 
-  let apps = $state<InstallationEntry[] | null>();
-  const { installed: available, warning } = $derived(installationStatus(apps ?? []));
-  const entryFor = localCatalog(() => available);
-  let grants = $state<Grant[] | null>();
-  const access = $derived(accessByApp(grants ?? []));
-  const installed = $derived(new Map(available.map(app => [app.id, app])));
-  const listed = $derived(new Set([
-    ...available.filter(app => app.integration || app.connection?.total).map(app => app.id),
-    ...access.keys(),
-  ]));
-
-  const integrations = $derived([...listed].filter(id => installed.get(id)?.integration));
-  const otherAccess = $derived([...listed].filter(id => !installed.get(id)?.integration));
-
+  let { refresh, empty }: { refresh: () => Promise<void>; empty: boolean } = $props();
   let editor: AccountEditor;
   let accounts = $state<Account[]>([]);
   const display = $derived(accountNames(accounts));
@@ -58,36 +40,13 @@
     }
   }
 
-  let reading: AbortController | undefined;
-  async function loadAccess() {
-    reading?.abort();
-    const request = reading = new AbortController();
-    const stop = AbortSignal.any([signal, request.signal]);
-    const deadline = AbortSignal.any([stop, AbortSignal.timeout(15000)]);
-    async function read<T>(path: string) {
-      try {
-        return await api<T[]>(path, "GET", undefined, deadline);
-      } catch (error) {
-        if (!stop.aborted && error instanceof RequestError && error.status === 401) fail(error);
-        return null;
-      }
-    }
-    const [nextApps, nextGrants] = await Promise.all([
-      read<InstallationEntry>("/api/apps?connections=true"),
-      read<Grant>("/api/mcp/grants"),
-    ]);
-    if (stop.aborted) return;
-    apps = nextApps;
-    grants = nextGrants;
-  }
-
   async function reload() {
-    await Promise.all([load(), loadAccess()]);
+    await Promise.all([load(), refresh()]);
   }
 
   onMount(() => {
-    void reload().catch(fail);
-    const refresh = () => { if (!document.hidden) void reload().catch(fail); };
+    void load().catch(fail);
+    const refresh = () => { if (!document.hidden) void load().catch(fail); };
     document.addEventListener("visibilitychange", refresh);
     return () => document.removeEventListener("visibilitychange", refresh);
   });
@@ -109,81 +68,8 @@
 </script>
 
 <AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
-<section id="accounts" class="stack">
-  {#if apps === null || grants === null}
-    <div role="alert">
-      {apps === null ? "Integration details unavailable." : ""}
-      {grants === null ? "Agent access unavailable." : ""}
-      <Button variant="outline" onclick={loadAccess}>Retry loading access</Button>
-    </div>
-  {/if}
-  {#snippet rows(ids: string[], label: string)}
-    <ul class="record-list" aria-label={label}>
-      {#each ids as id (id)}
-        {@const app = installed.get(id)}
-        {@const entry = app && entryFor(app)}
-        {@const title = app?.name || entry?.title || id}
-        {@const connection = app?.connection}
-        {@const agents = access.get(id)}
-        <li>
-          <div class="section-heading">
-            {#if app?.integration}
-              <a class="row min-h-11 font-medium" href={appUrl(id)} aria-describedby="installed-integrations">
-                <Mark {entry} compact/>
-                <bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}
-              </a>
-            {:else}
-              <strong><bdi>{title}</bdi>{#if title.toLowerCase() !== id}<small>· {id}</small>{/if}</strong>
-            {/if}
-            {#if connection?.total}
-              <Button variant="outline" size="sm" href={appUrl(id) + "&view=access"}>{connectionLabel(connection)}</Button>
-            {:else if app?.integration}
-              <Button variant="outline" size="sm" href={appUrl(id)}>View tools</Button>
-            {:else if app}
-              <Button variant="outline" size="sm" href={app.page && !session.user?.restoring ? appPageUrl(id) : appUrl(id)}>Open app</Button>
-            {/if}
-          </div>
-          {#each agents ?? [] as [grant, scopes] (grant.id)}
-            {@const reference = grantReference(grant, grants ?? [])}
-            <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
-              <span><bdi>{grantName(grant)}</bdi>
-                {#if reference}<small>· {reference}</small>{/if}
-              </span>
-              <span class="font-normal text-muted-foreground">{scopes.join(", ")}</span>
-            </a>
-          {:else}
-            {#if grants === null}<small>Access unknown</small>{:else if access.size}<small>No active agent grants</small>{/if}
-          {/each}
-        </li>
-      {/each}
-    </ul>
-  {/snippet}
-  <Card as="section">
-    <div class="section-heading">
-      <h2 id="installed-integrations">Installed integrations</h2>
-      <Button variant="outline" size="sm" href="/catalog"><Plus/>{session.user?.catalog ? "Add integration" : "Browse catalog"}</Button>
-    </div>
-    {#if warning}
-      <p class="wrap-anywhere text-sm" role="status">{warning} <Button size="sm" variant="link" onclick={() => loadAccess()}>Retry</Button></p>
-    {/if}
-    {#if access.size}<p class="muted">Select an agent to review its permissions. Connecting an account doesn’t grant agent access.</p>{/if}
-    {#if apps === undefined}
-      <LoadingRows label="Loading integrations…"/>
-    {:else if integrations.length}
-      {@render rows(integrations, "Installed integrations")}
-      {#if grants && !access.size && !warning}<small class="block">No active agent grants for these integrations.</small>{/if}
-    {:else if apps && !warning}
-      <p class="muted">No integrations installed.</p>
-    {/if}
-  </Card>
-  {#if otherAccess.length}
-    {@const label = apps ? "App access" : "Agent access"}
-    <Card as="section">
-      <h2>{label}</h2>
-      {@render rows(otherAccess, label)}
-    </Card>
-  {/if}
-  {#if unavailable || accounts.length || (apps !== undefined && !listed.size)}
+<section id="saved-accounts" class="stack">
+  {#if unavailable || accounts.length || empty}
   <Card>
     <h2>Connected accounts</h2>
     {#if unavailable}<Button variant="outline" onclick={() => load().catch(fail)}>Retry account lookup</Button>

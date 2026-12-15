@@ -1,6 +1,15 @@
-import type { App } from "./model";
+import type { App, Connection } from "./model";
 
-export type Installation = App & {connection?: {total:number; linked:number; reconnect:number; optional?:boolean}};
+export type Installation = App & {
+  connection?: {total:number; linked:number; reconnect:number; optional?:boolean; tools?: Record<string, Connection>};
+  without_account?: string[];
+};
+
+export function setupAction(connection?: Connection) {
+  if (connection === "connect") return "Connect account";
+  if (connection === "reconnect") return "Fix account access";
+  if (connection === "may_use") return "Check account links";
+}
 
 export function connectionLabel({linked, total, reconnect, optional}: NonNullable<Installation["connection"]>) {
   if (reconnect) return "Fix account access";

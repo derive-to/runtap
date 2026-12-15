@@ -1,7 +1,7 @@
 import { verifyWorkspaceOAuth } from "./workspace-oauth.mjs";
 import { maintainApp } from "./workspace.mjs";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -82,7 +82,8 @@ try {
   assert.ok(names.includes("__runtap.execute"));
   assert.ok(names.includes("__runtap.resume"));
   assert.ok(!names.includes("__runtap.schedule"));
-  const catalog = async query => (await workspace.callTool({ name: "runtap_search", arguments: { query } })).structuredContent.integrations;
+  const discover = async query => (await workspace.callTool({ name: "runtap_search", arguments: { query } })).structuredContent;
+  const catalog = async query => (await discover(query)).integrations;
   const overview = await catalog();
   assert.ok(overview.length && overview.every(entry => entry.description && !entry.tools && !entry.configuration));
   assert.ok((await catalog("ledger")).some(entry => entry.id === "ledger"));
@@ -104,7 +105,7 @@ try {
     search.on("request", req => {
       if (new URL(req.url()).pathname === "/api/catalog") fetches.push(req.url());
     });
-    for (const [query, expected, tool] of [
+    for (const [query, expected, tool, suggestion] of [
       ["Find pull requests", ["github"], "list_pull_requests"],
       ["GitHub review pull requests", ["github"], "list_pull_requests"],
       ["GitHub search issues", ["github"], "search_issues"],
@@ -121,18 +122,59 @@ try {
       ["google-drive export files", ["google-drive"]],
       ["notion search page", ["notion"]],
       ["insert a row", ["postgresql"], "insert_row"],
-      ["hetzner changes", []],
+      ["Team chat", ["discord", "slack", "telegram"], null],
+      ["Developer tools", ["github", "gitlab", "sentry"], null],
+      ["spreadsheets", ["google-sheets"], null],
+      ["Files", ["google-drive"], null],
+      ["Calendars", ["google-calendar"], null],
+      ["Email", ["gmail", "microsoft-365"], null],
+      ["send a Slack message", [], undefined, "slack"],
+      ["update Slack channel", [], undefined, "slack"],
+      ["read Slack channels", [], undefined, "slack"],
+      ["read Slack", [], undefined, "slack"],
+      ["update Airtable table", [], undefined, "airtable"],
+      ["schedule Zoom meetings", [], undefined, "zoom"],
+      ["post a message to Slack", ["slack"], "post_message"],
+      ["Slack update message", ["slack"], "update_message"],
+      ["Airtable update record", ["airtable"], "update_record"],
+      ["Zoom list meetings", ["zoom"], "list_meetings"],
+      ["find a file in Google Drive", [], undefined, "google-drive"],
+      ["delete a Slack workspace", [], undefined, "slack"],
+      ["send to Slack and GitHub", []],
+      ["slack.delete_messages", []],
+      ["hetzner changes", [], undefined, "hetzner"],
       ["github.get_repo", []],
-      ["github releases jobs", []],
-      ["github create pull request", []],
+      ["github releases jobs", [], undefined, "github"],
+      ["github create pull request", [], undefined, "github"],
     ]) {
-      const cli = JSON.parse(execFileSync(binary, ["--profile", profile, "app", "catalog", query]));
+      const { stdout, stderr, status } = spawnSync(binary, ["--profile", profile, "app", "catalog", query], { encoding: "utf8" });
+      assert.equal(status, 0, stderr);
+      const cli = JSON.parse(stdout);
       assert.deepEqual(cli.map(app => app.id), expected, "CLI: " + query);
-      const integrations = await catalog(query);
+      assert.equal(stderr.trim(), suggestion ? `No action matched. Search this catalog for '${suggestion}' to see its tools.` : "");
+      const response = await discover(query);
+      const { integrations } = response;
       assert.deepEqual(integrations.map(app => app.id), expected, "MCP: " + query);
+      assert.deepEqual(response.suggestion, suggestion && { id: suggestion, title: title(suggestion) });
+      if (suggestion) {
+        assert.deepEqual(response.granted, []);
+        assert.deepEqual(response.needs_review, []);
+        assert.deepEqual(response.matches, {});
+        assert.match(response.next, /runtap_search.*suggestion\.id/);
+      }
+      for (const row of integrations.filter(row => row.category)) {
+        assert.deepEqual(row.tools, []);
+        assert.equal(row.request, undefined);
+        assert.equal(row.without_account, undefined);
+        const listing = cli.find(app => app.id === row.id);
+        assert.equal(listing.category, row.category);
+        assert.equal(listing.capabilities, undefined);
+        assert.equal(listing.without_account, undefined);
+      }
       await search.getByLabel("Search catalog").fill(query);
-      const headings = expected.length ? expected.map(title) : ["No apps found"];
+      const headings = expected.length ? expected.map(title) : [suggestion ? "Explore " + title(suggestion) + " actions" : "No apps found"];
       assert.deepEqual(await search.locator("#catalog-list h2").allTextContents(), headings, "Dashboard: " + query);
+      assert.equal(await search.locator(".catalog-item").count(), expected.length);
       assert.equal(await search.getByRole("button", {name:/^Install /}).count(), expected.length);
       if (tool) {
         assert.deepEqual(integrations[0].tools, [tool], "MCP tool: " + query);
@@ -196,7 +238,17 @@ try {
     assert.equal(lookup.alternative.name, "get_public_repository");
     const publicTool = await call("runtap_read", {topic:"app",app:"github",tool:hinted.without_account[0]});
     assert.equal(publicTool.account, "no_account");
+    assert.equal(publicTool.requested_permissions, undefined);
     assert.equal(publicTool.tool.name, lookup.alternative.name);
+    const posting = await call("runtap_read", {topic:"app",app:"slack",tool:"post_message"});
+    assert.equal(posting.tool.approval, true);
+    assert.deepEqual(posting.requested_permissions, {
+      publishing: { access: "shared", purpose: "Post and edit messages", scopes: ["chat:write"] },
+    });
+    const mail = await call("runtap_read", {topic:"app",app:"gmail",tool:"search_messages"});
+    assert.deepEqual(mail.requested_permissions, {
+      google: { access: "personal", purpose: "Read mail", scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"] },
+    });
     const setup = await call("runtap_request", {action:"access",app:"github",tools:lookup.without_account});
     assert.equal(setup.status, "pending");
     const review = (await (await page.request.get(url(setup.request_id))).json()).review;

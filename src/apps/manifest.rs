@@ -60,7 +60,7 @@ pub(crate) struct Connections {
     optional: bool,
     #[serde(skip)]
     pub(crate) bot: Vec<BotPermission>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) tools: BTreeMap<String, Connection>,
     #[serde(skip)]
     pub(crate) replacements: Vec<String>,

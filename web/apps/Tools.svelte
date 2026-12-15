@@ -8,6 +8,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import { api, appPath, errorMessage, RequestError } from "../api";
   import { type App, type Manifest, labelsFor } from "./model";
+  import { setupAction } from "./account";
   import { approvalPath, followApproval, type Review } from "../approval";
   import { ArrowRight, Play, Copy, Check, CircleCheck, LoaderCircle } from "@lucide/svelte";
   import ActionPreview from "../ActionPreview.svelte";
@@ -29,9 +30,7 @@
   } = $props();
   const {tools, digest} = $derived(manifest);
   const connection = $derived(connections?.[selected]);
-  const accountAction = $derived(connection === "connect" ? "Connect account"
-    : connection === "reconnect" ? "Fix account access"
-    : connection === "may_use" ? "Check account links" : undefined);
+  const accountAction = $derived(setupAction(connection));
   let copied = $state(false);
   let error = $state("");
   let announcement = $state("");

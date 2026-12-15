@@ -19,7 +19,7 @@ const pages: Record<string, () => Promise<{ default: Component }>> = {
   "/apps": () => import("./apps/Apps.svelte"),
   "/automations": () => import("./runs/Automations.svelte"),
   "/connection": () => import("./access/Connection.svelte"),
-  "/accounts": () => import("./access/Accounts.svelte"),
+  "/accounts": () => import("./Catalog.svelte"),
   "/catalog": () => import("./Catalog.svelte"),
   "/activity": () => import("./Activity.svelte"),
   "/workspace": () => import("./access/Workspace.svelte"),

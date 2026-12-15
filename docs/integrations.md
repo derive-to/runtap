@@ -1,12 +1,14 @@
 # Install and manage integrations
 
-Open **Connections → Integrations** and choose **Add integration** or
-**Browse catalog**. The standard distribution includes a snapshot of the
-independent catalog. Choose **Sample apps** to try Ledger offline.
-In the standalone runtime, the catalog opens directly to Ledger.
+Open **Connections → Integrations**. Search by service, category, task or
+exact tool name. Try `Team chat` to compare services or `github.get_public_repository`
+to open a specific action. Installed integrations appear first. Choose **Add
+integration** for the full catalog. If your installation only includes sample
+apps, choose **Browse catalog** to try Ledger or load another catalog.
 
-Search for a task like `send email` or an exact tool name. After installing
-an integration, open it in **Connections → Integrations**.
+**Review and install** shows what an integration can do before you install it.
+If only the service matches, choose an action from its list. After installation
+you can run a public action such as **Get public repository** without an account.
 
 - In **Overview**, try a public action or [connect your account](provider-oauth.md).
   If **Account purpose** appears, choose the task you need.
@@ -40,6 +42,8 @@ On the command line, `runtap app catalog` includes the configured catalog and
 sample apps. Try `runtap app catalog "pull requests"` or
 `runtap app inspect github`. Inspect returns the install arguments for the
 reviewed build. For the default catalog, inspect and install infer the feed.
+If only the service matches, the CLI prints a hint to standard error and
+returns an empty list. Search again using the suggested service name.
 Use `--feed local` to explicitly select the packaged catalog. Sample apps
 have a null feed. Use `runtap app inspect ledger` without a feed for Ledger.
 

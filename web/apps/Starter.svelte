@@ -12,7 +12,7 @@
   import { getNavigation } from "../navigation";
   import type { CatalogEntry } from "../Catalog.svelte";
 
-  import { searchCatalog } from "../catalog/search";
+  import { searchCatalog, suggestService } from "../catalog/search";
   import Mark from "../catalog/Mark.svelte";
   import { localCatalog } from "../catalog/installed.svelte";
   import type { App } from "./model";
@@ -141,7 +141,14 @@
                 <ChevronRight class="text-muted-foreground" aria-hidden="true"/>
               </Button>
             {:else}
-              <p role="status" class="py-4 text-muted-foreground">No integrations match. Try a different task.</p>
+              {@const suggestion = suggestService(entries, query)}
+              {#if suggestion}
+                <Button variant="ghost" class="col-span-full justify-start gap-3 px-2" href={"/catalog?" + new URLSearchParams({ q: query })}>
+                  <Mark entry={suggestion} compact/>Explore {suggestion.title} actions <ChevronRight/>
+                </Button>
+              {:else}
+                <p role="status" class="py-4 text-muted-foreground">No integrations match. Try a different task.</p>
+              {/if}
             {/each}
           </div>
         {/if}

@@ -109,6 +109,9 @@ administrator to check what the integration requested.
   **Draft and send mail** linked if you connected both.
 - In Slack, choose **More actions → Unlink account** to unlink the listed
   permissions together. Other apps keep their access.
+- When you unlink the last app from your own account, **Review saved account**
+  lets you check whether to remove it. Close the review to keep the account.
+  If another app links it again, Runtap stops removal from this review.
 - **Remove account** deletes the saved account from Runtap. Open
   **Connections → Integrations → Connected accounts**, choose **Remove account**
   and review the affected apps and schedules before confirming.

@@ -54,6 +54,231 @@ workspace("Icon fallbacks", async ({ page, url, button, install }) => {
   await checkIcon(page.getByRole("link", { name: "Runtap apps" }), 24);
 });
 
+workspace("Find and use an integration from Connections", async ({ page, url, button, capture, install }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  await page.getByRole("link", { name: "Connections", exact: true }).click();
+  const integrations = page.getByRole("link", { name: "Integrations", exact: true });
+  const calls = [];
+  page.on("request", r => {
+    const path = new URL(r.url()).pathname;
+    if (path === "/api/catalog" || path === "/api/apps") calls.push(path);
+  });
+  await integrations.click();
+  const search = page.getByRole("searchbox", { name: "Search catalog" });
+  await search.waitFor();
+  const titles = page.locator("#catalog-list h2");
+  await button("Install GitHub").waitFor();
+  assert.deepEqual((await titles.allTextContents()).slice(0, 3), ["GitHub", "Slack", "Gmail"]);
+  const review = button("Install GitHub");
+  assert.equal((await review.innerText()).trim(), "Review and install");
+  await capture("first-integrations", { fullPage: true });
+  await search.fill("Team chat");
+  assert.deepEqual(await titles.allTextContents(), ["Discord", "Slack", "Telegram"]);
+  assert.deepEqual(calls.sort(), ["/api/apps", "/api/catalog"]);
+  install("github");
+  install("slack");
+  calls.length = 0;
+  await page.reload();
+  const list = page.getByRole("list", { name: "Installed integrations" });
+  const publicRead = list.getByRole("link", { name: "Get public repository", exact: true });
+  await publicRead.waitFor();
+  await page.waitForLoadState("networkidle");
+  await capture("returning-integrations", { fullPage: true });
+  for (const width of [320, 390, 768, 1366]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const row of await list.getByRole("listitem").all()) {
+      const options = await row.locator("summary").boundingBox();
+      const connect = await row.getByRole("link", { name: "Connect account", exact: true }).boundingBox();
+      assert(connect.x + connect.width <= options.x || connect.y >= options.y + options.height,
+        "Install options must not cover the account link at " + width);
+    }
+  }
+  assert.deepEqual(calls.sort(), ["/api/apps", "/api/catalog"]);
+  assert.equal(await list.getByRole("listitem").count(), 2);
+  assert.equal(await button("Install GitHub").count(), 0);
+  await search.fill("Developer tools");
+  assert.equal(await list.getByRole("listitem").count(), 1);
+  assert.equal(await publicRead.count(), 0);
+  await search.fill("github.get_public_repository");
+  await list.getByRole("link", { name: "Get public repository · github" }).waitFor();
+  assert.equal(await list.getByRole("link", { name: "Connect account" }).count(), 0);
+  await search.fill("Files");
+  assert.deepEqual(await titles.allTextContents(), ["Google Drive"]);
+  assert.equal(await list.count(), 0);
+  for (const phrase of ["update Slack channel", "read Slack channels"]) {
+    await search.fill(phrase);
+    await page.getByRole("heading", { name: "Explore Slack actions" }).waitFor();
+    assert.equal(await list.count(), 0);
+    assert.equal(await page.getByRole("link", { name: "Connect account" }).count(), 0);
+  }
+  await search.fill("send a Slack message");
+  await button("Post message").press("Enter");
+  await page.waitForURL(u => u.searchParams.get("tool") === "post_message");
+  await page.getByRole("link", { name: "Integrations", exact: true }).click();
+  await publicRead.press("Enter");
+  assert.equal(await page.getByLabel("Tool", { exact: true }).inputValue(), "get_public_repository");
+  await page.getByRole("textbox", { name: "Repository owner", exact: true }).waitFor();
+});
+
+workspace("Keep a suggested action on the chosen integration", async ({ page, url, button, install, capture }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  install("discord", "slack");
+  install("slack", "team");
+  install("slack", "news");
+  await page.goto(url.origin + "/accounts");
+  const search = page.getByRole("searchbox", { name: "Search catalog" });
+  await search.fill("send a Slack message");
+  await page.getByText("Explore Slack actions").waitFor();
+  await page.getByRole("button", { name: "Post message · news", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Post message · / }).count(), 2);
+  await capture("choose-installation");
+  await button("Post message · team").press("Enter");
+  await page.waitForURL(u => u.searchParams.get("app") === "team" && u.searchParams.get("tool") === "post_message");
+  await page.goto(url.origin + "/accounts");
+  await search.fill("slack.post_message");
+  await page.getByRole("link", { name: "Post message · slack", exact: true }).press("Enter");
+  await page.waitForURL(u => u.searchParams.get("app") === "slack" && u.searchParams.get("tool") === "post_message");
+});
+
+workspace("Keep integration access separate from catalog and grant failures", async ({ page, url, button, install }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  install("github");
+  const unavailable = route => route.fulfill({ status: 503, json: { error: "Try again later." } });
+  const once = { times: 1 };
+  await page.route("**/api/catalog?feed=local", unavailable, once);
+  await page.route("**/api/mcp/grants", unavailable, once);
+  await page.goto(url.origin + "/accounts");
+  const read = page.getByRole("link", { name: "Get public repository", exact: true });
+  await read.waitFor();
+  await page.getByText("Access unknown", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/No active agent grants/).count(), 0);
+  await button("Retry loading access").click();
+  await page.getByText(/No active agent grants/).waitFor();
+  await button("Try again").click();
+  const search = page.getByRole("searchbox", { name: "Search catalog" });
+  await search.fill("Slack");
+  await button("Install Slack").press("Enter");
+  await page.getByText("Full app declaration", { exact: true }).waitFor();
+  await button("Integrations").press("Enter");
+  assert.equal(await search.inputValue(), "Slack");
+  assert(await button("Install Slack").evaluate(el => el === document.activeElement));
+  await page.route("**/api/apps?connections=true", unavailable, once);
+  await page.goto(url.origin + "/catalog?review=slack&tool=post_message");
+  await button("Retry loading access").waitFor();
+  assert.equal(await button("Install Slack").count(), 0);
+  await button("Retry loading access").click();
+  await page.getByText(/Opens Post message after installation/).waitFor();
+  assert.equal(await button("Install Slack").count(), 1);
+});
+
+workspace("Refresh account access even while the catalog is loading", async ({ page, url, api, install, button }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  install("github");
+  await api("accounts", { label: "Example", origin: "https://example.com", token: "fixture" });
+  const catalog = Promise.withResolvers();
+  await page.route("**/api/catalog?feed=local", async route => {
+    await catalog.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await page.goto(url.origin + "/accounts");
+    const read = page.getByRole("link", { name: "Get public repository", exact: true });
+    await read.waitFor();
+    await button("Remove account Example").click();
+    const refresh = page.waitForResponse(response => response.url().endsWith("/api/apps?connections=true"));
+    await button("Remove account").click();
+    assert.equal((await refresh).status(), 200);
+    assert.deepEqual(await api("accounts", undefined, "GET"), []);
+    assert(await read.isVisible());
+  } finally {
+    catalog.resolve();
+  }
+  await page.getByLabel("Install options for GitHub").waitFor();
+});
+
+workspace("Explore a service without guessing a write", async ({ page, url, button, capture }) => {
+  const calls = [];
+  page.on("request", r => {
+    if (r.method() === "POST") calls.push(new URL(r.url()).pathname);
+  });
+  await page.goto(url.href);
+  const starter = page.getByRole("searchbox", { name: "Find an integration" });
+  await starter.fill("send a Slack message");
+  await page.getByRole("link", { name: "Explore Slack actions" }).press("Enter");
+  const search = page.getByRole("searchbox", { name: "Search catalog" });
+  await button("Post message").waitFor();
+  assert.equal(await search.inputValue(), "send a Slack message");
+  calls.length = 0;
+  for (const phrase of ["Slack and GitHub together", "slack.delete_messages", "send to Slackish"]) {
+    await search.fill(phrase);
+    assert.equal(await button("Post message").count(), 0);
+    assert.equal(await button("Install Slack").count(), 0);
+  }
+  await search.fill("delete a Slack workspace");
+  await page.getByRole("heading", { name: "Explore Slack actions" }).waitFor();
+  await page.getByText("No exact match. Choose an action to review it.", { exact: true }).waitFor();
+  assert.equal(await button("Delete workspace").count(), 0);
+  await search.fill("send a Slack message");
+  await capture("choose-slack", { fullPage: true });
+  assert.deepEqual(calls, []);
+  await button("Post message").press("Enter");
+  await page.getByText("Opens Post message after installation. You’ll review the action before it runs.", { exact: true }).waitFor();
+  const chosen = page.getByRole("listitem").filter({ has: page.getByText("For this task") });
+  assert.equal(await chosen.count(), 1);
+  await chosen.getByText("Requests chat:write", { exact: true }).waitFor();
+  assert.deepEqual(calls, ["/api/catalog/inspect"]);
+  await capture("review-slack", { fullPage: true });
+  await button("Install Slack").click();
+  await page.waitForURL(u => u.searchParams.get("tool") === "post_message");
+  assert.deepEqual(calls, ["/api/catalog/inspect", "/api/catalog/install"]);
+  await button("Connect account").click();
+  await page.getByRole("checkbox", { name: "Post and edit messages" }).waitFor();
+  assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 1);
+  assert(await page.getByRole("checkbox", { name: "Post and edit messages" }).isChecked());
+  await page.getByText("Slack requires HTTPS.", { exact: true }).waitFor();
+  await capture("slack-setup", { fullPage: true });
+});
+
+workspace("Review a Gmail search before installing", async ({ page, url, button, capture }) => {
+  await page.goto(url.href);
+  await button("Install Ledger").waitFor();
+  await page.getByRole("link", { name: "Browse catalog" }).click();
+  await page.getByRole("searchbox", { name: "Search catalog" }).fill("search Gmail");
+  await button("Install Gmail").click();
+  await page.getByText("Full app declaration", { exact: true }).waitFor();
+  const install = page.locator("#install-catalog");
+  await page.getByText("Opens Search messages after installation. You decide when to run it.", { exact: true }).waitFor();
+  await install.getByText("11 tools · 3 require approval", { exact: true }).click();
+  await install.getByText("Search messages", { exact: true }).waitFor();
+  await install.getByText("11 tools · 3 require approval", { exact: true }).click();
+  assert.equal(await install.getByText(/^Related domains/).count(), 1);
+  const domains = await install.getByText(/^Related domains/).innerText();
+  for (const host of ["docs", "sheets", "www", "gmail", "openidconnect"]) {
+    assert.ok(domains.includes("https://" + host + ".googleapis.com"));
+  }
+  for (const [purpose, scope] of [
+    ["Read mail", "gmail.readonly"],
+    ["Draft and send mail", "gmail.compose"],
+    ["Change message labels", "gmail.modify"],
+  ]) {
+    const row = install.getByRole("listitem").filter({ has: page.getByText(purpose, { exact: true }) });
+    await row.getByText("Requests https://www.googleapis.com/auth/" + scope + ", openid", { exact: true }).waitFor();
+    assert.equal(await row.getByText("For this task").count(), purpose === "Read mail" ? 1 : 0);
+  }
+  const submit = install.getByRole("button", { name: "Install Gmail" });
+  assert(await submit.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await capture("gmail-review", { fullPage: true });
+  await submit.press("Enter");
+  await page.waitForURL(u => u.searchParams.get("tool") === "search_messages");
+  await button("Connect account").click();
+  assert.equal(await page.getByLabel("Account purpose", { exact: true }).inputValue(), "google");
+  assert.equal(await page.getByLabel("Account purpose", { exact: true }).locator("option:checked").innerText(), "Read mail");
+});
+
 workspace("Find a service", async ({ page, url, button, capture }) => {
   const requests = [];
   page.on("request", (r) => requests.push([r.method(), new URL(r.url()).pathname]));

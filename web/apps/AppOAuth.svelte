@@ -74,6 +74,12 @@
 </script>
 
 <div id="connect-custom-provider" class="grid min-w-0 gap-3 border-t pt-3" inert={pending} aria-busy={pending}>
+  {#if bot && localOwner && options.redirect_uri?.startsWith("http://")}
+    <p role="status" class="rounded-md bg-muted px-3 py-2 text-sm leading-relaxed">
+      <strong>Slack requires HTTPS.</strong> This local address can’t receive Slack sign-ins.
+      Open Slack in a Runtap workspace with HTTPS before entering client details.
+    </p>
+  {/if}
   {#if configuring}
     <h3>Set up {service}</h3>
     {#if setup}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
