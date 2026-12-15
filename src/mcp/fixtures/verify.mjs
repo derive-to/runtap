@@ -532,7 +532,7 @@ async function verifyAccountEditor(redirect) {
   const row = () => browserPage.getByRole("list", { name: "Registered HTTP clients" })
     .getByRole("listitem").filter({ hasText: label });
   const editor = async () => {
-    await browserPage.goto(origin + "/connection");
+    await browserPage.goto(origin + "/agents");
     await row().getByText("Personal accounts", { exact: true }).click();
     const mode = row().getByLabel("Personal account access");
     await mode.waitFor();
@@ -622,7 +622,7 @@ async function verifyAccountEditor(redirect) {
   await checkbox().uncheck();
   await save();
   assert.deepEqual((await settings(client.clientId)).policy, empty);
-  const action = origin + "/connection?grant=" + client.grant.id;
+  const action = origin + "/agents?grant=" + client.grant.id;
   await assert.rejects(call, error => {
     assert.equal(error.data?.reason, "account_outside_connection");
     assert.equal(error.data.action_url, action);
@@ -694,7 +694,7 @@ async function verifyScopeEditor(redirect) {
   const names = async () => (await client.mcp.listTools()).tools.map(entry => entry.name);
   assert.deepEqual(await names(), ["ledger.list", "__runtap.inspect", "__runtap.execute", "__runtap.resume"]);
 
-  await browserPage.goto(origin + "/connection");
+  await browserPage.goto(origin + "/agents");
   const editor = browserPage.locator("#mcp-client-list li", { hasText: name }).locator("details", { hasText: "Tools and events" });
   await editor.getByText("Tools and events", { exact: true }).click();
   const tools = editor.getByLabel("Allowed tools (app.tool, separated by commas)", { exact: true });
@@ -839,7 +839,7 @@ async function verifyRenewal(reader, another) {
   }).then(response => response.json());
   assert.ok(clients.some(client => client.id === another.clientId));
   if (browserPage) {
-    await browserPage.goto(origin + "/connection");
+    await browserPage.goto(origin + "/agents");
     await browserPage.getByRole("button", { name: "Revoke Runtap OAuth removable", exact: true }).click();
     await browserPage.getByText("Client registration and linked grants revoked.").waitFor();
   } else {
@@ -1070,7 +1070,7 @@ async function verifyFutureToolScopes(redirect) {
     app_tools: scope("read_only").app_tools, events: existing.events,
   }, "PUT")).status, 400);
   if (browserPage) {
-    await browserPage.goto(origin + "/connection");
+    await browserPage.goto(origin + "/agents");
     const editor = browserPage.locator("#mcp-client-list li", { hasText: "All-tools connection" })
       .locator("details", { has: browserPage.getByText("Tools and events", { exact: true }) });
     await editor.getByText("Tools and events", { exact: true }).click();

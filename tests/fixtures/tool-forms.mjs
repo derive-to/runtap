@@ -288,42 +288,8 @@ try {
   await page.goBack();
   assert.equal(await activityFilter.inputValue(), "background");
 
-  const remote = {
-    id: "remote_fixture",
-    url: "https://fixture.invalid/mcp",
-    oauth: false,
-    tools: [{
-      name: "echo", description: "Echo remote arguments.", inputSchema: {
-        type: "object", required: ["count"], additionalProperties: false,
-        properties: { count: { title: "Count", type: "integer", default: 0 } },
-      },
-    }],
-  };
-  await page.route("**/api/remote", route => route.fulfill({ json: [remote] }));
-  const remoteResult = { structuredContent: { count: 0 }, total: 42, isError: true, label: "0", enabled: "false", quoted: '"0"' };
-  await page.route("**/api/remote/remote_fixture/tools/echo", route =>
-    route.fulfill({ json: remoteResult }));
-  await page.getByRole("link", { name: "Connections", ...exact }).click();
-  await page.getByRole("link", { name: "Integrations", ...exact }).click();
-  await button(remote.url).click();
-  assert.equal(await field("Count").inputValue(), "0");
-  const remoteCall = page.waitForRequest(request => request.url().endsWith("/remote_fixture/tools/echo"));
-  await button("Run remote tool").click();
-  assert.deepEqual((await remoteCall).postDataJSON(), { count: 0 });
-  const response = page.getByRole("region", { name: "Remote tool result" });
-  await response.getByText("Tool response", exact).waitFor();
-  await response.getByText("42", exact).waitFor();
-  await response.getByText("View details", exact).click();
-  await response.getByText("count", exact).waitFor();
-  await response.getByText("0", exact).waitFor();
-  await response.getByText('"0"', exact).waitFor();
-  await response.getByText('"false"', exact).waitFor();
-  await response.getByText(JSON.stringify(remoteResult.quoted), exact).waitFor();
-  await response.getByText("JSON response", exact).click();
-  assert.deepEqual(JSON.parse(await page.locator("#remote-result").textContent()), remoteResult);
-  await page.locator("#remote-result").getByText(/"count": 0/).waitFor();
   assert.deepEqual(errors, []);
-  console.log(`PASS Chromium ${browser.version()} clean profile at 390px. Authored and deployed a native app, ran and scheduled typed inputs, saw server schema rejection, ran raw JSON fallback, and sent typed arguments to a remote MCP connector API fixture.`);
+  console.log(`PASS Chromium ${browser.version()} clean profile at 390px. Authored and deployed a native app, ran and scheduled typed inputs, saw server schema rejection, and ran raw JSON fallback.`);
 } finally {
   await browser?.close();
   daemon.kill();

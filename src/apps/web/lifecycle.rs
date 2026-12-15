@@ -64,6 +64,8 @@ async fn rename(
                     error.into()
                 }
             })?;
+        state.notify("apps");
+        state.notify(format!("app:{id}"));
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -102,6 +104,8 @@ async fn remove(
             .map_err(|_| ApiError::internal())?;
         state.apps.remove_retired_files(&id)?;
         state.accounts.app_cleanup_done(&id)?;
+        state.notify("apps");
+        state.notify(format!("app:{id}"));
         Ok(Json(Removed { provider_cleanup }))
     })
     .await

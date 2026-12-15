@@ -52,14 +52,13 @@ try {
   await page.getByRole("heading", { name: "Approvals", exact: true }).waitFor();
   await page.getByText("No tool approvals.", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Toggle navigation" }).click();
-  await page.getByRole("link", { name: "Connections", exact: true }).click();
+  await page.getByRole("link", { name: "Agents", exact: true }).click();
   const tokens = page.getByRole("button", { name: "Scoped tokens" });
   await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await tokens.click();
-  const empty = page.locator("#token-setup").getByText("Install tools from the catalog or add a remote connector in Integrations to give a client access to its tools.", { exact: true });
+  const empty = page.locator("#token-setup").getByText("Install tools from the catalog to give a client access to its tools.", { exact: true });
   await empty.waitFor();
   assert.equal(await empty.getByRole("link", { name: "catalog" }).getAttribute("href"), "/catalog");
-  assert.equal(await empty.getByRole("link", { name: "Integrations" }).getAttribute("href"), "/accounts");
   assert.equal(await page.getByRole("button", { name: "Create scoped HTTP token", exact: true }).count(), 0);
   if (evidence) {
     await mkdir(evidence, { recursive: true });
@@ -217,7 +216,7 @@ try {
   }
   assert.deepEqual(await inspect("ledger.record"), await inspect("record"));
   await assert.rejects(inspect("other.record"), /Tool not found.*Omit tool/);
-  await assert.rejects(call("runtap_query", {tool: "ledger.list"}), /outside the agent grant.*runtap_search/);
+  await assert.rejects(call("runtap_call", {tool: "ledger.list"}), /outside the agent grant.*runtap_search/);
   await assert.rejects(call("runtap_request", {action: "workflow", app: "ledger", tools: ["list"]}), /plan.steps/);
   await assert.rejects(call("runtap_request", {action: "workflow", app: "ledger", plan: {}}), /run_as/);
   await assert.rejects(call("runtap_request", {action: "deploy", app: "demo"}), /files including app.ts/);
@@ -330,8 +329,8 @@ try {
   assert.deepEqual(lookup.matches.journal, ["list"]);
   assert.equal((await call("runtap_search", {query:"journal.list", after:"a"})).tool, undefined);
   assert.deepEqual(lookup.tool, (await call("runtap_read", {topic:"app", app:"journal", tool:"list"})).tool);
-  assert.match(lookup.next, /runtap_query.*journal.list/);
-  assert.deepEqual(await call("runtap_query", {tool:"journal." + lookup.tool.name}), {notes:[]});
+  assert.match(lookup.next, /runtap_call.*journal.list/);
+  assert.deepEqual(await call("runtap_call", {tool:"journal." + lookup.tool.name}), {notes:[]});
   const exact = await call("runtap_search", {query:"JOURNAL.LIST"});
   assert.deepEqual(exact.tool, lookup.tool);
   assert.deepEqual(exact.granted, [{app:"journal", tool:"list"}]);
@@ -347,7 +346,7 @@ try {
   const broad = await call("runtap_search", {query:"journal"});
   assert.equal(broad.tool, undefined);
   assert.deepEqual(broad.granted_tools, [lookup.tool]);
-  assert.match(broad.next, /runtap_query.*journal/);
+  assert.match(broad.next, /runtap_call.*journal/);
   assert.equal((await call("runtap_search", {query:"journal", after:"a"})).granted_tools, undefined);
   assert.equal((await call("runtap_search", {})).granted_tools, undefined);
   assert.deepEqual(await catalog("ledger.cord"), []);
@@ -431,7 +430,7 @@ try {
     await page.waitForURL(url => url.pathname === "/apps" && url.searchParams.get("app") === id);
   }
   await page.route(origin + "/api/apps/ledger-2/manifest", route => route.fulfill({ status: 503 }), { times: 1 });
-  await page.goto(origin + "/connection?app=ledger-2");
+  await page.goto(origin + "/agents?app=ledger-2");
   const connection = page.locator("form").filter({ has: page.getByRole("heading", { name: "Connect with a scoped token" }) });
   await connection.getByRole("button", { name: "Retry loading tools", exact: true }).waitFor();
   await page.route(origin + "/api/apps/ledger-2/manifest", async route => {

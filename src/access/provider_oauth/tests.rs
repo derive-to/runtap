@@ -107,7 +107,6 @@ impl HostFixture {
                 accounts.clone(),
                 runtime.clone(),
                 host.jobs.clone(),
-                host.remote.clone(),
                 host.apps.clone(),
                 http.clone(),
             )
@@ -431,7 +430,7 @@ async fn connection_owner_can_narrow_scope_with_an_unavailable_tool() {
     let path = format!("/api/oauth/clients/{id}/scope");
     let audience = "https://runtap.test/mcp";
     let issued = accounts
-        .issue_oauth_fixture_grant(member, id, audience, &[])
+        .issue_oauth_fixture_grant(member, id, audience)
         .unwrap();
     let actor = accounts
         .authenticate_agent(issued.access.token(), audience, Transport::Http)
@@ -1887,7 +1886,7 @@ fn selected_grant(
         )
         .unwrap();
     host.accounts
-        .issue_oauth_fixture_grant(actor, &client, &audience, &[])
+        .issue_oauth_fixture_grant(actor, &client, &audience)
         .unwrap()
         .access
 }

@@ -1,24 +1,51 @@
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 
 use super::{
-    AppData, AppStore, Result, StoreError,
+    AppData, AppStore, Result, StoreError, cache,
     events::{Occurrences, ToolOutput},
-    require_active, sql,
+    files, require_active, sql,
 };
+use crate::jobs::now_millis;
 
 struct Transaction {
     db: Connection,
     gate: sql::Gate,
     job: Option<String>,
     version: String,
+    writable: bool,
+    files_dir: Option<PathBuf>,
+    written_blobs: Vec<(files::BlobPin, bool)>,
+    orphan_candidates: Vec<String>,
 }
 
-pub(super) struct InvocationTransaction(Mutex<Option<Transaction>>);
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if self.written_blobs.is_empty() {
+            return;
+        }
+        let Some(dir) = self.files_dir.clone() else {
+            self.written_blobs.clear();
+            return;
+        };
+        if !self.db.is_autocommit() {
+            let _ = self.db.execute_batch("ROLLBACK");
+        }
+        let candidates: Vec<String> = self
+            .written_blobs
+            .drain(..)
+            .filter_map(|(pin, wrote_new)| wrote_new.then(|| pin.sha256().to_owned()))
+            .collect();
+        files::reclaim_orphans(&self.db, &dir, &candidates);
+    }
+}
+
+pub(crate) struct InvocationTransaction(Mutex<Option<Transaction>>);
 
 #[derive(Clone)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Active(Option<String>),
     Workflow {
         receipt: Option<String>,
@@ -41,12 +68,14 @@ impl Mode {
 }
 
 impl InvocationTransaction {
-    pub(super) fn begin(store: &AppStore, app: &str, version: &str, mode: Mode) -> Result<Self> {
+    pub(crate) fn begin(store: &AppStore, app: &str, version: &str, mode: Mode) -> Result<Self> {
         let mut db = store.app(app)?;
         let gate = sql::Gate::install(&mut db)?;
-        db.execute_batch(match mode {
-            Mode::Snapshot | Mode::Workflow { receipt: None, .. } => "PRAGMA query_only=ON; BEGIN",
-            _ => "BEGIN IMMEDIATE",
+        let writable = !matches!(mode, Mode::Snapshot | Mode::Workflow { receipt: None, .. });
+        db.execute_batch(if writable {
+            "BEGIN IMMEDIATE"
+        } else {
+            "PRAGMA query_only=ON; BEGIN"
         })?;
         let job = match mode {
             Mode::Workflow {
@@ -71,11 +100,16 @@ impl InvocationTransaction {
                 None
             }
         };
+        let files_dir = store.files_dir(app).ok();
         Ok(Self(Mutex::new(Some(Transaction {
             db,
             gate,
             job,
             version: version.to_owned(),
+            writable,
+            files_dir,
+            written_blobs: Vec::new(),
+            orphan_candidates: Vec::new(),
         }))))
     }
 
@@ -110,7 +144,7 @@ impl InvocationTransaction {
         Ok(run(super::active_digest(&transaction.db)?.as_deref()))
     }
 
-    pub(super) fn sql<T>(
+    pub(crate) fn sql<T>(
         &self,
         operation: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
     ) -> Result<T> {
@@ -122,7 +156,7 @@ impl InvocationTransaction {
         let result = transaction
             .gate
             .restricted(&transaction.db, sql::Access::Data, |db| {
-                operation(AppData(db))
+                operation(AppData::new(db, Some(&transaction.gate)))
             });
         if transaction.db.is_autocommit() {
             state.take();
@@ -140,6 +174,167 @@ impl InvocationTransaction {
         Ok(result?)
     }
 
+    pub(crate) fn is_writable(&self) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref().map(|tx| tx.writable))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn file_put(
+        &self,
+        dir: &std::path::Path,
+        path: &str,
+        bytes: &[u8],
+        content_type: Option<&str>,
+    ) -> Result<files::FileMeta> {
+        let mut state = self.lock()?;
+        let transaction = state
+            .as_mut()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        transaction.files_dir = Some(dir.to_path_buf());
+        transaction.db.execute_batch("SAVEPOINT app_file_op")?;
+        let result = files::put_in_tx(
+            &transaction.db,
+            dir,
+            path,
+            bytes,
+            content_type,
+            files::FileLimits::default(),
+        );
+        match result {
+            Ok(staged) => {
+                transaction.db.execute_batch("RELEASE app_file_op")?;
+                transaction
+                    .written_blobs
+                    .push((staged.pin, staged.wrote_new));
+                if let Some(old_sha) = staged.orphan_candidate {
+                    transaction.orphan_candidates.push(old_sha);
+                }
+                Ok(staged.meta)
+            }
+            Err(error) => {
+                let _ = transaction
+                    .db
+                    .execute_batch("ROLLBACK TO app_file_op; RELEASE app_file_op");
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn file_get(
+        &self,
+        dir: &std::path::Path,
+        path: &str,
+    ) -> Result<Option<files::FileRecord>> {
+        let state = self.lock()?;
+        let transaction = state
+            .as_ref()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        files::get(&transaction.db, dir, path)
+    }
+
+    pub(crate) fn file_delete(&self, dir: &std::path::Path, path: &str) -> Result<bool> {
+        let mut state = self.lock()?;
+        let transaction = state
+            .as_mut()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        transaction.files_dir = Some(dir.to_path_buf());
+        transaction.db.execute_batch("SAVEPOINT app_file_op")?;
+        match files::delete_in_tx(&transaction.db, path) {
+            Ok((deleted, old_sha)) => {
+                transaction.db.execute_batch("RELEASE app_file_op")?;
+                if let Some(sha) = old_sha {
+                    transaction.orphan_candidates.push(sha);
+                }
+                Ok(deleted)
+            }
+            Err(error) => {
+                let _ = transaction
+                    .db
+                    .execute_batch("ROLLBACK TO app_file_op; RELEASE app_file_op");
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn file_list(&self, prefix: Option<&str>) -> Result<Vec<files::FileMeta>> {
+        let state = self.lock()?;
+        let transaction = state
+            .as_ref()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        files::list(&transaction.db, prefix)
+    }
+
+    pub(crate) fn cache_get(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<cache::CacheEntry>> {
+        let state = self.lock()?;
+        let transaction = state
+            .as_ref()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        cache::get(&transaction.db, namespace, key)
+    }
+
+    pub(crate) fn cache_set(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &Value,
+        fresh_ms: u64,
+        stale_ms: u64,
+    ) -> Result<()> {
+        let state = self.lock()?;
+        let transaction = state
+            .as_ref()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        transaction.db.execute_batch("SAVEPOINT app_cache_op")?;
+        match cache::set_in_tx(
+            &transaction.db,
+            namespace,
+            key,
+            value,
+            fresh_ms,
+            stale_ms,
+            now_millis(),
+            cache::CacheLimits::default(),
+        ) {
+            Ok(()) => {
+                transaction.db.execute_batch("RELEASE app_cache_op")?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = transaction
+                    .db
+                    .execute_batch("ROLLBACK TO app_cache_op; RELEASE app_cache_op");
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn cache_delete(&self, namespace: &str, key: &str) -> Result<bool> {
+        let state = self.lock()?;
+        let transaction = state
+            .as_ref()
+            .ok_or(StoreError::Invalid("job transaction"))?;
+        transaction.db.execute_batch("SAVEPOINT app_cache_op")?;
+        match cache::delete_in_tx(&transaction.db, namespace, key) {
+            Ok(deleted) => {
+                transaction.db.execute_batch("RELEASE app_cache_op")?;
+                Ok(deleted)
+            }
+            Err(error) => {
+                let _ = transaction
+                    .db
+                    .execute_batch("ROLLBACK TO app_cache_op; RELEASE app_cache_op");
+                Err(error)
+            }
+        }
+    }
+
     pub(super) fn finish(
         &self,
         result: Option<&ToolOutput>,
@@ -149,8 +344,8 @@ impl InvocationTransaction {
         let Some(result) = result else {
             return Ok(());
         };
-        let transaction = transaction.ok_or(StoreError::Invalid("job transaction"))?;
-        if let Some(job) = transaction.job {
+        let mut transaction = transaction.ok_or(StoreError::Invalid("job transaction"))?;
+        if let Some(job) = transaction.job.take() {
             transaction.db.execute(
                 "INSERT INTO __runtap_job_receipts VALUES (?1,?2,?3)",
                 params![job, transaction.version, serde_json::to_string(result)?],
@@ -159,7 +354,13 @@ impl InvocationTransaction {
         if let Some(events) = events {
             events.insert(&transaction.db)?;
         }
+        let dir = transaction.files_dir.clone();
         transaction.db.execute_batch("COMMIT")?;
+        transaction.written_blobs.clear();
+        let orphans = std::mem::take(&mut transaction.orphan_candidates);
+        if let Some(dir) = dir.as_deref() {
+            files::reclaim_orphans(&transaction.db, dir, &orphans);
+        }
         Ok(())
     }
 }
@@ -356,5 +557,64 @@ mod tests {
             })
             .unwrap();
         assert_eq!(records, 0);
+    }
+
+    #[test]
+    fn sql_files_and_cache_coexist_atomically_on_commit_and_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStore::open(dir.path()).unwrap();
+        store.create("notes").unwrap();
+        let version = stage(&store, 1);
+        store.activate("notes", &version).unwrap();
+        let files_dir = store.files_dir("notes").unwrap();
+
+        // Rolled-back transaction discards SQL, file row, blob, and cache entry
+        {
+            let tx = InvocationTransaction::begin(&store, "notes", &version, Mode::Active(None))
+                .unwrap();
+            tx.sql(|db| db.execute("INSERT INTO notes VALUES (10)", []))
+                .unwrap();
+            tx.file_put(&files_dir, "draft.txt", b"rolled-back", Some("text/plain"))
+                .unwrap();
+            tx.cache_set("app", "k", &json!({"v": 1}), 60_000, 0)
+                .unwrap();
+            assert_eq!(
+                tx.file_get(&files_dir, "draft.txt").unwrap().unwrap().bytes,
+                b"rolled-back"
+            );
+            assert!(tx.cache_get("app", "k").unwrap().is_some());
+            // Drop without finish -> rollback
+        }
+        let db = store.app("notes").unwrap();
+        assert!(files::get(&db, &files_dir, "draft.txt").unwrap().is_none());
+        assert!(cache::get(&db, "app", "k").unwrap().is_none());
+        drop(db);
+
+        // Committed transaction persists SQL, file, and cache atomically
+        let tx =
+            InvocationTransaction::begin(&store, "notes", &version, Mode::Active(None)).unwrap();
+        tx.sql(|db| db.execute("INSERT INTO notes VALUES (20)", []))
+            .unwrap();
+        tx.file_put(&files_dir, "final.txt", b"committed", Some("text/plain"))
+            .unwrap();
+        tx.cache_set("app", "k", &json!({"v": 2}), 60_000, 60_000)
+            .unwrap();
+        tx.finish(Some(&json!({"ok": true}).into()), None).unwrap();
+
+        let db = store.app("notes").unwrap();
+        assert_eq!(
+            files::get(&db, &files_dir, "final.txt")
+                .unwrap()
+                .unwrap()
+                .bytes,
+            b"committed"
+        );
+        let entry = cache::get(&db, "app", "k").unwrap().unwrap();
+        assert_eq!(entry.value, json!({"v": 2}));
+        assert_eq!(entry.status, cache::CacheStatus::Fresh);
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM notes WHERE id = 20", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 }

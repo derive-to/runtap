@@ -248,7 +248,7 @@ impl Workspace {
         let mut receipt = json!({
             "status":"pending",
             "request_id":id,
-            "approval_url":format!("{}/connection?request={id}",self.host.origin()),
+            "approval_url":format!("{}/approvals?request={id}",self.host.origin()),
             "next":"End your turn with this link. Do not poll. After the user replies, call runtap_status. The user must decide within 15 minutes of the original request and before the connection expires."
         });
         if !scopes.is_empty() {
@@ -340,6 +340,7 @@ impl Workspace {
             return Err(missing());
         }
         tx.commit().map_err(internal)?;
+        self.host.notify("approvals");
         Ok(receipt(&id))
     }
 
@@ -470,10 +471,6 @@ impl Workspace {
             || !matches!(current, Ok(true))
             || !matches!(self.host.apps.active_digest(app),Ok(Some(v)) if v==version)
         {
-            receipt
-                .as_object_mut()
-                .unwrap()
-                .remove("use_runtap_query_for");
             receipt["next"] =
                 json!("This is a past approval. Search again to check current access.");
             return;
@@ -696,16 +693,7 @@ impl Workspace {
                 },
             ));
         }
-        let reads: Vec<_> = tools
-            .iter()
-            .filter(|tool| {
-                manifest::tool(&review["manifest"], tool).is_some_and(|entry| entry.read_only())
-            })
-            .collect();
-        let mut receipt = json!({"status":"approved","app":app,"tools":tools,"version":version,"app_url":format!("{}/apps?app={app}",host.origin())});
-        if !reads.is_empty() {
-            receipt["use_runtap_query_for"] = json!(reads);
-        }
+        let receipt = json!({"status":"approved","app":app,"tools":tools,"version":version,"app_url":format!("{}/apps?app={app}",host.origin())});
         Ok(receipt)
     }
 
@@ -1030,6 +1018,7 @@ async fn decide(
     }
     ws.claim(&id, decision.approve)?;
     if !decision.approve {
+        ws.host.notify("approvals");
         return Ok(Json(display(&ws, &ws.request(&id, &user)?)));
     }
     tokio::spawn(async move {
@@ -1062,6 +1051,10 @@ async fn decide(
                 "The agent disconnected. Check Activity before trying this change again.",
             ));
         }
+        ws.host.notify("approvals");
+        ws.host.notify("grants");
+        ws.host.notify("apps");
+        ws.host.notify("activity");
         Ok(Json(display(&ws, &ws.request(&id, &user)?)))
     })
     .await

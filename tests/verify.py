@@ -22,7 +22,7 @@ CARGO = ["cargo", "test", "--locked"]
 LANES = [
     ["source", "unit", "runner-extra", "project-cli", "clippy", "sdk", "sdk-types", "version", "jobs", "runner", "updates"],
     ["approvals", "workspace-restart", "forms", "groups", "diagnostics", "installed", "hosted-navigation"],
-    ["remote", "providers", "sso", "telemetry", "signals", "mcp"],
+    ["providers", "sso", "telemetry", "signals", "mcp"],
     ["catalog", "lifecycle", "git", "release", "cli", "connection", "first-run"],
     ["portfolio"],
     ["tool-forms", "managed-webhook-browser", "local-members", "app-copy", "authored-workflow-browser"],
@@ -111,8 +111,8 @@ def command(name, env, out):
         return ["sh", "deploy/local/prove-install.sh", env["RUNTAP_DISTRIBUTION"]]
     if name == "sdk":
         return ["node", "--test", "--test-reporter=tap", *sorted(Path("sdk/tests").resolve().glob("*.test.ts"))]
-    if name in ("remote", "providers", "sso"):
-        script = {"remote": MCP / "remote.sh", "providers": "tests/journeys/provider-oauth/verify.sh",
+    if name in ("providers", "sso"):
+        script = {"providers": "tests/journeys/provider-oauth/verify.sh",
                   "sso": "tests/journeys/sso/verify.sh"}
         return ["sh", script[name]]
     if name in ("jobs", "runner"):
@@ -164,7 +164,7 @@ def run_checks(names, env, out):
                 args = command(name, settings, out)
                 logged(output, args, settings, cwd="sdk" if name == "sdk" else ".")
             minimum = {"unit": 186, "source": 215, "project-cli": 2, "runner-extra": 25, "jobs": 35, "runner": 1,
-                       "updates": 2, "providers": 16, "remote": 1, "sso": 1}.get(name)
+                       "updates": 2, "providers": 16, "sso": 1}.get(name)
             if minimum:
                 count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log.read_text())))
                 if count < minimum:

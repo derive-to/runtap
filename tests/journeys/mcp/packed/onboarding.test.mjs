@@ -12,7 +12,7 @@ workspace("Icon fallbacks", async ({ page, url, button, install }) => {
   await page.goto(url.href);
   await button("Install Ledger").waitFor();
   await page.route("**/assets/codex-color-*.svg", route => route.abort());
-  await page.goto(url.origin + "/connection");
+  await page.goto(url.origin + "/agents");
   const codex = button("Connect Codex");
   await checkIcon(codex, 24);
   await codex.click();
@@ -353,10 +353,10 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   }
   console.log("PASS capability search");
   requests.length = 0;
-  await page.goto(url.origin + "/connection");
+  await page.goto(url.origin + "/agents");
   await button("Connect Codex").waitFor();
   await page.waitForLoadState("networkidle");
-  const calls = requests.filter(([m, path]) => ["/api/apps", "/api/remote"].includes(path));
+  const calls = requests.filter(([m, path]) => path === "/api/apps");
   assert.equal(calls.length, 0);
   console.log("PASS agent setup unused inventory calls", calls.length);
   const endpoint = url.origin + "/mcp";
@@ -440,7 +440,7 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Scoped tokens").press("Enter");
   await page.waitForLoadState("networkidle");
-  assert.equal(requests.filter(([m, path]) => ["/api/apps", "/api/remote"].includes(path)).length, 2);
+  assert.equal(requests.filter(([m, path]) => path === "/api/apps").length, 1);
   console.log("PASS inventories loaded once by scoped setup");
 });
 
@@ -693,7 +693,7 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   assert.equal(await page.locator("#custom-oauth-target, #custom-oauth-client").count(), 0);
   await button("Copy callback URL").waitFor();
   console.log("PASS Public GitHub without a credential, private input survives setup, Slack setup follows the selected tool.");
-  await page.goto(url.origin + "/connection");
+  await page.goto(url.origin + "/agents");
   await button("Connect Claude").click();
   await page.getByRole("heading", { name: "Connect Claude", exact: true }).waitFor();
   await page.getByText("Temporary connection", { exact: true }).press("Enter");
@@ -796,7 +796,7 @@ workspace("Configure an HTTP agent", async ({ page, url, button, capture, api })
   await button("Sample apps").waitFor();
   console.log("PASS 320px built-in examples to branded Runtap catalog, keyboard");
   await api("instance", { name: "Runtap – Acme Labs!" }, "PUT");
-  await page.goto(url.origin + "/connection");
+  await page.goto(url.origin + "/agents");
   await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Scoped tokens").click();
   await button("Connect agent over HTTP").click();

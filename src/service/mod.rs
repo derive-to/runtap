@@ -1,6 +1,7 @@
 pub(crate) mod api;
 mod control;
 mod embedded;
+pub(crate) mod events;
 mod profile;
 mod updates;
 pub(crate) mod web;
@@ -35,7 +36,6 @@ use crate::{
     apps::{self, AppStore, runtime::AppRuntime},
     jobs::{JobStore, Scheduler},
     mcp::{self, PublishedTools, StdioBridge},
-    remote::Remote,
 };
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -61,9 +61,9 @@ pub struct Host {
     app_lifecycle: [Arc<tokio::sync::Mutex<()>>; 16],
     pub(crate) page_assets: apps::page::PageAssets,
     pub(crate) jobs: Option<JobStore>,
-    pub(crate) remote: Remote,
     pub(crate) public_http: crate::net::PublicHttp,
     pub(crate) activity: Activity,
+    pub(crate) events: events::EventBus,
 }
 
 impl Host {
@@ -105,6 +105,10 @@ impl Host {
         self.pairing.is_none()
     }
 
+    pub(crate) fn notify(&self, topic: impl Into<String>) {
+        self.events.publish(topic);
+    }
+
     fn pairing_url(&self) -> Result<String> {
         let pairing = self
             .local_pairing()
@@ -136,14 +140,16 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
     };
     Router::new()
         .route("/", get(web::dashboard))
-        .route("/connection", get(web::dashboard))
-        .route("/workspace", get(web::dashboard))
-        .route("/device", get(web::dashboard))
         .route("/apps", get(web::dashboard))
         .route("/catalog", get(web::dashboard))
-        .route("/accounts", get(web::dashboard))
         .route("/automations", get(web::dashboard))
+        .route("/agents", get(web::dashboard))
+        .route("/accounts", get(web::dashboard))
         .route("/activity", get(web::dashboard))
+        .route("/approvals", get(web::dashboard))
+        .route("/workspace", get(web::dashboard))
+        .route("/profile", get(web::dashboard))
+        .route("/device", get(web::dashboard))
         .route("/assets/{name}", get(web::asset))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/ready", get(readiness))
@@ -155,9 +161,9 @@ pub fn router(state: HostState, routes: Router<HostState>) -> Router {
         .merge(crate::access::web::routes())
         .merge(crate::catalog::routes())
         .merge(crate::activity::routes())
-        .merge(crate::jobs::web::routes())
+        .merge(crate::jobs::web::routes(state.clone()))
         .merge(crate::jobs::managed_hooks::web::routes())
-        .merge(crate::remote::web::routes())
+        .merge(events::routes())
         .layer(middleware::from_fn(dashboard_headers))
         .merge(apps::page::routes())
         .merge(routes)
@@ -187,7 +193,24 @@ fn hosted_authority(origin: &str) -> Result<String> {
     Ok(authority.to_string())
 }
 
+pub fn serve_embedded(bind: SocketAddrV4) -> Result<()> {
+    if !bind.ip().is_loopback() || std::env::var_os("RUNTAP_RESTORE_HOLD").is_some() {
+        return Err("Embedded mode requires a private, loopback host.".into());
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(embedded::serve(bind, crate::net::PublicHttp::new()?))
+}
+
 pub fn serve(profile: Profile, bind: SocketAddrV4, origin: Option<String>) -> Result<()> {
+    if let Some(mode) = std::env::var_os("RUNTAP_MODE") {
+        if mode != "embedded" {
+            return Err("Unknown RUNTAP_MODE.".into());
+        }
+        return serve_embedded(bind);
+    }
     let public = match origin {
         Some(origin) => {
             let authority = hosted_authority(&origin)?;
@@ -233,16 +256,6 @@ async fn serve_instance(
     public: Option<(String, String)>,
     public_http: crate::net::PublicHttp,
 ) -> Result<()> {
-    if let Some(mode) = std::env::var_os("RUNTAP_MODE") {
-        if mode != "embedded-fixture"
-            || public.is_none()
-            || !bind.ip().is_loopback()
-            || std::env::var_os("RUNTAP_RESTORE_HOLD").is_some()
-        {
-            return Err("Embedded fixture requires a private, loopback host.".into());
-        }
-        return embedded::serve(profile, bind).await;
-    }
     let new_profile = profile.bind_mode(public.as_ref().map(|(origin, _)| origin.as_str()))?;
     profile.clear_registration()?;
     let terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
@@ -298,7 +311,8 @@ async fn serve_instance(
         })
         .transpose()?
         .map(|runtime| runtime.with_activity(activity.clone()));
-    let store = JobStore::open(profile.dir().join("jobs.sqlite"))?;
+    let event_bus = events::EventBus::new();
+    let store = JobStore::open(profile.dir().join("jobs.sqlite"))?.with_events(event_bus.clone());
     store.stop_revoked_work(users.revoked_ids()?, crate::jobs::now_millis())?;
     for app in accounts.pending_app_cleanup()? {
         store.stop_retired_app(&app, crate::jobs::now_millis())?;
@@ -320,7 +334,6 @@ async fn serve_instance(
             .transpose()?
     };
     let oauth = OAuth::new(accounts.clone());
-    let remote = Remote::open(profile.dir(), accounts.clone())?;
     let (origin, authority, pairing, registration) = match public {
         Some((origin, authority)) => (origin, authority, None, None),
         None => (
@@ -344,9 +357,9 @@ async fn serve_instance(
         apps,
         runtime,
         jobs: Some(store),
-        remote,
         public_http,
         activity,
+        events: event_bus,
         profile: profile.clone(),
         authority,
         origin,
@@ -493,6 +506,7 @@ async fn shutdown(state: HostState, mut terminate: signal::unix::Signal) {
         _ = terminate.recv() => {}
         _ = signal::ctrl_c() => {}
     }
+    state.events.close();
     if let Some(scheduler) = &state.scheduler {
         scheduler.request_stop();
     }
@@ -535,6 +549,7 @@ fn allowed_during_restore(request: &Request) -> bool {
                 | "/api/members/{id}"
                 | "/api/cli/sessions/{id}"
                 | "/api/mcp/grants/{id}"
+                | "/api/mcp/approval-rules/{id}"
                 | "/api/oauth/clients/{id}"
                 | "/api/apps/{id}/jobs/{job}"
                 | "/api/apps/{id}/schedules/{schedule}"
@@ -586,8 +601,8 @@ pub(crate) fn hosted_test_state(
         pairing: None,
         users,
         apps,
-        remote: Remote::open(profile.dir(), accounts.clone()).unwrap(),
         activity: Activity::open(profile.dir()).unwrap(),
+        events: events::EventBus::new(),
         accounts,
         runtime,
         jobs: None,

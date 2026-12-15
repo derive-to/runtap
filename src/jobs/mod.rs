@@ -303,9 +303,14 @@ impl Claim {
 pub struct JobStore {
     database: PathBuf,
     changed: Arc<Notify>,
+    events: crate::service::events::EventBus,
 }
 
 impl JobStore {
+    pub(crate) fn with_events(mut self, events: crate::service::events::EventBus) -> Self {
+        self.events = events;
+        self
+    }
     pub(crate) fn stop_retired_app(&self, app: &str, now: i64) -> Result<()> {
         self.write(|tx| {
             tx.execute("INSERT OR IGNORE INTO retired_job_apps VALUES(?1)", [app])?;
@@ -344,6 +349,7 @@ impl JobStore {
         let store = Self {
             database: parent.canonicalize()?.join(name),
             changed: Arc::new(Notify::new()),
+            events: crate::service::events::EventBus::new(),
         };
         let mut db = store.connect(true)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -658,7 +664,9 @@ impl JobStore {
         if let Some(next) = next {
             next.apply(&tx, &claim.job.summary, sources, now)?;
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        self.events.publish("runs");
+        Ok(())
     }
 
     pub fn fail_known(&self, claim: &Claim, reason: Failure, now: i64) -> Result<()> {
@@ -776,6 +784,7 @@ impl JobStore {
 
     fn notify(&self) {
         self.changed.notify_one();
+        self.events.publish("runs");
     }
 
     pub fn get(&self, id: &str) -> Result<Job> {
@@ -846,11 +855,14 @@ impl JobStore {
         if db.execute(sql, values)? != 1 {
             return Err(JobError::Conflict);
         }
+        self.events.publish("runs");
         Ok(())
     }
 
     fn write<T>(&self, action: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        crate::sqlite::write(&self.database, action)
+        let out = crate::sqlite::write(&self.database, action)?;
+        self.events.publish("runs");
+        Ok(out)
     }
 
     fn connect(&self, create: bool) -> Result<Connection> {

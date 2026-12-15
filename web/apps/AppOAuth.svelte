@@ -44,7 +44,7 @@
   const provider = $derived(endpoint ? new URL(endpoint).host : options.origin);
   const recipient = $derived(exchange && new URL(exchange).host);
   const signal = pageSignal();
-  const action = $derived(machine ? "Connect service account" : updatingBot ? "Update Slack access"
+  const action = $derived(machine ? "Connect service account" : updatingBot ? `Update ${service} access`
     : client ? "Connect " + service : "Continue to provider");
 
   async function connect(event: SubmitEvent) {
@@ -74,25 +74,25 @@
 </script>
 
 <div id="connect-custom-provider" class="grid min-w-0 gap-3 border-t pt-3" inert={pending} aria-busy={pending}>
-  {#if bot && localOwner && options.redirect_uri?.startsWith("http://")}
+  {#if options.require_https_callback && localOwner && options.redirect_uri?.startsWith("http://")}
     <p role="status" class="rounded-md bg-muted px-3 py-2 text-sm leading-relaxed">
-      <strong>Slack requires HTTPS.</strong> This local address can’t receive Slack sign-ins.
-      Open Slack in a Runtap workspace with HTTPS before entering client details.
+      <strong>{service} requires HTTPS.</strong> This local address can’t receive {service} sign-ins.
+      Open {service} in a Runtap workspace with HTTPS before entering client details.
     </p>
   {/if}
   {#if configuring}
     <h3>Set up {service}</h3>
     {#if setup}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
     {#key options.configuration}
-      <ProviderClients guide={options} onSaved={refresh} onCancel={() => configuring = false} />
+      <ProviderClients guide={options} {service} onSaved={refresh} onCancel={() => configuring = false} />
     {/key}
   {:else if missing}
     {#if session.operator}
       <p class="text-sm leading-relaxed">
-        {#if include}{target ? "Review the additional permissions for this Slack app." : "Set up one Slack app for the selected permissions. You’ll need an HTTPS callback URL."}
+        {#if include}{target ? `Review the additional permissions for this ${service} app.` : `Set up one ${service} app for the selected permissions.${options.require_https_callback ? " You’ll need an HTTPS callback URL." : ""}`}
         {:else}Set up {service} once so people can connect their own accounts.{/if}
       </p>
-      <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>{include && target ? "Review Slack setup" : "Set up for workspace"}</Button>
+      <Button type="button" class="sm:justify-self-start" onclick={() => configuring = true}>{include && target ? `Review ${service} setup` : "Set up for workspace"}</Button>
     {:else}
       <p class="text-sm leading-relaxed">{#if purpose}“<bdi>{purpose}</bdi>”{:else}<bdi>{service}</bdi>{/if} isn’t available to you yet. Send <a class="font-medium underline underline-offset-2" href={request}>this setup link</a> to your workspace administrator.</p>
       <div class="flex flex-wrap items-center gap-2 max-sm:[&_button]:flex-1">

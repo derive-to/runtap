@@ -125,7 +125,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
           { app, tool: "history" },
         ],
       });
-      await page.goto(origin + "/connection");
+      await page.goto(origin + "/agents");
       const row = page.locator("#mcp-client-list > li").filter({ hasText: name });
       await row.getByText("Personal accounts", { exact: true }).click();
       await row.getByLabel("Personal account access").selectOption("selected");
@@ -224,7 +224,7 @@ workspace("Review a shared destination", async ({ page, url, api, out, capture }
     const id = await request();
     assert.equal(await request(), id);
     const open = async (id) => {
-      await page.goto(origin + "/connection?approval=" + id);
+      await page.goto(origin + "/approvals?approval=" + id);
       const row = page.locator("#approval-" + id);
       await row.getByRole("button", { name: "Approve call" }).waitFor();
       return row;

@@ -6,9 +6,8 @@
   import { api, appPath, errorMessage } from "../api";
   import type { Inventory } from "./client-scope";
 
-  let { inventory, remoteTools, value = $bindable(""), inline = false, initialApp = "" }: {
+  let { inventory, value = $bindable(""), inline = false, initialApp = "" }: {
     inventory: Inventory;
-    remoteTools: Record<string, string[]>;
     value?: string;
     inline?: boolean;
     initialApp?: string;
@@ -20,8 +19,7 @@
   let error = $state("");
   let request: AbortController | undefined;
   const selected = $derived(new Set(value.split(",").map(name => name.trim())));
-  const toolNames = $derived(Object.hasOwn(remoteTools, app) ? remoteTools[app].map((name): Choice => ({ name })) : choices);
-  const available = $derived(toolNames.filter(tool => !selected.has(app + "." + tool.name)));
+  const available = $derived(choices.filter(tool => !selected.has(app + "." + tool.name)));
 
   $effect(() => {
     if (inline && inventory.length && !app) untrack(pickInitialApp);
@@ -40,7 +38,7 @@
     choices = [];
     error = "";
     pending = false;
-    if (!id || Object.hasOwn(remoteTools, id)) return;
+    if (!id) return;
     const current = new AbortController();
     request = current;
     pending = true;

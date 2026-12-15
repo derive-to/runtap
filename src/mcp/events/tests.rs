@@ -360,7 +360,7 @@ async fn signed_event_delivery_survives_retry_and_drops_rolled_back_events() {
         .unwrap();
     let audience = "https://runtap.test/mcp";
     let issued = accounts
-        .issue_oauth_fixture_grant(&owner, &registration, audience, &[])
+        .issue_oauth_fixture_grant(&owner, &registration, audience)
         .unwrap();
     let connected = accounts
         .authenticate_agent(issued.access.token(), audience, Transport::Http)
@@ -626,7 +626,6 @@ async fn events_over_hosted_mcp() {
     use crate::{
         access::{oauth::resource, users::Users},
         mcp::PublishedTools,
-        remote::Remote,
         service::{Profile, hosted_test_state},
     };
     use std::time::Instant;
@@ -742,7 +741,6 @@ async fn events_over_hosted_mcp() {
             accounts.clone(),
             Some(runtime.clone()),
             None,
-            Remote::open(profile.dir(), accounts.clone()).unwrap(),
             apps.clone(),
             http.clone(),
         )

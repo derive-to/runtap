@@ -12,9 +12,10 @@
   import ClientCredentials from "./ClientCredentials.svelte";
   import { registry, type ProviderClient, type ClientAccess, type Audience } from "./provider-client";
 
-  let { editing, guide, matches, onSelect, onSaved, onCancel }: {
+  let { editing, guide, service, matches, onSelect, onSaved, onCancel }: {
     editing?: ProviderClient;
     guide?: OAuth;
+    service?: string;
     matches: ProviderClient[];
     onSelect: (client?: ProviderClient) => void;
     onSaved: () => Promise<void>;
@@ -117,7 +118,7 @@
           {#if !preset.registration}<option value="">Use a new provider app</option>{/if}
         </NativeSelect>
       {:else if preset.registration}
-        <p class="text-sm">Use the original Slack app for this connection.</p>
+        <p class="text-sm">Use the original {service ?? "provider"} app for this connection.</p>
       {/if}
       <div class="grid gap-1 text-sm wrap-anywhere">
         <p>Sign in at <bdi class="font-medium">{new URL(server.authorizationEndpoint).host}</bdi>. Runtap sends credentials to <bdi class="font-medium">{new URL(server.tokenEndpoint).host}</bdi>.</p>

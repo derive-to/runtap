@@ -88,7 +88,7 @@ async function privateCatalogInstall(operator, member) {
     assert.deepEqual((await search()).granted, [{ app: review.app, tool: "list" }]);
     assert.equal((await call("runtap_read", { topic: "app", app: "ledger", tool: "ledger.list" })).app, review.app);
     assert.equal((await access()).already_granted, true);
-    assert.deepEqual(await call("runtap_query", { tool: review.app + ".list" }), { notes: [] });
+    assert.deepEqual(await call("runtap_call", { tool: review.app + ".list" }), { notes: [] });
     assert.deepEqual((await (await api(operator, "/api/apps")).json()).map(app => app.id), ["ledger"]);
 
     const deployments = await member.context().newPage();
@@ -135,7 +135,7 @@ try {
   operator.setDefaultTimeout(15_000);
   member.setDefaultTimeout(15_000);
   await api(member, "/api/session", "GET", undefined, 401);
-  await member.goto(origin + "/connection");
+  await member.goto(origin + "/agents");
   await member.locator("#pairing-help").getByText("Local operator", { exact: true }).waitFor();
   await member.getByText("Invited members sign in with their user ID and key.").waitFor();
   await operator.goto(pairing.href);
@@ -229,7 +229,7 @@ try {
   const memberMessage = "Member note";
   const saved = await (await api(operator, "/api/apps/ledger/tools/record", "POST", { message: operatorMessage })).json();
   const connection = await member.context().newPage();
-  await connection.goto(origin + "/connection");
+  await connection.goto(origin + "/agents");
   await connection.getByText("Advanced setup", { exact: true }).press("Enter");
   await connection.getByRole("button", { name: "Scoped tokens" }).click();
   const picker = connection.locator("#token-setup").getByLabel("Add a tool");

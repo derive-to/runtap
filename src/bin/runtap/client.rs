@@ -407,7 +407,7 @@ impl AppClient {
                     let proposal = self
                         .send(Method::GET, &["mcp", "approvals", id], None)
                         .await?;
-                    let mut approval = self.origin.join("/connection")?;
+                    let mut approval = self.origin.join("/approvals")?;
                     approval.query_pairs_mut().append_pair("approval", id);
                     outcome["approval_url"] = json!(approval.as_str());
                     outcome["proposal"] = proposal;

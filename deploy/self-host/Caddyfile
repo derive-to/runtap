@@ -7,5 +7,7 @@
 }
 
 {$RUNTAP_ORIGIN} {
-	reverse_proxy runtap:8080
+	reverse_proxy runtap:8080 {
+		flush_interval -1
+	}
 }

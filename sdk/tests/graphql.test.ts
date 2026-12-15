@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildSchema, graphql, introspectionFromSchema } from "graphql";
-import { defineApp, graphqlTool } from "../src/index.ts";
+import { defineApp, graphqlRouter, graphqlTool } from "../src/index.ts";
 import { createAppRuntime, inspectApp } from "../src/runtime.ts";
 
 const schema = buildSchema(`
@@ -88,4 +88,66 @@ test("keeps endpoint, operation names, and output selection in the author declar
   await assert.rejects(createAppRuntime(app).call("find", { caller, transport: rejected }, {}), {
     message: "GraphQL query find failed. Check the endpoint schema and account permissions.",
   });
+});
+
+test("graphqlRouter bulk-generates queries and mutations with auto-selection, field filters, and default mutation approval", async () => {
+  const routed = graphqlRouter(document, {
+    url,
+    account,
+    prefix: "gql",
+    fields: ["find", "count", "add"],
+  });
+  const routedApp = defineApp({
+    accounts: { [account]: { scope: "personal", origin: new URL(url).origin } },
+    tools: routed,
+  });
+  const manifest = inspectApp(routedApp);
+  assert.deepEqual(manifest.tools.map((t) => t.name), ["gql_find", "gql_count", "gql_add"]);
+  assert.equal(manifest.tools[0]?.readOnly, true);
+  assert.equal(manifest.tools[0]?.approval, undefined);
+  assert.equal(manifest.tools[1]?.readOnly, true);
+  assert.equal(manifest.tools[2]?.readOnly, undefined);
+  assert.equal(manifest.tools[2]?.approval, true);
+
+  // Execute auto-selected query and mutation against real graphql-js
+  const run = createAppRuntime(routedApp);
+  const routerTransport = {
+    sql: transport.sql,
+    async fetch(_via: unknown, _target: string, request?: { body?: string }) {
+      const { query, variables } = JSON.parse(request?.body ?? "{}");
+      const result = await graphql({
+        schema,
+        source: query,
+        variableValues: variables,
+        rootValue: {
+          find: ({ search }: { search: { term: string } }) => ({
+            id: "e1",
+            text: search.term,
+            related: { id: "e2", text: "nested" },
+          }),
+          count: () => 42,
+          add: ({ text }: { text: string }) => ({ id: "e3", text }),
+        },
+      });
+      assert.equal(result.errors, undefined);
+      return { status: 200, headers: {}, body: JSON.stringify(result) };
+    },
+  };
+  assert.deepEqual(
+    await run.call("gql_find", { caller, transport: routerTransport }, { search: { term: "hello" } }),
+    { id: "e1", text: "hello" },
+  );
+  assert.equal(await run.call("gql_count", { caller, transport: routerTransport }, {}), 42);
+  assert.deepEqual(
+    await run.call("gql_add", { caller, transport: routerTransport }, { text: "created" }),
+    { id: "e3", text: "created" },
+  );
+
+  // Custom approval predicate overrides default mutation approval
+  const custom = graphqlRouter(document, {
+    url,
+    operations: ["mutation"],
+    approval: () => false,
+  });
+  assert.equal(custom.add?.approval, undefined);
 });

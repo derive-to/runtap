@@ -32,8 +32,8 @@ services:
       - seccomp:./runner/seccomp.json
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=384m
-    mem_limit: 768m
-    pids_limit: 128
+    mem_limit: 1536m
+    pids_limit: 256
     volumes:
       - type: bind
         source: ${RUNTAP_DATA:-/srv/runtap}/profile

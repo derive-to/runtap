@@ -46,13 +46,14 @@ impl Dashboard {
                 query.extend_pairs(&self.selection);
                 &[]
             }
-            "/connection" => &["request", "approval", "grant", "app", "view"],
+            "/agents" => &["grant", "app"],
+            "/approvals" => &["approval", "request"],
             "/workspace" => &["view", "group"],
             "/apps" => &["app", "view", "purpose", "tool", "run", "schedule", "group"],
             "/catalog" => &["review", "install", "tool"],
             "/activity" => &["view"],
             "/automations" => &["connection"],
-            "/accounts" | "/device" => &[],
+            "/accounts" | "/profile" | "/device" => &[],
             _ => return "/apps".into(),
         };
         for &key in keys {

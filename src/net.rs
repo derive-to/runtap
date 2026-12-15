@@ -52,6 +52,7 @@ impl PublicHttp {
             .user_agent("Runtap/0.1")
     }
 
+    #[cfg(test)]
     pub(crate) fn client(&self) -> Client {
         self.0.clone()
     }
@@ -111,6 +112,7 @@ impl PublicHttp {
             reqwest::header::CONTENT_RANGE,
             reqwest::header::HeaderName::from_static("x-next-page"),
             reqwest::header::HeaderName::from_static("x-ratelimit-remaining"),
+            reqwest::header::HeaderName::from_static("mcp-session-id"),
         ] {
             if let Some(value) = response.headers().get(&header).and_then(|value| {
                 value

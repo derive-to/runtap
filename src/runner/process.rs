@@ -278,9 +278,9 @@ fn darwin_command(program: &Path, source: &Path, ipc: Option<&Path>) -> Command 
 fn limit_resources() -> io::Result<()> {
     for (resource, maximum) in [
         (libc::RLIMIT_CORE, 0),
-        (libc::RLIMIT_CPU, 30),
+        (libc::RLIMIT_CPU, 300),
         (libc::RLIMIT_FSIZE, 16 * 1024 * 1024),
-        (libc::RLIMIT_NOFILE, 128),
+        (libc::RLIMIT_NOFILE, 512),
     ] {
         let limit = libc::rlimit {
             rlim_cur: maximum,

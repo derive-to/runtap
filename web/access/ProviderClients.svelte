@@ -7,8 +7,9 @@
   import type { OAuth } from "../apps/account";
   import ProviderClientForm from "./ProviderClientForm.svelte";
 
-  let { guide, onSaved, onCancel }: {
+  let { guide, service, onSaved, onCancel }: {
     guide?: OAuth;
+    service?: string;
     onSaved?: () => Promise<void>;
     onCancel?: () => void;
   } = $props();
@@ -69,7 +70,7 @@
 
 {#snippet form()}
   {#key editing?.id}
-    <ProviderClientForm {editing} {guide} {matches} onSelect={item => editing = item} onSaved={saved} onCancel={close} />
+    <ProviderClientForm {editing} {guide} {service} {matches} onSelect={item => editing = item} onSaved={saved} onCancel={close} />
   {/key}
 {/snippet}
 

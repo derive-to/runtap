@@ -32,6 +32,7 @@ pub(super) enum Read {
     App {
         app: String,
         tool: Option<String>,
+        tools: Option<Vec<String>>,
         origin: Option<String>,
     },
 }
@@ -104,7 +105,18 @@ impl Workspace {
                 }
                 Ok(page)
             }
-            Read::App { app, tool, origin } => {
+            Read::App {
+                app,
+                tool,
+                tools,
+                origin,
+            } => {
+                if tool.is_some() && tools.is_some() {
+                    return Err(ApiError(
+                        axum::http::StatusCode::BAD_REQUEST,
+                        "Specify either tool or tools, not both.",
+                    ));
+                }
                 let requested = app;
                 let installed_app = if origin.is_none() {
                     self.installed_app(actor, &requested)?
@@ -134,19 +146,56 @@ impl Workspace {
                     }
                     (None, catalog::web::preview(host, &input).await?)
                 };
-                if let Some(name) = tool {
-                    let tool = manifest::tool(&manifest, &name)
-                        .or_else(|| {
-                            let (prefix, bare) = name.split_once('.')?;
-                            if prefix != requested && prefix != app {
-                                return None;
-                            }
-                            manifest::tool(&manifest, bare)
-                        })
-                        .ok_or(ApiError(
+                let resolve = |name: &str| {
+                    manifest::tool(&manifest, name).or_else(|| {
+                        let (prefix, bare) = name.split_once('.')?;
+                        (prefix == requested || prefix == app)
+                            .then(|| manifest::tool(&manifest, bare))
+                            .flatten()
+                    })
+                };
+                if let Some(names) = tools {
+                    if names.is_empty() || names.len() > 20 {
+                        return Err(ApiError(
                             axum::http::StatusCode::BAD_REQUEST,
-                            "Tool not found. Omit tool to list this app's tools.",
-                        ))?;
+                            "Provide 1–20 tool names in tools.",
+                        ));
+                    }
+                    let mut matched = Vec::new();
+                    let mut missing = Vec::new();
+                    let mut seen = std::collections::BTreeSet::new();
+                    for name in names {
+                        let Some(found) = resolve(&name) else {
+                            missing.push(name);
+                            continue;
+                        };
+                        if !seen.insert(found.name.to_owned()) {
+                            continue;
+                        }
+                        let mut entry = json!({"tool": found.definition});
+                        self.annotate_tool(actor, &app, version.as_deref(), &manifest, &mut entry)?;
+                        let mut flat = entry["tool"].take();
+                        if let (Some(dest), Some(src)) =
+                            (flat.as_object_mut(), entry.as_object_mut())
+                        {
+                            src.remove("tool");
+                            for (k, v) in std::mem::take(src) {
+                                dest.entry(k).or_insert(v);
+                            }
+                        }
+                        matched.push(flat);
+                    }
+                    Ok(json!({
+                        "app": app,
+                        "installed": installed,
+                        "tools": matched,
+                        "missing": missing,
+                    }))
+                } else if let Some(name) = tool {
+                    let tool = resolve(&name).ok_or(ApiError(
+                        axum::http::StatusCode::BAD_REQUEST,
+                        "Tool not found. Omit tool to list this app's tools.",
+                    ))?;
                     let mut response =
                         json!({"app":app,"installed":installed,"tool":tool.definition});
                     self.annotate_tool(actor, &app, version.as_deref(), &manifest, &mut response)?;

@@ -70,8 +70,6 @@ pub(super) struct ScopeView {
     suspended_tools: Vec<ToolAccess>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     suspended_app_tools: Vec<AppToolScope>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    remote_endpoints: BTreeMap<String, String>,
     #[serde(flatten)]
     scope: Scope,
 }
@@ -221,39 +219,11 @@ impl Scope {
         let suspended_app_tools = query
             .query_map(params![client, now()], AppToolScope::read)?
             .collect::<rusqlite::Result<_>>()?;
-        let mut remote_endpoints = BTreeMap::new();
-        let mut revisions = Vec::new();
-        let remote_apps: BTreeSet<_> = self
-            .tools
-            .iter()
-            .map(|tool| &tool.app)
-            .chain(self.app_tools.iter().map(|scope| &scope.app))
-            .filter(|app| crate::remote::connector_id(app))
-            .collect();
-        for app in remote_apps {
-            let current: Option<(String, i64)> = db
-                .query_row(
-                    "SELECT url,revision FROM remote_connectors WHERE app=?1",
-                    [app],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some((url, revision)) = current {
-                remote_endpoints.insert(app.clone(), url);
-                revisions.push((app, revision));
-            }
-        }
-        let snapshot = encode(&(
-            self.fingerprint()?,
-            &suspended_tools,
-            &suspended_app_tools,
-            revisions,
-        ))?;
+        let snapshot = encode(&(self.fingerprint()?, &suspended_tools, &suspended_app_tools))?;
         Ok(ScopeView {
             revision: hex::encode(digest(snapshot.as_bytes())),
             suspended_tools,
             suspended_app_tools,
-            remote_endpoints,
             scope: self,
         })
     }
@@ -291,7 +261,6 @@ impl Accounts {
         actor: &Principal,
         client: &str,
         update: ScopeUpdate,
-        remote: &[(String, i64)],
     ) -> Result<ScopeView> {
         self.write(|tx| {
             require_current_principal(tx, actor)?;
@@ -315,18 +284,15 @@ impl Accounts {
                 .collect();
 
             if old.events.loses_access(&update.events)
-                || previous
-                    .difference(&selected)
-                    .any(|(app, _)| !crate::remote::connector_id(app))
+                || previous.difference(&selected).next().is_some()
                 || old.app_tools.iter().any(|prior| {
-                    !crate::remote::connector_id(&prior.app)
-                        && update
-                            .app_tools
-                            .iter()
-                            .find(|next| next.app == prior.app)
-                            .is_none_or(|next| {
-                                prior.mode == AppToolMode::All && next.mode == AppToolMode::ReadOnly
-                            })
+                    update
+                        .app_tools
+                        .iter()
+                        .find(|next| next.app == prior.app)
+                        .is_none_or(|next| {
+                            prior.mode == AppToolMode::All && next.mode == AppToolMode::ReadOnly
+                        })
                 })
                 || update.restore_tools
             {
@@ -338,7 +304,7 @@ impl Accounts {
                         || old.app_tools.iter().any(|scope| scope.app == app))
             };
             for tool in update.authorizing(&old) {
-                validate_tool_scope(tx, actor, tool, remote)?;
+                validate_tool_scope(tx, actor, tool)?;
                 let ToolAccess { app, tool } = tool;
                 tx.execute(
                     "INSERT INTO tool_access SELECT g.id,?2,?3 FROM oauth_grant_sessions s
@@ -350,7 +316,7 @@ impl Accounts {
                 )?;
             }
             for next in update.authorizing_apps(&old) {
-                next.validate(tx, actor, remote)?;
+                next.validate(tx, actor)?;
                 tx.execute(
                     "INSERT INTO grant_app_access SELECT g.id,?2,?3 FROM oauth_grant_sessions s
                  JOIN agent_grants g ON g.id=s.grant_id
@@ -488,10 +454,8 @@ fn save(host: &HostState, actor: &Principal, id: &str, update: ScopeUpdate) -> R
         if !host.accounts.can_use(&scope.app, actor).map_err(error)? {
             return Err(error(AccountError::Forbidden));
         }
-        if !crate::remote::connector_id(&scope.app) {
-            let runtime = host.runtime()?;
-            manifests.insert(scope.app.clone(), runtime.active_manifest(&scope.app)?);
-        }
+        let runtime = host.runtime()?;
+        manifests.insert(scope.app.clone(), runtime.active_manifest(&scope.app)?);
     }
     for tool in update.authorizing(&old) {
         if !host.accounts.can_use(&tool.app, actor).map_err(error)? {
@@ -499,9 +463,6 @@ fn save(host: &HostState, actor: &Principal, id: &str, update: ScopeUpdate) -> R
                 StatusCode::FORBIDDEN,
                 "Some selected apps are unavailable. Remove their tools to save.",
             ));
-        }
-        if crate::remote::connector_id(&tool.app) {
-            continue;
         }
         if !manifests.contains_key(&tool.app) {
             let runtime = host.runtime()?;
@@ -516,7 +477,6 @@ fn save(host: &HostState, actor: &Principal, id: &str, update: ScopeUpdate) -> R
         for entry in events {
             if !(update.tools.iter().any(|tool| tool.app == entry.app)
                 || update.app_tools.iter().any(|tool| tool.app == entry.app))
-                || crate::remote::connector_id(&entry.app)
             {
                 return Err(error(AccountError::Invalid));
             }
@@ -541,17 +501,10 @@ fn save(host: &HostState, actor: &Principal, id: &str, update: ScopeUpdate) -> R
             }
         }
     }
-    let additions: Vec<_> = update.authorizing(&old).cloned().collect();
-    let app_additions: Vec<_> = update.authorizing_apps(&old).cloned().collect();
-    let revisions = host
-        .remote
-        .scope_revisions(&additions, &app_additions)
-        .map_err(|_| error(AccountError::Invalid))?;
     let versions = manifests.into_iter().map(|(app, (id, _))| (app, id));
     host.apps
         .pin_versions(versions, || {
-            host.accounts
-                .update_client_scope(actor, id, update, &revisions)
+            host.accounts.update_client_scope(actor, id, update)
         })?
         .map_err(error)
 }
@@ -631,7 +584,7 @@ mod tests {
         }];
         let audience = "https://runtap.test/mcp";
         let grant = accounts
-            .issue_oauth_fixture_grant(&member, &id, audience, &[])
+            .issue_oauth_fixture_grant(&member, &id, audience)
             .unwrap();
         let actor = accounts
             .authenticate_agent(grant.access.token(), audience, Transport::Http)
@@ -653,7 +606,7 @@ mod tests {
             )
             .unwrap();
         let read_grant = accounts
-            .issue_oauth_fixture_grant(&member, &read_id, audience, &[])
+            .issue_oauth_fixture_grant(&member, &read_id, audience)
             .unwrap();
         let read_agent = accounts
             .authenticate_agent(read_grant.access.token(), audience, Transport::Http)
@@ -701,7 +654,6 @@ mod tests {
                     events: Events::All,
                     restore_tools: false,
                 },
-                &[],
             )
             .unwrap();
         assert_eq!(read_saved.suspended_app_tools, narrowed_modes);
@@ -722,7 +674,6 @@ mod tests {
                     events: Events::All,
                     restore_tools: true,
                 },
-                &[]
             ),
             Err(AccountError::PolicyChanged)
         ));
@@ -737,7 +688,6 @@ mod tests {
                     events: Events::All,
                     restore_tools: false,
                 },
-                &[],
             )
             .unwrap();
         assert_eq!(saved.suspended_tools, tools);
@@ -769,7 +719,6 @@ mod tests {
                     events: Events::All,
                     restore_tools: true,
                 },
-                &[],
             )
             .unwrap();
         assert!(restored.suspended_tools.is_empty());
@@ -795,7 +744,6 @@ mod tests {
                     },
                     restore_tools: false,
                 },
-                &[],
             )
             .unwrap();
         assert!(matches!(
@@ -813,7 +761,6 @@ mod tests {
                     events: Events::All,
                     restore_tools: false,
                 },
-                &[],
             )
             .unwrap();
         assert_eq!(

@@ -1,6 +1,7 @@
 import type {
-  AccountScope, AccountSlots, AppContext, AppDefinition, BrokerResponse, Caller,
-  FetchOptions, Input, Json, Sql, ToolSchemas,
+  AccountScope, AccountSlots, AppCache, AppContext, AppDefinition, AppFiles, BrokerResponse,
+  CacheEntry, CacheSetOptions, Caller, FetchOptions, FileEntry, FileInfo, Input, Json, ResolveSqlResults,
+  Sql, SqlResultRef, SqlRow, SqlTransaction, SqlValue, SqlWrite, ToolSchemas,
 } from "./index.ts";
 import { replayWorkflow, type WorkflowAttempt, type WorkflowControls } from "./workflows.ts";
 import { invokeWebhook, type WebhookInvocation } from "./webhooks.ts";
@@ -10,25 +11,327 @@ export type Destination =
   | { readonly kind: "public" }
   | { readonly kind: "account"; readonly slot: string; readonly scope: AccountScope; readonly account?: string };
 
+export type WireSqlValue = null | boolean | number | string | { readonly $blob: string };
+
+export type SqlTransactionOp =
+  | { readonly kind: "execute"; readonly statement: string; readonly params: readonly WireSqlValue[] }
+  | { readonly kind: "query"; readonly statement: string; readonly params: readonly WireSqlValue[] };
+
+export interface GuestSqlTransport {
+  execute(statement: string, params?: readonly WireSqlValue[]): Promise<SqlWrite>;
+  query<Row = Readonly<Record<string, WireSqlValue>>>(
+    statement: string,
+    params?: readonly WireSqlValue[],
+  ): Promise<readonly Row[]>;
+  transaction?(operations: readonly SqlTransactionOp[]): Promise<readonly unknown[]>;
+}
+
+export interface FilePutRequest {
+  readonly path: string;
+  readonly dataBase64: string;
+  readonly contentType?: string;
+}
+
+export interface FileGetReply {
+  readonly dataBase64: string;
+  readonly contentType: string;
+  readonly size: number;
+}
+
+export interface GuestFilesTransport {
+  put(request: FilePutRequest): Promise<FileInfo>;
+  get(path: string): Promise<FileGetReply | null>;
+  delete(path: string): Promise<boolean>;
+  list(prefix?: string): Promise<readonly FileInfo[]>;
+}
+
+export interface GuestCacheTransport {
+  get(key: string, accountId?: string): Promise<CacheEntry<Json> | null>;
+  set(key: string, value: Json, options: CacheSetOptions, accountId?: string): Promise<void>;
+  delete(key: string, accountId?: string): Promise<void>;
+}
+
+export interface TransportFetchOptions {
+  readonly method?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string;
+  readonly bodyBase64?: string;
+}
+
 export interface FetchReply {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
-  readonly body: string;
+  readonly body?: string;
+  readonly bodyBase64?: string;
+  readonly binary?: boolean;
 }
 
 export interface GuestTransport {
-  readonly sql: Sql;
+  readonly sql: GuestSqlTransport;
+  readonly files?: GuestFilesTransport;
+  readonly cache?: GuestCacheTransport;
   emit?(name: string, payload: Json, filters?: Readonly<Record<string, string | number | boolean>>): Promise<void>;
   readonly workflows?: WorkflowControls;
   elicit?(form: FormRequest): Promise<FormResponse | { error: ElicitationReason }>;
   accounts?(slot: string, scope: AccountScope): Promise<readonly string[]>;
-  fetch(via: Destination, url: string, init?: FetchOptions): Promise<FetchReply>;
+  fetch(via: Destination, url: string, init?: TransportFetchOptions): Promise<FetchReply>;
 }
 
 export interface GuestInvocation {
   readonly caller: Caller;
   readonly transport: GuestTransport;
   readonly signal?: AbortSignal;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function encodeBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  const chunks: string[] = [];
+  const step = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += step) {
+    const slice = bytes.subarray(offset, offset + step);
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return btoa(chunks.join(""));
+}
+
+function decodeBase64(encoded: string): Uint8Array {
+  if (encoded === "") return new Uint8Array(0);
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function encodeSqlValue(value: SqlValue): WireSqlValue {
+  if (value instanceof Uint8Array) {
+    return { $blob: encodeBase64(value) };
+  }
+  return value;
+}
+
+function encodeSqlParams(params: readonly SqlValue[]): readonly WireSqlValue[] {
+  return params.map(encodeSqlValue);
+}
+
+function isBlobEnvelope(value: unknown): value is { readonly $blob: string } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === "$blob" && typeof (value as { $blob?: unknown }).$blob === "string";
+}
+
+function decodeSqlValue(value: unknown): unknown {
+  return isBlobEnvelope(value) ? decodeBase64(value.$blob) : value;
+}
+
+function decodeSqlRows<Row>(rows: readonly unknown[]): readonly Row[] {
+  return rows.map((row) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) return row as Row;
+    const entries = Object.entries(row);
+    let hasBlob = false;
+    for (const [, value] of entries) {
+      if (isBlobEnvelope(value)) {
+        hasBlob = true;
+        break;
+      }
+    }
+    if (!hasBlob) return row as Row;
+    return Object.fromEntries(entries.map(([key, value]) => [key, decodeSqlValue(value)])) as Row;
+  });
+}
+
+const SQL_RESULT_REF = Symbol("runtap.sqlResultRef");
+
+interface InternalSqlRef {
+  readonly [SQL_RESULT_REF]: number;
+}
+
+function isInternalSqlRef(value: unknown): value is InternalSqlRef {
+  return typeof value === "object" && value !== null && SQL_RESULT_REF in value;
+}
+
+function resolveSqlRefs(value: unknown, results: readonly unknown[]): unknown {
+  if (isInternalSqlRef(value)) {
+    return results[value[SQL_RESULT_REF]];
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => resolveSqlRefs(item, results));
+  }
+  if (typeof value === "object" && value !== null && !(value instanceof Uint8Array)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [key, resolveSqlRefs(entry, results)]),
+      );
+    }
+  }
+  return value;
+}
+
+function createSqlClient(transport: GuestSqlTransport): Sql {
+  return {
+    execute(statement: string, params?: readonly SqlValue[]): Promise<SqlWrite> {
+      return transport.execute(statement, params === undefined ? undefined : encodeSqlParams(params));
+    },
+    async query<Row = SqlRow>(statement: string, params?: readonly SqlValue[]): Promise<readonly Row[]> {
+      const rows = await transport.query(statement, params === undefined ? undefined : encodeSqlParams(params));
+      return decodeSqlRows<Row>(rows);
+    },
+    async transaction<const T>(fn: (tx: SqlTransaction) => T): Promise<ResolveSqlResults<T>> {
+      const ops: SqlTransactionOp[] = [];
+      let closed = false;
+      const push = (op: SqlTransactionOp) => {
+        if (closed) throw new Error("SQL transaction builder cannot be used after callback returns");
+        const index = ops.length;
+        ops.push(op);
+        return { [SQL_RESULT_REF]: index } as unknown as SqlResultRef<never>;
+      };
+      const tx: SqlTransaction = {
+        execute(statement: string, params?: readonly SqlValue[]) {
+          return push({
+            kind: "execute",
+            statement,
+            params: params === undefined ? [] : encodeSqlParams(params),
+          }) as unknown as SqlResultRef<SqlWrite>;
+        },
+        query<Row = SqlRow>(statement: string, params?: readonly SqlValue[]) {
+          return push({
+            kind: "query",
+            statement,
+            params: params === undefined ? [] : encodeSqlParams(params),
+          }) as unknown as SqlResultRef<readonly Row[]>;
+        },
+      };
+      const output = fn(tx);
+      closed = true;
+      if (output !== null && (typeof output === "object" || typeof output === "function") && "then" in (output as object) && typeof (output as { then?: unknown }).then === "function") {
+        throw new Error("sql.transaction callback must be synchronous; statements are batched atomically");
+      }
+      if (ops.length === 0) {
+        return output as ResolveSqlResults<T>;
+      }
+      if (!transport.transaction) {
+        throw new Error("SQL transactions are unavailable");
+      }
+      const rawResults = await transport.transaction(ops);
+      if (rawResults.length !== ops.length) {
+        throw new Error("SQL transaction result count did not match operations");
+      }
+      const decoded = rawResults.map((result, index) => (
+        ops[index]?.kind === "query" && Array.isArray(result) ? decodeSqlRows(result) : result
+      ));
+      return resolveSqlRefs(output, decoded) as ResolveSqlResults<T>;
+    },
+  };
+}
+
+function validateFilePath(path: string): void {
+  if (!path || path.length > 512 || path.startsWith("/") || path.endsWith("/") || path.includes("\0")) {
+    throw new Error("Invalid file path");
+  }
+  const segments = path.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new Error("Invalid file path");
+  }
+}
+
+function validateFilePrefix(prefix: string | undefined): void {
+  if (prefix === undefined || prefix === "") return;
+  if (prefix.length > 512 || prefix.startsWith("/") || prefix.includes("\0")) {
+    throw new Error("Invalid file prefix");
+  }
+  if (prefix.split("/").some((segment) => segment === "." || segment === "..")) {
+    throw new Error("Invalid file prefix");
+  }
+}
+
+function createFilesClient(transport: GuestTransport): AppFiles {
+  function requireFiles(): GuestFilesTransport {
+    if (!transport.files) throw new Error("File storage is unavailable");
+    return transport.files;
+  }
+  return {
+    async put(path: string, data: Uint8Array | string, options?: { readonly contentType?: string }): Promise<FileInfo> {
+      validateFilePath(path);
+      const bytes = typeof data === "string" ? textEncoder.encode(data) : data;
+      const contentType = options?.contentType ?? (typeof data === "string" ? "text/plain; charset=utf-8" : undefined);
+      return requireFiles().put({
+        path,
+        dataBase64: encodeBase64(bytes),
+        ...(contentType === undefined ? {} : { contentType }),
+      });
+    },
+    async get(path: string): Promise<FileEntry | null> {
+      validateFilePath(path);
+      const reply = await requireFiles().get(path);
+      if (reply === null) return null;
+      return {
+        data: decodeBase64(reply.dataBase64),
+        contentType: reply.contentType,
+        size: reply.size,
+      };
+    },
+    async delete(path: string): Promise<boolean> {
+      validateFilePath(path);
+      return requireFiles().delete(path);
+    },
+    async list(prefix?: string): Promise<readonly FileInfo[]> {
+      validateFilePrefix(prefix);
+      return requireFiles().list(prefix);
+    },
+  };
+}
+
+function validateCacheKey(key: string): void {
+  if (!key || key.length > 512 || key.includes("\0")) {
+    throw new Error("Invalid cache key");
+  }
+}
+
+function createCacheClient(transport: GuestTransport, accountId?: string): AppCache {
+  function requireCache(): GuestCacheTransport {
+    if (!transport.cache) throw new Error("Cache is unavailable");
+    return transport.cache;
+  }
+  return {
+    async get<T = Json>(key: string): Promise<T | null> {
+      validateCacheKey(key);
+      const entry = await requireCache().get(key, accountId);
+      return entry === null ? null : (entry.value as T);
+    },
+    async getWithMeta<T = Json>(key: string): Promise<CacheEntry<T> | null> {
+      validateCacheKey(key);
+      return (await requireCache().get(key, accountId)) as CacheEntry<T> | null;
+    },
+    async set<T = Json>(key: string, value: T, options: CacheSetOptions): Promise<void> {
+      validateCacheKey(key);
+      if (!Number.isFinite(options.freshMs) || options.freshMs <= 0) {
+        throw new Error("Cache freshMs must be a positive finite number");
+      }
+      if (options.staleMs !== undefined && (!Number.isFinite(options.staleMs) || options.staleMs < 0)) {
+        throw new Error("Cache staleMs must be a non-negative finite number");
+      }
+      const normalized: CacheSetOptions = {
+        freshMs: options.freshMs,
+        ...(options.staleMs === undefined ? {} : { staleMs: options.staleMs }),
+      };
+      await requireCache().set(key, value as Json, normalized, accountId);
+    },
+    async delete(key: string): Promise<void> {
+      validateCacheKey(key);
+      await requireCache().delete(key, accountId);
+    },
+    forAccount(nextAccountId: string): AppCache {
+      if (!nextAccountId || nextAccountId.length > 256 || nextAccountId.includes("\0")) {
+        throw new Error("Invalid cache accountId");
+      }
+      return createCacheClient(transport, nextAccountId);
+    },
+  };
 }
 
 function httpsUrl(value: string | URL): URL {
@@ -46,15 +349,31 @@ function originOf(declared: string): string {
 }
 
 function response(reply: FetchReply): BrokerResponse {
+  const isBinary = reply.binary === true || (reply.body === undefined && reply.bodyBase64 !== undefined);
+  function readBytes(): Uint8Array {
+    if (isBinary) return decodeBase64(reply.bodyBase64 ?? "");
+    return textEncoder.encode(reply.body ?? "");
+  }
+  function readText(): string {
+    if (isBinary) return textDecoder.decode(decodeBase64(reply.bodyBase64 ?? ""));
+    return reply.body ?? "";
+  }
   return {
     status: reply.status,
     ok: reply.status >= 200 && reply.status < 300,
     headers: reply.headers,
     async text() {
-      return reply.body;
+      return readText();
     },
     async json(): Promise<unknown> {
-      return JSON.parse(reply.body);
+      return JSON.parse(readText());
+    },
+    async bytes(): Promise<Uint8Array> {
+      return readBytes();
+    },
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      const bytes = readBytes();
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     },
   };
 }
@@ -71,7 +390,12 @@ function networkDeclarations<Accounts extends AccountSlots, Tools extends ToolSc
         ...(requirement.many === true ? { many: true } : {}),
         ...(typeof requirement.health === "function" ? { health: true } : {}),
         ...(requirement.authorization === undefined ? {} : { authorization: requirement.authorization }),
+        ...(requirement.fields === undefined ? {} : { fields: requirement.fields }),
+        ...(requirement.placement === undefined ? {} : { placement: requirement.placement }),
+        ...(requirement.guide === undefined ? {} : { guide: requirement.guide }),
         ...(requirement.oauth === undefined ? {} : { oauth: requirement.oauth }),
+        ...(requirement.allowedRequests === undefined ? {} : { allowedRequests: requirement.allowedRequests }),
+        ...(requirement.healthPath === undefined ? {} : { healthPath: requirement.healthPath }),
       }] as const
     )),
     publicOrigins: (app.publicOrigins ?? []).map(originOf),
@@ -84,6 +408,7 @@ export function inspectApp<Accounts extends AccountSlots, Tools extends ToolSche
   const tools = Object.entries(app.tools).map(([name, tool]) => ({
     name,
     input: tool.input,
+    ...(tool.output === undefined ? {} : { output: tool.output }),
     ...(tool.network === undefined ? {} : {
       network: {
         accounts: tool.network.accounts ?? [],
@@ -138,10 +463,14 @@ export function createAppRuntime<Accounts extends AccountSlots, Tools extends To
   ): Promise<BrokerResponse> {
     const target = httpsUrl(url);
     if (!allows(target.origin)) throw new Error("Origin is outside the declared capability");
-    const options = init && {
+    const options: TransportFetchOptions | undefined = init && {
       ...(init.method === undefined ? {} : { method: init.method }),
       ...(init.headers === undefined ? {} : { headers: init.headers }),
-      ...(init.body === undefined ? {} : { body: init.body }),
+      ...(init.body === undefined
+        ? {}
+        : init.body instanceof Uint8Array
+          ? { bodyBase64: encodeBase64(init.body) }
+          : { body: init.body }),
     };
     return response(await transport.fetch(via, target.href, options));
   }
@@ -180,24 +509,23 @@ export function createAppRuntime<Accounts extends AccountSlots, Tools extends To
   }
 
   function appContext(invocation: GuestInvocation): Omit<AppContext<keyof Accounts & string>, "elicit"> {
-      const { transport } = invocation;
-      return {
-        ...accountContext(invocation),
-        sql: {
-          execute: transport.sql.execute.bind(transport.sql),
-          query: transport.sql.query.bind(transport.sql),
-        },
-        async emit(event, payload, filters) {
-          if (!Object.hasOwn(app.events ?? {}, event) || !transport.emit) {
-            throw new Error("Event is not declared by this app");
-          }
-          await transport.emit(event, payload, filters);
-        },
-        get workflows() {
-          if (!transport.workflows) throw new Error("Workflow controls are unavailable");
-          return transport.workflows;
-        },
-      };
+    const { transport } = invocation;
+    return {
+      ...accountContext(invocation),
+      sql: createSqlClient(transport.sql),
+      files: createFilesClient(transport),
+      cache: createCacheClient(transport),
+      async emit(event, payload, filters) {
+        if (!Object.hasOwn(app.events ?? {}, event) || !transport.emit) {
+          throw new Error("Event is not declared by this app");
+        }
+        await transport.emit(event, payload, filters);
+      },
+      get workflows() {
+        if (!transport.workflows) throw new Error("Workflow controls are unavailable");
+        return transport.workflows;
+      },
+    };
   }
 
   return {

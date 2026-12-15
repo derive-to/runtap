@@ -47,6 +47,10 @@ pub(crate) struct OAuthAccount {
     pub(super) token_headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) token_identity_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) token_workspace_field: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) require_https_callback: bool,
 }
 
 impl OAuthAccount {
@@ -180,6 +184,14 @@ impl OAuthAccount {
                 || field.chars().any(char::is_control)
         }) {
             return Err(RunnerError::Invalid("OAuth token identity field"));
+        }
+        if self.token_workspace_field.as_deref().is_some_and(|field| {
+            self.token_identity_field.is_none()
+                || !field.starts_with('/')
+                || field.len() > 128
+                || field.chars().any(char::is_control)
+        }) {
+            return Err(RunnerError::Invalid("OAuth token workspace field"));
         }
         let origin = self.allowed_origins.is_empty().then_some(origin);
         let identity = serde_json::to_vec(&(origin, self.credential_contract()))

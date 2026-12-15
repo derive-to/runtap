@@ -19,7 +19,7 @@
     onchangecapture={onchange}
     bind:value
     data-slot="native-select"
-    class={cn("disabled:cursor-not-allowed disabled:opacity-50 font-normal w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20", !props.multiple && "h-9 appearance-none pe-9", className)}
+    class={cn("disabled:cursor-not-allowed disabled:opacity-50 font-normal w-full min-w-0 rounded-md border border-input bg-card px-3 py-1 text-sm outline-none transition-[color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-[2px] focus-visible:ring-ring/40 aria-invalid:border-destructive aria-invalid:ring-destructive/20", !props.multiple && "h-9 appearance-none pe-9", className)}
     {...props}
   >
     {@render children?.()}

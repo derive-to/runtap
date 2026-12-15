@@ -109,6 +109,8 @@ pub(super) struct Options {
     origin: String,
     provider: String,
     profile_endpoint: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    require_https_callback: bool,
     #[serde(flatten)]
     grant: GrantOptions,
 }
@@ -241,6 +243,7 @@ pub(super) async fn options<'a>(
         bots,
         client_authentication: declaration.client_authentication,
         profile_endpoint: declaration.profile_endpoint.clone(),
+        require_https_callback: declaration.require_https_callback,
         provider: account.slot.provider().into(),
         origin: account.slot.origin,
         version: account.version,
@@ -487,11 +490,11 @@ impl ProviderOAuth {
             };
             plan.check_consent(&account.name, &input.include, existing)?;
         }
-        if account.slot.slack_permission().is_some()
+        if account.slot.shared_bot()
             && let Target::Existing(id) = &target
         {
             let grants = state.accounts.bot_grants(actor, id)?;
-            if (account.slot.shared_bot() && !grants.contains_key(&client_id))
+            if !grants.contains_key(&client_id)
                 || grants.iter().any(|(client, group)| {
                     *client != client_id
                         && group.providers.iter().any(|key| {
@@ -752,7 +755,7 @@ impl ProviderOAuth {
             .await
             .map_err(|error| match error {
                 Error::UnexpectedPermissions if context.slot.shared_bot() => {
-                    Error::UnexpectedSlackPermissions
+                    Error::UnexpectedBotPermissions
                 }
                 other => other,
             })?;
@@ -912,7 +915,7 @@ impl TokenBundle {
         if self.can_refresh() && next.expires_without_refresh() {
             return Err(AccountError::MissingRenewal);
         }
-        if self.grant.slack_bot() && self.client_id() != next.client_id() {
+        if self.grant.is_bot() && self.client_id() != next.client_id() {
             return Err(AccountError::IdentityMismatch);
         }
         if (self.grant.combined || next.grant.combined)
@@ -929,9 +932,8 @@ impl TokenBundle {
 }
 
 impl CustomGrant {
-    fn slack_bot(&self) -> bool {
+    fn is_bot(&self) -> bool {
         matches!(self.token_type, TokenType::Bot)
-            && self.token_endpoint == "https://slack.com/api/oauth.v2.access"
     }
 
     pub(super) fn requires_refresh_token(&self) -> bool {
@@ -949,9 +951,9 @@ impl CustomGrant {
             self.exchange(http, grant, require_granted_scope).await?;
         let identity = if let Some(pointer) = &declaration.token_identity_field {
             let value: Value = serde_json::from_slice(&payload).map_err(|_| Error::Rejected)?;
-            if self.slack_bot() && pointer == "/team/id" {
+            if let Some(workspace_pointer) = &declaration.token_workspace_field {
                 self.workspace = value
-                    .pointer("/team/name")
+                    .pointer(workspace_pointer)
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && s.len() <= 160 && !s.contains(char::is_control))

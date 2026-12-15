@@ -91,13 +91,13 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
         ..GrantScope::default()
     };
     let oauth_grant = accounts
-        .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+        .issue_oauth_fixture_grant(&owner, &client, AUDIENCE)
         .unwrap();
     let oauth_agent = accounts
         .authenticate_agent(oauth_grant.access.token(), AUDIENCE, Transport::Http)
         .unwrap();
     let other_grant = accounts
-        .issue_oauth_fixture_grant(&owner, &other_client, AUDIENCE, &[])
+        .issue_oauth_fixture_grant(&owner, &other_client, AUDIENCE)
         .unwrap();
     let other_agent = accounts
         .authenticate_agent(other_grant.access.token(), AUDIENCE, Transport::Http)
@@ -329,97 +329,6 @@ fn connection_account_policy_is_live_bound_and_distinct_from_tool_access() {
 }
 
 #[test]
-fn desktop_grants_keep_separate_accounts_and_an_absolute_local_deadline() {
-    use crate::mcp::STDIO_AUDIENCE;
-    let dir = tempfile::tempdir().unwrap();
-    let accounts = Accounts::open(dir.path()).unwrap();
-    accounts
-        .unlock(VaultKey::new(Zeroizing::new([2; 32])))
-        .unwrap();
-    let owner = crate::access::users::fixture_principal(dir.path(), "owner");
-    let member = crate::access::users::fixture_principal(dir.path(), "member");
-    accounts.register_app(APP, &owner).unwrap();
-    let linked = accounts
-        .create_account(&owner, PROVIDER, "Work", b"fixture")
-        .unwrap();
-    accounts
-        .link(APP, &owner, &PERSONAL, Some(&linked.id))
-        .unwrap();
-    let login = |token: &str| accounts.authenticate_agent(token, STDIO_AUDIENCE, Transport::Stdio);
-    let first = accounts.issue_desktop(&owner).unwrap();
-    let second = accounts.issue_desktop(&owner).unwrap();
-    let separate = accounts.issue_desktop(&member).unwrap();
-    assert!(
-        accounts
-            .authenticate_agent(first.token(), STDIO_AUDIENCE, Transport::Http)
-            .is_err()
-    );
-    assert!(
-        accounts
-            .authenticate_agent(first.token(), AUDIENCE, Transport::Stdio)
-            .is_err()
-    );
-    assert!(accounts.oauth_account_settings(&member, &first.id).is_err());
-    assert!(accounts.revoke_agent(&owner, &separate.id).is_err());
-    for grant in [&first, &second] {
-        let actor = login(grant.token()).unwrap();
-        accounts
-            .grant_workspace_tools(&actor, &owner, (APP, "v1"), &["lookup".into()], false, None)
-            .unwrap();
-        assert!(
-            accounts
-                .resolve(APP, Caller::Agent(&actor), &PERSONAL)
-                .is_err()
-        );
-    }
-    accounts
-        .replace_oauth_account_policy(
-            &owner,
-            &first.id,
-            &[ConnectionAccount {
-                app: APP.into(),
-                account: linked.id.clone(),
-            }],
-        )
-        .unwrap();
-    accounts
-        .db()
-        .unwrap()
-        .execute_batch(
-            "UPDATE agent_grants SET expires_at=expires_at-13*3600000;
-        UPDATE oauth_grant_sessions SET access_expires_at=access_expires_at-13*3600000;",
-        )
-        .unwrap();
-    let active = login(first.token()).unwrap();
-    assert!(
-        accounts
-            .resolve(APP, Caller::Agent(&active), &PERSONAL)
-            .is_ok()
-    );
-    assert!(
-        accounts
-            .resolve(
-                APP,
-                Caller::Agent(&login(second.token()).unwrap()),
-                &PERSONAL
-            )
-            .is_err()
-    );
-    accounts
-        .db()
-        .unwrap()
-        .execute(
-            "UPDATE agent_grants SET expires_at=0 WHERE id=?1",
-            [&first.id],
-        )
-        .unwrap();
-    assert!(login(first.token()).is_err());
-    assert!(!accounts.workspace_allowed(&active).unwrap());
-    assert!(login(second.token()).is_ok());
-    assert!(login(separate.token()).is_ok());
-}
-
-#[test]
 fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
     let dir = tempfile::tempdir().unwrap();
     let accounts = Arc::new(Accounts::open(dir.path()).unwrap());
@@ -457,7 +366,7 @@ fn renewable_workspace_starts_empty_and_enforces_account_policy_at_enqueue() {
     let client = oauth.register(&owner, registration(), true).unwrap();
     let issue = || {
         accounts
-            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE)
             .unwrap()
     };
     let login = |token: &str| {
@@ -658,7 +567,7 @@ fn separate_agents_keep_reviewed_single_accounts_and_scheduled_pins() {
             )
             .unwrap();
         let grant = accounts
-            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE)
             .unwrap();
         let actor = accounts
             .authenticate_agent(grant.access.token(), AUDIENCE, Transport::Http)

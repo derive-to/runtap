@@ -39,7 +39,6 @@ struct Exchange {
     subject: String,
     grant: String,
     tool: String,
-    query: bool,
     input: JsonObject,
     created: Instant,
     state: watch::Sender<Progress>,
@@ -106,7 +105,6 @@ impl HttpForms {
         actor: &AuthorizedAgent,
         access: ToolAccess,
         arguments: JsonObject,
-        query: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let id = random_secret().map_err(|_| unavailable())?;
@@ -115,7 +113,6 @@ impl HttpForms {
             subject: actor.principal().subject().into(),
             grant: actor.grant_id().into(),
             tool: format!("{}.{}", access.app, access.tool),
-            query,
             input: arguments.clone(),
             created: Instant::now(),
             state: watch::channel(Progress::Running).0,
@@ -136,13 +133,18 @@ impl HttpForms {
         let task = exchange.clone();
         let mcp = mcp.clone();
         let actor = actor.clone();
+        let has_output_schema = mcp
+            .tool(&actor, &format!("{}.{}", access.app, access.tool))
+            .is_ok_and(|(_, info)| info.definition.output_schema.is_some());
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = task.cancel.notified() => Err(unavailable()),
-                result = mcp.invoke(&actor, &access, arguments, if query { super::Invocation::Query } else { super::Invocation::Direct }, Some(task.clone())) => {
+                result = mcp.invoke(&actor, &access, arguments, super::Invocation::Direct, Some(task.clone())) => {
                     result.map(|outcome| match outcome {
-                        ToolOutcome::Completed(value) => super::tool_result(value),
+                        ToolOutcome::Completed(value) => {
+                            super::media::tool_result_with_schema(value, has_output_schema)
+                        }
                         ToolOutcome::ApprovalRequired(request) => {
                             let url = request.url(&mcp.origin);
                             super::tool_result(request.receipt(Some(&url)))
@@ -159,7 +161,6 @@ impl HttpForms {
         &self,
         actor: &AuthorizedAgent,
         request: CallToolRequestParams,
-        query: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let id = request.request_state.ok_or_else(unavailable)?;
@@ -171,7 +172,6 @@ impl HttpForms {
             .cloned()
             .ok_or_else(unavailable)?;
         if !supported(context)
-            || entry.query != query
             || !entry.same_call(actor, &request.name, &request.arguments.unwrap_or_default())
         {
             return Err(unavailable());

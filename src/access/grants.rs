@@ -1,6 +1,5 @@
 mod renewal;
 mod summary;
-pub(crate) use renewal::CONNECTION_TTL_MS;
 pub(super) use renewal::{OAuthTokens, RefreshOutcome};
 
 use std::{
@@ -67,7 +66,6 @@ impl AgentPermission {
 pub struct GrantScope<'a> {
     pub tools: &'a [ToolAccess],
     pub app_tools: &'a [AppToolScope],
-    pub connector_revisions: &'a [(String, i64)],
     pub permissions: AgentPermissions,
 }
 
@@ -333,7 +331,6 @@ impl Accounts {
                         app: app.to_owned(),
                         tool: tool.clone(),
                     },
-                    &[],
                 )?;
                 tx.execute(
                     "INSERT OR IGNORE INTO tool_access VALUES (?1,?2,?3)",
@@ -587,7 +584,6 @@ fn write_agent_grant(
     let GrantScope {
         tools,
         app_tools,
-        connector_revisions,
         permissions,
     } = scope.unwrap_or_default();
     let count = tools.len() + app_tools.len();
@@ -608,10 +604,10 @@ fn write_agent_grant(
     }
     require_current_principal(db, caller)?;
     for entry in &scopes {
-        validate_tool_scope(db, caller, entry, connector_revisions)?;
+        validate_tool_scope(db, caller, entry)?;
     }
     for mode in app_tools {
-        mode.validate(db, caller, connector_revisions)?;
+        mode.validate(db, caller)?;
     }
     let id = random_secret().map_err(|_| AccountError::Store)?;
     let token = Zeroizing::new(random_secret().map_err(|_| AccountError::Store)?);
@@ -652,22 +648,7 @@ pub(super) fn validate_tool_scope(
     db: &rusqlite::Connection,
     caller: &Principal,
     entry: &ToolAccess,
-    connector_revisions: &[(String, i64)],
 ) -> Result<()> {
-    if crate::remote::connector_id(&entry.app) {
-        let expected = connector_revisions
-            .iter()
-            .find(|(id, _)| id == &entry.app)
-            .ok_or(AccountError::Forbidden)?;
-        let current: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_connectors r WHERE r.app=?1 AND r.revision=?2
-                   AND EXISTS(SELECT 1 FROM json_each(r.tools) t WHERE json_extract(t.value,'$.name')=?3))",
-                params![entry.app, expected.1, entry.tool], |row| row.get(0),
-            )?;
-        if !current {
-            return Err(AccountError::Forbidden);
-        }
-    }
     if entry.tool.is_empty() || entry.tool.len() > 128 {
         return Err(AccountError::Invalid);
     }

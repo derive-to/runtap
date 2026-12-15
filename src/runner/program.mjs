@@ -3,8 +3,15 @@ globalThis.fetch = undefined;
 globalThis.setTimeout = undefined;
 globalThis.setInterval = undefined;
 
+const COMPLETE_HEADERS = { "X-Runtap-Complete": "1" };
+
+function ok(value) {
+  return Response.json({ complete: true, value }, { headers: COMPLETE_HEADERS });
+}
+
 function toolsFor(lease, names, pending) {
   async function invoke(request) {
+    if (!lease) throw new Error("Program tool call refused");
     const reply = await send("http://broker.runtap.internal/v1", {
       method: "POST",
       headers: { authorization: `Bearer ${lease}`, "content-type": "application/json" },
@@ -43,7 +50,8 @@ function toolsFor(lease, names, pending) {
 export default {
   async fetch(request) {
     try {
-      const { lease, tools } = await request.json();
+      const lease = request.headers.get("x-runtap-lease");
+      const { tools } = await request.json();
       const { default: run } = await import("./source.mjs");
       const pending = new Set();
       let output;
@@ -52,9 +60,9 @@ export default {
       } finally {
         while (pending.size) await Promise.allSettled([...pending]);
       }
-      return Response.json({ value: { result: output ?? null } });
+      return ok({ result: output ?? null });
     } catch (error) {
-      return Response.json({ value: { error: String(error?.message ?? error).slice(0, 256) } });
+      return ok({ error: String(error?.message ?? error).slice(0, 256) });
     }
   },
 };

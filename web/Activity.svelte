@@ -3,7 +3,7 @@
   import NativeSelect from "./ui/native-select.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import ListToolbar from "./ui/ListToolbar.svelte";
   import LoadingRows from "./ui/LoadingRows.svelte";
   import { Activity, Check, Copy, CircleCheck, CircleX, CircleMinus, ChevronDown, SearchX } from "@lucide/svelte";
@@ -11,6 +11,7 @@
   import { listFilters } from "./filters.svelte";
   import Outcome from "./runs/Outcome.svelte";
   import { session } from "./session.svelte";
+  import { onTopic } from "./events.svelte";
 
   type Run = {app:string; tool:string; id:string; outcome:string; source:string; duration_ms:number; started_at:number; caller?:string};
   type Trace = {version:string; trace_id?:string; caller?:string; job?:string; accounts?:string[]; omitted:number;
@@ -127,7 +128,12 @@
     return "/activity?view=workspace&"+params;
   }
   void load();
-  onDestroy(() => {generation++});
+  onMount(() => onTopic(["activity", "runs"], () => {
+    if (!document.hidden && !instance && !diagnostics && !inspected) {
+      void load();
+    }
+  }));
+  onDestroy(() => { generation++; });
 </script>
 
 <section id="activity" class="stack">
@@ -173,7 +179,7 @@
   {/if}
   <p role="status" id="activity-status">{status}</p>
   {#key records}
-    <ul class="divide-y rounded-xl border bg-background shadow-xs" id="run-list" aria-busy={pending} aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
+    <ul class="divide-y rounded-xl bg-card shadow-(--elevation-card)" id="run-list" aria-busy={pending} aria-label={diagnostics ? "Diagnostic records" : "Recent tool runs"}>
       {#each visible as row (row)}
         <li class={["border-t-0", "tool" in row ? "py-0" : "px-4 py-3"]}>
           {#if "tool" in row}
@@ -184,10 +190,10 @@
             }}>
               <summary class="run-line grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-3 text-left font-normal transition-colors before:hidden hover:bg-accent/60 focus-visible:-outline-offset-3 group-open:bg-accent/60 md:grid-cols-[2.3fr_1.4fr_1.5fr_auto] md:px-4">
                 <span class="flex min-w-0 items-center gap-2">
-                  {#if row.outcome === "completed"}<CircleCheck size={16} class="text-emerald-700"/>
+                  {#if row.outcome === "completed"}<CircleCheck size={16} class="text-success"/>
                   {:else if row.outcome === "failed"}<CircleX size={16} class="text-destructive"/>
                   {:else}<CircleMinus size={16}/>{/if}
-                  <span><strong>{row.app}.{row.tool}</strong> · <span class="font-medium" class:text-emerald-700={row.outcome==="completed"} class:text-destructive={row.outcome==="failed"}>{row.outcome}</span></span>
+                  <span><strong>{row.app}.{row.tool}</strong> · <span class="font-medium" class:text-success={row.outcome==="completed"} class:text-destructive={row.outcome==="failed"}>{row.outcome}</span></span>
                 </span>
                 <small class="max-md:pl-6">{origins[row.source] ?? row.source}{#if row.caller} · <span>{callers[row.caller]}</span>{/if}</small>
                 <small class="max-md:col-start-2 max-md:row-start-1 max-md:text-right">{when.format(row.started_at)}</small>
@@ -281,7 +287,7 @@
           {:else}
             <Activity size={22}/>
             <p>When your agent runs a tool, you’ll see who requested it, how long it took and what happened.</p>
-            <Button variant="outline" href="/connection">Agent access</Button>
+            <Button variant="outline" href="/agents">Agent access</Button>
           {/if}
         </li>
       {/each}

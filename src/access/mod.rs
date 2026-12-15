@@ -15,6 +15,7 @@ pub use pairing::Principal;
 pub(crate) use pairing::{Pairing, digest, local_routes, random_secret, secret_syntax};
 
 pub use account_policy::ConnectionAccount;
+pub(crate) use accounts::auth_placement;
 pub use accounts::{
     Account, AccountError, Accounts, AppRole, Caller, ResolvedAccount, Slot, SlotScope, VaultKey,
 };
@@ -29,7 +30,6 @@ pub(crate) use accounts::{
 };
 pub(crate) use provider_oauth::server::OAuthAccount;
 
-pub(crate) use grants::CONNECTION_TTL_MS;
 pub use grants::{
     AgentPermission, AgentPermissions, AuthorizedAgent, GrantScope, IssuedGrant, ToolAccess,
     Transport,

@@ -4,18 +4,18 @@
 	import { type VariantProps, tv } from "tailwind-variants/lite";
 
 	export const buttonVariants = tv({
-		base: "aria-invalid:ring-destructive/20 aria-invalid:border-destructive inline-flex w-fit max-w-full shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-normal transition-[color,background-color,box-shadow,scale] duration-150 ease-out motion-safe:active:scale-[.98] disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&>svg:not([class*='size-'])]:size-4",
+		base: "aria-invalid:ring-destructive/20 aria-invalid:border-destructive inline-flex w-fit max-w-full shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-normal transition-[color,background-color,box-shadow,transform] duration-150 ease-out motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&>svg:not([class*='size-'])]:size-4",
 		variants: {
 			variant: {
-				default: "bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs",
+				default: "bg-primary text-primary-foreground hover:bg-primary/90 shadow-(--elevation-control)",
 				destructive:
-					"bg-destructive hover:bg-destructive/90 text-white shadow-xs",
+					"bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-(--elevation-control)",
 				outline:
-					"bg-background text-foreground hover:bg-accent hover:text-accent-foreground border shadow-xs",
-				secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80 shadow-xs",
-				tab: "min-h-8 max-[761px]:min-h-11 pointer-coarse:min-h-11 flex-auto whitespace-nowrap border border-transparent bg-transparent px-2.5 py-1 text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-xs motion-safe:active:scale-100",
+					"bg-card text-foreground hover:bg-accent hover:text-accent-foreground border shadow-(--elevation-control)",
+				secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+				tab: "min-h-8 max-[761px]:min-h-11 pointer-coarse:min-h-11 flex-auto whitespace-nowrap rounded-md border border-transparent bg-transparent px-2.5 py-1 text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-(--elevation-control) aria-[current=page]:bg-card aria-[current=page]:text-foreground aria-[current=page]:shadow-(--elevation-control) motion-safe:active:scale-100",
 				ghost: "bg-transparent shadow-none hover:bg-accent hover:text-accent-foreground",
-				link: "text-primary underline-offset-4 hover:underline",
+				link: "text-primary underline-offset-4 hover:underline motion-safe:active:scale-100",
 			},
 			size: {
 				compact: "px-3 max-sm:px-2 max-sm:text-[13px] max-[380px]:px-1 max-[380px]:text-xs",

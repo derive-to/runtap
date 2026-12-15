@@ -1,13 +1,14 @@
 <script lang="ts">
-  import { Check, CircleAlert, Ellipsis } from "@lucide/svelte";
+  import { Check, CircleAlert } from "@lucide/svelte";
   import { onDestroy, untrack } from "svelte";
   import Badge from "../ui/badge.svelte";
   import Button from "../ui/button.svelte";
   import Checkbox from "../ui/checkbox.svelte";
+  import Dropdown from "../ui/dropdown.svelte";
   import Label from "../ui/label.svelte";
   import { api, appPath, errorMessage, RequestError } from "../api";
   import { pageSignal, session } from "../session.svelte";
-  import { slackConnection, slackNames, type BotEdit } from "./account";
+  import { botConnection, botNames, type BotEdit } from "./account";
   import { displayName, type BotPermission, type Failure, type Manifest } from "./model";
   import AccountHealth from "./AccountHealth.svelte";
   import BotConsent from "./BotConsent.svelte";
@@ -27,20 +28,19 @@
     const identity = linked.find(p => p.identity)?.identity;
     const workspaces = new Set(linked.map(p => p.workspace).filter(Boolean));
     const workspace = workspaces.size === 1 ? [...workspaces][0] : undefined;
-    const name = slackConnection(account.label, service, workspace);
+    const name = botConnection(account.label, service, workspace);
     const label = identity?.startsWith(name + " · ") ? identity : name;
     const split = permissions.some(p => p.account?.id === account.id && p.installation !== installation);
     return [{ id: split ? installation : account.id, installation, account, owned, linked, health,
       identity, label, savedName: account.label, reconnect: linked.some(p => p.reconnect) }];
   }));
-  const display = $derived(slackNames(bots));
+  const display = $derived(botNames(bots));
   type Bot = typeof bots[number];
   const signal = pageSignal();
   let action = $state<Action>();
   let editing = $state<string>();
   const current = $derived(bots.find(bot => bot.installation === editing));
   let checked = $state<string[]>([]);
-  let menu = $state<HTMLElement>();
   let failure = $state("");
   const available = $derived(permissions.filter(p => action === "switch"
     ? p.installation === current?.installation : !p.installation || p.installation === current?.installation));
@@ -56,7 +56,6 @@
   }
 
   function edit(next?: Action, bot?: Bot) {
-    menu = undefined;
     failure = "";
     action = next;
     editing = bot?.installation;
@@ -86,52 +85,39 @@
       await api(path, "PUT", { version: manifest.digest, account_id: account, bot }, signal);
       if (signal.aborted) return;
       unlinked = !checked.length && current?.owned ? current.account.id : undefined;
-      session.message = checked.length ? "Slack permissions saved." : "Account unlinked. It’s still saved in Runtap.";
+      session.message = checked.length ? `${service} permissions saved.` : "Account unlinked. It’s still saved in Runtap.";
       if (checked.length && target && removing.some(p => p.name === target)) onReset();
       await onChanged();
     } catch (error) { failed(error); }
     finally { locked = false; }
   }
-
-  function dismiss(event: Event) {
-    if (menu?.parentElement && !event.composedPath().includes(menu.parentElement)) menu = undefined;
-  }
 </script>
-
-<svelte:window onpointerdown={dismiss} onfocusin={dismiss} onkeydown={event => {
-  if (event.key === "Escape" && menu) { menu.focus(); menu = undefined; }
-}}/>
 
 {#if !action}
   {#each bots as bot (bot.installation)}
-    {@const open = menu?.dataset.bot === bot.installation}
     <section class="grid min-w-0 gap-3 border-b pb-4 last:border-b-0 last:pb-0" aria-label={display(bot)}>
       <div class="flex items-start justify-between gap-2">
         <div class="grid min-w-0 gap-1">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 class="wrap-anywhere"><bdi>{display(bot)}</bdi></h3>
-            <Badge variant={bot.reconnect ? "destructive" : "secondary"}>{bot.reconnect ? "Needs attention" : "Connected"}</Badge>
+            <Badge variant={bot.reconnect ? "destructive" : "success"}>{bot.reconnect ? "Needs attention" : "Connected"}</Badge>
           </div>
           {#if bot.identity && bot.identity !== bot.label}<p class="text-sm wrap-anywhere"><bdi>{bot.identity}</bdi></p>{/if}
           <p class="text-sm text-muted-foreground">Shared with everyone who has access to this integration.</p>
         </div>
-        <div class="relative">
-          <Button size="icon" variant="ghost" aria-label="More actions" aria-expanded={open} data-bot={bot.installation}
-            onclick={event => menu = open ? undefined : event.currentTarget}><Ellipsis/></Button>
-          {#if open}
-            <div class="absolute right-0 z-10 mt-1 grid w-48 rounded-lg border bg-background p-1 shadow-md [&_button]:w-full [&_button]:justify-start">
-              {#if bot.owned}
-                {#if bot.health}<Button variant="ghost" onclick={() => edit("check", bot)}>Check connection</Button>{/if}
-                <Button variant="ghost" onclick={() => edit("reconnect", bot)}>Reconnect</Button>
-              {/if}
-              <Button variant="ghost" onclick={() => edit("switch", bot)}>Switch connection</Button>
-              {#if permissions.some(p => !p.account)}
-                <Button variant="ghost" onclick={() => edit("connect")}>Connect another</Button>
-              {/if}
-              <Button variant="ghost" class="text-destructive hover:text-destructive" onclick={() => edit("unlink", bot)}>Unlink account</Button>
-            </div>
-          {/if}
-        </div>
+        <Dropdown label="More actions" menuClass="grid w-48 [&_button]:w-full [&_button]:justify-start">
+          {#snippet children({ close })}
+            {#if bot.owned}
+              {#if bot.health}<Button variant="ghost" role="menuitem" onclick={() => { close(); edit("check", bot); }}>Check connection</Button>{/if}
+              <Button variant="ghost" role="menuitem" onclick={() => { close(); edit("reconnect", bot); }}>Reconnect</Button>
+            {/if}
+            <Button variant="ghost" role="menuitem" onclick={() => { close(); edit("switch", bot); }}>Switch connection</Button>
+            {#if permissions.some(p => !p.account)}
+              <Button variant="ghost" role="menuitem" onclick={() => { close(); edit("connect"); }}>Connect another</Button>
+            {/if}
+            <Button variant="ghost" role="menuitem" class="text-destructive hover:text-destructive" onclick={() => { close(); edit("unlink", bot); }}>Unlink account</Button>
+          {/snippet}
+        </Dropdown>
       </div>
       {@render details(bot.linked)}
       <div class="flex flex-wrap gap-2">
@@ -144,8 +130,8 @@
   {/each}
 {:else}
   <div class="flex items-center justify-between gap-2">
-    <h3>{action === "connect" ? "Shared Slack connection" : action === "switch" ? "Switch connection" : action === "check" ? "Connection status"
-      : action === "unlink" ? "Unlink account?" : action === "reconnect" ? "Reconnect Slack" : "Manage permissions"}</h3>
+    <h3>{action === "connect" ? `Shared ${service} connection` : action === "switch" ? "Switch connection" : action === "check" ? "Connection status"
+      : action === "unlink" ? "Unlink account?" : action === "reconnect" ? `Reconnect ${service}` : "Manage permissions"}</h3>
     {#if bots.length}
       <Button variant="ghost" disabled={locked} onclick={() => edit()}>{action === "check" ? "Done" : "Cancel"}</Button>
     {/if}
@@ -161,12 +147,12 @@
     {:else if current}
       <p class="text-sm leading-relaxed wrap-anywhere">Changes to <bdi class="font-medium">{display(current)}</bdi> apply to everyone using this integration.</p>
     {:else}
-      <p class="text-sm leading-relaxed text-muted-foreground">Choose what everyone with access can do through the Slack app.</p>
+      <p class="text-sm leading-relaxed text-muted-foreground">Choose what everyone with access can do through the {service} app.</p>
     {/if}
     {#if current && (action === "unlink" || action === "reconnect")}
       {@render details(current.linked)}
     {:else}
-      <ul class="divide-y border-y" aria-label="Slack permissions">
+      <ul class="divide-y border-y" aria-label={service + " permissions"}>
         {#each available as permission (permission.name)}
           {@const restricted = current && !current.owned && !permission.account}
           <li>
@@ -178,9 +164,9 @@
         {/each}
       </ul>
       {#if current && !current.owned && available.some(p => !p.account)}
-        <p class="text-sm text-muted-foreground">Only the person who connected this Slack account can add permissions.</p>
+        <p class="text-sm text-muted-foreground">Only the person who connected this {service} account can add permissions.</p>
       {:else if action === "connect"}
-        <p class="text-sm text-muted-foreground">Invite the Slack app to the channels it needs. Each post, edit or reaction needs approval.</p>
+        <p class="text-sm text-muted-foreground">Each write action still requires approval before running.</p>
       {/if}
     {/if}
     {#if hooks}<p class="text-sm">Any event subscriptions using these permissions will stop. Set them up again to resume delivery.</p>{/if}
@@ -191,7 +177,7 @@
       <Button variant="destructive" disabled={locked} onclick={() => save(null, null)}>Unlink account</Button>
     {:else if action === "manage" && current && !adding.length}
       {#if checked.length}
-        {#if removing.length}<p class="text-sm text-muted-foreground">Turning off a permission in Runtap keeps the app’s access in Slack.</p>{/if}
+        {#if removing.length}<p class="text-sm text-muted-foreground">Turning off a permission in Runtap keeps the app’s access in {service}.</p>{/if}
         <Button disabled={locked || !removing.length} onclick={() => save(current!.account.id, current!.installation)}>Save permissions</Button>
       {:else}
         <Button variant="outline" onclick={() => edit("unlink", current)}>Unlink account…</Button>
@@ -206,7 +192,7 @@
 {/if}
 
 {#snippet details(linked: BotPermission[])}
-  <ul class="grid gap-2 py-1 text-sm" aria-label="Slack permissions">
+  <ul class="grid gap-2 py-1 text-sm" aria-label={service + " permissions"}>
     {#each linked as p (p.name)}
       <li class="flex items-center gap-2">
         {#if p.reconnect}<CircleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true"/>

@@ -131,7 +131,6 @@ async fn managed_provider_webhook_registers_retries_and_handles_signed_delivery(
             host.accounts.clone(),
             host.runtime.clone(),
             host.jobs.clone(),
-            host.remote.clone(),
             host.apps.clone(),
             http.clone(),
         )

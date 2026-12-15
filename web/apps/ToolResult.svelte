@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CodeBlock from "../ui/code-block.svelte";
   import { displayName, isRecord, labelsFor } from "./model";
 
   let { result, id }: { result: unknown; id?: string } = $props();
@@ -15,6 +16,7 @@
     const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
     if (columns.length && columns.length <= 8) return { rows, columns, labels: labelsFor(columns) };
   });
+  const formattedJson = $derived(result === undefined ? "" : JSON.stringify(result, null, 2));
 </script>
 
 {#snippet item(entry: unknown, expand = false)}
@@ -47,13 +49,13 @@
   {#if fields.length > 24}<p class="my-2 text-[13px] text-muted-foreground">First 24 of {fields.length} fields · See JSON response for all fields.</p>{/if}
 {/snippet}
 
-<div class="summary max-h-[420px] overflow-auto wrap-anywhere [&_pre]:max-w-[32ch] [&_pre]:text-xs" id={id && id + "-summary"}>
+<div class="summary thin-scroll max-h-[420px] overflow-auto wrap-anywhere [&_pre]:max-w-[32ch] [&_pre]:text-xs" id={id && id + "-summary"}>
   {#if Array.isArray(value)}
     {#if list}<h4 class="text-sm" title={list[0]}>{displayName(list[0])}</h4>{/if}
     {#if !value.length}
       <p class="my-2 text-[13px] text-muted-foreground">No records returned.</p>
     {:else}
-      <p class="my-2 text-[13px] text-muted-foreground">
+      <p class="my-2 text-[13px] text-muted-foreground tabular-nums">
         {#if value.length > limit}First {limit} of {value.length} records · See JSON response for all records.
         {:else}{value.length} {value.length === 1 ? "record" : "records"}{/if}
       </p>
@@ -62,7 +64,7 @@
           <thead data-slot="table-header" class="border-b"><tr>{#each records.columns as column, i}<th data-slot="table-head" class="h-9 min-w-[7ch] pr-3 text-[13px] font-medium text-muted-foreground last:pr-0" scope="col" title={column}>{records.labels[i]}</th>{/each}</tr></thead>
           <tbody data-slot="table-body" class="divide-y">
             {#each records.rows as row}
-              <tr data-slot="table-row" class="transition-colors hover:bg-muted">{#each records.columns as column}<td data-slot="table-cell" class="max-w-[36ch] min-w-[7ch] py-2 pr-3 align-top last:pr-0">{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
+              <tr data-slot="table-row" class="transition-colors hover:bg-muted/60">{#each records.columns as column}<td data-slot="table-cell" class="max-w-[36ch] min-w-[7ch] py-2 pr-3 align-top last:pr-0">{@render item(Object.hasOwn(row, column) ? row[column] : undefined)}</td>{/each}</tr>
             {/each}
           </tbody>
         </table>
@@ -76,7 +78,8 @@
     {@render item(value)}
   {/if}
 </div>
-<details>
-  <summary>JSON response</summary>
-  <pre class="bg-background p-3 text-xs" {id}>{result === undefined ? "" : JSON.stringify(result, null, 2)}</pre>
-</details>
+{#if formattedJson}
+  <div class="mt-2">
+    <CodeBlock {id} code={formattedJson} lang="json" maxHeight="max-h-[42vh]" />
+  </div>
+{/if}

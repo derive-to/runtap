@@ -44,8 +44,8 @@ and installing.
   destinations still awaiting a decision. Show the new link for those decisions only. Keep
   approvals and respect denials. Request only expired access that is still
   needed. If a receipt is unavailable, check your connection and current
-  access first. Use `runtap_query` for declared reads
-  and `runtap_call` for writes, with `tool: "app.tool"` and an input object. Access approval does not approve an individual write.
+  access first. Use `runtap_call` for both declared reads
+  and writes, with `tool: "app.tool"` and an input object (or `calls` for up to 16 concurrent calls). Access approval does not approve an individual write.
 - When a tool offers several accounts, ask which to use unless the user
   already specified one. Send its ID in `account` alongside `tool` and
   `input`. In a program use `await tools.call("app.tool", input, accountId)`.

@@ -638,7 +638,7 @@ try {
   assert.ok(waitingRuns.some(job => job.app === "team-handoff" && job.tool === "post"));
   assert.ok(!(await (await api(editor, origin, inbox, "GET")).json()).jobs.some(job => job.app === "team-handoff"));
   const reviews = await operator.context().newPage();
-  await reviews.goto(origin + "/connection?view=approvals");
+  await reviews.goto(origin + "/approvals");
   await reviews.getByRole("link", { name: /team-handoff.post/ }).click();
   await reviews.locator("#jobs").getByRole("button", { name: "Review run input", exact: true }).click();
   await reviews.locator("#jobs").getByText(handoff.message, { exact: false }).waitFor();

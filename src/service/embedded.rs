@@ -1,296 +1,1125 @@
-//! Internal, offline proof. The embedded host never mounts standalone routes or contacts Linear.
-mod binding;
-use super::{Profile, Result, one_header};
-use crate::runner::{
-    AccountScope, BuiltApp, Caller, Capabilities, CapabilityRequest, CapabilityResult, Destination,
-    FetchOptions, Runner, RunnerError,
+//! Stateless embedded Runtap execution plane & vault (`RUNTAP_MODE=embedded`).
+//!
+//! Zero databases and zero persistent volumes:
+//! - External provider credentials are sealed with Runtap's `vault.key` into opaque `rtv1:...`
+//!   blobs stored by the host control plane (e.g. Derive v2's Postgres/PGlite).
+//! - Catalog and custom apps are built and cached in RAM / ephemeral `/tmp` on demand.
+//! - Every `/mcp` request carries the host-verified context + opaque sealed credential blob;
+//!   Runtap verifies AEAD AAD `(owner, app, slot, generation)`, injects credentials strictly
+//!   inside the Rust HTTP broker, runs the `workerd` isolate, scans responses for leaked secrets,
+//!   and drops the plaintext secret from memory.
+
+mod vault;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    net::{SocketAddr, SocketAddrV4},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Instant,
 };
+
 use axum::{
-    Extension, Router,
-    extract::Request,
-    http::{StatusCode, header, request::Parts},
+    Extension, Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Path as AxumPath, Request},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use binding::Store;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ListToolsResult,
+        CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
         PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
     },
     service::RequestContext,
     transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    net::SocketAddrV4,
-    path::Path,
-    sync::Arc,
-    time::{Duration, Instant},
+use subtle::ConstantTimeEq;
+use tokio::sync::RwLock;
+use url::Url;
+use zeroize::Zeroizing;
+
+use self::vault::Vault;
+use super::{Result, one_header};
+use crate::{
+    access::{
+        auth_placement::{AuthPlacement, apply_auth},
+        web::encode_secret,
+    },
+    apps::{
+        SourceFile,
+        runtime::{provider_header, provider_reply},
+        source_digest, valid_app_id,
+    },
+    catalog,
+    mcp::{media::tool_result_with_schema, native::normalize_mcp_schema_object},
+    net::PublicHttp,
+    runner::{
+        AccountSlot, Caller, Capabilities, CapabilityRequest, CapabilityResult, Destination,
+        FetchBody, FetchOptions, Invocation, Manifest, Runner, RunnerError, ToolDefinition,
+        WorkerdBuild,
+    },
 };
-use tower::ServiceExt;
 
-const TOOL: &str = "linear.get_issue";
-const CATALOG: &str = "542f2dd64f900d6cfe12a6b825f49d1ce8228289a23decfb73990bb42c533a26";
+const MAX_MCP_BODY: usize = 4 * 1024 * 1024;
+const MAX_CACHE_ENTRIES: usize = 2048;
 
-struct Runtime {
-    runner: Runner,
-    app: BuiltApp,
-    tool: Tool,
-    store: Store,
+struct CompiledApp {
+    id: String,
+    name: String,
+    digest: String,
+    executable: Arc<WorkerdBuild>,
 }
-#[derive(Clone)]
-struct Embedded(Arc<Runtime>);
 
-pub(super) async fn serve(profile: Profile, bind: SocketAddrV4) -> Result<()> {
-    let source = crate::catalog::pinned_source("linear", CATALOG)?;
-    let assets = std::env::var_os("RUNTAP_RUNNER_ASSETS").ok_or("Missing runner")?;
-    let store = Store::open(&profile)?;
-    let runner = Runner::open(Path::new(&assets), profile.dir())?;
-    let app = runner.build(&source).await?;
-    let read = app
-        .manifest
-        .tools
-        .iter()
-        .find(|t| {
-            t.name == "get_issue"
-                && t.read_only
-                && !t.static_approval()
-                && t.approval_policy.is_none()
-                && t.permits_account("linear")
-        })
-        .ok_or("Missing reviewed Linear read")?;
-    app.manifest
-        .accounts
-        .get("linear")
-        .filter(|a| {
-            a.scope == AccountScope::Personal
-                && !a.many
-                && a.origin == "https://api.linear.app"
-                && a.oauth.is_some()
-        })
-        .ok_or("Missing personal Linear account slot")?;
-    let tool = Tool::new_with_raw(
-        TOOL.to_owned(),
-        read.description.clone().map(Into::into),
-        Arc::new(read.input.as_object().ok_or("Missing tool schema")?.clone()),
-    )
-    .annotate(ToolAnnotations::new().read_only(true).destructive(false));
-    let state = Embedded(Arc::new(Runtime {
+struct CachedValue {
+    value: Value,
+    fresh_until: Instant,
+    stale_until: Instant,
+}
+
+type CatalogCache = HashMap<(String, Option<String>), Arc<CompiledApp>>;
+
+pub(super) struct EmbeddedRuntime {
+    vault: Vault,
+    runner: Runner,
+    http: PublicHttp,
+    internal_secret: Zeroizing<String>,
+    catalog_apps: RwLock<CatalogCache>,
+    custom_apps: RwLock<HashMap<String, Arc<CompiledApp>>>,
+    ephemeral_cache: Mutex<HashMap<(String, String, String), CachedValue>>,
+    _scratch: tempfile::TempDir,
+}
+
+#[derive(Clone)]
+struct Embedded(Arc<EmbeddedRuntime>);
+
+#[derive(Clone)]
+struct McpContext {
+    owner: String,
+    trace_id: String,
+    app: String,
+    origin: Option<String>,
+    slot: Option<String>,
+    generation: u32,
+    credential: Option<String>,
+}
+
+fn load_internal_secret() -> Result<Zeroizing<String>> {
+    let raw = if let Ok(inline) = std::env::var("RUNTAP_EMBEDDED_SECRET") {
+        inline
+    } else if let Some(path) = std::env::var_os("RUNTAP_EMBEDDED_SECRET_FILE") {
+        fs::read_to_string(path)?
+    } else {
+        return Err(
+            "Embedded mode requires RUNTAP_EMBEDDED_SECRET or RUNTAP_EMBEDDED_SECRET_FILE.".into(),
+        );
+    };
+    let trimmed = raw.trim().to_owned();
+    if trimmed.len() < 32 {
+        return Err("Embedded control secret must be at least 32 characters.".into());
+    }
+    Ok(Zeroizing::new(trimmed))
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+fn require_internal(
+    headers: &HeaderMap,
+    state: &EmbeddedRuntime,
+) -> std::result::Result<(), Response> {
+    if headers.contains_key(header::ORIGIN) {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some(provided) = one_header(headers, HeaderName::from_static("x-runtap-internal")) else {
+        return Err(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if !constant_time_eq(provided, state.internal_secret.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED.into_response());
+    }
+    Ok(())
+}
+
+pub(super) async fn serve(bind: SocketAddrV4, http: PublicHttp) -> Result<()> {
+    if !bind.ip().is_loopback() {
+        return Err("Embedded mode must bind to loopback only.".into());
+    }
+    let internal_secret = load_internal_secret()?;
+    let vault = Vault::open_from_env()?;
+    let scratch = tempfile::tempdir()?;
+    let assets = std::env::var_os("RUNTAP_RUNNER_ASSETS")
+        .map(PathBuf::from)
+        .ok_or("Embedded mode requires RUNTAP_RUNNER_ASSETS.")?;
+    let runner = Runner::open(&assets, scratch.path())?;
+
+    let state = Embedded(Arc::new(EmbeddedRuntime {
+        vault,
         runner,
-        app,
-        tool,
-        store,
+        http,
+        internal_secret,
+        catalog_apps: RwLock::new(HashMap::new()),
+        custom_apps: RwLock::new(HashMap::new()),
+        ephemeral_cache: Mutex::new(HashMap::new()),
+        _scratch: scratch,
     }));
-    let handler = state.clone();
-    // rmcp uses its stateless POST path for all protocol versions in this mode.
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_max_request_body_bytes(64 * 1024);
-    let mcp = StreamableHttpService::new(
-        move || Ok(handler.clone()),
-        Arc::<LocalSessionManager>::default(),
-        config,
-    );
-    let router = Router::new()
-        .route("/mcp", post(authorize))
-        .route("/ready", get(ready))
-        .layer(Extension(mcp))
-        .layer(Extension(state));
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    axum::serve(tokio::net::TcpListener::bind(bind).await?, router)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = terminate.recv()=>{},
-                _ = tokio::signal::ctrl_c()=>{},
-            }
+
+    let router = embedded_router(state);
+    let listener = tokio::net::TcpListener::bind(SocketAddr::V4(bind)).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
     Ok(())
 }
 
-async fn ready(Extension(state): Extension<Embedded>) -> Response {
-    let store = &state.0.store;
-    if store.resolve().is_err() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    (
-        [("x-runtap-installation", store.binding.installation.as_str())],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response()
+fn embedded_router(state: Embedded) -> Router {
+    let mcp_state = state.clone();
+    let mut config = StreamableHttpServerConfig::default();
+    config.json_response = true;
+    let mcp_service = StreamableHttpService::new(
+        move || Ok(mcp_state.clone()),
+        Arc::new(NeverSessionManager::default()),
+        config,
+    );
+    let mcp_route = Router::new()
+        .route_service("/mcp", mcp_service)
+        .layer(middleware::from_fn_with_state(state.clone(), authorize_mcp))
+        .layer(DefaultBodyLimit::max(MAX_MCP_BODY));
+
+    let control_routes = Router::new()
+        .route("/internal/catalog", get(list_catalog))
+        .route("/internal/apps/{id}/prepare", post(prepare_catalog_app))
+        .route("/internal/apps/{id}/source", post(prepare_source_app))
+        .route("/internal/seal", post(seal_credential))
+        .layer(DefaultBodyLimit::max(MAX_MCP_BODY));
+
+    Router::new()
+        .route("/ready", get(|| async { StatusCode::NO_CONTENT }))
+        .merge(control_routes)
+        .merge(mcp_route)
+        .layer(Extension(state))
 }
 
-#[derive(Clone)]
-struct Trace(String);
-async fn authorize(
+#[derive(Serialize)]
+struct SlotSummary {
+    name: String,
+    origin: String,
+    guide: Option<String>,
+    has_oauth: bool,
+    fields: Option<BTreeMap<String, crate::access::auth_placement::AccountField>>,
+    authorization: Option<String>,
+    health: bool,
+}
+
+#[derive(Serialize)]
+struct ToolSummary {
+    name: String,
+    description: Option<String>,
+    read_only: bool,
+    destructive: bool,
+    input: Value,
+    output: Option<Value>,
+    accounts: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct AppSummary {
+    id: String,
+    name: String,
+    digest: String,
+    slots: Vec<SlotSummary>,
+    tools: Vec<ToolSummary>,
+}
+
+fn summarize_app(app: &CompiledApp) -> AppSummary {
+    let manifest = app.executable.manifest();
+    let slots = manifest
+        .accounts
+        .iter()
+        .map(|(slot_name, decl)| SlotSummary {
+            name: slot_name.clone(),
+            origin: decl.origin.clone(),
+            guide: decl.guide.clone(),
+            has_oauth: decl.oauth.is_some(),
+            fields: decl.fields.clone(),
+            authorization: decl.authorization.clone(),
+            health: decl.health,
+        })
+        .collect();
+    let tools = manifest
+        .tools
+        .iter()
+        .map(|tool| ToolSummary {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            read_only: tool.read_only,
+            destructive: !tool.read_only && tool.approval == Some(true),
+            input: tool.input.clone(),
+            output: tool.output.clone(),
+            accounts: tool.required_accounts().to_vec(),
+        })
+        .collect();
+    AppSummary {
+        id: app.id.clone(),
+        name: app.name.clone(),
+        digest: app.digest.clone(),
+        slots,
+        tools,
+    }
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+fn valid_owner(owner: &str) -> bool {
+    !owner.is_empty()
+        && owner.len() <= 128
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+}
+
+fn normalize_origin(origin: Option<&str>) -> std::result::Result<Option<String>, String> {
+    let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed = Url::parse(raw).map_err(|_| "Enter a valid HTTPS origin.".to_owned())?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Custom origin must be a plain HTTPS URL without credentials.".to_owned());
+    }
+    Ok(Some(parsed.origin().ascii_serialization()))
+}
+
+fn rewrite_origin(files: Vec<SourceFile>, origin: &str) -> Vec<SourceFile> {
+    files
+        .into_iter()
+        .map(|mut file| {
+            if (file.path.ends_with(".ts")
+                || file.path.ends_with(".js")
+                || file.path.ends_with(".mjs"))
+                && let Ok(text) = String::from_utf8(file.bytes.clone())
+                && text.contains("__RUNTAP_ORIGIN__")
+            {
+                file.bytes = text.replace("__RUNTAP_ORIGIN__", origin).into_bytes();
+            }
+            file
+        })
+        .collect()
+}
+
+async fn compile_files(
+    state: &EmbeddedRuntime,
+    id: &str,
+    files: &[SourceFile],
+) -> std::result::Result<Arc<CompiledApp>, String> {
+    let digest = source_digest(files, None).map_err(|e| e.to_string())?;
+    let built = state
+        .runner
+        .build(files)
+        .await
+        .map_err(|e| format!("Build failed: {e}"))?;
+    let name = built.manifest.name.clone().unwrap_or_else(|| id.to_owned());
+    let executable = WorkerdBuild::from_built(built.artifact, built.manifest);
+    Ok(Arc::new(CompiledApp {
+        id: id.to_owned(),
+        name,
+        digest,
+        executable: Arc::new(executable),
+    }))
+}
+
+async fn ensure_app(
+    state: &EmbeddedRuntime,
+    id: &str,
+    origin: Option<&str>,
+) -> std::result::Result<Arc<CompiledApp>, (StatusCode, String)> {
+    if !valid_app_id(id) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid app ID.".to_owned()));
+    }
+    if origin.is_none()
+        && let Some(custom) = state.custom_apps.read().await.get(id).cloned()
+    {
+        return Ok(custom);
+    }
+    let normalized = normalize_origin(origin).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    let key = (id.to_owned(), normalized.clone());
+    if let Some(hit) = state.catalog_apps.read().await.get(&key).cloned() {
+        return Ok(hit);
+    }
+    let catalog_dir = catalog::load_local().map_err(|e| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("Catalog unavailable: {e}"),
+        )
+    })?;
+    let mut files = catalog::load_source(&catalog_dir, id)
+        .map_err(|e| (StatusCode::NOT_FOUND, format!("Catalog app not found: {e}")))?;
+    if let Some(custom_origin) = normalized.as_deref() {
+        files = rewrite_origin(files, custom_origin);
+    }
+    let compiled = compile_files(state, id, &files)
+        .await
+        .map_err(|m| (StatusCode::UNPROCESSABLE_ENTITY, m))?;
+    state
+        .catalog_apps
+        .write()
+        .await
+        .insert(key, compiled.clone());
+    Ok(compiled)
+}
+
+async fn list_catalog(Extension(state): Extension<Embedded>, headers: HeaderMap) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    let Ok(loaded) = catalog::load_local() else {
+        return Json(json!({ "catalog": [] })).into_response();
+    };
+    let entries: Vec<Value> = loaded
+        .entries()
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": entry.id,
+                "name": entry.title,
+                "summary": entry.description,
+                "category": entry.category.as_deref().unwrap_or("general"),
+                "configurable_origin": entry.configuration.is_some(),
+            })
+        })
+        .collect();
+    Json(json!({ "catalog": entries })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct PrepareRequest {
+    origin: Option<String>,
+}
+
+async fn prepare_catalog_app(
     Extension(state): Extension<Embedded>,
-    Extension(service): Extension<StreamableHttpService<Embedded, LocalSessionManager>>,
-    mut request: Request,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    body: Option<Json<PrepareRequest>>,
 ) -> Response {
-    let h = request.headers();
-    let Some(id) = one_header(h, header::HeaderName::from_static("x-derive-request-id"))
-        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    let origin = body.and_then(|Json(req)| req.origin);
+    match ensure_app(&state.0, &id, origin.as_deref()).await {
+        Ok(compiled) => Json(summarize_app(&compiled)).into_response(),
+        Err((status, msg)) => json_error(status, &msg),
+    }
+}
+
+#[derive(Deserialize)]
+struct SourceRequest {
+    files: Vec<SourceFile>,
+}
+
+async fn prepare_source_app(
+    Extension(state): Extension<Embedded>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(req): Json<SourceRequest>,
+) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    if !valid_app_id(&id) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid app ID.");
+    }
+    match compile_files(&state.0, &id, &req.files).await {
+        Ok(compiled) => {
+            state
+                .0
+                .custom_apps
+                .write()
+                .await
+                .insert(id, compiled.clone());
+            Json(summarize_app(&compiled)).into_response()
+        }
+        Err(msg) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &msg),
+    }
+}
+
+#[derive(Deserialize)]
+struct SealRequest {
+    owner: String,
+    app: String,
+    origin: Option<String>,
+    slot: Option<String>,
+    generation: u32,
+    token: Option<String>,
+    fields: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    verify: bool,
+}
+
+fn tool_permitted_by_slot(tool: &ToolDefinition, slot: Option<&str>) -> bool {
+    let required = tool.required_accounts();
+    match slot {
+        Some(slot_name) => required.is_empty() || required.iter().all(|s| s == slot_name),
+        None => required.is_empty(),
+    }
+}
+
+async fn seal_credential(
+    Extension(state): Extension<Embedded>,
+    headers: HeaderMap,
+    Json(input): Json<SealRequest>,
+) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    if !valid_owner(&input.owner) || input.generation == 0 {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid binding owner or generation.",
+        );
+    }
+    let compiled = match ensure_app(&state.0, &input.app, input.origin.as_deref()).await {
+        Ok(app) => app,
+        Err((status, msg)) => return json_error(status, &msg),
+    };
+    let manifest = compiled.executable.manifest();
+
+    let (slot_decl, secret): (Option<&AccountSlot>, Option<Zeroizing<Vec<u8>>>) =
+        match input.slot.as_deref() {
+            Some(slot_name) => {
+                let Some(decl) = manifest.accounts.get(slot_name) else {
+                    return json_error(StatusCode::BAD_REQUEST, "Unknown account slot for app.");
+                };
+                let path_token = decl
+                    .authorization
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("path:"));
+                let path_field = match &decl.placement {
+                    Some(AuthPlacement::Path { field, .. }) => Some(field.as_str()),
+                    _ => None,
+                };
+                match encode_secret(
+                    input.token,
+                    input.fields,
+                    decl.fields.as_ref(),
+                    path_token,
+                    path_field,
+                ) {
+                    Ok(bytes) => (Some(decl), Some(bytes)),
+                    Err(err) => return json_error(err.0, err.1),
+                }
+            }
+            None => {
+                if input.token.is_some() || input.fields.is_some() {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "Select an account slot when providing credentials.",
+                    );
+                }
+                (None, None)
+            }
+        };
+
+    if input.verify
+        && let (Some(slot_name), Some(decl), Some(secret_bytes)) =
+            (input.slot.as_deref(), slot_decl, secret.as_deref())
+        && decl.health
+    {
+        let caps = Arc::new(HealthCapabilities {
+            http: state.0.http.clone(),
+            slot_name: slot_name.to_owned(),
+            slot: decl.clone(),
+            raw_secret: Zeroizing::new(secret_bytes.to_vec()),
+        });
+        let account_arg = decl.many.then_some("embedded-verify");
+        let check = async {
+            let admission = state.0.runner.admit().await?;
+            admission
+                .execute(
+                    &compiled.executable,
+                    Invocation::AccountHealth(slot_name, account_arg),
+                    Some((
+                        Caller::User {
+                            id: input.owner.clone(),
+                        },
+                        caps,
+                    )),
+                    None,
+                )
+                .await
+        }
+        .await;
+        if check.is_err() {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                "Account health check failed. Check your credentials and try again.",
+            );
+        }
+    }
+
+    let sealed = match (input.slot.as_deref(), secret.as_deref()) {
+        (Some(slot_name), Some(bytes)) => match state.0.vault.seal(
+            &input.owner,
+            &input.app,
+            slot_name,
+            input.generation,
+            bytes.as_slice(),
+        ) {
+            Ok(blob) => blob,
+            Err(status) => return status.into_response(),
+        },
+        _ => String::new(),
+    };
+
+    let tools: Vec<String> = manifest
+        .tools
+        .iter()
+        .filter(|tool| tool_permitted_by_slot(tool, input.slot.as_deref()))
+        .map(|tool| format!("{}.{}", input.app, tool.name))
+        .collect();
+
+    Json(json!({
+        "app": input.app,
+        "slot": input.slot,
+        "generation": input.generation,
+        "sealed": sealed,
+        "tools": tools,
+    }))
+    .into_response()
+}
+
+fn valid_trace_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+async fn authorize_mcp(
+    axum::extract::State(state): axum::extract::State<Embedded>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    if request.headers().contains_key(header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(auth) = one_header(request.headers(), header::AUTHORIZATION) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(token) = auth.strip_prefix("Bearer ") else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !constant_time_eq(token, state.0.internal_secret.as_str()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let Some(owner) = one_header(request.headers(), HeaderName::from_static("x-derive-owner"))
+        .filter(|v| valid_owner(v))
+        .map(str::to_owned)
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let store = &state.0.store;
-    let token = one_header(h, header::AUTHORIZATION)
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    let owner =
-        one_header(h, header::HeaderName::from_static("x-derive-owner")).unwrap_or_default();
-    if h.contains_key(header::ORIGIN) || token.is_empty() || owner.is_empty() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if let Err(status) = store.authorize(token, owner) {
-        return status.into_response();
-    }
-    let trace = Trace(id.to_owned());
-    request.headers_mut().remove(header::AUTHORIZATION);
-    request.extensions_mut().insert(trace);
-    let response = match service.oneshot(request).await {
-        Ok(response) => response.into_response(),
-        Err(impossible) => match impossible {},
-    };
-    if let Err(status) = store.confirm() {
-        return status.into_response();
-    }
-    let b = &store.binding;
-    (
-        [
-            ("x-runtap-binding", b.binding.clone()),
-            ("x-runtap-generation", b.generation.to_string()),
-            ("x-runtap-installation", b.installation.clone()),
-        ],
-        response,
+    let Some(trace_id) = one_header(
+        request.headers(),
+        HeaderName::from_static("x-derive-request-id"),
     )
-        .into_response()
+    .filter(|v| valid_trace_id(v))
+    .map(str::to_owned) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(app) = one_header(request.headers(), HeaderName::from_static("x-runtap-app"))
+        .filter(|v| valid_app_id(v))
+        .map(str::to_owned)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(generation) = one_header(
+        request.headers(),
+        HeaderName::from_static("x-runtap-generation"),
+    )
+    .and_then(|v| v.parse::<u32>().ok())
+    .filter(|&g| g > 0) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let slot = one_header(request.headers(), HeaderName::from_static("x-runtap-slot"))
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let origin = one_header(
+        request.headers(),
+        HeaderName::from_static("x-runtap-origin"),
+    )
+    .filter(|v| !v.is_empty())
+    .map(str::to_owned);
+    let credential = one_header(
+        request.headers(),
+        HeaderName::from_static("x-runtap-credential"),
+    )
+    .filter(|v| !v.is_empty())
+    .map(str::to_owned);
+
+    // Fail closed immediately if a credentialed slot has a missing or tampered sealed blob.
+    if let Some(slot_name) = slot.as_deref() {
+        let Some(blob) = credential.as_deref() else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        if state
+            .0
+            .vault
+            .open(blob, &owner, &app, slot_name, generation)
+            .is_err()
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+
+    request.extensions_mut().insert(McpContext {
+        owner,
+        trace_id,
+        app,
+        origin,
+        slot,
+        generation,
+        credential,
+    });
+    next.run(request).await
 }
 
 fn refused() -> ErrorData {
-    ErrorData::internal_error("Embedded read unavailable", None)
+    ErrorData::internal_error("The embedded tool call could not be completed.", None)
 }
+
+fn extract_mcp_context(
+    context: &RequestContext<RoleServer>,
+) -> std::result::Result<McpContext, ErrorData> {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<McpContext>())
+        .cloned()
+        .ok_or_else(refused)
+}
+
 impl ServerHandler for Embedded {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new("runtap-embedded", env!("CARGO_PKG_VERSION")),
+        )
     }
+
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        self.0.store.confirm().map_err(|_| refused())?;
-        Ok(ListToolsResult::with_all_items(vec![self.0.tool.clone()]).with_ttl_ms(0))
+        let ext = extract_mcp_context(&context)?;
+        let compiled = ensure_app(&self.0, &ext.app, ext.origin.as_deref())
+            .await
+            .map_err(|_| refused())?;
+        let manifest = compiled.executable.manifest();
+        let tools: Vec<Tool> = manifest
+            .tools
+            .iter()
+            .filter(|tool| tool_permitted_by_slot(tool, ext.slot.as_deref()))
+            .map(|tool| {
+                let mut schema = tool.input.as_object().cloned().unwrap_or_default();
+                normalize_mcp_schema_object(&mut schema);
+                let mut mcp_tool = Tool::new(
+                    format!("{}.{}", ext.app, tool.name),
+                    tool.description.clone().unwrap_or_default(),
+                    Arc::new(schema),
+                )
+                .with_annotations(
+                    ToolAnnotations::new()
+                        .read_only(tool.read_only)
+                        .destructive(!tool.read_only && tool.approval == Some(true))
+                        .open_world(true),
+                );
+                if let Some(output) = tool.output.as_ref().and_then(Value::as_object) {
+                    let mut out = output.clone();
+                    normalize_mcp_schema_object(&mut out);
+                    mcp_tool.output_schema = Some(Arc::new(out));
+                }
+                mcp_tool
+            })
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
     }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        let trace = context
-            .extensions
-            .get::<Parts>()
-            .and_then(|p| p.extensions.get::<Trace>())
-            .ok_or_else(refused)?
-            .clone();
+        let ext = extract_mcp_context(&context)?;
+        let Some((app_name, tool_name)) = request.name.split_once('.') else {
+            return Err(refused());
+        };
+        if app_name != ext.app {
+            return Err(refused());
+        }
+        let compiled = ensure_app(&self.0, &ext.app, ext.origin.as_deref())
+            .await
+            .map_err(|_| refused())?;
+        let manifest = compiled.executable.manifest();
+        let Some(tool_index) = manifest.tools.iter().position(|t| t.name == tool_name) else {
+            return Err(refused());
+        };
+        let tool_def = &manifest.tools[tool_index];
+        if !tool_permitted_by_slot(tool_def, ext.slot.as_deref()) {
+            return Err(refused());
+        }
+
         let args = Value::Object(request.arguments.unwrap_or_default());
-        if request.name != TOOL || args != json!({"id":"ENG-42"}) {
+        let validator = jsonschema::validator_for(&tool_def.input).map_err(|_| refused())?;
+        if !validator.is_valid(&args) {
             return Err(ErrorData::invalid_params(
-                "This fixture reads ENG-42 only",
+                "Tool arguments do not match schema.",
                 None,
             ));
         }
-        let runtime = &self.0;
+
+        let has_output_schema = tool_def.output.is_some();
         let started = Instant::now();
-        runtime.store.confirm().map_err(|_| refused())?;
+        let caps = Arc::new(EmbeddedCapabilities {
+            runtime: self.0.clone(),
+            ctx: ext.clone(),
+            manifest: manifest.clone(),
+            tool: tool_def.clone(),
+        });
         let caller = Caller::User {
-            id: runtime.store.binding.owner.clone(),
+            id: ext.owner.clone(),
         };
-        let reply = runtime
-            .runner
-            .invoke(
-                &runtime.app.artifact,
-                &runtime.app.manifest,
-                caller,
-                "get_issue",
-                args,
-                Arc::new(Fixture {
-                    runtime: runtime.clone(),
-                    trace: trace.clone(),
-                }),
-            )
-            .await;
-        let current = runtime.store.confirm().is_ok();
-        eprintln!(
-            "request={} tool={TOOL} phase=return ms={} ok={}",
-            trace.0,
-            started.elapsed().as_millis(),
-            current && reply.is_ok()
-        );
-        if !current {
-            return Err(refused());
+        let reply = async {
+            let admission = self.0.runner.admit().await?;
+            admission
+                .execute(
+                    &compiled.executable,
+                    Invocation::Tool(tool_index, args),
+                    Some((caller, caps)),
+                    None,
+                )
+                .await
         }
-        Ok(CallToolResult::structured(reply.map_err(|_| refused())?).into())
+        .await;
+
+        eprintln!(
+            "request={} tool={} ms={} ok={}",
+            ext.trace_id,
+            request.name,
+            started.elapsed().as_millis(),
+            reply.is_ok()
+        );
+        let value = reply.map_err(|err| match err {
+            RunnerError::Provider(status) => {
+                ErrorData::internal_error(format!("Provider returned HTTP {status}."), None)
+            }
+            RunnerError::Deadline => {
+                ErrorData::internal_error("Tool execution exceeded its time limit.", None)
+            }
+            RunnerError::Busy => ErrorData::internal_error("Runner is busy. Retry shortly.", None),
+            _ => refused(),
+        })?;
+        Ok(tool_result_with_schema(value, has_output_schema).into())
     }
 }
 
-// Only the provider response is synthetic. The pinned app builds and runs in the normal sandbox.
-struct Fixture {
-    runtime: Arc<Runtime>,
-    trace: Trace,
-}
-impl Capabilities for Fixture {
-    fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
-        Box::pin(async move {
-            let CapabilityRequest::Fetch {
-                via:
-                    Destination::Account {
-                        slot,
-                        scope: AccountScope::Personal,
-                        account: None,
-                    },
-                url,
-                init:
-                    Some(FetchOptions {
-                        method: Some(method),
-                        body: Some(body),
-                        ..
-                    }),
-            } = request
-            else {
-                return Err(RunnerError::CapabilityRefused);
-            };
-            let payload: Value =
-                serde_json::from_str(&body).map_err(|_| RunnerError::CapabilityRefused)?;
-            if slot != "linear"
-                || url != "https://api.linear.app/graphql"
-                || method != "POST"
-                || payload["variables"] != json!({"id":"ENG-42"})
-                || !payload["query"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("query Issue("))
-            {
+async fn execute_fetch(
+    http: &PublicHttp,
+    url: &str,
+    init: Option<FetchOptions>,
+    slot_auth: Option<(&AccountSlot, &[u8])>,
+    allowed_origin: &str,
+) -> std::result::Result<Value, RunnerError> {
+    let mut parsed_url = Url::parse(url).map_err(|_| RunnerError::CapabilityRefused)?;
+    let approved = Url::parse(allowed_origin).map_err(|_| RunnerError::CapabilityRefused)?;
+    if parsed_url.scheme() != "https" || parsed_url.origin().ascii_serialization() != allowed_origin
+    {
+        return Err(RunnerError::CapabilityRefused);
+    }
+    let method = match init.as_ref().and_then(|o| o.method.as_deref()) {
+        None => Method::GET,
+        Some(raw) => {
+            Method::from_bytes(raw.as_bytes()).map_err(|_| RunnerError::CapabilityRefused)?
+        }
+    };
+    let mut headers = HeaderMap::new();
+    let mut content_type_set = false;
+    if let Some(raw_headers) = init.as_ref().and_then(|o| o.headers.as_ref()) {
+        for (name, value) in raw_headers {
+            let lower = name.to_ascii_lowercase();
+            if lower == "content-type" {
+                content_type_set = true;
+            } else if !provider_header(&lower) {
                 return Err(RunnerError::CapabilityRefused);
             }
-            let _credential = self
-                .runtime
-                .store
-                .resolve()
+            let header_name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| RunnerError::CapabilityRefused)?;
-            eprintln!(
-                "request={} tool={TOOL} phase=provider fixture=true",
-                self.trace.0
-            );
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let data = json!({"data":{"issue":{"identifier":"ENG-42","title":"Synthetic Linear issue","url":"https://example.invalid/ENG-42","state":{"name":"In Progress"},"assignee":null,"priority":2}}});
-            Ok(
-                json!({"status":200,"headers":{"content-type":"application/json"},"body":data.to_string()}),
+            let header_value =
+                HeaderValue::from_str(value).map_err(|_| RunnerError::CapabilityRefused)?;
+            headers.insert(header_name, header_value);
+        }
+    }
+    let body = match init.and_then(|o| o.body) {
+        None => Vec::new(),
+        Some(FetchBody::Text(text)) => {
+            if !content_type_set {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+            }
+            text.into_bytes()
+        }
+        Some(FetchBody::Base64(encoded)) => STANDARD
+            .decode(encoded)
+            .map_err(|_| RunnerError::CapabilityRefused)?,
+    };
+    let mut secrets: Vec<Vec<u8>> = Vec::new();
+    if let Some((slot, raw_secret)) = slot_auth {
+        secrets = apply_auth(
+            &mut parsed_url,
+            &mut headers,
+            slot.authorization.as_deref(),
+            slot.placement.as_ref(),
+            slot.fields.as_ref(),
+            raw_secret,
+        )
+        .map_err(|_| RunnerError::CapabilityRefused)?;
+    }
+    let reply = http
+        .request(
+            &approved,
+            parsed_url,
+            method,
+            headers,
+            body,
+            16 * 1024 * 1024,
+        )
+        .await
+        .map_err(|_| RunnerError::Provider(502))?;
+    provider_reply(reply, &secrets).map_err(|_| RunnerError::CapabilityRefused)
+}
+
+struct HealthCapabilities {
+    http: PublicHttp,
+    slot_name: String,
+    slot: AccountSlot,
+    raw_secret: Zeroizing<Vec<u8>>,
+}
+
+impl Capabilities for HealthCapabilities {
+    fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
+        Box::pin(async move {
+            let CapabilityRequest::Fetch { via, url, init } = request else {
+                return Err(RunnerError::CapabilityRefused);
+            };
+            let Destination::Account { slot, .. } = via else {
+                return Err(RunnerError::CapabilityRefused);
+            };
+            if slot != self.slot_name {
+                return Err(RunnerError::CapabilityRefused);
+            }
+            execute_fetch(
+                &self.http,
+                &url,
+                init,
+                Some((&self.slot, self.raw_secret.as_slice())),
+                &self.slot.origin,
             )
+            .await
         })
+    }
+}
+
+struct EmbeddedCapabilities {
+    runtime: Arc<EmbeddedRuntime>,
+    ctx: McpContext,
+    manifest: Arc<Manifest>,
+    tool: ToolDefinition,
+}
+
+impl Capabilities for EmbeddedCapabilities {
+    fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
+        Box::pin(async move {
+            match request {
+                CapabilityRequest::Fetch { via, url, init } => match via {
+                    Destination::Public => {
+                        let parsed =
+                            Url::parse(&url).map_err(|_| RunnerError::CapabilityRefused)?;
+                        let origin = parsed.origin().ascii_serialization();
+                        let allowed = self
+                            .tool
+                            .origins(&self.manifest)
+                            .iter()
+                            .any(|o| o == &origin);
+                        if !allowed {
+                            return Err(RunnerError::CapabilityRefused);
+                        }
+                        execute_fetch(&self.runtime.http, &url, init, None, &origin).await
+                    }
+                    Destination::Account { slot, .. } => {
+                        if self.ctx.slot.as_deref() != Some(slot.as_str())
+                            || !self.tool.permits_account(&slot)
+                        {
+                            return Err(RunnerError::CapabilityRefused);
+                        }
+                        let decl = self
+                            .manifest
+                            .accounts
+                            .get(&slot)
+                            .ok_or(RunnerError::CapabilityRefused)?;
+                        let blob = self
+                            .ctx
+                            .credential
+                            .as_deref()
+                            .ok_or(RunnerError::CapabilityRefused)?;
+                        let raw_secret = self
+                            .runtime
+                            .vault
+                            .open(
+                                blob,
+                                &self.ctx.owner,
+                                &self.ctx.app,
+                                &slot,
+                                self.ctx.generation,
+                            )
+                            .map_err(|_| RunnerError::CapabilityRefused)?;
+                        execute_fetch(
+                            &self.runtime.http,
+                            &url,
+                            init,
+                            Some((decl, raw_secret.as_slice())),
+                            &decl.origin,
+                        )
+                        .await
+                    }
+                },
+                CapabilityRequest::CacheGet { scope, key } => {
+                    let ns = ephemeral_scope(&scope, &self.ctx.owner)?;
+                    let mut cache = self
+                        .runtime
+                        .ephemeral_cache
+                        .lock()
+                        .map_err(|_| RunnerError::CapabilityRefused)?;
+                    let now = Instant::now();
+                    let full_key = (self.ctx.app.clone(), ns, key);
+                    if let Some(entry) = cache.get(&full_key) {
+                        if now <= entry.stale_until {
+                            let state = if now <= entry.fresh_until {
+                                "fresh"
+                            } else {
+                                "stale"
+                            };
+                            return Ok(json!({ "value": entry.value, "state": state }));
+                        }
+                        cache.remove(&full_key);
+                    }
+                    Ok(Value::Null)
+                }
+                CapabilityRequest::CacheSet {
+                    scope,
+                    key,
+                    value,
+                    fresh_ms,
+                    stale_ms,
+                } => {
+                    let ns = ephemeral_scope(&scope, &self.ctx.owner)?;
+                    let mut cache = self
+                        .runtime
+                        .ephemeral_cache
+                        .lock()
+                        .map_err(|_| RunnerError::CapabilityRefused)?;
+                    let now = Instant::now();
+                    if cache.len() >= MAX_CACHE_ENTRIES {
+                        cache.retain(|_, v| now <= v.stale_until);
+                        if cache.len() >= MAX_CACHE_ENTRIES {
+                            cache.clear();
+                        }
+                    }
+                    let fresh_until = now + std::time::Duration::from_millis(fresh_ms);
+                    let stale_until = fresh_until + std::time::Duration::from_millis(stale_ms);
+                    cache.insert(
+                        (self.ctx.app.clone(), ns, key),
+                        CachedValue {
+                            value,
+                            fresh_until,
+                            stale_until,
+                        },
+                    );
+                    Ok(Value::Null)
+                }
+                CapabilityRequest::CacheDelete { scope, key } => {
+                    let ns = ephemeral_scope(&scope, &self.ctx.owner)?;
+                    let mut cache = self
+                        .runtime
+                        .ephemeral_cache
+                        .lock()
+                        .map_err(|_| RunnerError::CapabilityRefused)?;
+                    let removed = cache.remove(&(self.ctx.app.clone(), ns, key)).is_some();
+                    Ok(json!({ "deleted": removed }))
+                }
+                _ => Err(RunnerError::CapabilityRefused),
+            }
+        })
+    }
+}
+
+fn ephemeral_scope(scope: &str, owner: &str) -> std::result::Result<String, RunnerError> {
+    if scope == "app" {
+        return Ok("app".to_owned());
+    }
+    if scope.starts_with("account:") {
+        return Ok(format!("owner:{owner}"));
+    }
+    Err(RunnerError::CapabilityRefused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_embedded_origin_and_identifiers() {
+        assert_eq!(
+            normalize_origin(Some("https://company.atlassian.net/wiki")).unwrap(),
+            Some("https://company.atlassian.net".to_owned())
+        );
+        assert!(normalize_origin(Some("http://company.atlassian.net")).is_err());
+        assert!(normalize_origin(Some("https://user:pass@company.atlassian.net")).is_err());
+        assert_eq!(normalize_origin(Some("   ")).unwrap(), None);
+
+        assert!(valid_owner("abc123_def-456:ws.1"));
+        assert!(!valid_owner(""));
+        assert!(!valid_owner("bad owner/path"));
+
+        assert!(valid_trace_id("req-0194b3e2_abc.1"));
+        assert!(!valid_trace_id(""));
+        assert!(!valid_trace_id("bad trace\nheader"));
+    }
+
+    #[test]
+    fn ephemeral_scope_isolates_owner_namespaces() {
+        assert_eq!(ephemeral_scope("app", "owner-1").unwrap(), "app");
+        assert_eq!(
+            ephemeral_scope("account:slack", "owner-1").unwrap(),
+            "owner:owner-1"
+        );
+        assert!(ephemeral_scope("global", "owner-1").is_err());
     }
 }

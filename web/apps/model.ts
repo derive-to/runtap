@@ -15,9 +15,19 @@ export type App = {
 };
 export type Connection = "no_account" | "may_use" | "shared" | "connected" | "choose" | "connect" | "reconnect";
 export type Tool = { network?: { accounts: string[] }; name: string; description?: string; input: unknown; readOnly?: boolean };
+export type AccountField = {
+  title?: string;
+  description?: string;
+  secret?: boolean;
+  required?: boolean;
+  placeholder?: string;
+};
 export type Slot = {
   purpose?: string;
   authorization?: string;
+  fields?: Record<string, AccountField>;
+  placement?: { kind: string; [key: string]: unknown };
+  guide?: string;
   scope: "app" | "personal";
   origin: string;
   provider?: string;

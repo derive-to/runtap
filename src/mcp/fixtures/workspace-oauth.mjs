@@ -89,7 +89,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   const reviewer = await (await page.request.get(origin + "/api/session")).json();
   assert.equal(await page.getByText(/Reviewing as/).innerText(), "Reviewing as " + reviewer.label + " in Acme Labs");
   await rename("Runtap");
-  assert.equal(await view.getAttribute("href"), "/connection?grant=" + grant.id);
+  assert.equal(await view.getAttribute("href"), "/agents?grant=" + grant.id);
   const tab = page.waitForEvent("popup");
   await view.click();
   const details = await tab;
@@ -118,7 +118,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   assert.equal((await refresh(renewed.refresh_token)).status, 400);
   await page.goto(origin + "/apps");
   await page.getByRole("link", { name: "Connect an agent", exact: true }).waitFor();
-  await page.goto(origin + "/connection");
+  await page.goto(origin + "/agents");
   await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Scoped tokens").waitFor();
   console.log("PASS empty workspace OAuth consent, scope isolation, denied request, rotation and revocation.");
@@ -201,7 +201,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
   assert.notEqual(account.id, id);
   assert.equal(await page.getByText(account.id, {exact:true}).count(), 0);
   assert.ok(!(await page.locator("#agent-grants").innerText()).includes(account.id.slice(0,12)));
-  await page.goto(origin + "/connection?grant=" + account.id);
+  await page.goto(origin + "/agents?grant=" + account.id);
   const focused = page.locator("#grant-" + account.id + ":focus");
   await focused.getByLabel("Personal accounts for Codex CLI").click();
   assert.equal(await page.getByLabel("Personal account access", {exact:true}).inputValue(), "selected");
@@ -212,7 +212,7 @@ export async function verifyWorkspaceOAuth({ page, origin, Client, StreamableHTT
     await delayed;
     await route.continue();
   });
-  await slow.goto(origin + "/connection");
+  await slow.goto(origin + "/agents");
   await slow.getByRole("button", { name: "Connect Codex" }).click();
   const setup = slow.getByRole("dialog", { name: "Connect Codex" });
   await setup.waitFor();

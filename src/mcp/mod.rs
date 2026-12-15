@@ -1,12 +1,13 @@
 mod approvals;
 mod events;
 mod form_input;
+pub(crate) mod media;
 mod workspace;
 pub use approvals::Approvals;
 mod grants;
 mod http_input;
 pub use grants::stdio_grant_routes;
-mod native;
+pub(crate) mod native;
 mod programs;
 mod runs;
 pub use native::PublishedTools;
@@ -34,11 +35,11 @@ use axum::{
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
-        CustomResult, DiscoverResult, ErrorCode, GetPromptRequestParams, GetPromptResponse,
-        GetPromptResult, Implementation, JsonObject, ListPromptsResult, ListToolsResult,
-        PaginatedRequestParams, PromptMessage, ProtocolVersion, Role, ServerCapabilities,
-        ServerConfig, Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
+        DiscoverResult, ErrorCode, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+        Implementation, JsonObject, ListPromptsResult, ListToolsResult, PaginatedRequestParams,
+        PromptMessage, ProtocolVersion, Role, ServerCapabilities, ServerConfig, Tool,
+        ToolAnnotations,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -72,7 +73,6 @@ const TOOL_PAGE_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy)]
 enum Invocation<'a> {
     Direct,
-    Query,
     Program(&'a str),
 }
 
@@ -113,21 +113,11 @@ fn with_account(
     account: &str,
 ) -> Result<AuthorizedAgent, ErrorData> {
     let (app, _) = tool.split_once('.').ok_or_else(outside_grant)?;
-    if crate::remote::connector_id(app) {
-        return Err(ErrorData::invalid_params(
-            "Remote tools use the connection’s linked account. Omit account.",
-            None,
-        ));
-    }
     Ok(actor.select_account(app, account))
 }
 
 fn tool_result(value: Value) -> CallToolResult {
-    if value.is_object() {
-        CallToolResult::structured(value)
-    } else {
-        CallToolResult::success(vec![ContentBlock::text(value.to_string())])
-    }
+    media::tool_result(value)
 }
 
 impl Mcp {
@@ -164,19 +154,13 @@ impl Mcp {
         arguments: JsonObject,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let (access, _) = self.tool(actor, name)?;
-        if http_input::supported(context) && !crate::remote::connector_id(&access.app) {
+        let (access, info) = self.tool(actor, name)?;
+        let has_output_schema = info.definition.output_schema.is_some();
+        if http_input::supported(context) {
             return self
                 .dispatch
                 .http_forms
-                .start(
-                    self,
-                    actor,
-                    access,
-                    arguments,
-                    matches!(invocation, Invocation::Query),
-                    context,
-                )
+                .start(self, actor, access, arguments, context)
                 .await;
         }
         let parent = context
@@ -198,8 +182,10 @@ impl Mcp {
             )),
             result = HttpTraceContext::scope(parent, invocation) => result?,
         };
-        let value = match outcome {
-            ToolOutcome::Completed(value) => value,
+        match outcome {
+            ToolOutcome::Completed(value) => {
+                Ok(media::tool_result_with_schema(value, has_output_schema).into())
+            }
             ToolOutcome::ApprovalRequired(request) => {
                 let Ok(url) = url::Url::parse(&request.url(&self.origin)) else {
                     return Ok(tool_result(request.receipt(None)).into());
@@ -214,10 +200,74 @@ impl Mcp {
                         url, request.id, Some(Duration::from_secs(20)),
                     ) => {}
                 }
-                receipt
+                Ok(tool_result(receipt).into())
             }
+        }
+    }
+
+    async fn run_batch_item(
+        &self,
+        actor: &AuthorizedAgent,
+        call: workspace::Call,
+        invocation: Invocation<'_>,
+        parent: Option<HttpTraceContext>,
+    ) -> Result<ToolOutcome, ErrorData> {
+        let selected = call
+            .account
+            .map(|account| with_account(actor, &call.tool, &account))
+            .transpose()?;
+        let item_actor = selected.as_ref().unwrap_or(actor);
+        let (access, _) = self.tool(item_actor, &call.tool)?;
+        HttpTraceContext::scope(
+            parent,
+            self.invoke(item_actor, &access, call.input, invocation, None),
+        )
+        .await
+    }
+
+    async fn call_batch(
+        &self,
+        actor: &AuthorizedAgent,
+        calls: Vec<workspace::Call>,
+        invocation: Invocation<'_>,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let parent = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<HttpTraceContext>())
+            .copied();
+        let futures = calls.into_iter().map(|call| async move {
+            match self.run_batch_item(actor, call, invocation, parent).await {
+                Ok(ToolOutcome::Completed(value)) => json!({ "ok": true, "value": value }),
+                Ok(ToolOutcome::ApprovalRequired(request)) => {
+                    let url = request.url(&self.origin);
+                    let mut receipt = request.receipt(Some(&url));
+                    if let Some(obj) = receipt.as_object_mut() {
+                        obj.insert("ok".into(), json!(false));
+                    }
+                    receipt
+                }
+                Err(error) => {
+                    let mut payload = json!({ "message": error.message });
+                    if let Some(data) = error.data {
+                        payload["data"] = data;
+                    }
+                    json!({ "ok": false, "error": payload })
+                }
+            }
+        });
+        let results = tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => {
+                return Err(ErrorData::internal_error(
+                    "Invocation cancelled. Check Activity before retrying.",
+                    None,
+                ));
+            }
+            results = futures::future::join_all(futures) => results,
         };
-        Ok(tool_result(value).into())
+        Ok(tool_result(json!({ "results": results })).into())
     }
 
     fn actor<'a>(
@@ -259,9 +309,7 @@ impl Mcp {
                 selections.insert(&scope.app, (BTreeSet::new(), Some(scope.mode)));
             }
         }
-        let native_scope = selections
-            .keys()
-            .any(|app| !crate::remote::connector_id(app));
+        let native_scope = !selections.is_empty();
         let mut tools = Vec::new();
         let mut bytes = 0;
         let mut more = false;
@@ -523,48 +571,59 @@ impl ServerHandler for Mcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let mut actor = self.actor(&context)?;
         let selected;
-        let query = request.name == workspace::QUERY;
-        let wrapped = query || request.name == workspace::CALL;
+        let wrapped = request.name == workspace::CALL;
         if wrapped {
             self.workspace(actor)?;
-            let call: workspace::Call =
-                serde_json::from_value(Value::Object(request.arguments.take().unwrap_or_default()))
-                    .map_err(|_| {
-                        ErrorData::invalid_params(
-                            "Provide tool as app.tool and input as an object.",
+            let parsed: workspace::CallRequest = serde_json::from_value(Value::Object(
+                request.arguments.take().unwrap_or_default(),
+            ))
+            .map_err(|_| {
+                ErrorData::invalid_params(
+                    "Provide tool as app.tool and input as an object, or calls with 1–16 items.",
+                    None,
+                )
+            })?;
+            match parsed {
+                workspace::CallRequest::Single(call) => {
+                    if let Some(account) = call.account {
+                        selected = with_account(actor, &call.tool, &account)?;
+                        actor = &selected;
+                    }
+                    request.name = call.tool.into();
+                    request.arguments = Some(call.input);
+                }
+                workspace::CallRequest::Batch(batch) => {
+                    if request.request_state.is_some() || request.input_responses.is_some() {
+                        return Err(ErrorData::invalid_params(
+                            "Batch calls do not support form resumption.",
                             None,
-                        )
-                    })?;
-            if let Some(account) = call.account {
-                selected = with_account(actor, &call.tool, &account)?;
-                actor = &selected;
+                        ));
+                    }
+                    if batch.calls.is_empty() || batch.calls.len() > workspace::MAX_BATCH_CALLS {
+                        return Err(ErrorData::invalid_params(
+                            "Provide 1–16 items in calls.",
+                            None,
+                        ));
+                    }
+                    return self
+                        .call_batch(actor, batch.calls, Invocation::Direct, &context)
+                        .await;
+                }
             }
-            request.name = call.tool.into();
-            request.arguments = Some(call.input);
         }
         if request.request_state.is_some() || request.input_responses.is_some() {
             self.tool(actor, &request.name)?;
             return self
                 .dispatch
                 .http_forms
-                .resume(actor, request, query, &context)
+                .resume(actor, request, &context)
                 .await;
         }
         let name = request.name.as_ref();
         let arguments = request.arguments.unwrap_or_default();
         if wrapped {
             return self
-                .call_published_tool(
-                    actor,
-                    name,
-                    if query {
-                        Invocation::Query
-                    } else {
-                        Invocation::Direct
-                    },
-                    arguments,
-                    &context,
-                )
+                .call_published_tool(actor, name, Invocation::Direct, arguments, &context)
                 .await;
         }
         let result = match name {
@@ -593,14 +652,14 @@ impl ServerHandler for Mcp {
                     })?;
                 self.tool(actor, name)?.1.inspect()
             }
-            approvals::STATUS_TOOL => self.dispatch.approvals().status(actor, arguments)?,
+            approvals::STATUS_TOOL => {
+                let value = self.dispatch.approvals().status(actor, arguments)?;
+                return Ok(tool_result(value).into());
+            }
             runs::SCHEDULE_TOOL => {
                 let (runtime, store) = self.dispatch.background().ok_or_else(outside_grant)?;
                 let arguments = runs::ScheduleArgs::parse(arguments)?;
                 let (access, _) = self.tool(actor, &arguments.tool)?;
-                if crate::remote::connector_id(&access.app) {
-                    return Err(outside_grant());
-                }
                 runs::schedule(self, actor, runtime, store, access, arguments).await?
             }
             runs::STATUS_TOOL => {
@@ -637,7 +696,7 @@ pub fn routes(
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(64 * 1024)
+        .with_max_request_body_bytes(4 * 1024 * 1024)
         .disable_allowed_hosts()
         .disable_allowed_origins();
     let service = StreamableHttpService::new(

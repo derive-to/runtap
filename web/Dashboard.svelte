@@ -6,11 +6,18 @@
   import Badge from "./ui/badge.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
+  import ToastStack from "./ui/toast.svelte";
+  import CommandPalette from "./ui/command.svelte";
   import { onMount, tick, type Component } from "svelte";
-  import { ArrowLeft, CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut } from "@lucide/svelte";
+  import {
+    CalendarClock, Activity, LayoutGrid, Cable, CircleUserRound, Users, Blocks, KeyRound,
+    ListChecks, Menu, X, PanelLeftClose, PanelLeftOpen, LogOut, Search, Monitor, Sun, Moon,
+  } from "@lucide/svelte";
   import { api, bindBrowser, RequestError } from "./api";
   import { addressChanged, commitAddress, dashboardLink, destination, setNavigation } from "./navigation";
   import { beginVisit, session, report, refreshInbox, type Identity, type Instance } from "./session.svelte";
+  import { onTopic, startEvents, stopEvents } from "./events.svelte";
+  import { theme, type ThemePreference } from "./theme.svelte";
   import Release from "./Release.svelte";
 
   let page = $state.raw(destination(new URL(location.href)));
@@ -20,22 +27,26 @@
   let Page = $state.raw<Component>();
   let ready = $state(false);
   let unavailable = $state(false);
-  const inbox = "/connection?view=approvals";
+  let commandOpen = $state(false);
+  const inbox = "/approvals";
   const primary = [
-    ["/apps", "Apps", LayoutGrid], ["/automations", "Automations", CalendarClock],
-    ["/connection", "Connections", Cable], ["/activity", "Activity", Activity],
+    ["/apps", "Apps", LayoutGrid],
+    ["/catalog", "Catalog", Blocks],
+    ["/automations", "Automations", CalendarClock],
+    ["/agents", "Agents", Cable],
+    ["/accounts", "Accounts", KeyRound],
+    ["/activity", "Activity", Activity],
   ] as const;
   const approvalsLink = [inbox, "Approvals", ListChecks] as const;
   const workspaceLink = ["/workspace", "Workspace", Users] as const;
-  const profileLink = ["/connection?view=profile", "Your profile", CircleUserRound] as const;
-  const tabs = [["/connection","Agents"],["/accounts","Integrations"]];
-  let openingFrom = $state("");
-  const opening = $derived(page.detail && session.integrationOpen === undefined);
-  const integration = $derived(session.integrationOpen ?? (opening && openingFrom === "/accounts"));
-  const section = $derived(path === "/catalog" || integration ? "/accounts" : opening ? openingFrom : path);
+  const profileLink = ["/profile", "Your profile", CircleUserRound] as const;
+  const themeChoices: { value: ThemePreference; label: string; icon: typeof Monitor }[] = [
+    { value: "system", label: "System theme", icon: Monitor },
+    { value: "light", label: "Light theme", icon: Sun },
+    { value: "dark", label: "Dark theme", icon: Moon },
+  ];
   const nav = $derived([...primary, approvalsLink, ...(session.operator ? [workspaceLink] : []), profileLink]);
-  const current = $derived(nav.find(([url]) => url === (request ? inbox : path + "?view=" + view))
-    ?? nav.find(([url]) => url === (tabs.some(([href]) => href === section) ? "/connection" : section)));
+  const current = $derived(nav.find(([url]) => url === path));
   let invitation = $state<{subject: string; key: string}>();
   let subject = $state("");
   let key = $state("");
@@ -45,17 +56,26 @@
   const title = $derived(!ready || unavailable ? "" : invitation ? `Join ${workspace}` : issued ? "Save your sign-in details"
     : !session.user ? session.instance?.hosted || subject ? `Sign in to ${workspace}` : "Connect your browser"
     : path === "/activity" && session.operator && view === "workspace" ? "Workspace activity"
-    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : opening ? "Opening…" : "Apps"));
+    : request ? "Review request" : current?.[1] ?? (path === "/device" ? "Connect a CLI" : "Apps"));
   const count = $derived(session.inbox ? session.inbox.tools + session.inbox.requests.length + session.inbox.jobs.length : 0);
+
+  $effect(() => {
+    if (!session.user) {
+      stopEvents();
+      return;
+    }
+    startEvents();
+    return () => stopEvents();
+  });
 
   $effect(() => {
     if (!session.user || request || review) return;
     const update = () => { if (!document.hidden) void refreshInbox(); };
     update();
     document.addEventListener("visibilitychange", update);
-    const timer = setInterval(update, 30000);
+    const unsubscribe = onTopic(["approvals", "runs", "grants"], update);
     return () => {
-      clearInterval(timer);
+      unsubscribe();
       document.removeEventListener("visibilitychange", update);
     };
   });
@@ -130,7 +150,6 @@
       if (signal.aborted || user !== session.user) return;
       if (!route || (mode === "pop" && location.href !== url.href)) return location.assign(url);
       commitAddress(url, mode);
-      openingFrom = section === "/accounts" || section === "/apps" ? section : "";
       page = next;
       Page = route.default;
       Object.assign(user, viewer);
@@ -157,7 +176,6 @@
     if (hash.has("pair") || hash.has("invite") || hash.has("enroll")) url.hash = "";
     commitAddress(url, url.href === location.href ? "pop" : "replace");
     page = destination(url);
-    openingFrom = "";
     busy = true;
     ready = false;
     unavailable = false;
@@ -200,7 +218,7 @@
       bindBrowser(user.browser);
       session.user = user;
       session.message = `Signed in as ${user.label}.`;
-    } catch (e) {
+    } catch {
       unavailable = true;
     } finally {
       ready = true;
@@ -317,8 +335,9 @@
   onpointerdown={dismiss} onfocusin={dismiss} onkeydown={e => {
   if (e.key !== "Escape") return;
   hint = "";
-    closeMenu();
+  closeMenu();
 }}/>
+
 {#if unavailable}
   <div class="grid justify-items-center gap-3 pt-[15vh]" role="alert">
     <p>Couldn’t open this workspace. Check your connection and try again.</p>
@@ -347,6 +366,23 @@
       {/if}
     </div>
     {#if session.user}
+      <button
+        type="button"
+        id="quick-jump-trigger"
+        aria-label="Quick jump (⌘K)"
+        title="Quick jump (⌘K)"
+        onclick={() => commandOpen = true}
+        class={[
+          "inline-flex min-h-(--control) items-center gap-2 rounded-lg border bg-card/80 text-sm text-muted-foreground transition-[color,background-color,border-color] duration-150 ease-out hover:border-ring/50 hover:bg-card hover:text-foreground max-[960px]:size-11 max-[960px]:justify-center max-[960px]:border-0 max-[960px]:bg-transparent",
+          compact ? "justify-center px-0" : "w-full justify-between px-2.5",
+        ]}
+      >
+        <span class="inline-flex min-w-0 items-center gap-2">
+          <Search size={15} aria-hidden="true"/>
+          <span class="cmd-label truncate max-[960px]:hidden">Jump to…</span>
+        </span>
+        <kbd class="cmd-label rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground max-[960px]:hidden">⌘K</kbd>
+      </button>
       <nav id="navigation" aria-label="Workspace">
         {#snippet link([href,label,Icon]: typeof nav[number])}
           {@const badge = href === inbox && pending}
@@ -362,7 +398,7 @@
             {:else}
               <Icon size={17} strokeWidth={1.8} aria-hidden="true"/>
               <span class="nav-label">{label}</span>
-              {#if badge}<Badge class="min-w-5 whitespace-nowrap px-1 text-[11px] leading-4 tabular-nums" aria-hidden="true">{badge}</Badge>{/if}
+              {#if badge}<Badge variant="warning" class="min-w-5 whitespace-nowrap px-1.5 text-[11px] leading-4 tabular-nums" aria-hidden="true">{badge}</Badge>{/if}
             {/if}
           </a>
         {/snippet}
@@ -376,6 +412,44 @@
           </Button>
           <div id="account-links">
             {#if session.operator}{@render link(workspaceLink)}{/if}
+            <div class="px-1 pt-1">
+              {#if compact}
+                {@const ActiveThemeIcon = theme.preference === "dark" ? Moon : theme.preference === "light" ? Sun : Monitor}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="w-full text-muted-foreground max-[960px]:hidden"
+                  aria-label={`Theme: ${theme.preference}. Click to switch`}
+                  title={`Theme: ${theme.preference}`}
+                  onclick={() => theme.cycle()}
+                >
+                  <ActiveThemeIcon size={16} aria-hidden="true"/>
+                </Button>
+              {/if}
+              <div
+                role="group"
+                aria-label="Color theme"
+                class={["grid grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5", compact && "min-[961px]:hidden"]}
+              >
+                {#each themeChoices as choice (choice.value)}
+                  {@const Icon = choice.icon}
+                  {@const active = theme.preference === choice.value}
+                  <button
+                    type="button"
+                    aria-label={choice.label}
+                    title={choice.label}
+                    aria-pressed={active}
+                    onclick={() => theme.set(choice.value)}
+                    class={[
+                      "inline-flex h-7 items-center justify-center rounded-md text-xs transition-colors",
+                      active ? "bg-card text-foreground shadow-(--elevation-control)" : "text-muted-foreground hover:text-foreground",
+                    ]}
+                  >
+                    <Icon size={14} aria-hidden="true"/>
+                  </button>
+                {/each}
+              </div>
+            </div>
             <div class="identity">
               {@render link(profileLink)}
               <Button variant="ghost" id="leave" aria-label="Sign out" title="Sign out"
@@ -395,7 +469,7 @@
       <p class="mb-4 text-sm text-muted-foreground">Reviewing as <bdi>{session.user.label}</bdi>{#if workspace !== "Runtap"}{" in "}<bdi>{workspace}</bdi>{/if}</p>
     {/if}
     {#if session.user?.restoring}
-      <p role="status" class="mb-4 rounded-lg border bg-muted p-3 text-sm">
+      <p role="status" class="mb-4 rounded-lg border bg-warning-soft p-3 text-sm text-foreground">
         <strong>Restored backup.</strong> Jobs, webhooks and tool calls are on hold.
         Each member must check their own Runs and <a class="underline" href="/automations">Automations</a> against provider records.
         Pause schedules and cancel runs that could repeat work.
@@ -404,16 +478,6 @@
         {/if}
       </p>
     {/if}
-    {#if session.user && integration}
-      <a href="/accounts" aria-current="page" class="mb-3 inline-flex min-h-(--control) items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft size={15}/>Integrations</a>
-    {:else if session.user && title === "Connections"}
-      <nav class="tabs mb-4 max-sm:w-full" aria-label="Connections">
-        {#each tabs as [href, label]}
-          <Button variant="tab" size="compact" {href} aria-current={section === href ? "page" : undefined}>{label}</Button>
-        {/each}
-      </nav>
-    {/if}
-    <p id="message" role="status" class="muted" class:quiet={session.user && session.message === `Signed in as ${session.user.label}.`}>{session.message}</p>
     {#if session.user}
       {#if Page}
         {#key page}<Page/>{/key}
@@ -421,6 +485,9 @@
         <p>Couldn’t load this page. Refresh to try again.</p>
       {/if}
     {:else}
+      {#if session.message}
+        <p role="status" class="mb-4 text-sm text-muted-foreground">{session.message}</p>
+      {/if}
       <Card as="section" id="sign-in-help" class="stack">
         {#if issued}
           <div id="enrollment-key" class="stack">
@@ -450,4 +517,8 @@
     {/if}
   </main>
 </div>
+{#if session.user}
+  <CommandPalette bind:open={commandOpen} />
+{/if}
+<ToastStack />
 {/if}

@@ -7,7 +7,7 @@
   import { onDestroy, tick, untrack } from "svelte";
   import { api, errorMessage, RequestError } from "../api";
   import { pageSignal, session } from "../session.svelte";
-  import type { Failure, Slot } from "./model";
+  import { displayName, type Failure, type Slot } from "./model";
   import { accountNames, type Account, type AccountLink, type OAuth } from "./account";
   import AccountEditor from "../access/AccountEditor.svelte";
   import AccountHealth from "./AccountHealth.svelte";
@@ -33,13 +33,16 @@
   let healthRevision = $state(0);
   let nameForToken = $state("");
   let token = $state("");
+  let fieldValues = $state<Record<string, string>>({});
   let confirmLink = $state(false);
   const pathPrefix = $derived(definition.authorization?.startsWith("path:") ? definition.authorization.slice(5) : undefined);
+  const fieldEntries = $derived(definition.fields ? Object.entries(definition.fields) : []);
+  const hasFields = $derived(fieldEntries.length > 0);
   const personal = $derived(!definition.many && definition.scope === "personal");
   const multiple = $derived(definition.many || linked.some(link => link.alternative));
   const primary = $derived(definition.many ? undefined : linked.find(link => !link.alternative));
   const current = $derived(multiple ? "" : primary?.id ?? "");
-  const direct = $derived(personal && (definition.authorization ?? "Bearer") === "Bearer" && !definition.oauth && !confirmLink && !linked.length && !replacement);
+  const direct = $derived(personal && !pathPrefix && !definition.oauth && !confirmLink && !linked.length && !replacement);
   const expectedLink = $derived(definition.many ? undefined : primary?.id ?? "");
   const addSaved = $derived(personal && !!linked.length && !!selected && selected !== current);
   const provider = $derived(definition.provider ?? definition.origin);
@@ -153,10 +156,22 @@
     event.preventDefault();
     if (locked || loading || stale || definition.oauth) return;
     locked = true;
-    const submitted = token;
+    const submittedToken = token;
+    const submittedFields: Record<string, string> = {};
+    if (hasFields) {
+      for (const [key] of fieldEntries) {
+        const value = fieldValues[key] ?? "";
+        if (value !== "" || definition.fields?.[key]?.required !== false) {
+          submittedFields[key] = value;
+        }
+      }
+      fieldValues = {};
+    }
     token = "";
     try {
-      const data = { label: nameForToken, token: submitted };
+      const data = hasFields
+        ? { label: nameForToken, fields: submittedFields }
+        : { label: nameForToken, token: submittedToken };
       if (direct) {
         const account = await api<Account>(path, "POST", {...data, version}, signal);
         if (!signal.aborted) {
@@ -186,7 +201,7 @@
 
   function recovery(account: Account) {
     if (loading || locked || stale || failed) return;
-    if (!definition.oauth) return () => editor.open(account, display(account), "Replace token");
+    if (!definition.oauth) return () => editor.open(account, display(account), "Replace token", definition.fields);
     if (oauth?.accounts.some(option => option.id === account.id)) return async () => {
       adding = true;
       target = account.id;
@@ -302,18 +317,38 @@
         shared={definition.scope === "app"} onConnected={changed} onError={linkError} />
     {/key}
   {:else}
-    {#if setup}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
+    {#if definition.guide}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{definition.guide}</p>{/if}
+    {#if setup && setup !== definition.guide}<p class="max-w-prose text-sm leading-relaxed text-muted-foreground">{setup}</p>{/if}
     <form method="post" onsubmit={connectToken} oninput={() => { if (!direct) confirmLink = true; }} class="gap-2 pt-1.5">
       {#if pathPrefix}
         <p id="app-path-token-risk" class="muted">This integration sends the token in the request URL to {definition.origin}. The provider may record it in URL logs.</p>
       {:else if !direct}
-        <p class="muted">Save a token for {definition.origin}, then confirm which account to link.</p>
+        <p class="muted">Save credentials for {definition.origin}, then confirm which account to link.</p>
       {/if}
       <Label for="app-path-account-name">Account name</Label>
       <Input id="app-path-account-name" placeholder="Work" autocomplete="off" disabled={locked} required maxlength={160} bind:value={nameForToken} />
-      <Label for="app-path-account-token" class="mt-1">Provider access token</Label>
-      <Input id="app-path-account-token" disabled={locked} type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
-      <Button class="mt-2 max-sm:w-full" variant={direct ? "default" : "outline"} type="submit" disabled={locked}>{locked ? "Saving…" : direct ? "Connect account" : "Save token account"}</Button>
+      {#if hasFields}
+        {#each fieldEntries as [key, field] (key)}
+          <Label for={`app-account-field-${key}`} class="mt-1">{field.title ?? displayName(key)}</Label>
+          {#if field.description}<p class="text-xs text-muted-foreground">{field.description}</p>{/if}
+          <Input
+            id={`app-account-field-${key}`}
+            disabled={locked}
+            type={field.secret === false ? "text" : "password"}
+            autocomplete="off"
+            required={field.required !== false}
+            placeholder={field.placeholder}
+            value={fieldValues[key] ?? ""}
+            oninput={(event: Event) => {
+              fieldValues = { ...fieldValues, [key]: (event.currentTarget as HTMLInputElement).value };
+            }}
+          />
+        {/each}
+      {:else}
+        <Label for="app-path-account-token" class="mt-1">Provider access token</Label>
+        <Input id="app-path-account-token" disabled={locked} type="password" autocomplete="off" required bind:value={token} aria-describedby={pathPrefix ? "app-path-token-risk" : undefined} />
+      {/if}
+      <Button class="mt-2 max-sm:w-full" variant={direct ? "default" : "outline"} type="submit" disabled={locked}>{locked ? "Saving…" : direct ? "Connect account" : "Save credentials"}</Button>
     </form>
   {/if}
 {/snippet}

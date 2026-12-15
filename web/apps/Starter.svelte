@@ -88,19 +88,19 @@
           {/if}
         </p>
         {#if authorized === "unavailable"}
-          <Button href="/connection" variant="outline">Check agent access <ArrowRight/></Button>
+          <Button href="/agents" variant="outline">Check agent access <ArrowRight/></Button>
         {:else if authorized}
           <div class="actions">
             {#if installed.length}<Button href="/activity">View activity <ArrowRight/></Button>{/if}
-            <Button href="/connection" variant={installed.length ? "ghost" : "outline"}>Manage agent access{#if !installed.length}<ArrowRight/>{/if}</Button>
+            <Button href="/agents" variant={installed.length ? "ghost" : "outline"}>Manage agent access{#if !installed.length}<ArrowRight/>{/if}</Button>
           </div>
         {:else}
-          <Button href="/connection">Connect an agent <ArrowRight/></Button>
+          <Button href="/agents">Connect an agent <ArrowRight/></Button>
         {/if}
       {/if}
     </div>
     {#if installed.length}
-      <Button variant="outline" class="min-h-14 w-full min-w-0 justify-between gap-3 px-4 py-3" href="/accounts">
+      <Button variant="outline" class="min-h-14 w-full min-w-0 justify-between gap-3 px-4 py-3" href="/apps">
         <span class="flex min-w-0 flex-wrap gap-3">
           {#each installed.slice(0,3) as app (app.id)}
             {@const entry = entryFor(app)}

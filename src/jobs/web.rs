@@ -2,8 +2,10 @@ use std::{collections::BTreeMap, ops::ControlFlow};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::Response,
     routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -69,7 +71,7 @@ impl<T: serde::de::DeserializeOwned + Send> FromRequestParts<HostState> for JobR
 
 pub(super) mod plan;
 
-pub(crate) fn routes() -> Router<HostState> {
+pub(crate) fn routes(state: HostState) -> Router<HostState> {
     Router::new()
         .merge(super::declared::routes())
         .route("/api/automations", get(automations))
@@ -114,6 +116,20 @@ pub(crate) fn routes() -> Router<HostState> {
             "/webhooks/{webhook}",
             post(deliver).layer(DefaultBodyLimit::max(256 * 1024)),
         )
+        .layer(middleware::from_fn_with_state(state, publish_run_events))
+}
+
+async fn publish_run_events(
+    State(state): State<HostState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mutates = !matches!(*request.method(), Method::GET | Method::HEAD);
+    let response = next.run(request).await;
+    if mutates && response.status().is_success() {
+        state.events.publish("runs");
+    }
+    response
 }
 
 async fn list(

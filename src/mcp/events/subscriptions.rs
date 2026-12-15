@@ -482,7 +482,6 @@ impl Subscriptions {
             .into_iter()
             .map(|tool| tool.app)
             .chain(scopes.into_iter().map(|scope| scope.app))
-            .filter(|app| !crate::remote::connector_id(app))
             .collect())
     }
 

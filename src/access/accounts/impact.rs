@@ -121,11 +121,6 @@ fn preview(state: &HostState, actor: &Principal, id: &str) -> Reply<Impact> {
             name: app.name,
             ..Default::default()
         };
-        if crate::remote::connector_id(&app.id) {
-            integration.personal.push("Remote MCP".into());
-            impact.integrations.push(integration);
-            continue;
-        }
         let Ok(Some((_, manifest))) = state.apps.active_manifest::<Manifest>(&app.id) else {
             impact.partial = true;
             continue;

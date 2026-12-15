@@ -114,7 +114,7 @@
     </Card>
   {:else if items.length}
     {#if schedules.status}<p role="alert">{schedules.status}</p>{/if}
-    <ul class="divide-y rounded-xl border bg-background shadow-xs">
+    <ul class="divide-y rounded-xl bg-card shadow-(--elevation-card)">
       {#each visible.slice(0, limit) as {rule, issue, title, detail, tools, retired, schedule, duplicate, label, leadWithTime} (rule.id)}
         <li class="flex items-center gap-2 pr-2">
           <a class="rule grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg px-3 py-2 transition-colors [&:any-link]:hover:bg-accent/60 hover:no-underline focus-visible:-outline-offset-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,35%)_auto] sm:gap-3 sm:px-4 sm:only:mr-12" href={destination(rule)}>

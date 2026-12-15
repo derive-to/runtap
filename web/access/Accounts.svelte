@@ -7,11 +7,9 @@
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
   import ProviderClients from "./ProviderClients.svelte";
-  import RemoteConnectors from "./RemoteConnectors.svelte";
   import { accountNames, type Account } from "../apps/account";
   import AccountEditor from "./AccountEditor.svelte";
 
-  let { refresh, empty }: { refresh: () => Promise<void>; empty: boolean } = $props();
   let editor: AccountEditor;
   let accounts = $state<Account[]>([]);
   const display = $derived(accountNames(accounts));
@@ -41,7 +39,7 @@
   }
 
   async function reload() {
-    await Promise.all([load(), refresh()]);
+    await load();
   }
 
   onMount(() => {
@@ -69,7 +67,6 @@
 
 <AccountEditor bind:this={editor} onSaved={reload} onError={fail} />
 <section id="saved-accounts" class="stack">
-  {#if unavailable || accounts.length || empty}
   <Card>
     <h2>Connected accounts</h2>
     {#if unavailable}<Button variant="outline" onclick={() => load().catch(fail)}>Retry account lookup</Button>
@@ -85,7 +82,7 @@
         <li class="section-heading">
           <div class="flex-auto">
             <strong><bdi>{name}</bdi></strong>
-            <small class="block">{account.oauth ? "OAuth" : tokenAccount ? origin : "Remote MCP"}{path ? " · URL path token" : ""}</small>
+            <small class="block">{account.oauth ? "OAuth" : origin}{path ? " · URL path token" : ""}</small>
           </div>
           <div class="actions gap-1">
             <Button size="sm" variant="outline" aria-label={`Rename ${name}`} onclick={() => editor.open(account, name, "Rename")}>Rename</Button>
@@ -98,7 +95,6 @@
       {/each}
     </ul>
   </Card>
-  {/if}
   <details class="border-t pt-2">
     <summary class="w-full justify-start">Connect with an access token</summary>
     <form id="connect-account" method="post" onsubmit={connectToken}>
@@ -119,5 +115,4 @@
     </form>
   </details>
   <ProviderClients />
-  <RemoteConnectors onSaved={reload} />
 </section>

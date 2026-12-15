@@ -15,7 +15,6 @@
     events: { mode: string; events?: EventName[] };
     suspended_tools: ToolName[];
     suspended_app_tools: AppScope[];
-    remote_endpoints?: Record<string, string>;
   };
 
   let { path, inventory, onsave }: { path: string; inventory: Inventory; onsave(scope: AccessScope): void } = $props();
@@ -85,7 +84,7 @@
   {#if scope}
     <form method="post" onsubmit={save}>
       <Label>Allowed tools (app.tool, separated by commas)<Input bind:value={tools} /></Label>
-      <AppToolAccess inventory={[...inventory, ...Object.entries(scope.remote_endpoints ?? {})]} bind:selected={appTools} />
+      <AppToolAccess {inventory} bind:selected={appTools} />
       <Label>
         Event access
         <NativeSelect aria-label="Event access" bind:value={mode}>

@@ -10,10 +10,10 @@
   import WorkspaceName from "./WorkspaceName.svelte";
   import type { Grant } from "./client-scope";
 
-  let { hosted, url, grants, refresh, connectDesktop, issuing }: {
+  let { hosted, url, grants, refresh, connectStdio, issuing }: {
     hosted: boolean; url: string; grants?: Grant[];
     refresh: () => Promise<void>;
-    connectDesktop: (mode: "private" | "temporary") => void; issuing: boolean;
+    connectStdio: () => void; issuing: boolean;
   } = $props();
 
   let dialog = $state<HTMLDialogElement>();
@@ -130,14 +130,9 @@
         </details>
       {/if}
     {:else if agent === "Claude" && !hosted}
-      <p>Let Claude Desktop on this Mac discover your apps, integrations and personal schedules as <strong><bdi>{session.user?.label}</bdi></strong>. You choose which tools and personal accounts it can use.</p>
-      <Button disabled={issuing} onclick={() => { dialog?.close(); connectDesktop("private"); }}>Connect for 30 days</Button>
-      <details>
-        <summary>Temporary connection</summary>
-        <p class="my-2">Approved tools use the accounts linked to their apps. You’ll copy a separate token.</p>
-        <Button variant="outline" disabled={issuing} onclick={() => { dialog?.close(); connectDesktop("temporary"); }}>Create 12-hour connection</Button>
-      </details>
-      <p class="text-sm text-muted-foreground">Claude on the web needs a hosted Runtap address. For the Code tab, choose Claude Code.</p>
+      <p>Connect Claude Desktop on this Mac as <strong><bdi>{session.user?.label}</bdi></strong> using a scoped stdio token. Approved tools use the accounts linked to their apps.</p>
+      <Button disabled={issuing} onclick={() => { dialog?.close(); connectStdio(); }}>Create stdio token</Button>
+      <p class="text-sm text-muted-foreground">Claude on the web uses OAuth on a hosted Runtap address. For the Code tab, choose Claude Code.</p>
     {:else if agent === "ChatGPT" && !hosted}
       <p>ChatGPT can’t reach this Mac directly. Connect from your hosted Runtap workspace or use a Secure MCP Tunnel in ChatGPT.</p>
       <Button onclick={() => { selected = agents.find(item => item.name === "Codex"); }}>Use Codex on this Mac</Button>

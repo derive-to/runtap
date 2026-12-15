@@ -8,8 +8,6 @@
   import { onMount, tick } from "svelte";
   import { api } from "../api";
   import { accountActions, session } from "../session.svelte";
-  import WorkspaceReview from "./WorkspaceReview.svelte";
-  import Profile from "./Profile.svelte";
   import AccountPolicy from "./AccountPolicy.svelte";
   import AppToolAccess from "./AppToolAccess.svelte";
   import AgentTask from "./AgentTask.svelte";
@@ -26,17 +24,13 @@
   type CliSession = { id: string; scope: { apps: { type: "all" } | { type: "selected"; apps: string[] }; approval_mode: string; workflows: boolean } };
   type IssuedGrant = { id: string; token: string; expires_in: number; launch?: { command: string; args: string[]; token_env: string } };
   type GrantResult = AccessScope & {
-    desktop?: "private" | "temporary";
     workspace?: boolean;
     id: string; token: string; permissions: Permissions; expires: Date; url?: string; launch?: IssuedGrant["launch"];
   };
   const params = new URLSearchParams(location.search);
-  const view = params.get("view");
-  const request = params.get("request");
   const initialApp = params.get("app") ?? "";
   const user = $derived(session.user!);
   const hosted = $derived(session.instance!.hosted);
-  const setup = $derived(request === null && view !== "profile");
   let clients = $state<Client[]>([]);
   const focusGrant = params.get("grant");
   let advanced = $state(!!initialApp);
@@ -52,7 +46,6 @@
   let inventory = $state<Inventory>([]);
   let inventoryLoaded = $state(false);
   let inventoryFailed = $state(false);
-  let remoteTools = $state<Record<string, string[]>>({});
   const mcpUrl = $derived(user.origin + "/mcp");
   let name = $state("");
   let callback = $state("");
@@ -87,25 +80,18 @@
   }
 
   $effect(() => {
-    if (!setup || !(tokensOpen || customOpen || clients.some(client => !client.workspace))) return;
+    if (!(tokensOpen || customOpen || clients.some(client => !client.workspace))) return;
     if (!inventoryLoaded && !inventoryFailed) void action("inventory", loadInventory);
   });
 
   async function loadInventory() {
-    const [native, remote] = await Promise.all([
-      api<{ id: string; name?: string; active: unknown }[]>("/api/apps"),
-      api<{ id: string; url: string; tools: { name: string }[] }[]>("/api/remote"),
-    ]).catch(error => {
+    const native = await api<{ id: string; name?: string; active: unknown }[]>("/api/apps").catch(error => {
       inventoryFailed = true;
       throw error;
     });
-    inventory = [
-      ...native.filter(app => app.active).map((app): [string, string] => [
-        app.id, app.name && app.name !== app.id ? `${app.name} (${app.id})` : app.id,
-      ]),
-      ...remote.map((connector): [string, string] => [connector.id, connector.url]),
-    ];
-    remoteTools = Object.fromEntries(remote.map(connector => [connector.id, connector.tools.map(tool => tool.name)]));
+    inventory = native.filter(app => app.active).map((app): [string, string] => [
+      app.id, app.name && app.name !== app.id ? `${app.name} (${app.id})` : app.id,
+    ]);
     inventoryFailed = false;
     inventoryLoaded = true;
   }
@@ -145,7 +131,6 @@
   }
 
   onMount(() => {
-    if (!setup) return;
     const refresh = () => void Promise.all([loadClients(), loadGrants(), hosted && loadCliSessions()]).catch(fail);
     let frame = 0;
     function resume() {
@@ -182,17 +167,19 @@
     });
   }
 
-  async function issue(transport: "http" | "stdio", target: "tools" | "workspace" | "private" | "temporary" = "tools") {
+  async function issue(transport: "http" | "stdio", target: "tools" | "workspace" = "tools") {
     if (grantResult) return;
     await action("issue", async () => {
-      const scope = target !== "tools"
+      const scope = target === "workspace"
         ? { workspace: true, tools: [], permissions: { schedule: false, read: false, subscribe: false } }
         : { tools: toolSelection(tokenTools), permissions: $state.snapshot(tokenPermissions) };
-      const issued = target === "private"
-        ? await api<IssuedGrant>("/api/mcp/desktop", "POST")
-        : await api<IssuedGrant>(`/api/mcp/${transport === "http" ? "http-tokens" : "stdio-grants"}`, "POST", scope);
+      const issued = await api<IssuedGrant>(
+        `/api/mcp/${transport === "http" ? "http-tokens" : "stdio-grants"}`,
+        "POST",
+        scope,
+      );
       grantResult = {
-        ...scope, desktop: target === "private" || target === "temporary" ? target : undefined,
+        ...scope,
         id: issued.id, token: issued.token, expires: new Date(Date.now() + issued.expires_in * 1000),
         ...(transport === "http" ? { url: mcpUrl } : { launch: issued.launch }),
       };
@@ -201,8 +188,7 @@
   }
 
   async function dismiss() {
-    const trigger = grantResult?.desktop ? "connect-desktop"
-      : grantResult?.workspace ? (grantResult.url ? "workspace-http" : "workspace-stdio")
+    const trigger = grantResult?.workspace ? (grantResult.url ? "workspace-http" : "workspace-stdio")
       : grantResult?.url ? "http-token" : "stdio-grant";
     grantResult = undefined;
     await tick();
@@ -226,7 +212,7 @@
 </script>
 
 {#snippet credentials(result: GrantResult)}
-  <ConnectionCredentials desktop={result.desktop} token={result.token} expires={result.expires}
+  <ConnectionCredentials token={result.token} expires={result.expires}
     url={result.url} launch={result.launch} scope={scopeLabels(result).join(" · ")} />
   <Button variant="outline" type="button" onclick={dismiss}>Dismiss credentials</Button>
 {/snippet}
@@ -242,30 +228,15 @@
 {/snippet}
 
 <section id="profile" class="connection-layout" aria-labelledby="heading">
-  {#if request !== null}
-    {@const requests = request.split(".")}
-    {#if requests.length > 4}
-      <p role="alert">This review link is invalid. Ask your agent for a new one.</p>
-    {:else}
-      <div class="stack gap-4">
-        {#if requests.length > 1}<p>Review each request, then return to your agent.</p>{/if}
-        {#each requests as id}
-          <WorkspaceReview {id} grouped={requests.length > 1} />
-        {/each}
-      </div>
-    {/if}
-  {:else if view === "profile"}
-    <Profile />
-  {:else}
     <div id="connection-setup" class="stack gap-5 pt-1">
       {#if revoked}
         <p role="status">Access revoked. Apps and approved automations stay in place. {@render automations(revoked)}</p>
       {/if}
       {#if !grantResult}
         <AgentSetup grants={grantsLoaded && !grantsStale ? workspace : undefined} refresh={() => loadGrants().catch(fail)}
-          connectDesktop={mode => issue("stdio", mode)} issuing={!!pending.issue} {hosted} url={mcpUrl} />
+          connectStdio={() => issue("stdio", "workspace")} issuing={!!pending.issue} {hosted} url={mcpUrl} />
       {/if}
-      {#if grantResult?.desktop}
+      {#if grantResult && !tokensOpen}
         <Card as="section" class="stack">{@render credentials(grantResult)}</Card>
       {:else if !grantResult && authorized && !initialApp && !focusGrant && workspace.some(grant => !grant.tools.length && !grant.app_tools?.length && !grant.maintenance?.length)}
         <AgentTask/>
@@ -343,13 +314,13 @@
         <summary class="text-muted-foreground hover:text-foreground">Advanced setup</summary>
         <nav class="flex flex-wrap gap-1 text-muted-foreground max-sm:[&>button]:px-2 max-sm:[&>button]:text-[13px]" aria-label="Connection shortcuts">
           <Button variant="ghost" onclick={manageClients}>Manage clients</Button>
-          <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen && !grantResult?.desktop} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</Button>
+          <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" disabled={pending.issue || !!grantResult} aria-expanded={tokensOpen} aria-controls="token-setup" onclick={() => tokensOpen = !tokensOpen}>Scoped tokens</Button>
           <Button variant="ghost" class="aria-expanded:bg-accent aria-expanded:text-foreground" aria-expanded={customOpen} aria-controls="agent-client" onclick={() => customOpen = !customOpen}>Custom OAuth</Button>
         </nav>
         {#if inventoryFailed}
           <Button variant="outline" type="button" disabled={pending.inventory} onclick={() => action("inventory", loadInventory)}>Retry loading apps and integrations</Button>
         {/if}
-        <form hidden={!tokensOpen || !!grantResult?.desktop} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
+        <form hidden={!tokensOpen} id="token-setup" tabindex="-1" data-slot="card" class="grant-form" method="post" onsubmit={event => event.preventDefault()}>
           <h2>Connect with a scoped token</h2>
           {#if !grantResult}
             <p>Let an agent see your apps, integrations and personal schedules. Approved tools use the accounts linked to their apps.</p>
@@ -369,7 +340,7 @@
           {#if tokensOpen && inventory.length && !grantResult?.workspace}
             <h3>{grantResult ? "Granted tools" : "Or grant specific tools"}</h3>
             <fieldset class="grant-fields grid max-w-none gap-3" aria-label="Tool scope" disabled={pending.issue || !!grantResult}>
-              <ConnectionTools {inventory} {remoteTools} {initialApp} inline bind:value={tokenTools} />
+              <ConnectionTools {inventory} {initialApp} inline bind:value={tokenTools} />
               <Label for="client-tools">Allowed tools (app.tool, separated by commas)</Label>
               <Input id="client-tools" required bind:value={tokenTools} placeholder="Choose a tool above or type its name" />
               <div class="extra mt-1 border-t pt-4">{@render permissionFields("client", tokenPermissions)}</div>
@@ -387,9 +358,9 @@
               </div>
             </div>
           {:else if tokensOpen && inventoryLoaded && !grantResult}
-            <p>Install tools from the <a href="/catalog">catalog</a> or add a remote connector in <a href="/accounts">Integrations</a> to give a client access to its tools.</p>
+            <p>Install tools from the <a href="/catalog">catalog</a> to give a client access to its tools.</p>
           {/if}
-          {#if grantResult && !grantResult.desktop}{@render credentials(grantResult)}{/if}
+          {#if grantResult}{@render credentials(grantResult)}{/if}
         </form>
         <form hidden={!customOpen} id="agent-client" tabindex="-1" data-slot="card" method="post" onsubmit={register}>
           <h2>Register an OAuth client</h2>
@@ -407,7 +378,7 @@
           {:else if inventory.length}
             <Label for="oauth-client-tools">Specific tools (app.tool, separated by commas)</Label>
             <Input id="oauth-client-tools" bind:value={clientTools} />
-            <ConnectionTools {inventory} {remoteTools} bind:value={clientTools} />
+            <ConnectionTools {inventory} bind:value={clientTools} />
             <div id="client-app-tools"><AppToolAccess {inventory} bind:selected /></div>
             {@render permissionFields("oauth-client", clientPermissions)}
             {#if !canRegister}
@@ -482,7 +453,6 @@
         </dl>
       </details>
     </div>
-  {/if}
 </section>
 
 {#snippet automations(id: string)}

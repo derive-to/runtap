@@ -21,7 +21,6 @@ use crate::{
     },
     jobs::JobStore,
     net::PublicHttp,
-    remote::Remote,
     runner::RunnerError,
 };
 
@@ -39,31 +38,25 @@ pub(super) enum ToolOutcome {
 
 pub(super) struct ToolInfo {
     pub definition: Tool,
-    version: ToolVersion,
+    version: String,
     pub approval_required: bool,
     conditional: bool,
 }
 
-enum ToolVersion {
-    Native(String),
-    Remote(i64),
+pub(crate) fn normalize_mcp_schema_object(schema: &mut JsonObject) {
+    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+        for value in properties.values_mut() {
+            match value {
+                Value::Bool(true) => *value = json!({}),
+                Value::Bool(false) => *value = json!({ "not": {} }),
+                Value::Object(nested) => normalize_mcp_schema_object(nested),
+                _ => {}
+            }
+        }
+    }
 }
 
 impl ToolInfo {
-    fn remote(app: &str, verified: crate::remote::VerifiedTool) -> Self {
-        let crate::remote::VerifiedTool {
-            definition: mut tool,
-            revision,
-        } = verified;
-        tool.name = format!("{app}.{}", tool.name).into();
-        Self {
-            definition: tool,
-            version: ToolVersion::Remote(revision),
-            approval_required: false,
-            conditional: false,
-        }
-    }
-
     fn native(app: &str, version: &str, declaration: manifest::Tool<'_>) -> Option<Self> {
         let definition = declaration.definition;
         let mut schema = match &definition["input"] {
@@ -73,30 +66,47 @@ impl ToolInfo {
             _ => return None,
         };
         schema.entry("type").or_insert_with(|| json!("object"));
+        if schema.get("type").and_then(Value::as_str) != Some("object") {
+            return None;
+        }
+        normalize_mcp_schema_object(&mut schema);
+        let conditional = definition["approvalPolicy"] == "input";
+        let approval_required = definition["approval"].as_bool() == Some(true);
         let description = definition["description"].as_str().map(str::to_owned);
         let mut tool = Tool::new_with_raw(
             format!("{app}.{}", declaration.name),
             description.map(Into::into),
             Arc::new(schema),
         );
+        // Only advertise outputSchema when tools/call returns the domain output directly.
+        // Approval-gated tools return an approval_required receipt on tools/call, which
+        // would fail strict MCP client outputSchema validation.
+        if !approval_required
+            && !conditional
+            && let Some(output) = definition
+                .get("output")
+                .and_then(Value::as_object)
+                .filter(|schema| schema.get("type").and_then(Value::as_str) == Some("object"))
+        {
+            let mut output = output.clone();
+            normalize_mcp_schema_object(&mut output);
+            tool = tool.with_raw_output_schema(Arc::new(output));
+        }
         if declaration.read_only() {
             tool = tool.annotate(ToolAnnotations::new().read_only(true));
         }
         Some(Self {
             definition: tool,
-            version: ToolVersion::Native(version.to_owned()),
-            conditional: definition["approvalPolicy"] == "input",
-            approval_required: definition["approval"].as_bool() == Some(true),
+            version: version.to_owned(),
+            conditional,
+            approval_required,
         })
     }
 
     pub(super) fn current(&self, accounts: &Accounts, actor: &AuthorizedAgent, app: &str) -> bool {
-        match &self.version {
-            ToolVersion::Native(version) => accounts
-                .check_workspace_version(actor, app, version)
-                .is_ok(),
-            ToolVersion::Remote(_) => true,
-        }
+        accounts
+            .check_workspace_version(actor, app, &self.version)
+            .is_ok()
     }
 
     pub(super) fn read_only(&self) -> bool {
@@ -109,13 +119,7 @@ impl ToolInfo {
 
     pub fn inspect(self) -> Value {
         let mut info = json!(self.definition);
-        match self.version {
-            ToolVersion::Native(version) => info["version"] = json!(version),
-            ToolVersion::Remote(revision) => {
-                info["version"] = Value::Null;
-                info["connectorRevision"] = json!(revision);
-            }
-        }
+        info["version"] = json!(self.version);
         if self.conditional {
             info["approvalPolicy"] = json!("input");
         } else {
@@ -129,7 +133,6 @@ pub struct PublishedTools {
     pub(super) workspace: Option<Arc<super::workspace::Workspace>>,
     runtime: Option<AppRuntime>,
     jobs: Option<JobStore>,
-    remote: Remote,
     approvals: Arc<Approvals>,
     events: Arc<Subscriptions>,
     programs: super::programs::Programs,
@@ -138,14 +141,14 @@ pub struct PublishedTools {
 
 impl PublishedTools {
     pub(crate) fn for_host(host: &crate::service::HostState) -> rusqlite::Result<Self> {
-        let mut tools = Self::new(
+        let mut tools = Self::open(
             host.profile_dir(),
             host.accounts.clone(),
             host.runtime.clone(),
             host.jobs.clone(),
-            host.remote.clone(),
             host.apps.clone(),
             host.public_http.clone(),
+            host.events.clone(),
         )?;
         let workspace = super::workspace::Workspace::new(host.clone(), tools.approvals.clone());
         workspace.recover_plans()?;
@@ -158,17 +161,37 @@ impl PublishedTools {
         accounts: Arc<Accounts>,
         runtime: Option<AppRuntime>,
         jobs: Option<JobStore>,
-        remote: Remote,
         apps: AppStore,
         public_http: PublicHttp,
     ) -> rusqlite::Result<Self> {
-        let approvals = Arc::new(Approvals::open(profile, accounts.clone(), runtime.clone())?);
+        Self::open(
+            profile,
+            accounts,
+            runtime,
+            jobs,
+            apps,
+            public_http,
+            crate::service::events::EventBus::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        profile: &Path,
+        accounts: Arc<Accounts>,
+        runtime: Option<AppRuntime>,
+        jobs: Option<JobStore>,
+        apps: AppStore,
+        public_http: PublicHttp,
+        bus: crate::service::events::EventBus,
+    ) -> rusqlite::Result<Self> {
+        let approvals =
+            Arc::new(Approvals::open(profile, accounts.clone(), runtime.clone())?.with_events(bus));
         let events = Arc::new(Subscriptions::open(profile, apps, accounts, public_http)?);
         Ok(Self {
             workspace: None,
             runtime,
             jobs,
-            remote,
             approvals,
             events,
             programs: super::programs::Programs::default(),
@@ -193,9 +216,6 @@ impl PublishedTools {
     }
 
     pub(super) fn describe(&self, access: &ToolAccess) -> Option<ToolInfo> {
-        if crate::remote::connector_id(&access.app) {
-            return Some(ToolInfo::remote(&access.app, self.remote.describe(access)?));
-        }
         let (version, manifest) = self.runtime.as_ref()?.active_manifest(&access.app).ok()?;
         ToolInfo::native(
             &access.app,
@@ -213,28 +233,6 @@ impl PublishedTools {
             app: app.to_owned(),
             tool: tool.to_owned(),
         };
-        if crate::remote::connector_id(app) {
-            return self
-                .remote
-                .verified_tools(app)
-                .into_iter()
-                .flatten()
-                .filter_map(|verified| {
-                    let name = &verified.definition.name;
-                    let read_only = verified
-                        .definition
-                        .annotations
-                        .as_ref()
-                        .and_then(|annotations| annotations.read_only_hint)
-                        == Some(true);
-                    if !allowed(name, read_only) {
-                        return None;
-                    }
-                    let access = access(name);
-                    Some((access, ToolInfo::remote(app, verified)))
-                })
-                .collect();
-        }
         let Some((version, manifest)) = self
             .runtime
             .as_ref()
@@ -262,9 +260,7 @@ impl PublishedTools {
         };
         let mut apps = BTreeMap::<&str, BTreeSet<&str>>::new();
         for grant in grants {
-            if !crate::remote::connector_id(&grant.app) {
-                apps.entry(&grant.app).or_default().insert(&grant.tool);
-            }
+            apps.entry(&grant.app).or_default().insert(&grant.tool);
         }
         apps.into_iter()
             .filter_map(|(app, granted)| {
@@ -285,33 +281,7 @@ impl super::Mcp {
         invocation: super::Invocation<'_>,
         forms: Option<Arc<dyn crate::elicitation::FormDelivery>>,
     ) -> Result<ToolOutcome, ErrorData> {
-        let query = matches!(invocation, super::Invocation::Query);
         let report = |error| invocation_error(error, &self.origin, actor, access);
-        if crate::remote::connector_id(&access.app) {
-            if query {
-                return Err(ErrorData::invalid_params(
-                    "Use runtap_call for remote tools.",
-                    None,
-                ));
-            }
-            return self
-                .dispatch
-                .remote
-                .invoke(actor, access, arguments)
-                .await
-                .map(ToolOutcome::Completed)
-                .map_err(|error| {
-                    if error
-                        .data
-                        .as_ref()
-                        .is_some_and(|data| data["reason"] == "account_outside_connection")
-                    {
-                        report(InvocationError::Account(AccountError::OutsideConnection))
-                    } else {
-                        error
-                    }
-                });
-        }
         let runtime = self
             .dispatch
             .runtime
@@ -328,15 +298,9 @@ impl super::Mcp {
             .await
             .map_err(report)?
             .with_forms(forms);
-        if query && !prepared.proposal().read_only {
-            return Err(ErrorData::invalid_params(
-                "This tool can write. Use runtap_call if intended.",
-                None,
-            ));
-        }
         let program = match invocation {
             super::Invocation::Program(id) => Some(id),
-            _ => None,
+            super::Invocation::Direct => None,
         };
         self.dispatch
             .approvals
@@ -354,7 +318,7 @@ pub(super) fn setup_url(origin: &str, app: &str, tool: &str) -> String {
 }
 
 pub(super) fn connection_url(origin: &str, actor: &AuthorizedAgent) -> String {
-    format!("{origin}/connection?grant={}", actor.grant_id())
+    format!("{origin}/agents?grant={}", actor.grant_id())
 }
 
 pub(super) fn invocation_error(

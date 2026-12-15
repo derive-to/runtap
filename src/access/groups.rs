@@ -593,7 +593,6 @@ mod tests {
                     GrantScope {
                         app_tools: &[],
                         tools: std::slice::from_ref(&tool),
-                        connector_revisions: &[],
                         permissions: AgentPermissions::default(),
                     },
                     Duration::from_secs(60),

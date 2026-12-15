@@ -411,7 +411,7 @@ async function blockedChild(page, { api, authorize, owner, subject }, origin, pr
     assert.match(rejected.error, /Check completed steps/);
     assert.doesNotMatch(rejected.error, /Restore/);
     assert.deepEqual(await api(action + "/approve", "POST", { token: decision.token }, 409), rejected);
-    await page.goto(origin + "/connection?view=approvals");
+    await page.goto(origin + "/approvals");
     await page
       .locator('a[href$="run=workflow-' + child.id + '"]')
       .getByText("Blocked", { exact: true })

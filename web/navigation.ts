@@ -17,23 +17,22 @@ export function commitAddress(url: URL | string, mode: "push" | "replace" | "pop
 
 const pages: Record<string, () => Promise<{ default: Component }>> = {
   "/apps": () => import("./apps/Apps.svelte"),
-  "/automations": () => import("./runs/Automations.svelte"),
-  "/connection": () => import("./access/Connection.svelte"),
-  "/accounts": () => import("./Catalog.svelte"),
   "/catalog": () => import("./Catalog.svelte"),
+  "/automations": () => import("./runs/Automations.svelte"),
+  "/agents": () => import("./access/Connection.svelte"),
+  "/accounts": () => import("./access/Accounts.svelte"),
   "/activity": () => import("./Activity.svelte"),
+  "/approvals": () => import("./access/Approvals.svelte"),
   "/workspace": () => import("./access/Workspace.svelte"),
+  "/profile": () => import("./access/Profile.svelte"),
 };
 
 export function destination(url: URL) {
   const path = url.pathname === "/" ? "/apps" : url.pathname;
-  const request = path === "/connection" && url.searchParams.has("request");
-  const review = path === "/connection" && !request &&
-    (url.searchParams.has("approval") || url.searchParams.get("view") === "approvals");
-  const view = review ? "approvals" : url.searchParams.get("view");
-  const load = review ? () => import("./access/Approvals.svelte")
-    : path === "/device" ? () => import("./access/Device.svelte")
-    : pages[path];
+  const request = path === "/approvals" && url.searchParams.has("request");
+  const review = path === "/approvals" && !request;
+  const view = url.searchParams.get("view");
+  const load = path === "/device" ? () => import("./access/Device.svelte") : pages[path];
   const detail = path === "/apps" && !!url.searchParams.get("app");
   return { path, view, request, review, load, detail };
 }

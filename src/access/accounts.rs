@@ -1,4 +1,5 @@
 mod app_lifecycle;
+pub(crate) mod auth_placement;
 pub(super) mod bot;
 mod deploy_tokens;
 pub(crate) use deploy_tokens::{
@@ -686,9 +687,7 @@ impl Accounts {
     }
 
     pub(crate) fn native_apps(&self, actor: &Principal) -> Result<Vec<AppAccess>> {
-        let mut apps = self.app_access(actor, None)?;
-        apps.retain(|app| !crate::remote::connector_id(&app.id));
-        Ok(apps)
+        self.app_access(actor, None)
     }
 
     pub fn visible_apps(&self, principal: &Principal) -> Result<Vec<String>> {
@@ -820,42 +819,6 @@ impl Accounts {
                 .collect::<rusqlite::Result<_>>()?;
         }
         Ok(accounts)
-    }
-
-    pub(crate) fn save_remote_account(
-        &self,
-        app: &str,
-        revision: i64,
-        owner: &Principal,
-        slot: &Slot<'_>,
-        label: &str,
-        secret: &[u8],
-    ) -> Result<()> {
-        self.write(|tx| {
-            allowed(can_use(tx, app, owner.subject(), false)?)?;
-            allowed(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_connectors WHERE app=?1 AND revision=?2)",
-                params![app, revision],
-                |row| row.get(0),
-            )?)?;
-            let former = tx
-                .query_row(
-                    "SELECT account FROM account_links WHERE app=?1 AND slot=?2 AND subject=?3",
-                    params![app, slot.name, owner.subject()],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            let id =
-                self.insert_encrypted(tx, owner.subject(), slot.provider, label, secret, false)?;
-            write_link(tx, app, owner, slot, &id, false)?;
-            if let Some(former) = former {
-                tx.execute(
-                    "DELETE FROM provider_accounts WHERE id=?1 AND owner=?2 AND provider=?3",
-                    params![former, owner.subject(), slot.provider],
-                )?;
-            }
-            Ok(())
-        })
     }
 
     pub fn rename(&self, owner: &Principal, id: &str, label: &str) -> Result<()> {

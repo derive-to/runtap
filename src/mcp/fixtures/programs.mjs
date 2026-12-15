@@ -91,8 +91,8 @@ try {
 
   const seed = "return await tools.ledger.seed();";
   await assert.rejects(execute(builder, seed, ["ledger.seed", "ledger.not_granted"]), /outside the agent grant/);
-  for (const invalid of [null, [], ["ledger.seed", "ledger.seed"], Array(17).fill("ledger.seed")]) {
-    await assert.rejects(execute(builder, seed, invalid), /1–16 distinct tool names/);
+  for (const invalid of [null, [], ["ledger.seed", "ledger.seed"], Array(101).fill("ledger.seed")]) {
+    await assert.rejects(execute(builder, seed, invalid), /1–100 distinct tool names/);
   }
   const scoped = (await execute(builder, `
 const toolsFound = await tools.search("ledger");
@@ -188,7 +188,7 @@ return notes.filter(note => note.id === recorded.id).map(note => note.message);
   const blocked = await execute(reader, 'return await tools.call("ledger.record", {message:"no"})');
   assert.equal(blocked.isError, true);
   assert.match(blocked.structuredContent.error, /outside the agent grant/);
-  const bounded = await execute(reader, 'for (let i=0; i<17; i++) await tools.ledger.list();');
+  const bounded = await execute(reader, 'for (let i=0; i<101; i++) await tools.ledger.list();');
   assert.equal(bounded.isError, true);
   assert.match(bounded.structuredContent.error, /call limit/);
   const cpu = await execute(reader, "for (;;) {}");
@@ -204,9 +204,9 @@ return notes.filter(note => note.id === recorded.id).map(note => note.message);
   assert.equal(failed.isError, true);
   assert.deepEqual(failed.structuredContent.calls, [{tool:"ledger.seed",status:"succeeded"}]);
   assert.equal((await notes()).at(-1).message, "seed");
-  const tooLarge = await execute(reader, 'return "x".repeat(60000)');
+  const tooLarge = await execute(reader, 'return "x".repeat(1050000)');
   assert.equal(tooLarge.isError, true);
-  assert.match(tooLarge.structuredContent.error, /48 KiB/);
+  assert.match(tooLarge.structuredContent.error, /1 MiB/);
   console.log("PASS failed execution reports earlier writes and refuses oversized program output.");
 } finally {
   for (const client of clients.reverse()) await client.close().catch(() => {});

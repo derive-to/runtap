@@ -41,8 +41,6 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.ok((await prompts()).includes("teamlog.recent"));
   const invoke = (client, tool, input = {}) => client("runtap_call", { tool: app + "." + tool, input });
   assert.deepEqual(await invoke(call, "list"), { notes: [] });
-  await assert.rejects(call("runtap_query", {tool:app+".record", input:{message:"must not run"}}), /can write/);
-  assert.deepEqual(await call("runtap_query", {tool:app+".list"}), {notes:[]});
   assert.match((await call("runtap_search", {query:app+"."+app})).next, /No matching tool/);
   const write = await call("runtap_search", {query:app+".record"});
   assert.match(write.next, /runtap_call.*teamlog.record/);
@@ -155,7 +153,6 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
     assert.equal(receipt.status,"approved");
     assert.equal(receipt.version,published.version);
     assert.equal(receipt.tool,undefined);
-    assert.equal(receipt.use_runtap_query_for,undefined);
     assert.match(receipt.next,/past approval/);
   }
   assert.ok((await request("access",{edit:true})).already_granted);
@@ -173,7 +170,7 @@ export async function maintainApp({ call, connect, context, evidence, workspace 
   assert.match(outdated.next, /runtap_request.*access/);
   const updated = await next("runtap_search", {query:"TEAMLOG.LIST"});
   assert.deepEqual(updated.granted, [{app, tool:"list"}]);
-  assert.match(updated.next, /runtap_query.*teamlog.list/);
+  assert.match(updated.next, /runtap_call.*teamlog.list/);
   const current = await next("runtap_search", {query:app});
   assert.deepEqual(current.granted, [{app, tool:"list"}]);
   assert.deepEqual((await next("runtap_search", {query:app, after:app})).installed, []);
@@ -214,8 +211,8 @@ async function pairedAccess(page, owner, other, evidence, foreign) {
   assert.deepEqual(unavailable, {request_id:foreign, status:"unavailable"});
   assert.match(next, /original connection/);
   await assert.rejects(other("runtap_status", {request_id:review.request_id + "."}), /Provide one request_id/);
-  assert.deepEqual(await other("runtap_query",{tool:"weekly.stats"}),{total:17});
-  await assert.rejects(other("runtap_query",{tool:"journal.list"}),/outside the agent grant/);
+  assert.deepEqual(await other("runtap_call",{tool:"weekly.stats"}),{total:17});
+  await assert.rejects(other("runtap_call",{tool:"journal.list"}),/outside the agent grant/);
   console.log("PASS One link for related requests kept separate decisions across refresh. Another connection had no access to the receipts.");
 }
 
@@ -283,7 +280,7 @@ async function accountHints(page, owner, other, approve) {
     const hint = await inspect(owner,tool);
     assert.equal(hint.account,"may_use");
     assert.equal(hint.setup_url,undefined);
-    assert.deepEqual(await owner("runtap_query",{tool:app+"."+tool}),{total:17});
+    assert.deepEqual(await owner("runtap_call",{tool:app+"."+tool}),{total:17});
   }
   console.log("PASS mixed apps can read local data without all accounts. Unauthorized discovery and shared account responses are identical before and after linking.");
 }

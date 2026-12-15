@@ -38,17 +38,18 @@ export type OAuth = {
   server?: { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
   discovered?: boolean;
   redirect_uri?: string;
+  require_https_callback?: boolean;
   automatic?: boolean;
   clients?: { id: string; label: string; revision: number; personal: boolean; also_shared?: "everyone" | "groups" }[];
 };
 
-export function slackConnection(label: string, service: string, workspace?: string) {
-  const nickname = label !== service && label !== "Slack" ? label : "";
-  if (!workspace) return nickname || "Slack connection";
+export function botConnection(label: string, service: string, workspace?: string) {
+  const nickname = label !== service ? label : "";
+  if (!workspace) return nickname || `${service} connection`;
   return nickname && nickname !== workspace ? workspace + " · " + nickname : workspace;
 }
 
-export function slackNames(connections: (AccountLink & { savedName: string })[]) {
+export function botNames(connections: (AccountLink & { savedName: string })[]) {
   return accountNames(connections.map(({ id, label, savedName }) => {
     const ambiguous = connections.some(other => other.label === label && other.savedName !== savedName);
     return { id, label: ambiguous && savedName !== label ? label + " · " + savedName : label };

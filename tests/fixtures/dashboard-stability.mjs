@@ -158,7 +158,7 @@ export async function sessionRecovery(page, origin) {
 export async function loadingStates(page, origin) {
   await hold(page, "**/api/mcp/pending", async () => {
     const calls = page.waitForResponse(r => r.url().includes("/api/mcp/approvals?"));
-    await page.goto(origin + "/connection?view=approvals");
+    await page.goto(origin + "/approvals");
     await (await calls).finished();
   }, async () => {
     assert.equal(await page.getByText("No tool approvals.", { exact: true }).count(), 0);
@@ -181,7 +181,7 @@ export async function loadingStates(page, origin) {
 export async function steadyChooser(page, origin) {
   const codex = page.getByRole("button", { name: "Connect Codex", exact: true });
   let before;
-  await hold(page, "**/api/mcp/grants", () => page.goto(origin + "/connection"), async () => {
+  await hold(page, "**/api/mcp/grants", () => page.goto(origin + "/agents"), async () => {
     before = await codex.boundingBox();
   });
   await page.getByRole("heading", { name: "Active access" }).waitFor();

@@ -133,7 +133,7 @@ impl Profile {
 
     pub(crate) fn read_mode(&self) -> Result<Option<(String, bool)>> {
         let marker = self.dir().join("instance-mode");
-        let mut stores = STORES.into_iter().chain(["vault-id", "embedded.sqlite"]);
+        let mut stores = STORES.into_iter().chain(["vault-id"]);
         if !marker.try_exists()?
             && stores.all(|name| matches!(self.dir().join(name).try_exists(), Ok(false)))
         {
@@ -277,7 +277,6 @@ impl Profile {
                     ("instance_identity", "id,name,icon,icon_version"),
                     ("group_members", "group_id,subject"),
                     ("apps", "app,owner"),
-                    ("remote_connectors", "app,url"),
                     (
                         "provider_accounts",
                         "id,owner,provider,label,nonce,ciphertext",
@@ -343,7 +342,7 @@ impl Profile {
     fn check_apps(&self, db: &rusqlite::Connection, inspection: Option<&Inspection>) -> Result<()> {
         let apps = self.dir().join("apps");
         let ids = db
-            .prepare("SELECT app FROM apps WHERE app NOT IN (SELECT app FROM remote_connectors)")?
+            .prepare("SELECT app FROM apps")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for id in ids {

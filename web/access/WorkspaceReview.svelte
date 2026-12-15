@@ -202,7 +202,7 @@
             <AccountPolicy name={client} path={"/api/oauth/clients/" + encodeURIComponent(request.grant.id) + "/accounts"}
               review={{ app, accounts: setup.accounts, saved: () => load() }} />
           {/key}
-          <Button variant="link" href={"/connection?grant=" + encodeURIComponent(request.grant.id)}>View connection</Button>
+          <Button variant="link" href={"/agents?grant=" + encodeURIComponent(request.grant.id)}>View agent</Button>
         {:else}
           <p>{setup.state === "reconnect" ? "Reconnect your account" : "Connect an account"} to use <code>{app}.{setup.tool}</code>.</p>
           <p class="text-sm text-muted-foreground">Setup opens in a new tab. Return here to review access{#if client}{" for "}<bdi>{client}</bdi>{/if}.</p>
@@ -215,7 +215,7 @@
         <Button variant="outline" href={appUrl(request.review.app)}>Open {request.review.app}</Button>
       {/if}
     {:else}
-      <Button variant="outline" href="/connection">Back to connections</Button>
+      <Button variant="outline" href="/agents">Back to agents</Button>
     {/if}
   {:else}
     {@const review = request.review}
@@ -235,7 +235,7 @@
       <p class="font-medium"><DecisionDeadline at={request.decision_due_at} {id}/></p>
       {#if request.grant}
         <p class="text-[13px] text-muted-foreground">Connection expires {new Date(request.grant.expires_at).toLocaleString()} ·
-          <a target="_blank" rel="noopener" href={"/connection?grant=" + encodeURIComponent(request.grant.id)}>View connection</a>
+          <a target="_blank" rel="noopener" href={"/agents?grant=" + encodeURIComponent(request.grant.id)}>View agent</a>
         </p>
       {/if}
       {#if review.entry}<p>Catalog entry <code>{review.entry}</code> · {review.feed === "local" ? "Runtap catalog" : review.feed || "Built-in"}</p>{/if}

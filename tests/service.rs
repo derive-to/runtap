@@ -160,8 +160,12 @@ fn dashboard_and_callback_pages_use_the_embedded_bundle() {
     for path in [
         "/",
         "/apps",
+        "/catalog",
+        "/agents",
+        "/accounts",
+        "/approvals",
+        "/profile",
         "/api/provider-oauth/custom/callback/test",
-        "/api/remote/oauth/callback",
     ] {
         let response = get(path);
         assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
@@ -1150,30 +1154,6 @@ fn interrupted_app_preserves_its_id_but_cannot_pass_a_backup_check() {
     fs::rename(backup, app).unwrap();
     successful(deployment_check(&profile));
     successful(cli(&profile, &health));
-}
-
-#[test]
-fn remote_connectors_survive_restart_without_a_native_app_store() {
-    let home = TempDir::new().unwrap();
-    let profile = home.path().join("profile");
-    successful(cli(&profile, &["start"]));
-    successful(cli(&profile, &["stop"]));
-    let connector = "remote-1234567890abcdef1234567890abcdef";
-    let db = rusqlite::Connection::open(profile.join("host.sqlite")).unwrap();
-    db.execute(
-        "INSERT INTO apps(app, owner) VALUES (?1, 'operator')",
-        [connector],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO remote_connectors VALUES (?1, 'https://remote.runtap.test/mcp', NULL, '[]', 0)",
-        [connector],
-    )
-    .unwrap();
-    drop(db);
-    successful(cli(&profile, &["start"]));
-    successful(cli(&profile, &["stop"]));
-    assert!(!profile.join(format!("apps/{connector}.sqlite3")).exists());
 }
 
 #[test]

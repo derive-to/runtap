@@ -15,7 +15,7 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
   await sessionRecovery(operator, origin);
   await operator.goto(origin + "/workspace");
   await sharedRegistration(origin, operator, member, operatorId, memberId);
-  await member.goto(origin + "/connection");
+  await member.goto(origin + "/agents");
   await member.getByRole("link", { name: "Runtap", exact: true }).waitFor();
   await operator.goto(origin + "/workspace?view=general");
   const name = operator.getByLabel("Workspace name", { exact: true });
@@ -70,7 +70,7 @@ await hosted(resolve(process.argv[2]), async ({ member, operator, memberId, oper
     const identity = await (await page.request.get(origin + "/api/session")).json();
     assert.equal(identity.local_profile, null);
     await page.setViewportSize({ width, height: 844 });
-    await page.goto(origin + "/connection");
+    await page.goto(origin + "/agents");
     const clients = async () => (await page.request.get(origin + "/api/oauth/clients")).json();
     const before = await clients();
     const button = name => page.getByRole("button", { name, exact: true });

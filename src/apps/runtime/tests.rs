@@ -800,11 +800,13 @@ async fn retired_tool_can_recover_its_child_but_cannot_start_a_new_one() {
 
 #[test]
 fn broker_owns_authorization_and_exposes_only_protocol_metadata() {
+    use crate::access::auth_placement::{apply_auth, contains_secret};
+    use reqwest::header::AUTHORIZATION;
     assert!(contains_secret(b"/bot123%3Afixture/get", b"123:fixture"));
     for scheme in [None, Some("Bot")] {
         let mut url = Url::parse("https://example.org/get").unwrap();
         let mut headers = HeaderMap::new();
-        authorize_request(&mut url, &mut headers, scheme, b"fixture").unwrap();
+        apply_auth(&mut url, &mut headers, scheme, None, None, b"fixture").unwrap();
         let header = &headers[AUTHORIZATION];
         assert_eq!(
             header.to_str().unwrap(),
@@ -814,8 +816,26 @@ fn broker_owns_authorization_and_exposes_only_protocol_metadata() {
     }
     let mut url = Url::parse("https://example.org/get?q=1").unwrap();
     let mut headers = HeaderMap::new();
-    assert!(authorize_request(&mut url, &mut headers, Some("path:bot"), b"bad/../path").is_err());
-    authorize_request(&mut url, &mut headers, Some("path:bot"), b"123:fixture").unwrap();
+    assert!(
+        apply_auth(
+            &mut url,
+            &mut headers,
+            Some("path:bot"),
+            None,
+            None,
+            b"bad/../path"
+        )
+        .is_err()
+    );
+    apply_auth(
+        &mut url,
+        &mut headers,
+        Some("path:bot"),
+        None,
+        None,
+        b"123:fixture",
+    )
+    .unwrap();
     assert!(headers.is_empty());
     assert_eq!(url.as_str(), "https://example.org/bot123:fixture/get?q=1");
     for name in [
@@ -1021,7 +1041,7 @@ fn event_subscriber(
         .unwrap();
     let receiver = "https://runtap.test/mcp";
     let grant = accounts
-        .issue_oauth_fixture_grant(owner, &client, receiver, &[])
+        .issue_oauth_fixture_grant(owner, &client, receiver)
         .unwrap();
     let account_list = allowed
         .iter()

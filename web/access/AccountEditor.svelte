@@ -7,6 +7,7 @@
   import { api, errorMessage, RequestError, runsUrl } from "../api";
   import { pageSignal, session } from "../session.svelte";
   import { accountNames, type Account } from "../apps/account";
+  import { displayName, type AccountField } from "../apps/model";
 
   type Impact = {
     unlinked?: true;
@@ -24,6 +25,10 @@
   let name = $state("");
   let edit = $state<"Rename" | "Replace token" | "Remove account">("Rename");
   let value = $state("");
+  let slotFields = $state<Record<string, AccountField>>();
+  let fieldValues = $state<Record<string, string>>({});
+  const fieldEntries = $derived(slotFields ? Object.entries(slotFields) : []);
+  const hasFields = $derived(edit === "Replace token" && fieldEntries.length > 0);
   let error = $state("");
   let busy = $state(false);
   let impact = $state<Impact>();
@@ -71,13 +76,22 @@
     if (dialog?.open) return;
     revision++;
     value = "";
+    slotFields = undefined;
+    fieldValues = {};
     impact = undefined;
   }
 
-  export async function open(item: Account, title: string, operation: typeof edit) {
+  export async function open(
+    item: Account,
+    title: string,
+    operation: typeof edit,
+    fields?: Record<string, AccountField>,
+  ) {
     account = item;
     name = title;
     edit = operation;
+    slotFields = fields;
+    fieldValues = {};
     afterUnlink = edit === "Remove account" && item.id === unlinked;
     value = edit === "Rename" ? item.label : "";
     error = "";
@@ -96,13 +110,27 @@
       if (edit === "Remove account") {
         await api(path + (unlinkedReview ? "?unlinked=true" : ""), "DELETE");
       } else if (edit === "Rename") await api(path, "PUT", { label: value.trim() });
-      else {
+      else if (hasFields) {
+        const submitted: Record<string, string> = {};
+        for (const [key, field] of fieldEntries) {
+          const val = fieldValues[key] ?? "";
+          if (val !== "" || field.required !== false) submitted[key] = val;
+        }
+        fieldValues = {};
+        await api(path, "PUT", { fields: submitted });
+      } else {
         const token = value;
         value = "";
         await api(path, "PUT", { token });
       }
       if (signal.aborted) return;
-      session.message = edit === "Remove account" ? "Account removed from Runtap." : edit === "Rename" ? "Account renamed." : "Token replaced.";
+      session.message = edit === "Remove account"
+        ? "Account removed from Runtap."
+        : edit === "Rename"
+          ? "Account renamed."
+          : hasFields
+            ? "Credentials replaced."
+            : "Token replaced.";
       try { await onSaved(account); } finally { dialog?.close(); }
     } catch (cause) {
       if (signal.aborted) return;
@@ -133,7 +161,8 @@
     <form method="post" onsubmit={save}>
       <h2 id="account-edit-title">
         {#if edit === "Remove account"}Remove <bdi>{name}</bdi> from Runtap?
-        {:else}{edit === "Replace token" ? "Replace token for" : "Rename"} <bdi>{name}</bdi>{/if}
+        {:else if edit === "Replace token"}{hasFields ? "Replace credentials for" : "Replace token for"} <bdi>{name}</bdi>
+        {:else}Rename <bdi>{name}</bdi>{/if}
       </h2>
       {#if edit === "Rename"}
         <Label>New account name<Input required maxlength={160} bind:value /></Label>
@@ -202,13 +231,33 @@
         {/if}
         {#if edit === "Replace token"}
           {#if account.provider.includes("#path:")}<p>The provider may record the token in its URL logs.</p>{/if}
-          <Label>New access token<Input type="password" required autocomplete="off" bind:value /></Label>
+          {#if hasFields}
+            <div class="grid gap-2">
+              {#each fieldEntries as [key, field] (key)}
+                <Label for={`edit-account-field-${key}`}>{field.title ?? displayName(key)}</Label>
+                {#if field.description}<p class="text-xs text-muted-foreground">{field.description}</p>{/if}
+                <Input
+                  id={`edit-account-field-${key}`}
+                  type={field.secret === false ? "text" : "password"}
+                  autocomplete="off"
+                  required={field.required !== false}
+                  placeholder={field.placeholder}
+                  value={fieldValues[key] ?? ""}
+                  oninput={(event: Event) => {
+                    fieldValues = { ...fieldValues, [key]: (event.currentTarget as HTMLInputElement).value };
+                  }}
+                />
+              {/each}
+            </div>
+          {:else}
+            <Label>New access token<Input type="password" required autocomplete="off" bind:value /></Label>
+          {/if}
         {/if}
       {/if}
       <p class="tool-error" role="status">{error}</p>
       <div class="actions justify-end pt-2 max-sm:[&>button]:flex-1">
         <Button variant="outline" type="button" disabled={busy} onclick={() => dialog?.close()}>Cancel</Button>
-        <Button variant={edit === "Remove account" ? "destructive" : "default"} type="submit" {disabled}>{edit}</Button>
+        <Button variant={edit === "Remove account" ? "destructive" : "default"} type="submit" {disabled}>{hasFields ? "Replace credentials" : edit}</Button>
       </div>
     </form>
   {/if}

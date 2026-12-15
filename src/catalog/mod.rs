@@ -13,12 +13,20 @@ use std::collections::{HashMap, HashSet};
 use url::Url;
 pub(crate) use web::routes;
 
-pub(crate) fn pinned_source(id: &str, digest: &str) -> Result<Vec<SourceFile>> {
-    let feed = directory::load()?;
-    if feed.digest() != digest {
-        return Err(CatalogError::SourceMismatch);
+pub(crate) fn load_local() -> Result<Catalog> {
+    if std::env::var_os("RUNTAP_CATALOG_DIR").is_some() {
+        directory::load()
+    } else {
+        Catalog::bundled()
     }
-    directory::source(feed.get(id)?)
+}
+
+pub(crate) fn load_source(catalog: &Catalog, id: &str) -> Result<Vec<SourceFile>> {
+    match catalog.origin() {
+        FeedOrigin::Directory => directory::source(catalog.get(id)?),
+        FeedOrigin::Bundled => catalog.bundled_source(id),
+        FeedOrigin::Remote(_) => Err(CatalogError::SourceMismatch),
+    }
 }
 
 const NATIVE_FORMAT: u32 = 1;

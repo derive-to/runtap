@@ -1,6 +1,7 @@
 import { onDestroy } from "svelte";
 import type { PlanPosition } from "./runs/workflows";
 import { api, errorMessage, RequestError } from "./api";
+import { pushToast, type ToastTone } from "./ui/toast.svelte.js";
 
 export type Identity = {catalog?:string; browser: string; subject: string; label: string; role: string; profile: string; local_profile: string | null; origin: string; restoring: boolean};
 export type Instance = {version: string; name: string; hosted: boolean; sso: boolean; icon_version: number | null};
@@ -51,19 +52,45 @@ export async function refreshInbox() {
   }
 }
 
+let currentMessage = $state("Checking your connection…");
+
+function inferTone(text: string): ToastTone {
+  if (/(approved|saved|connected|deployed|activated|copied|scheduled|renamed|replaced|revoked|deleted|unlinked|updated|cancelled|removed|now owns)/i.test(text)) {
+    return "success";
+  }
+  if (/(ended|expired|could not|couldn’t|failed|denied|switched accounts|invalid)/i.test(text)) {
+    return "error";
+  }
+  return "info";
+}
+
 export const session = $state({
-  integrationOpen: undefined as boolean | undefined,
   inbox: undefined as InboxSnapshot | null | undefined,
   user: undefined as Identity | undefined,
   instance: undefined as Instance | undefined,
-  message: "Checking your connection…",
+  get message() {
+    return currentMessage;
+  },
+  set message(value: string) {
+    currentMessage = value;
+    if (this.user && value && value !== `Signed in as ${this.user.label}.`) {
+      pushToast(value, inferTone(value));
+    }
+  },
   get operator() {
     return this.user?.role === "operator" || this.user?.role === "admin";
   },
 });
 
+export function notify(text: string, tone: ToastTone = "info") {
+  currentMessage = text;
+  if (session.user) pushToast(text, tone);
+}
+
 export function report(error: unknown) {
-  session.message = errorMessage(error);
+  const text = errorMessage(error);
+  currentMessage = text;
+  if (session.user) pushToast(text, "error");
 }
 
 let visit = new AbortController();

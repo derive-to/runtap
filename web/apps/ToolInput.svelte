@@ -34,7 +34,7 @@
     if (raw && !text.trim()) throw new Error("Input JSON is required.");
     const value = raw ? readJson(text, "Input JSON") : fields.read();
     if (value === undefined) throw new Error("Provide tool input.");
-    if (new TextEncoder().encode(JSON.stringify(value)).length > 60 * 1024) throw new Error("Tool input exceeds 60 KiB.");
+    if (new TextEncoder().encode(JSON.stringify(value)).length > 4 * 1024 * 1024) throw new Error("Tool input exceeds 4 MiB.");
     return { value };
   }
 </script>

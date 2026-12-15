@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::{AccountError, Principal};
@@ -82,31 +82,12 @@ impl AppToolScope {
         })
     }
 
-    pub(super) fn validate(
-        &self,
-        db: &Connection,
-        caller: &Principal,
-        revisions: &[(String, i64)],
-    ) -> Result<()> {
+    pub(super) fn validate(&self, db: &Connection, caller: &Principal) -> Result<()> {
         if self.app.is_empty() || self.app.len() > 128 {
             return Err(AccountError::Invalid);
         }
         if !super::accounts::can_use(db, &self.app, caller.subject(), false)? {
             return Err(AccountError::Forbidden);
-        }
-        if crate::remote::connector_id(&self.app) {
-            let (_, revision) = revisions
-                .iter()
-                .find(|(app, _)| app == &self.app)
-                .ok_or(AccountError::Forbidden)?;
-            let current: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM remote_connectors WHERE app=?1 AND revision=?2)",
-                params![self.app, revision],
-                |row| row.get(0),
-            )?;
-            if !current {
-                return Err(AccountError::Forbidden);
-            }
         }
         Ok(())
     }

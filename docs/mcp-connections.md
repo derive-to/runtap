@@ -33,20 +33,15 @@ you whether it finished connecting.
 
 Local Runtap listens on this computer. Use a client running here.
 For [Claude Desktop Chat](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop),
-choose **Claude → Connect for 30 days → Copy client settings**. In Claude Desktop
+choose **Claude → Create stdio token → Copy client settings**. In Claude Desktop
 open **Settings → Developer → Edit Config**. Paste the settings into an empty
-file, or add just the Runtap entry to your existing `mcpServers`. Quit and
-reopen Claude. Keep Runtap running on this Mac.
+file, or add just the Runtap entry to your existing `mcpServers`, replacing
+`<scoped token>` with the copied token. Quit and reopen Claude, and keep
+Runtap running on this Mac.
 
-The settings include a private key for this connection. Keep them out of
-chat and source control. Claude can discover apps and request access. You
-choose the tools and personal accounts. Claude reuses this connection on this Mac
-until the original 30 days end. After expiration, connect again and
-replace just the Runtap entry. To stop earlier, revoke it in **Active access**.
-
-For a temporary session, **Temporary connection** offers a 12-hour token.
-Replace the placeholder in that configuration with the separate token.
-Approved tools on this path use the accounts linked to their apps.
+Keep the token out of chat and source control. Claude can discover apps and
+request access, and approved tools use the accounts linked to their apps. To
+stop earlier, revoke the grant in **Active access**.
 
 Claude’s cloud connector and ChatGPT cannot connect directly to a loopback
 address. Use a [hosted workspace](../SELF-HOST.md) they can reach. ChatGPT
@@ -103,15 +98,13 @@ Choose **Connect agent over HTTP** or, for a client running on the same Mac,
 
 ## Grant a fixed list of tools
 
-1. Install a Runtap app or connect a remote MCP server. Link any provider accounts the tools need.
-2. Open **Connections → Agents**. Choose **Advanced setup → Scoped tokens**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
+1. Install a Runtap app from the catalog or author one. Link any provider accounts the tools need.
+2. Open **Agents**. Choose **Advanced setup → Scoped tokens**. Under **Connect with a scoped token**, select an app and use **Add a tool** to build the list. You can also enter `app.tool` names directly. Enable scheduled runs, run results, or event subscriptions only if the client needs them.
 3. Use **Create scoped stdio grant** for a Local client that launches a process on the Runtap machine. Use **Create scoped HTTP token** for a client that sends a bearer token over Streamable HTTP.
 4. Copy the client settings. Put the token in the client's private configuration or secret store and start or reload the client. Check its tool list and try a read-only tool, such as `ledger.list` if you installed Ledger.
 
-A scoped MCP connection can call the tools you granted. Scheduling and
-run results apply only to native Runtap tools. A client with scheduling
-enabled can schedule a single native call while its grant is valid. Leave
-both permissions off for a connection that only calls remote MCP servers.
+A scoped MCP connection can call the tools you granted. A client with scheduling
+enabled can schedule a single call while its grant is valid.
 Install apps through the dashboard or CLI. To create a [recurring workflow](agent.md#connect-apps-on-a-schedule)
 across apps, use the CLI with explicit permission. If a coding client
 asks to run a terminal command, check its destination and purpose. Allowing
@@ -170,7 +163,7 @@ can choose a fresh loopback port. A manually registered callback with an
 explicit port must keep it. If the exchange includes a callback, it must
 match the exact URL you approved.
 
-For each app, list **specific tools** or use **App-wide access, including future tools**. **All tools** includes every tool published by the app. **Read-only tools** uses the publisher's declaration. Native tools declare `readOnly: true` in the active app build. For remote tools Runtap verifies the connector descriptor and its `readOnlyHint: true` annotation in the caller's MCP session before dispatch.
+For each app, list **specific tools** or use **App-wide access, including future tools**. **All tools** includes every tool published by the app. **Read-only tools** uses the publisher's declaration (`readOnly: true` in the active app build).
 
 One approval gives the client up to 30 days of access. It can renew its
 one-hour token without changing the owner of its runs, approvals or event
@@ -184,18 +177,15 @@ Revoking a custom registration ends every grant linked to it. Use
 port on restart. If the address changes, revoke access for the old
 address and connect again. Local stdio grants stay valid.
 
-Expand **Tools and events** to change the tools available to an existing client. Clearing both the specific tools and app-wide selections suspends tool access and keeps the connection renewable. Event access can be disabled or limited to specific declared events. Runtap shows suspended scopes. Restore them explicitly after regaining access to an app or replacing a connector endpoint. Edits apply to the next authorization check. Narrowing native tool, event, or personal account access invalidates existing event subscriptions on that connection. Restoring suspended access also retires existing subscriptions. A receiver must verify a new subscription to resume delivery.
+Expand **Tools and events** to change the tools available to an existing client. Clearing both the specific tools and app-wide selections suspends tool access and keeps the connection renewable. Event access can be disabled or limited to specific declared events. Runtap shows suspended scopes. Restore them explicitly after regaining access to an app. Edits apply to the next authorization check. Narrowing tool, event, or personal account access invalidates existing event subscriptions on that connection. Restoring suspended access also retires existing subscriptions. A receiver must verify a new subscription to resume delivery.
 
 Expand **Personal accounts** under a registration to limit the client to selected personal accounts for its apps. [Personal account access](mcp-connection-accounts.md)
 
 ## Review a tool call
 
-When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded`. If its JSON result exceeds 64 KiB, the receipt returns `result_omitted: true` instead of a result. The action succeeded. Check its destination before doing anything else.
+When a tool returns `approval_required`, open its `approval_url` in the signed-in Runtap dashboard. Review the input and account, then approve or deny the call. Use `__runtap.approval` with the returned `approval_id` to read the outcome. A successful call reports `succeeded`. If its JSON result exceeds 4 MiB, the receipt returns `result_omitted: true` instead of a result. The action succeeded. Check its destination before doing anything else.
 
-Keep each MCP request, including the JSON envelope, within 64 KiB. An oversized
-stdio request can time out before it reaches the tool. Use a smaller input or a
-narrower query. The dashboard limits tool inputs to 60 KiB to leave room for
-the request fields.
+Keep each MCP request, including the JSON envelope, within 4 MiB. Use a smaller input or a narrower query when payloads grow larger.
 
 ## Run several tools together
 
@@ -207,7 +197,7 @@ program to those tools. For example, to return the notes in Ledger, send
 {"tools":["ledger.list"],"code":"return (await tools.ledger.list()).notes;"}
 ```
 
-A program can make up to 16 calls. If the receipt reports `running`, call
+A program can make up to 100 calls. If the receipt reports `running`, call
 `__runtap.resume` with the returned `program_id` as `id` to check its progress.
 If it pauses for approval, use the URL in `approval.approval_url` to review
 the proposed input and account, then resume with the same program ID.

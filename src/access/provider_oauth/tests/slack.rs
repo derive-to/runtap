@@ -8,26 +8,35 @@ const ACCOUNTS: &str = "/api/apps/chat/accounts";
 
 const SHARED: &str = r#"
     slack: read,
-    publishing: bot("Post and edit messages", ["chat:write"]),
-    reactions: bot("Add reactions", ["reactions:write"]),
+    publishing: bot("Post and edit messages", ["chat:write"], [
+        { method: "POST", path: "/api/chat.postMessage", requireApproval: true, contentType: "application/json" },
+        { method: "POST", path: "/api/chat.update", requireApproval: true, contentType: "application/json" },
+    ]),
+    reactions: bot("Add reactions", ["reactions:write"], [
+        { method: "POST", path: "/api/reactions.add", requireApproval: true, contentType: "application/json" },
+    ]),
 "#;
 
 fn slack_source(slots: &str) -> String {
     [
         r#"
-        import { defineApp, webhook, workflow, type AccountHealthContext } from "@runtap/sdk";
+        import { defineApp, webhook, workflow, type AccountHealthContext, type AllowedRequest } from "@runtap/sdk";
 
         function bot(
-            purpose: string, scopes: string[], origin = "https://slack.com",
+            purpose: string, scopes: string[], allowedRequests: readonly AllowedRequest[] = [],
+            origin = "https://slack.com",
             tokenRequestFormat: "form" | "json" = "form",
         ) {
             return {
                 origin, purpose, scope: "app",
+                healthPath: "/api/auth.test",
+                ...(allowedRequests.length > 0 ? { allowedRequests } : {}),
                 oauth: {
                     authorizationEndpoint: origin + "/oauth/v2/authorize",
                     tokenEndpoint: origin + "/api/oauth.v2.access",
                     clientAuthentication: "client_secret_basic", tokenRequestFormat,
-                    tokenType: "bot", tokenIdentityField: "/team/id", scopeSeparator: ",", scopes,
+                    tokenType: "bot", tokenIdentityField: "/team/id", tokenWorkspaceField: "/team/name",
+                    requireHttpsCallback: true, scopeSeparator: ",", scopes,
                 },
                 async health({ account }: AccountHealthContext) {
                     const reply = await account.fetch(origin + "/api/auth.test");
@@ -39,6 +48,13 @@ fn slack_source(slots: &str) -> String {
         const read = bot("Read conversations", [
             "channels:read", "channels:history", "groups:read", "groups:history",
             "im:read", "im:history", "users:read",
+        ], [
+            { method: "GET", path: "/api/conversations.list" },
+            { method: "GET", path: "/api/conversations.info" },
+            { method: "GET", path: "/api/conversations.history" },
+            { method: "GET", path: "/api/conversations.replies" },
+            { method: "GET", path: "/api/users.info" },
+            { method: "GET", path: "/api/chat.getPermalink" },
         ]);
         export default defineApp({
             name: "Slack",
@@ -155,8 +171,8 @@ async fn only_editors_can_combine_reviewed_slack_purposes() {
     let host = slack_host(
         PublicHttp::new().unwrap(),
         r#"
-        other: bot("Other workspace", ["chat:write"], "https://other.test"),
-        incompatible: bot("Different OAuth setup", ["chat:write"], "https://slack.com", "json"),
+        other: bot("Other workspace", ["chat:write"], [{ method: "POST", path: "/api/chat.postMessage", requireApproval: true, contentType: "application/json" }], "https://other.test"),
+        incompatible: bot("Different OAuth setup", ["chat:write"], [{ method: "POST", path: "/api/chat.postMessage", requireApproval: true, contentType: "application/json" }], "https://slack.com", "json"),
         files: bot("Upload files", ["files:write"]),
     "#,
     )

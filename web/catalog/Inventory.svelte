@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { Ellipsis } from "@lucide/svelte";
   import Button from "../ui/button.svelte";
   import Card from "../ui/card.svelte";
+  import Dropdown from "../ui/dropdown.svelte";
   import { appPageUrl, appUrl, toolUrl } from "../api";
   import { session } from "../session.svelte";
   import { connectionLabel, setupAction, type Installation } from "../apps/account";
@@ -12,7 +12,7 @@
   import Mark from "./Mark.svelte";
 
   let { rows, overview, grants, pending, choose }: {
-    rows: InstalledRow[]; overview?: Installation[]; grants: Grant[] | null | undefined; pending: boolean;
+    rows: InstalledRow[]; overview?: Installation[]; grants?: Grant[] | null; pending: boolean;
     choose: (entry: CatalogEntry, options: { app?: Installation; tool?: string }) => void;
   } = $props();
 
@@ -30,7 +30,7 @@
   {@const agents = access.get(id)}
   {#each agents ?? [] as [grant, scopes] (grant.id)}
     {@const reference = grantReference(grant, grants ?? [])}
-    <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/connection?grant=" + encodeURIComponent(grant.id)}>
+    <a class="grant-link flex min-h-(--control) flex-wrap items-center gap-x-3" href={"/agents?grant=" + encodeURIComponent(grant.id)}>
       <span><bdi>{grantName(grant)}</bdi>
         {#if reference}<small>· {reference}</small>{/if}
       </span>
@@ -85,14 +85,29 @@
             </div>
           </div>
           {#if entry}
-            <details class="group/options">
-              <summary class="absolute top-2.5 right-0 size-(--control) text-muted-foreground before:hidden hover:bg-accent group-open/options:bg-muted sm:top-3.5"
-                aria-label={"Install options for " + entry.title} title="Install options"><Ellipsis size={16}/></summary>
-              <div class="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2">
-                <small class="wrap-anywhere">{app.id} · {app.catalog ? "v" + app.catalog.release : "Shared with you"}</small>
-                <Button size="sm" variant="outline" disabled={pending} onclick={() => choose(entry, { tool })} aria-label={"Install another " + entry.title}>Install another</Button>
-              </div>
-            </details>
+            <Dropdown
+              label={"Install options for " + entry.title}
+              class="absolute top-2.5 right-0 sm:top-3.5"
+              menuClass="w-60 space-y-1 p-2"
+            >
+              {#snippet children({ close })}
+                <div class="px-2 py-1">
+                  <small class="block font-mono text-xs wrap-anywhere text-muted-foreground">{app.id}</small>
+                  <small class="block text-xs text-muted-foreground">{app.catalog ? "v" + app.catalog.release : "Shared with you"}</small>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  class="w-full justify-start"
+                  role="menuitem"
+                  disabled={pending}
+                  onclick={() => { close(); choose(entry, { tool }); }}
+                  aria-label={"Install another " + entry.title}
+                >
+                  Install another copy
+                </Button>
+              {/snippet}
+            </Dropdown>
           {/if}
           {#if overview}{@render agentLinks(app.id)}{/if}
         </li>

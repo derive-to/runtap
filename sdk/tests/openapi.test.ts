@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { defineApp, openApiTool } from "../src/index.ts";
+import { defineApp, openApiRouter, openApiTool } from "../src/index.ts";
 import { createAppRuntime, inspectApp } from "../src/runtime.ts";
 import example from "../fixtures/openapi/app.ts";
 
@@ -159,4 +159,109 @@ test("rejects undeclared origins, unsafe templates and remote or recursive schem
       components: { ...spec.components, schemas: { Item: { $ref } } },
     }, named), /OpenAPI (schema reference|reference must)|cyclic OpenAPI/);
   }
+});
+
+test("openApiRouter bulk-generates filtered tools with output schemas, readOnly defaults, and approval predicates", async () => {
+  const routerSpec = {
+    openapi: "3.0.3",
+    paths: {
+      "/issues": {
+        get: {
+          operationId: "listIssues",
+          tags: ["issues"],
+          summary: "List issues",
+          parameters: [{ name: "state", in: "query", schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "Issues list",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/IssueList" } } },
+            },
+          },
+        },
+        post: {
+          operationId: "createIssue",
+          tags: ["issues"],
+          summary: "Create issue",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/NewIssue" } } },
+          },
+          responses: {
+            "201": {
+              description: "Created",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Issue" } } },
+            },
+          },
+        },
+      },
+      "/admin/purge": {
+        delete: {
+          operationId: "purgeAll",
+          tags: ["admin"],
+          summary: "Purge data",
+        },
+      },
+    },
+    components: {
+      schemas: {
+        Issue: {
+          type: "object",
+          properties: { id: { type: "string" }, title: { type: "string" } },
+          required: ["id", "title"],
+        },
+        IssueList: {
+          type: "object",
+          properties: { items: { type: "array", items: { $ref: "#/components/schemas/Issue" } } },
+          required: ["items"],
+        },
+        NewIssue: {
+          type: "object",
+          properties: { title: { type: "string" } },
+          required: ["title"],
+        },
+      },
+    },
+  } as const;
+
+  const tools = openApiRouter(routerSpec, {
+    origin,
+    account: "tracker",
+    prefix: "gh",
+    tags: ["issues"],
+    approval: (op) => op.method !== "get",
+  });
+  const app = defineApp({
+    accounts: { tracker: { scope: "personal", origin } },
+    tools,
+  });
+  const manifest = inspectApp(app);
+  assert.deepEqual(manifest.tools.map((t) => t.name), ["gh_listIssues", "gh_createIssue"]);
+  assert.equal(manifest.tools[0]?.readOnly, true);
+  assert.equal(manifest.tools[0]?.approval, undefined);
+  assert.deepEqual(manifest.tools[0]?.output, {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { id: { type: "string" }, title: { type: "string" } },
+          required: ["id", "title"],
+        },
+      },
+    },
+    required: ["items"],
+  });
+  assert.equal(manifest.tools[1]?.readOnly, undefined);
+  assert.equal(manifest.tools[1]?.approval, true);
+
+  // Path & operationId filters
+  const byOpId = openApiRouter(routerSpec, {
+    origin,
+    operationIds: ["purgeAll"],
+    paths: ["/admin/*"],
+    approval: true,
+  });
+  assert.deepEqual(Object.keys(byOpId), ["purgeAll"]);
+  assert.equal(byOpId.purgeAll?.approval, true);
 });

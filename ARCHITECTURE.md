@@ -137,7 +137,7 @@ first interactively, then as a scheduled job.
 | --- | --- |
 | `src/service`, `src/bin/runtap.rs`, and `src/bin/runtap/` | Profile lifecycle, dashboard, HTTP, and CLI |
 | `src/apps`, `sdk`, and `src/runner` | App authoring, builds, activation, data, and sandboxed execution |
-| `src/access`, `src/mcp`, and `src/remote` | Sessions, account access, grants, MCP, and remote connectors |
+| `src/access` and `src/mcp` | Sessions, account access, grants, and MCP |
 | `src/jobs` and `src/activity` | Durable execution, scheduling, and diagnostics |
 | `src/catalog`, `catalog`, and `web` | Catalog loading, bundled Ledger source, and the browser dashboard |
 

@@ -216,7 +216,10 @@ pub(crate) fn routes() -> Router<HostState> {
         .route("/api/apps/{id}/active", post(activate))
         .route("/api/apps/{id}/activation-review", post(approve_activation))
         .route("/api/apps/{id}/versions", get(versions))
-        .route("/api/apps/{id}/tools/{tool}", post(invoke))
+        .route(
+            "/api/apps/{id}/tools/{tool}",
+            post(invoke).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route(
             "/api/apps/{id}/source",
             get(read_source)
@@ -486,6 +489,8 @@ pub(crate) async fn publish_app(
                 return Err(error.into());
             }
         };
+        state.notify("apps");
+        state.notify(format!("app:{id}"));
         Ok(summary)
     })
     .await
@@ -562,6 +567,8 @@ fn save_source(
         input.git_commit.as_deref(),
         Some(editor),
     )?;
+    state.events.publish("apps");
+    state.events.publish(format!("app:{id}"));
     Ok(Json(json!({"revision":revision})))
 }
 
@@ -692,15 +699,15 @@ async fn invoke(
         .map(|value| value.to_str().map(str::to_owned))
         .transpose()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid app version."))?;
-    Ok(
-        match runtime
-            .invoke_at(&id, &tool, input, InvokeAs::User(actor), version)
-            .await
-        {
-            Ok(value) => Json(value).into_response(),
-            Err(error) => invocation_error_response(error),
-        },
-    )
+    let outcome = runtime
+        .invoke_at(&id, &tool, input, InvokeAs::User(actor), version)
+        .await;
+    state.notify("activity");
+    state.notify(format!("app:{id}"));
+    Ok(match outcome {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => invocation_error_response(error),
+    })
 }
 
 pub(crate) fn invocation_error_response(error: InvocationError) -> Response {
@@ -782,6 +789,8 @@ pub(crate) fn activation(
             StatusCode::OK
         }
         Activation::Active(_) => {
+            state.notify("apps");
+            state.notify(format!("app:{id}"));
             tokio::spawn(crate::jobs::managed_hooks::web::after_activation(
                 state.clone(),
                 actor.clone(),

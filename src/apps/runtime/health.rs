@@ -237,16 +237,19 @@ impl HealthCapabilities {
                 }
                 _ => {}
             })?;
-        if !resolved.allows_health_check(target.as_str(), &init) {
+        if !resolved.allows_health_check(&self.declaration, target.as_str(), &init) {
             return Err(InvocationError::Forbidden);
         }
         let secret = resolved.broker_secret();
-        authorize_request(
+        let redaction = crate::access::auth_placement::apply_auth(
             &mut target,
             &mut headers,
             self.declaration.authorization.as_deref(),
+            self.declaration.placement.as_ref(),
+            self.declaration.fields.as_ref(),
             secret,
-        )?;
+        )
+        .map_err(|_| AccountError::Cipher)?;
         self.confirm(&check)?;
         let response = self
             .runtime
@@ -256,7 +259,7 @@ impl HealthCapabilities {
             .inspect_err(|_| self.provider_status.store(503, Ordering::Release))?;
         self.confirm(&check)?;
         let status = provider_status(&response);
-        let value = provider_reply(response, Some(secret))?;
+        let value = provider_reply(response, &redaction)?;
         self.provider_status.store(status, Ordering::Release);
         Ok(value)
     }

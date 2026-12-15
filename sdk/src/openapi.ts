@@ -1,4 +1,4 @@
-import type { Json, JsonSchema, Tool } from "./index.ts";
+import type { Approval, Json, JsonSchema, Tool } from "./index.ts";
 
 export type OpenApiMethod = "get" | "post" | "put" | "patch" | "delete" | "head" | "options";
 
@@ -22,11 +22,19 @@ interface RequestBody {
   readonly content: Readonly<Record<string, { readonly schema?: JsonSchema }>>;
 }
 
+interface ResponseObject {
+  readonly description?: string;
+  readonly content?: Readonly<Record<string, { readonly schema?: JsonSchema }>>;
+}
+
 interface Operation {
+  readonly operationId?: string;
+  readonly tags?: readonly string[];
   readonly summary?: string;
   readonly description?: string;
   readonly parameters?: readonly (Parameter | Reference)[];
   readonly requestBody?: RequestBody | Reference;
+  readonly responses?: Readonly<Record<string, ResponseObject | Reference>>;
   readonly [field: string]: unknown;
 }
 
@@ -42,6 +50,7 @@ export interface OpenApiDocument {
     readonly schemas?: Readonly<Record<string, JsonSchema>>;
     readonly parameters?: Readonly<Record<string, Parameter | Reference>>;
     readonly requestBodies?: Readonly<Record<string, RequestBody | Reference>>;
+    readonly responses?: Readonly<Record<string, ResponseObject | Reference>>;
     readonly [field: string]: unknown;
   };
   readonly [field: string]: unknown;
@@ -53,11 +62,40 @@ export interface OpenApiToolOptions<Slot extends string> {
   readonly method: OpenApiMethod;
   readonly path: string;
   readonly account?: Slot;
+  readonly approval?: true | Approval<Json>;
+  readonly readOnly?: boolean;
 }
 
-const methods = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
+export interface OpenApiOperationInfo {
+  readonly method: OpenApiMethod;
+  readonly path: string;
+  readonly operationId?: string;
+  readonly tags: readonly string[];
+  readonly summary?: string;
+  readonly description?: string;
+}
+
+export interface OpenApiRouterOptions<Slot extends string = never> {
+  readonly origin: string;
+  readonly basePath?: string;
+  readonly account?: Slot;
+  readonly prefix?: string;
+  readonly separator?: "_" | "." | "-";
+  readonly paths?: readonly string[] | ((path: string) => boolean);
+  readonly tags?: readonly string[];
+  readonly operationIds?: readonly string[];
+  readonly include?: (operation: OpenApiOperationInfo) => boolean;
+  readonly name?: (operation: OpenApiOperationInfo) => string;
+  readonly approval?: true | ((operation: OpenApiOperationInfo) => boolean | Approval<Json>);
+  readonly readOnly?: (operation: OpenApiOperationInfo) => boolean;
+}
+
+const orderedMethods: readonly OpenApiMethod[] = ["get", "post", "put", "patch", "delete", "head", "options"];
+const methods = new Set<string>(orderedMethods);
+const safeMethods = new Set<OpenApiMethod>(["get", "head", "options"]);
 const scalarTypes = new Set(["string", "integer", "number", "boolean"]);
 const template = /\{([A-Za-z0-9._-]+)\}/g;
+const validToolName = /^[A-Za-z0-9._-]{1,128}$/;
 const schemaMaps = new Set(["$defs", "properties", "patternProperties", "dependentSchemas"]);
 const schemaLists = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
 const schemaFields = new Set([
@@ -171,13 +209,37 @@ function validPath(origin: string, path: string): boolean {
     && new URL(origin + path).pathname === path;
 }
 
+function extractOutputSchema(
+  document: OpenApiDocument,
+  operation: Operation,
+  expand: (schema: JsonSchema) => JsonSchema,
+): JsonSchema | undefined {
+  const responses = operation.responses;
+  if (!responses) return undefined;
+  const preferred = ["200", "201", "202"];
+  const candidateKeys = [
+    ...preferred.filter((code) => Object.hasOwn(responses, code)),
+    ...Object.keys(responses).filter((code) => /^2\d\d$/.test(code) && !preferred.includes(code)).sort(),
+  ];
+  for (const code of candidateKeys) {
+    const entry = responses[code];
+    if (!entry) continue;
+    const resolved = resolve(entry, document.components?.responses, "responses");
+    const jsonSchema = resolved.content?.["application/json"]?.schema;
+    if (jsonSchema === undefined) continue;
+    const expanded = expand(jsonSchema);
+    if (object(expanded) && expanded.type === "object") return expanded;
+  }
+  return undefined;
+}
+
 export function openApiTool<const Slot extends string = never>(
   document: OpenApiDocument,
-  { origin, basePath = "/", method, path, account }: OpenApiToolOptions<Slot>,
+  { origin, basePath = "/", method, path, account, approval, readOnly }: OpenApiToolOptions<Slot>,
 ): Tool<Slot, JsonSchema> {
   const base = new URL(origin);
   if (base.protocol !== "https:" || base.href !== base.origin + "/") throw new Error("Declare an HTTPS origin without a path");
-  if (!/^3\.1\.\d+$/.test(document.openapi) || !methods.has(method)) throw new Error("Select an OpenAPI 3.1 operation");
+  if (!/^3\.[01]\.\d+$/.test(document.openapi) || !methods.has(method)) throw new Error("Select an OpenAPI 3.x operation");
 
   if (!validPath(base.origin, path.replaceAll(template, "runtap")) || !validPath(base.origin, basePath)) {
     throw new Error("Invalid OpenAPI relative path");
@@ -234,11 +296,15 @@ export function openApiTool<const Slot extends string = never>(
     if (method === "get" || method === "head" || schema === undefined) throw new Error("OpenAPI operation needs a JSON request schema");
     entries.push(["body", expand(schema), body.required === true]);
   }
+  const output = extractOutputSchema(document, operation, expand);
 
   return {
     network: account === undefined ? { publicOrigins: [base.origin] } : { accounts: [account] },
     description: operation.description ?? operation.summary,
+    ...(approval === undefined ? {} : { approval }),
+    ...(readOnly === undefined ? {} : { readOnly }),
     input: objectSchema(entries),
+    ...(output === undefined ? {} : { output }),
     async run(ctx, input) {
       if (!object(input)) throw new Error("Expected OpenAPI arguments");
       const pathParams = object(input.path) ? input.path : {};
@@ -273,4 +339,93 @@ export function openApiTool<const Slot extends string = never>(
       return text;
     },
   };
+}
+
+function matchesPathFilter(path: string, filter: OpenApiRouterOptions["paths"]): boolean {
+  if (filter === undefined) return true;
+  if (typeof filter === "function") return filter(path);
+  return filter.some((pattern) => (
+    pattern.endsWith("*") ? path.startsWith(pattern.slice(0, -1)) : path === pattern
+  ));
+}
+
+function defaultOperationName(info: OpenApiOperationInfo): string {
+  if (info.operationId) {
+    const cleaned = info.operationId.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+    if (cleaned) return cleaned;
+  }
+  const segments = info.path
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => segment.replace(/^\{|\}$/g, "").replace(/[^A-Za-z0-9._-]+/g, "_"))
+    .filter(Boolean);
+  return [info.method, ...segments].join("_");
+}
+
+export function openApiRouter<const Slot extends string = never>(
+  document: OpenApiDocument,
+  options: OpenApiRouterOptions<Slot>,
+): Record<string, Tool<Slot, JsonSchema>> {
+  const base = new URL(options.origin);
+  if (base.protocol !== "https:" || base.href !== base.origin + "/") {
+    throw new Error("Declare an HTTPS origin without a path");
+  }
+  if (!/^3\.[01]\.\d+$/.test(document.openapi)) {
+    throw new Error("Select an OpenAPI 3.x document");
+  }
+  const tagFilter = options.tags ? new Set(options.tags) : undefined;
+  const opIdFilter = options.operationIds ? new Set(options.operationIds) : undefined;
+  const separator = options.separator ?? "_";
+  const tools: Record<string, Tool<Slot, JsonSchema>> = {};
+
+  for (const [path, item] of Object.entries(document.paths)) {
+    if (!item || Object.hasOwn(item, "$ref")) continue;
+    if (!matchesPathFilter(path, options.paths)) continue;
+    for (const method of orderedMethods) {
+      if (!Object.hasOwn(item, method)) continue;
+      const operation = item[method];
+      if (!operation) continue;
+      const info: OpenApiOperationInfo = {
+        method,
+        path,
+        operationId: operation.operationId,
+        tags: operation.tags ?? [],
+        summary: operation.summary,
+        description: operation.description,
+      };
+      if (tagFilter && !info.tags.some((tag) => tagFilter.has(tag))) continue;
+      if (opIdFilter && (!info.operationId || !opIdFilter.has(info.operationId))) continue;
+      if (options.include && !options.include(info)) continue;
+
+      const baseName = options.name ? options.name(info) : defaultOperationName(info);
+      const toolName = options.prefix ? `${options.prefix}${separator}${baseName}` : baseName;
+      if (!validToolName.test(toolName)) {
+        throw new Error(`Invalid generated OpenAPI tool name: ${toolName}`);
+      }
+      if (Object.hasOwn(tools, toolName)) {
+        throw new Error(`Duplicate generated OpenAPI tool name: ${toolName}`);
+      }
+
+      const approvalResult = typeof options.approval === "function"
+        ? options.approval(info)
+        : options.approval;
+      const approval: true | Approval<Json> | undefined =
+        approvalResult === true ? true
+        : typeof approvalResult === "function" ? approvalResult
+        : undefined;
+      const readOnly = options.readOnly ? options.readOnly(info) : safeMethods.has(method);
+
+      tools[toolName] = openApiTool(document, {
+        origin: options.origin,
+        basePath: options.basePath,
+        account: options.account,
+        method,
+        path,
+        ...(approval === undefined ? {} : { approval }),
+        ...(readOnly ? { readOnly: true } : {}),
+      });
+    }
+  }
+
+  return tools;
 }

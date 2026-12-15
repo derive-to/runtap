@@ -282,7 +282,7 @@ try {
   const weekly = JSON.parse((await run(planner, schedule)).out);
   assert.equal(weekly.steps[1].app_id, "outside");
   assert.ok(JSON.parse((await run(planner, ["app","schedules","notes"])).out).some(row => row.id === weekly.id));
-  await page.goto(host + "/connection");
+  await page.goto(host + "/agents");
   const signIn = page.getByRole("list", {name:"CLI sign-ins"})
     .getByRole("listitem").filter({hasText:"Workflows"});
   await signIn.getByRole("link", {name:"View automations"}).click();
@@ -437,7 +437,7 @@ try {
 
   await browserSignIn(denied, "browser", true);
   await run(denied, ["whoami", "--host", host], 1);
-  await page.goto(host + "/connection");
+  await page.goto(host + "/agents");
   await page.getByRole("list", {name:"CLI sign-ins"})
     .getByRole("listitem").filter({hasText:"Terminal approvals"}).getByRole("button", {name:"Revoke CLI access"}).click();
   await page.getByText("notes · Terminal approvals", {exact:true}).waitFor({state:"detached"});

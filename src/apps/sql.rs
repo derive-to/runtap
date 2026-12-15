@@ -9,15 +9,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct AppData<'a>(pub(super) &'a Connection);
+#[derive(Clone, Copy)]
+pub struct AppData<'a> {
+    conn: &'a Connection,
+    gate: Option<&'a Gate>,
+}
 
-impl AppData<'_> {
+impl<'a> AppData<'a> {
+    pub(super) fn new(conn: &'a Connection, gate: Option<&'a Gate>) -> Self {
+        Self { conn, gate }
+    }
+
     pub fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
-        self.0.execute(sql, params)
+        self.conn.execute(sql, params)
     }
 
     pub fn last_insert_rowid(&self) -> i64 {
-        self.0.last_insert_rowid()
+        self.conn.last_insert_rowid()
     }
 
     pub fn query_row<T>(
@@ -26,11 +34,60 @@ impl AppData<'_> {
         params: impl Params,
         read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        self.0.query_row(sql, params, read)
+        self.conn.query_row(sql, params, read)
     }
 
     pub fn prepare(&self, sql: &str) -> rusqlite::Result<Statement<'_>> {
-        self.0.prepare(sql)
+        self.conn.prepare(sql)
+    }
+
+    fn exec_control(&self, sql: &str) -> rusqlite::Result<()> {
+        match self.gate {
+            Some(gate) => gate.unrestricted(|| self.conn.execute_batch(sql)),
+            None => self.conn.execute_batch(sql),
+        }
+    }
+
+    pub(super) fn atomic<T>(
+        &self,
+        action: impl FnOnce(AppData<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let nested = !self.conn.is_autocommit();
+        if nested {
+            self.exec_control("SAVEPOINT __runtap_tx")?;
+            let result = action(*self);
+            if self.conn.is_autocommit() {
+                return result.and(Err(rusqlite::Error::InvalidQuery));
+            }
+            match result {
+                Ok(value) => {
+                    self.exec_control("RELEASE SAVEPOINT __runtap_tx")?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    let _ = self.exec_control(
+                        "ROLLBACK TO SAVEPOINT __runtap_tx; RELEASE SAVEPOINT __runtap_tx",
+                    );
+                    Err(error)
+                }
+            }
+        } else {
+            self.exec_control("BEGIN IMMEDIATE")?;
+            let result = action(*self);
+            if self.conn.is_autocommit() {
+                return result.and(Err(rusqlite::Error::InvalidQuery));
+            }
+            match result {
+                Ok(value) => {
+                    self.exec_control("COMMIT")?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    let _ = self.exec_control("ROLLBACK");
+                    Err(error)
+                }
+            }
+        }
     }
 }
 
@@ -116,22 +173,30 @@ impl Gate {
     ) -> rusqlite::Result<T> {
         *self.0.lock().expect("SQLite scope lock") = Some(Scope {
             access,
-            deadline: Instant::now() + Duration::from_secs(1),
+            deadline: Instant::now() + Duration::from_secs(5),
         });
-        let reset = ResetScope(&self.0);
+        let reset = RestoreScope(&self.0, None);
         let previous = db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
         let result = action(db);
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, previous)?;
         drop(reset);
         result
     }
+
+    fn unrestricted<T>(&self, action: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let saved = self.0.lock().expect("SQLite scope lock").take();
+        let restore = RestoreScope(&self.0, saved);
+        let result = action();
+        drop(restore);
+        result
+    }
 }
 
-struct ResetScope<'a>(&'a Mutex<Option<Scope>>);
+struct RestoreScope<'a>(&'a Mutex<Option<Scope>>, Option<Scope>);
 
-impl Drop for ResetScope<'_> {
+impl Drop for RestoreScope<'_> {
     fn drop(&mut self) {
-        *self.0.lock().expect("SQLite scope lock") = None;
+        *self.0.lock().expect("SQLite scope lock") = self.1;
     }
 }
 

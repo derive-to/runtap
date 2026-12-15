@@ -74,19 +74,12 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS oauth_registrations 
              CREATE INDEX IF NOT EXISTS oauth_refresh_by_grant ON oauth_refresh_history(grant_id);";
 
 impl Accounts {
-    pub(crate) fn issue_desktop(&self, caller: &Principal) -> Result<IssuedGrant> {
-        Ok(self
-            .issue_oauth_grant(caller, &Policy::Desktop, crate::mcp::STDIO_AUDIENCE, &[])?
-            .access)
-    }
-
     #[cfg(test)]
     pub(crate) fn issue_oauth_fixture_grant(
         &self,
         caller: &Principal,
         client: &str,
         audience: &str,
-        connector_revisions: &[(String, i64)],
     ) -> Result<OAuthTokens> {
         let snapshot = self
             .oauth_account_settings(caller, client)?
@@ -103,7 +96,6 @@ impl Accounts {
                 scope: scope_snapshot,
             },
             audience,
-            connector_revisions,
         )
     }
 
@@ -112,14 +104,10 @@ impl Accounts {
         caller: &Principal,
         policy: &Policy,
         audience: &str,
-        connector_revisions: &[(String, i64)],
     ) -> Result<OAuthTokens> {
         self.write(|tx| {
             let scope = policy.reviewed_scope(tx, caller)?;
-            let (transport, lifetime) = match policy {
-                Policy::Desktop => (Transport::Stdio, CONNECTION_TTL_MS),
-                _ => (Transport::Http, ACCESS_TTL_MS),
-            };
+            let (transport, lifetime) = (Transport::Http, ACCESS_TTL_MS);
             let now = now();
             tx.execute("DELETE FROM agent_grants WHERE expires_at<=?1", [now])?;
             let access = write_agent_grant(
@@ -131,7 +119,6 @@ impl Accounts {
                     tools: &scope.tools,
                     app_tools: &scope.app_tools,
                     permissions: scope.permissions(),
-                    connector_revisions,
                 }),
                 now + CONNECTION_TTL_MS,
             )?;
@@ -338,7 +325,7 @@ mod tests {
             )
             .unwrap();
         let first = accounts
-            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE, &[])
+            .issue_oauth_fixture_grant(&owner, &client, AUDIENCE)
             .unwrap();
         let metadata = serde_json::to_value(accounts.active_grants(&owner).unwrap()).unwrap();
         assert_eq!(metadata[0]["client"], "Fixture");

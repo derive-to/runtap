@@ -153,7 +153,7 @@ export async function verifyProfileAdministration({ browser, operator, origin, a
   await api(member, origin, "/api/groups", "GET", undefined, 404);
   await api(member, origin, "/api/instance", "PUT", { name: "Denied" }, 403);
 
-  await member.goto(origin + "/connection?view=profile");
+  await member.goto(origin + "/profile");
   await member.getByRole("heading", { name: "Your profile", ...exact }).waitFor();
   await member.getByLabel("Display name", exact).fill("Fixture renamed");
   await button(member, "Save name").click();

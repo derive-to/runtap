@@ -27,13 +27,13 @@ use super::{Mcp, ToolInfo, ToolListing, ToolOutcome};
 
 pub(super) const EXECUTE: &str = "__runtap.execute";
 pub(super) const RESUME: &str = "__runtap.resume";
-const MAX_SOURCE: usize = 32 * 1024;
-const MAX_CALLS: usize = 16;
+const MAX_SOURCE: usize = 64 * 1024;
+const MAX_CALLS: usize = 100;
 const MAX_TOOL_NAME: usize = 256;
 const MAX_TOOLS: usize = 512;
 const MAX_RECEIPTS: usize = 32;
-const MAX_OUTPUT: usize = 48 * 1024;
-const ACTIVE_TIME: Duration = Duration::from_secs(22);
+const MAX_OUTPUT: usize = 1024 * 1024;
+const ACTIVE_TIME: Duration = Duration::from_secs(120);
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const RECEIPT_LIFETIME: Duration = Duration::from_secs(20 * 60);
 type Scope = (Vec<ToolAccess>, Vec<AppToolScope>);
@@ -71,7 +71,7 @@ impl Default for Programs {
     fn default() -> Self {
         Self {
             receipts: Mutex::default(),
-            slots: Arc::new(Semaphore::new(2)),
+            slots: Arc::new(Semaphore::new(8)),
         }
     }
 }
@@ -80,7 +80,7 @@ pub(super) fn definitions(example: &str) -> [Tool; 2] {
     [
         Tool::new(
             EXECUTE,
-            "Combine up to 16 granted calls in JavaScript. Pass tools to check and limit access before starting. Use await tools.call('app.tool', input, optionalAccountId), tools.search(query) or tools.describe(name). Return only needed data. Resume approvals with __runtap.resume. Earlier writes may have committed.",
+            "Combine up to 100 granted calls in JavaScript. Pass tools to check and limit access before starting. Use await tools.call('app.tool', input, optionalAccountId), tools.search(query) or tools.describe(name). Return only needed data. Resume approvals with __runtap.resume. Earlier writes may have committed.",
             Arc::new(json!({
                 "type":"object", "required":["code"], "additionalProperties":false,
                 "properties":{
@@ -110,7 +110,7 @@ fn declared_tools(
 ) -> Result<Vec<String>, ErrorData> {
     let invalid = || {
         ErrorData::invalid_params(
-            "Provide 1–16 distinct tool names granted to this connection.",
+            "Provide 1–100 distinct tool names granted to this connection.",
             None,
         )
     };
@@ -183,7 +183,7 @@ pub(super) async fn handle(
         })?;
         if source.code.trim().is_empty() || source.code.len() > MAX_SOURCE {
             return Err(ErrorData::invalid_params(
-                "Program source must be 1–32 KiB.",
+                "Program source must be 1–64 KiB.",
                 None,
             ));
         }
@@ -202,7 +202,7 @@ pub(super) async fn handle(
         };
         let permit = registry.slots.clone().try_acquire_owned().map_err(|_| {
             ErrorData::internal_error(
-                "Two programs are already running. Resume an existing program or try later.",
+                "Program concurrency limit reached. Resume an existing program or try later.",
                 None,
             )
         })?;
@@ -297,7 +297,7 @@ pub(super) async fn handle(
                     if serde_json::to_vec(&output).is_ok_and(|bytes| bytes.len() <= MAX_OUTPUT) {
                         Progress::Done(output)
                     } else {
-                        Progress::Failed("Program result exceeded 48 KiB.".into(), summary)
+                        Progress::Failed("Program result exceeded 1 MiB.".into(), summary)
                     }
                 }
                 Err(RunnerError::Deadline) if *cancelled.borrow() => {
@@ -371,7 +371,7 @@ pub(super) async fn handle(
     let failed = value["status"] == "failed";
     let mut value = value;
     value["program_id"] = json!(id);
-    let mut response = CallToolResult::structured(value);
+    let mut response = super::media::tool_result(value);
     response.is_error = Some(failed);
     launch.0 = None;
     Ok(response)

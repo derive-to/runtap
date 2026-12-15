@@ -93,7 +93,7 @@ workspace("Recover access at the reviewed destination", async ({ page, home, but
     const original = await call("runtap_status", { request_id: stale.request_id });
     assert.deepEqual(original.tools, ["list_rows"]);
     assert.match(original.next, /different build/);
-    assert.deepEqual(await call("runtap_query", { tool: "reports.list_rows" }), { source: "replacement" });
+    assert.deepEqual(await call("runtap_call", { tool: "reports.list_rows" }), { source: "replacement" });
     console.log("PASS Separate destinations and maintenance remain unresolved after restart. No provider traffic.");
   } finally {
     await agent.close();
@@ -103,7 +103,7 @@ workspace("Recover access at the reviewed destination", async ({ page, home, but
 workspace("Reconnect a desktop agent", async ({ page, home, button, url, cli, api, capture }) => {
   await page.goto(url.href);
   await button("Install Ledger").waitFor();
-  await page.goto(url.origin + "/connection");
+  await page.goto(url.origin + "/agents");
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
     value: { writeText: async settings => { window.settings = settings; } },
   }));
@@ -181,7 +181,7 @@ workspace("Reconnect a desktop agent", async ({ page, home, button, url, cli, ap
   const running = await open(a);
   const other = await open(b);
   try {
-    const query = { name: "runtap_query", arguments: { tool: "ledger.list" } };
+    const query = { name: "runtap_call", arguments: { tool: "ledger.list" } };
     assert.deepEqual((await running.callTool(query)).structuredContent, { notes: [] });
     assert.deepEqual((await search(other)).structuredContent.granted, []);
     await api("mcp/grants/" + first.id, undefined, "DELETE");
@@ -201,7 +201,7 @@ workspace("Register a custom agent", async ({ page, button, url, api }) => {
   await button("Install Ledger").press("Enter");
   await page.getByRole("link", { name: "App details" }).click();
   await page.locator("#run-tool").waitFor();
-  await page.goto(url.origin + "/connection");
+  await page.goto(url.origin + "/agents");
   await page.getByText("Advanced setup", { exact: true }).press("Enter");
   await button("Custom OAuth").click();
   const submit = button("Register HTTP client");

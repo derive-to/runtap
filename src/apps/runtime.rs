@@ -7,9 +7,10 @@ use std::{
     time::Instant,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{
     Method,
-    header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
+    header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
 };
 use rusqlite::TransactionBehavior;
 use serde_json::{Value, json};
@@ -36,12 +37,12 @@ use crate::{
 };
 
 use super::{
-    AppData, AppStore, Build, StoreError, Version,
+    AppData, AppStore, Build, StoreError, Version, cache,
     events::{
         EventSource, MAX_EVENT_BYTES, MAX_EVENTS, Occurrences, PendingEvent, PendingEvents,
         ToolOutput,
     },
-    manifest, query,
+    files, manifest, query,
     transaction::{InvocationTransaction, Mode},
 };
 
@@ -1189,7 +1190,10 @@ pub struct OfflineApp {
     storage: Arc<OfflineSql>,
 }
 
-struct OfflineSql(Arc<tokio::sync::Mutex<tempfile::NamedTempFile>>);
+struct OfflineSql {
+    db: Arc<tokio::sync::Mutex<tempfile::NamedTempFile>>,
+    files: Arc<tempfile::TempDir>,
+}
 
 fn offline_connection(file: &tempfile::NamedTempFile) -> super::Result<rusqlite::Connection> {
     let db = super::app_connection(crate::sqlite::connect(file.path(), false)?)?;
@@ -1217,9 +1221,13 @@ impl OfflineApp {
             super::stage_activation(&tx, &gate, &version.digest)?;
             let verified = super::read_verified_build(&tx, &version.digest)?;
             tx.commit()?;
+            let files_dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)?;
             Ok((
                 verified,
-                OfflineSql(Arc::new(tokio::sync::Mutex::new(file))),
+                OfflineSql {
+                    db: Arc::new(tokio::sync::Mutex::new(file)),
+                    files: Arc::new(files_dir),
+                },
             ))
         };
         let (verified, sql) = create()?;
@@ -1264,26 +1272,109 @@ impl OfflineApp {
 
 impl Capabilities for OfflineSql {
     fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
-        let storage = self.0.clone();
+        let storage = self.db.clone();
+        let files_dir = self.files.clone();
         Box::pin(async move {
             let file = storage.lock_owned().await;
             let mut query_task = tokio::task::JoinSet::new();
             query_task.spawn_blocking(move || -> super::Result<Value> {
                 let mut db = offline_connection(&file)?;
-                let gate = super::sql::Gate::install(&mut db)?;
-                let tx = db.transaction()?;
-                let output =
-                    gate.restricted(&tx, super::sql::Access::Data, |db| match request {
-                        CapabilityRequest::SqlExecute { statement, params } => {
-                            query::execute(AppData(db), &statement, &params)
+                match request {
+                    CapabilityRequest::SqlExecute { statement, params } => {
+                        let gate = super::sql::Gate::install(&mut db)?;
+                        let tx = db.transaction()?;
+                        let output = gate.restricted(&tx, super::sql::Access::Data, |db| {
+                            query::execute(AppData::new(db, Some(&gate)), &statement, &params)
+                        })?;
+                        tx.commit()?;
+                        Ok(output)
+                    }
+                    CapabilityRequest::SqlQuery { statement, params } => {
+                        let gate = super::sql::Gate::install(&mut db)?;
+                        let tx = db.transaction()?;
+                        let output = gate.restricted(&tx, super::sql::Access::Data, |db| {
+                            query::query(AppData::new(db, Some(&gate)), &statement, &params)
+                        })?;
+                        tx.commit()?;
+                        Ok(output)
+                    }
+                    CapabilityRequest::SqlTransaction { operations } => {
+                        let gate = super::sql::Gate::install(&mut db)?;
+                        let tx = db.transaction()?;
+                        let output = gate.restricted(&tx, super::sql::Access::Data, |db| {
+                            query::transaction(AppData::new(db, Some(&gate)), &operations)
+                                .map(Value::Array)
+                        })?;
+                        tx.commit()?;
+                        Ok(output)
+                    }
+                    CapabilityRequest::FilePut {
+                        path,
+                        base64,
+                        content_type,
+                    } => {
+                        let bytes = STANDARD
+                            .decode(base64.as_bytes())
+                            .map_err(|_| StoreError::Invalid("file base64"))?;
+                        let meta = files::put(
+                            &mut db,
+                            files_dir.path(),
+                            &path,
+                            &bytes,
+                            content_type.as_deref(),
+                        )?;
+                        Ok(serde_json::to_value(meta)?)
+                    }
+                    CapabilityRequest::FileGet { path } => {
+                        match files::get(&db, files_dir.path(), &path)? {
+                            Some(record) => Ok(json!({
+                                "path": record.meta.path,
+                                "sha256": record.meta.sha256,
+                                "contentType": record.meta.content_type,
+                                "size": record.meta.size,
+                                "updatedAt": record.meta.updated_at,
+                                "base64": STANDARD.encode(&record.bytes),
+                            })),
+                            None => Ok(Value::Null),
                         }
-                        CapabilityRequest::SqlQuery { statement, params } => {
-                            query::query(AppData(db), &statement, &params)
+                    }
+                    CapabilityRequest::FileDelete { path } => {
+                        let deleted = files::delete(&mut db, files_dir.path(), &path)?;
+                        Ok(json!({ "deleted": deleted }))
+                    }
+                    CapabilityRequest::FileList { prefix } => {
+                        let items = files::list(&db, prefix.as_deref())?;
+                        Ok(serde_json::to_value(items)?)
+                    }
+                    CapabilityRequest::CacheGet { scope, key } => {
+                        if scope != "app" {
+                            return Err(StoreError::Invalid("cache scope"));
                         }
-                        _ => Err(rusqlite::Error::InvalidQuery),
-                    })?;
-                tx.commit()?;
-                Ok(output)
+                        Ok(cache::get(&db, &scope, &key)?
+                            .map_or(Value::Null, |entry| entry.to_json()))
+                    }
+                    CapabilityRequest::CacheSet {
+                        scope,
+                        key,
+                        value,
+                        fresh_ms,
+                        stale_ms,
+                    } => {
+                        if scope != "app" {
+                            return Err(StoreError::Invalid("cache scope"));
+                        }
+                        cache::set(&mut db, &scope, &key, &value, fresh_ms, stale_ms)?;
+                        Ok(Value::Null)
+                    }
+                    CapabilityRequest::CacheDelete { scope, key } => {
+                        if scope != "app" {
+                            return Err(StoreError::Invalid("cache scope"));
+                        }
+                        let deleted = cache::delete(&mut db, &scope, &key)?;
+                        Ok(json!({ "deleted": deleted }))
+                    }
+                    _ => Err(StoreError::Invalid("offline capability")),
+                }
             });
             query_task
                 .join_next()
@@ -1649,6 +1740,43 @@ impl ApplicationContext {
                 })
                 .await
             }
+            CapabilityRequest::SqlTransaction { operations } => {
+                let has_writes = operations
+                    .iter()
+                    .any(|op| matches!(op, query::SqlOp::Execute { .. }));
+                if self.read_only && has_writes {
+                    return Err(InvocationError::Forbidden);
+                }
+                if has_writes && self.transaction.is_none() {
+                    self.possible_writes.fetch_add(1, Ordering::Release);
+                }
+                let behavior = if has_writes {
+                    TransactionBehavior::Immediate
+                } else {
+                    TransactionBehavior::Deferred
+                };
+                self.sql(behavior, move |data| {
+                    query::transaction(data, &operations).map(Value::Array)
+                })
+                .await
+            }
+            CapabilityRequest::FilePut {
+                path,
+                base64,
+                content_type,
+            } => self.file_put(path, base64, content_type).await,
+            CapabilityRequest::FileGet { path } => self.file_get(path).await,
+            CapabilityRequest::FileDelete { path } => self.file_delete(path).await,
+            CapabilityRequest::FileList { prefix } => self.file_list(prefix).await,
+            CapabilityRequest::CacheGet { scope, key } => self.cache_get(scope, key).await,
+            CapabilityRequest::CacheSet {
+                scope,
+                key,
+                value,
+                fresh_ms,
+                stale_ms,
+            } => self.cache_set(scope, key, value, fresh_ms, stale_ms).await,
+            CapabilityRequest::CacheDelete { scope, key } => self.cache_delete(scope, key).await,
             CapabilityRequest::Accounts { .. } | CapabilityRequest::Fetch { .. }
                 if self.transaction_mode.has_receipt() =>
             {
@@ -1872,6 +2000,212 @@ impl ApplicationContext {
         .map_err(|_| StoreError::Invalid("SQL operation"))??)
     }
 
+    async fn file_put(
+        &self,
+        path: String,
+        base64: String,
+        content_type: Option<String>,
+    ) -> Result<Value> {
+        if self.read_only {
+            return Err(InvocationError::Forbidden);
+        }
+        let bytes = STANDARD
+            .decode(base64.as_bytes())
+            .map_err(|_| InvocationError::Input)?;
+        self.possible_writes.fetch_add(1, Ordering::Release);
+        let transaction = self.data_transaction().await?;
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        let meta = tokio::task::spawn_blocking(move || -> super::Result<files::FileMeta> {
+            let dir = store.files_dir(&app)?;
+            match transaction {
+                Some(tx) => tx.file_put(&dir, &path, &bytes, content_type.as_deref()),
+                None => {
+                    let mut db = store.app(&app)?;
+                    files::put(&mut db, &dir, &path, &bytes, content_type.as_deref())
+                }
+            }
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("file put"))??;
+        self.confirm()?;
+        Ok(serde_json::to_value(meta).map_err(StoreError::from)?)
+    }
+
+    async fn file_get(&self, path: String) -> Result<Value> {
+        let transaction = self.data_transaction().await?;
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        let record =
+            tokio::task::spawn_blocking(move || -> super::Result<Option<files::FileRecord>> {
+                let dir = store.files_dir(&app)?;
+                match transaction {
+                    Some(tx) => tx.file_get(&dir, &path),
+                    None => {
+                        let db = store.app(&app)?;
+                        files::get(&db, &dir, &path)
+                    }
+                }
+            })
+            .await
+            .map_err(|_| StoreError::Invalid("file get"))??;
+        self.confirm()?;
+        Ok(match record {
+            Some(record) => json!({
+                "path": record.meta.path,
+                "sha256": record.meta.sha256,
+                "contentType": record.meta.content_type,
+                "size": record.meta.size,
+                "updatedAt": record.meta.updated_at,
+                "base64": STANDARD.encode(&record.bytes),
+            }),
+            None => Value::Null,
+        })
+    }
+
+    async fn file_delete(&self, path: String) -> Result<Value> {
+        if self.read_only {
+            return Err(InvocationError::Forbidden);
+        }
+        self.possible_writes.fetch_add(1, Ordering::Release);
+        let transaction = self.data_transaction().await?;
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        let deleted = tokio::task::spawn_blocking(move || -> super::Result<bool> {
+            let dir = store.files_dir(&app)?;
+            match transaction {
+                Some(tx) => tx.file_delete(&dir, &path),
+                None => {
+                    let mut db = store.app(&app)?;
+                    files::delete(&mut db, &dir, &path)
+                }
+            }
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("file delete"))??;
+        self.confirm()?;
+        Ok(json!({ "deleted": deleted }))
+    }
+
+    async fn file_list(&self, prefix: Option<String>) -> Result<Value> {
+        let transaction = self.data_transaction().await?;
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        let items = tokio::task::spawn_blocking(move || -> super::Result<Vec<files::FileMeta>> {
+            match transaction {
+                Some(tx) => tx.file_list(prefix.as_deref()),
+                None => {
+                    let db = store.app(&app)?;
+                    files::list(&db, prefix.as_deref())
+                }
+            }
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("file list"))??;
+        self.confirm()?;
+        Ok(serde_json::to_value(items).map_err(StoreError::from)?)
+    }
+
+    fn authorize_cache_scope(&self, scope: &str) -> Result<String> {
+        if !cache::valid_namespace(scope) {
+            return Err(InvocationError::Forbidden);
+        }
+        if scope == "app" {
+            return Ok(scope.to_owned());
+        }
+        let Some(account_id) = scope.strip_prefix("account:") else {
+            return Err(InvocationError::Forbidden);
+        };
+        let tool = match self.authority {
+            ExecutionAuthority::Active => self.manifest.tools.iter().find(|t| t.name == self.tool),
+            _ => None,
+        };
+        for slot in review_slots(&self.manifest, &self.caller, tool) {
+            let Ok(mut ids) = self.runtime.accounts.linked_account_ids(
+                &self.app,
+                self.caller.account_caller(),
+                &slot,
+            ) else {
+                continue;
+            };
+            if let Some(bindings) = &self.approved_bindings {
+                ids.retain(|id| bindings.contains_key(&slot.binding_key(id)));
+            }
+            if ids.iter().any(|id| id == account_id) {
+                return Ok(scope.to_owned());
+            }
+        }
+        Err(InvocationError::Forbidden)
+    }
+
+    async fn cache_get(&self, scope: String, key: String) -> Result<Value> {
+        let namespace = self.authorize_cache_scope(&scope)?;
+        let transaction = self.data_transaction().await?.filter(|tx| tx.is_writable());
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        let entry =
+            tokio::task::spawn_blocking(move || -> super::Result<Option<cache::CacheEntry>> {
+                match transaction {
+                    Some(tx) => tx.cache_get(&namespace, &key),
+                    None => {
+                        let db = store.app(&app)?;
+                        cache::get(&db, &namespace, &key)
+                    }
+                }
+            })
+            .await
+            .map_err(|_| StoreError::Invalid("cache get"))??;
+        self.confirm()?;
+        Ok(entry.map_or(Value::Null, |entry| entry.to_json()))
+    }
+
+    async fn cache_set(
+        &self,
+        scope: String,
+        key: String,
+        value: Value,
+        fresh_ms: u64,
+        stale_ms: u64,
+    ) -> Result<Value> {
+        let namespace = self.authorize_cache_scope(&scope)?;
+        let transaction = self.data_transaction().await?.filter(|tx| tx.is_writable());
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || -> super::Result<()> {
+            match transaction {
+                Some(tx) => tx.cache_set(&namespace, &key, &value, fresh_ms, stale_ms),
+                None => {
+                    let mut db = store.app(&app)?;
+                    cache::set(&mut db, &namespace, &key, &value, fresh_ms, stale_ms)
+                }
+            }
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("cache set"))??;
+        self.confirm()?;
+        Ok(Value::Null)
+    }
+
+    async fn cache_delete(&self, scope: String, key: String) -> Result<Value> {
+        let namespace = self.authorize_cache_scope(&scope)?;
+        let transaction = self.data_transaction().await?.filter(|tx| tx.is_writable());
+        let store = self.runtime.apps.clone();
+        let app = self.app.clone();
+        let deleted = tokio::task::spawn_blocking(move || -> super::Result<bool> {
+            match transaction {
+                Some(tx) => tx.cache_delete(&namespace, &key),
+                None => {
+                    let mut db = store.app(&app)?;
+                    cache::delete(&mut db, &namespace, &key)
+                }
+            }
+        })
+        .await
+        .map_err(|_| StoreError::Invalid("cache delete"))??;
+        self.confirm()?;
+        Ok(json!({ "deleted": deleted }))
+    }
+
     fn account_requirement<'a: 'b, 'b>(
         &'a self,
         slot: &'b str,
@@ -1908,7 +2242,7 @@ impl ApplicationContext {
             self.data_transaction().await?;
             self.confirm()?;
         }
-        let (origin, scheme, account) = match &via {
+        let (origin, account_slot, account) = match &via {
             Destination::Public => {
                 let origin = self
                     .manifest
@@ -1977,7 +2311,7 @@ impl ApplicationContext {
                 self.track_accounts(&slot_requirement, std::slice::from_ref(&selected.id))?;
                 (
                     &account.origin,
-                    account.authorization.as_deref(),
+                    Some(account),
                     Some((selected, slot_requirement, approved_binding)),
                 )
             }
@@ -2019,14 +2353,21 @@ impl ApplicationContext {
         } else {
             None
         };
-        let mut redaction = None;
+        let mut redaction: Vec<Vec<u8>> = Vec::new();
         if let Some((account, ..)) = &account {
             if let Some(trace) = &self.trace {
                 trace.account(&account.id);
             }
             let secret = account.broker_secret();
-            authorize_request(&mut url, &mut headers, scheme, secret)?;
-            redaction = Some(secret);
+            redaction = crate::access::auth_placement::apply_auth(
+                &mut url,
+                &mut headers,
+                account_slot.and_then(|slot| slot.authorization.as_deref()),
+                account_slot.and_then(|slot| slot.placement.as_ref()),
+                account_slot.and_then(|slot| slot.fields.as_ref()),
+                secret,
+            )
+            .map_err(|_| AccountError::Cipher)?;
         }
         self.confirm()?;
         let write = match &self.authority {
@@ -2042,14 +2383,17 @@ impl ApplicationContext {
             }
             _ => None,
         };
-        let body = init.body.unwrap_or_default().into_bytes();
+        let body = match init.body {
+            Some(body) => body.into_bytes().map_err(|_| InvocationError::Input)?,
+            None => Vec::new(),
+        };
         if !method.is_safe() {
             self.possible_writes.fetch_add(1, Ordering::Release);
         }
         let reply = self
             .runtime
             .http
-            .request(&approved, url, method, headers, body, 1024 * 1024)
+            .request(&approved, url, method, headers, body, 16 * 1024 * 1024)
             .await?;
         self.confirm_phase(if write.is_some() {
             InvocationPhase::SettlingWrite
@@ -2072,7 +2416,7 @@ impl ApplicationContext {
             429 | 503 => provider_retry_after(&reply.headers),
             _ => None,
         };
-        let reply = provider_reply(reply, redaction)?;
+        let reply = provider_reply(reply, &redaction)?;
         if let Some(write) = write {
             write.acknowledge(status)?;
         }
@@ -2090,30 +2434,8 @@ impl ApplicationContext {
     }
 }
 
-fn authorize_request(
-    url: &mut Url,
-    headers: &mut HeaderMap,
-    scheme: Option<&str>,
-    secret: &[u8],
-) -> Result<()> {
-    let scheme = scheme.unwrap_or("Bearer");
-    let secret = std::str::from_utf8(secret).map_err(|_| AccountError::Cipher)?;
-    if let Some(prefix) = scheme.strip_prefix("path:") {
-        if !crate::runner::valid_path_token(secret) {
-            return Err(AccountError::Cipher.into());
-        }
-        url.set_path(&format!("/{prefix}{secret}{}", url.path()));
-        return Ok(());
-    }
-    let mut value =
-        HeaderValue::from_str(&format!("{scheme} {secret}")).map_err(|_| AccountError::Cipher)?;
-    value.set_sensitive(true);
-    headers.insert(AUTHORIZATION, value);
-    Ok(())
-}
-
-fn provider_header(name: &str) -> bool {
-    matches!(name, "accept" | "user-agent") || name.ends_with("-version")
+pub(crate) fn provider_header(name: &str) -> bool {
+    matches!(name, "accept" | "user-agent" | "mcp-session-id") || name.ends_with("-version")
 }
 
 fn invocation_failure(error: RunnerError, previous: Option<InvocationError>) -> InvocationError {
@@ -2181,24 +2503,8 @@ pub(crate) fn provider_retry_guidance(status: u16, seconds: u32) -> String {
     format!("{cause} Retry after {seconds} {unit}.")
 }
 
-fn contains_secret(bytes: &[u8], secret: &[u8]) -> bool {
-    memchr::memmem::find(bytes, secret).is_some()
-        || (bytes.contains(&b'%')
-            && memchr::memmem::find(
-                &percent_encoding::percent_decode(bytes).collect::<Vec<_>>(),
-                secret,
-            )
-            .is_some())
-}
-
-fn provider_reply(reply: crate::net::Reply, secret: Option<&[u8]>) -> Result<Value> {
-    if let Some(secret) = secret
-        && (contains_secret(&reply.body, secret)
-            || reply
-                .headers
-                .values()
-                .any(|value| contains_secret(value.as_bytes(), secret)))
-    {
+pub(crate) fn provider_reply(reply: crate::net::Reply, secrets: &[Vec<u8>]) -> Result<Value> {
+    if crate::access::auth_placement::response_leaks_secrets(&reply.body, &reply.headers, secrets) {
         return Err(NetworkError::Unavailable.into());
     }
     let headers = reply
@@ -2206,8 +2512,29 @@ fn provider_reply(reply: crate::net::Reply, secret: Option<&[u8]>) -> Result<Val
         .iter()
         .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let body = String::from_utf8(reply.body).map_err(|_| NetworkError::Unavailable)?;
-    Ok(json!({"status":reply.status.as_u16(),"headers":headers,"body":body}))
+    let text_safe = !reply.body.contains(&0)
+        && !reply
+            .body
+            .iter()
+            .any(|&b| b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t'));
+    let as_text = if text_safe {
+        String::from_utf8(reply.body).map_err(|error| error.into_bytes())
+    } else {
+        Err(reply.body)
+    };
+    match as_text {
+        Ok(body) => Ok(json!({
+            "status": reply.status.as_u16(),
+            "headers": headers,
+            "body": body,
+        })),
+        Err(raw) => Ok(json!({
+            "status": reply.status.as_u16(),
+            "headers": headers,
+            "bodyBase64": STANDARD.encode(raw),
+            "binary": true,
+        })),
+    }
 }
 
 impl Capabilities for ApplicationContext {
@@ -2218,8 +2545,19 @@ impl Capabilities for ApplicationContext {
                 CapabilityRequest::Elicit { .. } => "tool input",
                 CapabilityRequest::Accounts { .. } => "linked accounts",
                 CapabilityRequest::SqlExecute { .. } => "database write",
+                CapabilityRequest::SqlTransaction { .. } => "database transaction",
                 CapabilityRequest::Emit { .. } => "app event",
                 CapabilityRequest::SqlQuery { .. } => "database read",
+                CapabilityRequest::FilePut { .. } | CapabilityRequest::FileDelete { .. } => {
+                    "file write"
+                }
+                CapabilityRequest::FileGet { .. } | CapabilityRequest::FileList { .. } => {
+                    "file read"
+                }
+                CapabilityRequest::CacheGet { .. } => "cache read",
+                CapabilityRequest::CacheSet { .. } | CapabilityRequest::CacheDelete { .. } => {
+                    "cache write"
+                }
                 CapabilityRequest::Fetch {
                     via: Destination::Public,
                     ..
@@ -2245,3 +2583,123 @@ impl Capabilities for ApplicationContext {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod binary_reply_tests {
+    use super::*;
+    use crate::net::Reply;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn provider_reply_returns_text_for_utf8_and_base64_for_binary() {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("text/plain"));
+        let text = provider_reply(
+            Reply {
+                status: StatusCode::OK,
+                headers: headers.clone(),
+                body: b"hello world".to_vec(),
+            },
+            &[b"top-secret-token".to_vec()],
+        )
+        .unwrap();
+        assert_eq!(text["status"], 200);
+        assert_eq!(text["body"], "hello world");
+        assert!(text.get("binary").is_none());
+
+        let raw_binary = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0xff, 0xfe, 0x00];
+        let mut bin_headers = HeaderMap::new();
+        bin_headers.insert("content-type", HeaderValue::from_static("image/png"));
+        let binary = provider_reply(
+            Reply {
+                status: StatusCode::OK,
+                headers: bin_headers,
+                body: raw_binary.clone(),
+            },
+            &[b"top-secret-token".to_vec()],
+        )
+        .unwrap();
+        assert_eq!(binary["status"], 200);
+        assert_eq!(binary["binary"], true);
+        assert_eq!(binary["bodyBase64"], STANDARD.encode(&raw_binary));
+        assert!(binary.get("body").is_none());
+    }
+
+    #[test]
+    fn provider_reply_blocks_secret_leaks_in_binary_body_and_headers() {
+        let secret = b"sk-live-secret-999";
+
+        // Secret embedded inside non-UTF-8 binary payload must still be blocked
+        let mut binary_with_secret = vec![0xff, 0xfe, 0x00];
+        binary_with_secret.extend_from_slice(secret);
+        binary_with_secret.push(0x80);
+        let err = provider_reply(
+            Reply {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body: binary_with_secret,
+            },
+            &[secret.to_vec()],
+        );
+        assert!(matches!(
+            err,
+            Err(InvocationError::Network(NetworkError::Unavailable))
+        ));
+
+        // Secret leaked via response header must also be blocked
+        let mut leaked_headers = HeaderMap::new();
+        leaked_headers.insert(
+            "x-echo",
+            HeaderValue::from_str("prefix-sk-live-secret-999-suffix").unwrap(),
+        );
+        let err = provider_reply(
+            Reply {
+                status: StatusCode::OK,
+                headers: leaked_headers,
+                body: b"ok".to_vec(),
+            },
+            &[secret.to_vec()],
+        );
+        assert!(matches!(
+            err,
+            Err(InvocationError::Network(NetworkError::Unavailable))
+        ));
+    }
+
+    #[test]
+    fn fetch_options_deserializes_text_and_base64_and_rejects_both() {
+        let text: FetchOptions = serde_json::from_value(json!({
+            "method": "POST",
+            "body": "hello"
+        }))
+        .unwrap();
+        assert_eq!(text.body.unwrap().into_bytes().unwrap(), b"hello");
+
+        let bin: FetchOptions = serde_json::from_value(json!({
+            "method": "PUT",
+            "bodyBase64": STANDARD.encode([0xde, 0xad, 0xbe, 0xef])
+        }))
+        .unwrap();
+        assert_eq!(
+            bin.body.unwrap().into_bytes().unwrap(),
+            [0xde, 0xad, 0xbe, 0xef]
+        );
+
+        let snake: FetchOptions = serde_json::from_value(json!({
+            "method": "PUT",
+            "body_base64": STANDARD.encode([1, 2, 3])
+        }))
+        .unwrap();
+        assert_eq!(snake.body.unwrap().into_bytes().unwrap(), [1, 2, 3]);
+
+        // Specifying both body and body_base64 must fail deserialization
+        assert!(
+            serde_json::from_value::<FetchOptions>(json!({
+                "method": "POST",
+                "body": "a",
+                "bodyBase64": STANDARD.encode(b"b")
+            }))
+            .is_err()
+        );
+    }
+}

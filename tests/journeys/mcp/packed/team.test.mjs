@@ -240,7 +240,7 @@ workspace("Operate a busy workspace", async ({ page, url, api, browser, out, cap
     assert.equal(await page.getByText("ledger.record", { exact: true }).count(), 0);
     console.log("PASS failed run isolated and inspected");
   }
-  await go("/connection?view=approvals");
+  await go("/approvals");
   await capture("inbox");
   {
     await page.getByRole("link", { name: /ledger.record/ }).click();

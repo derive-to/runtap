@@ -1,4 +1,4 @@
-import type { Json, JsonSchema, Tool } from "./index.ts";
+import type { Approval, Json, JsonSchema, Tool } from "./index.ts";
 
 interface TypeRef {
   readonly kind: string;
@@ -34,15 +34,38 @@ interface Introspection {
   readonly types: readonly NamedType[];
 }
 
-type Selection = { readonly [name: string]: true | Selection };
+export type GraphqlSelection = { readonly [name: string]: true | GraphqlSelection };
 
 export interface GraphqlToolOptions<Slot extends string> {
   readonly url: string;
   readonly operation: "query" | "mutation";
   readonly field: string;
-  readonly select?: Selection;
+  readonly select?: GraphqlSelection;
   readonly account?: Slot;
+  readonly approval?: boolean | Approval<Json>;
 }
+
+export interface GraphqlFieldInfo {
+  readonly operation: "query" | "mutation";
+  readonly field: string;
+  readonly description?: string;
+}
+
+export interface GraphqlRouterOptions<Slot extends string = never> {
+  readonly url: string;
+  readonly account?: Slot;
+  readonly prefix?: string;
+  readonly separator?: "_" | "." | "-";
+  readonly operations?: readonly ("query" | "mutation")[];
+  readonly fields?: readonly string[];
+  readonly include?: (info: GraphqlFieldInfo) => boolean;
+  readonly select?: Readonly<Record<string, GraphqlSelection>>;
+  readonly maxDepth?: number;
+  readonly name?: (info: GraphqlFieldInfo) => string;
+  readonly approval?: boolean | ((info: GraphqlFieldInfo) => boolean | Approval<Json>);
+}
+
+const validToolName = /^[A-Za-z0-9._-]{1,128}$/;
 
 const scalarSchemas: Readonly<Record<string, JsonSchema>> = {
   String: { type: "string" },
@@ -143,7 +166,7 @@ function inputSchema(args: readonly Argument[], types: ReadonlyMap<string, Named
 
 function fieldSelection(
   type: TypeRef,
-  select: Selection | true | undefined,
+  select: GraphqlSelection | true | undefined,
   types: ReadonlyMap<string, NamedType>,
   budget: { left: number },
   depth = 0,
@@ -165,13 +188,48 @@ function fieldSelection(
     if (!field || field.args.some(required) || (value !== true && !object(value))) {
       throw new Error(`Cannot select GraphQL field ${key} without its arguments`);
     }
-    return key + fieldSelection(field.type, value, types, budget, depth + 1);
+    return key + fieldSelection(field.type, value as GraphqlSelection | true | undefined, types, budget, depth + 1);
   }).join(" ")} }`;
+}
+
+function autoSelect(
+  type: TypeRef,
+  types: ReadonlyMap<string, NamedType>,
+  maxDepth: number,
+  depth = 0,
+  visiting: ReadonlySet<string> = new Set(),
+): GraphqlSelection | undefined {
+  const target = leaf(type);
+  if (target.kind === "SCALAR" || target.kind === "ENUM") return undefined;
+  if (depth >= maxDepth || (target.kind !== "OBJECT" && target.kind !== "INTERFACE")) return undefined;
+  const typeKey = target.name;
+  if (!typeKey || visiting.has(typeKey)) return undefined;
+  const declared = types.get(typeKey);
+  if (!declared?.fields?.length) return undefined;
+
+  const nextVisiting = new Set(visiting);
+  nextVisiting.add(typeKey);
+  const selection: Record<string, true | GraphqlSelection> = {};
+
+  for (const candidate of declared.fields) {
+    if (candidate.name.startsWith("__") || candidate.args.some(required)) continue;
+    const childLeaf = leaf(candidate.type);
+    if (childLeaf.kind === "SCALAR" || childLeaf.kind === "ENUM") {
+      selection[candidate.name] = true;
+    } else if (depth + 1 < maxDepth && (childLeaf.kind === "OBJECT" || childLeaf.kind === "INTERFACE")) {
+      const nested = autoSelect(candidate.type, types, maxDepth, depth + 1, nextVisiting);
+      if (nested && Object.keys(nested).length > 0) {
+        selection[candidate.name] = nested;
+      }
+    }
+  }
+
+  return Object.keys(selection).length > 0 ? selection : undefined;
 }
 
 export function graphqlTool<const Slot extends string = never>(
   document: unknown,
-  { url, operation, field, select, account }: GraphqlToolOptions<Slot>,
+  { url, operation, field, select, account, approval }: GraphqlToolOptions<Slot>,
 ): Tool<Slot, JsonSchema> {
   const target = new URL(url);
   if (target.protocol !== "https:" || target.username || target.password || target.hash) {
@@ -192,11 +250,18 @@ export function graphqlTool<const Slot extends string = never>(
   const group = (entries: readonly string[]) => entries.length ? `(${entries.join(", ")})` : "";
   const selection = fieldSelection(selected.type, select, types, { left: 128 });
   const query = `${operation} Runtap${group(variables)} { ${field}${group(args)}${selection} }`;
+  const resolvedApproval: true | Approval<Json> | undefined =
+    approval === false ? undefined
+    : approval === true ? true
+    : typeof approval === "function" ? approval
+    : operation === "mutation" ? true
+    : undefined;
 
   return {
     network: account === undefined ? { publicOrigins: [target.origin] } : { accounts: [account] },
     description: selected.description ?? undefined,
-    approval: operation === "mutation" ? true : undefined,
+    ...(resolvedApproval === undefined ? {} : { approval: resolvedApproval }),
+    ...(operation === "query" ? { readOnly: true } : {}),
     input,
     async run(ctx, values: Json) {
       const broker = account === undefined ? ctx.http : ctx.account(account);
@@ -214,4 +279,85 @@ export function graphqlTool<const Slot extends string = never>(
       return result.data[field];
     },
   };
+}
+
+export function graphqlRouter<const Slot extends string = never>(
+  document: unknown,
+  options: GraphqlRouterOptions<Slot>,
+): Record<string, Tool<Slot, JsonSchema>> {
+  const target = new URL(options.url);
+  if (target.protocol !== "https:" || target.username || target.password || target.hash) {
+    throw new Error("Declare a GraphQL HTTPS URL without credentials or a fragment");
+  }
+  const schema = schemaFrom(document);
+  const types = new Map(schema.types.map(type => [type.name, type]));
+  const operations = options.operations ?? ["query", "mutation"];
+  const fieldFilter = options.fields ? new Set(options.fields) : undefined;
+  const maxDepth = options.maxDepth ?? 2;
+  if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 8) {
+    throw new Error("GraphQL router maxDepth must be an integer between 1 and 8");
+  }
+  const separator = options.separator ?? "_";
+  const tools: Record<string, Tool<Slot, JsonSchema>> = {};
+
+  for (const operation of operations) {
+    if (operation !== "query" && operation !== "mutation") {
+      throw new Error("Select GraphQL query or mutation operations");
+    }
+    const rootRef = operation === "query" ? schema.queryType : schema.mutationType;
+    const rootType = rootRef ? types.get(rootRef.name) : undefined;
+    if (!rootType?.fields) continue;
+
+    for (const candidate of rootType.fields) {
+      if (candidate.name.startsWith("__")) continue;
+      if (fieldFilter && !fieldFilter.has(candidate.name)) continue;
+      const info: GraphqlFieldInfo = {
+        operation,
+        field: candidate.name,
+        description: candidate.description ?? undefined,
+      };
+      if (options.include && !options.include(info)) continue;
+
+      const baseName = options.name ? options.name(info) : candidate.name;
+      const toolName = options.prefix ? `${options.prefix}${separator}${baseName}` : baseName;
+      if (!validToolName.test(toolName)) {
+        throw new Error(`Invalid generated GraphQL tool name: ${toolName}`);
+      }
+      if (Object.hasOwn(tools, toolName)) {
+        throw new Error(`Duplicate generated GraphQL tool name: ${toolName}`);
+      }
+
+      const targetLeaf = leaf(candidate.type);
+      const explicitSelect = options.select && Object.hasOwn(options.select, candidate.name)
+        ? options.select[candidate.name]
+        : undefined;
+      let select: GraphqlSelection | undefined = explicitSelect;
+      if (select === undefined && targetLeaf.kind !== "SCALAR" && targetLeaf.kind !== "ENUM") {
+        select = autoSelect(candidate.type, types, maxDepth);
+        if (!select) {
+          throw new Error(`Cannot auto-select fields for GraphQL ${operation} ${candidate.name}; provide options.select`);
+        }
+      }
+
+      let approval: boolean | Approval<Json> | undefined;
+      if (typeof options.approval === "function") {
+        approval = options.approval(info);
+      } else if (typeof options.approval === "boolean") {
+        approval = options.approval;
+      } else {
+        approval = operation === "mutation" ? true : undefined;
+      }
+
+      tools[toolName] = graphqlTool(document, {
+        url: options.url,
+        operation,
+        field: candidate.name,
+        ...(select === undefined ? {} : { select }),
+        account: options.account,
+        ...(approval === undefined ? {} : { approval }),
+      });
+    }
+  }
+
+  return tools;
 }

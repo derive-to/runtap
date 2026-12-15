@@ -91,10 +91,10 @@ enum Command {
         #[command(subcommand)]
         command: diagnostics::Command,
     },
-    /// Serve one HTTPS instance behind an edge proxy
+    /// Serve one HTTPS instance behind an edge proxy (or stateless embedded mode)
     Host {
         #[arg(long)]
-        origin: String,
+        origin: Option<String>,
         /// Verify a saved profile and its HTTPS origin without starting the service
         #[arg(long)]
         check: bool,
@@ -164,12 +164,20 @@ fn run(cli: Cli) -> Result<()> {
             bind,
             check: false,
             ..
-        } => (bind, Some(origin)),
+        } => (bind, origin),
         _ => return client(cli),
     };
     if cli.host.is_some() {
         return Err("--host selects a remote workspace. Omit it when starting the daemon.".into());
     }
+    if std::env::var_os("RUNTAP_MODE").as_deref() == Some(std::ffi::OsStr::new("embedded")) {
+        return service::serve_embedded(bind);
+    }
+    let origin = match origin {
+        Some(origin) => Some(origin),
+        None if bind.ip().is_loopback() => None,
+        None => return Err("--origin is required when binding a hosted instance.".into()),
+    };
     service::serve(Profile::open(cli.profile)?, bind, origin)
 }
 
@@ -264,7 +272,10 @@ async fn client(cli: Cli) -> Result<()> {
             check: true,
             retry_install,
             ..
-        } => profile.check_deployment(&origin, retry_install),
+        } => {
+            let origin = origin.ok_or("--origin is required with --check.")?;
+            profile.check_deployment(&origin, retry_install)
+        }
         Command::Host { .. } | Command::Serve { .. } => unreachable!("daemon command"),
         Command::OperatorInvite { label } => operator_invite(&profile, Some(&label)),
         Command::OperatorReset => operator_invite(&profile, None),

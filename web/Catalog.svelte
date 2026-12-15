@@ -24,14 +24,12 @@
   import Permissions, { type Preview } from "./catalog/Permissions.svelte";
   import Button from "./ui/button.svelte";
   import Input from "./ui/input.svelte";
-  import Accounts from "./access/Accounts.svelte";
-  import type { Grant } from "./access/client-scope";
   import Inventory from "./catalog/Inventory.svelte";
   import LoadingRows from "./ui/LoadingRows.svelte";
   import { tick } from "svelte";
   import mark from "./runtap.svg";
   import Logo from "./ui/logo.svelte";
-  import { ArrowLeft, ArrowUpRight, ChevronRight, Search, Plus, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
+  import { ArrowLeft, ChevronRight, Search, PackageOpen, SlidersHorizontal } from "@lucide/svelte";
   import { api, appPath, appUrl, toolUrl, errorMessage, RequestError } from "./api";
   import { accountActions, session } from "./session.svelte";
   import { commitAddress, getNavigation } from "./navigation";
@@ -67,9 +65,6 @@
   let requestedTool = $state<string>();
   const reviewedTool = $derived(preview?.tools.find(tool => tool.name === requestedTool));
   let entries = $state<CatalogEntry[]>([]);
-  const home = location.pathname === "/accounts";
-  const overview = $derived(home && !search.trim());
-  let grants = $state<Grant[] | null>();
   let inventory = $state<InstallationEntry[] | null>();
   const { installed, unavailable, warning } = $derived(installationStatus(inventory ?? []));
   let pending = $state(false);
@@ -77,16 +72,15 @@
   let heading = $state<HTMLHeadingElement>();
   let trigger: HTMLElement | undefined;
   let finder = $state<HTMLInputElement | null>(null);
-  const {byEntry, search: find} = $derived(directory(installed, entries, feed, home));
+  const {byEntry, search: find} = $derived(directory(installed, entries, feed, false));
   const {rows, filtered} = $derived(find(search));
   const suggestion = $derived(!rows.length && !filtered.length && suggestService(entries, search));
-  const showCatalog = $derived(!overview || (!!feed && inventory && !rows.length));
   const count = $derived(rows.length + filtered.length);
   const status = $derived.by(() => {
     if (pending) return "Loading…";
     if (!inventory || failure) return "";
     if (search.trim()) return count + (count === 1 ? " match" : " matches");
-    return home ? "" : entries.length + " entries";
+    return entries.length + " entries";
   });
   const sources = $derived([...new Set([session.user?.catalog, ...installed.map(app => app.catalog?.feed)].filter((value): value is string => !!value))]);
 
@@ -102,9 +96,6 @@
 
   async function refresh() {
     const turn = ++revision;
-    if (home) void read<Grant>("/api/mcp/grants").then(updated => {
-      if (turn === revision && !signal.aborted) grants = updated;
-    });
     const apps = await read<InstallationEntry>("/api/apps?connections=true");
     if (turn !== revision || signal.aborted) return;
     const unknown = warning && selected && !current && !byEntry.has(selected.id);
@@ -215,20 +206,18 @@
     else finder?.focus();
   }
 
-  if (home && !session.user?.catalog) void refresh();
-  else void load(params.has("install") || params.has("samples") ? undefined : session.user?.catalog, true);
+  void load(params.has("install") || params.has("samples") ? undefined : session.user?.catalog, true);
 </script>
 
 <svelte:document onvisibilitychange={() => { if (!pending && !document.hidden) void refresh(); }}/>
 <svelte:window onpageshow={event => { if (!pending && event.persisted) void refresh(); }}/>
 
 <section id="catalog" class="stack">
-  {#if inventory === null || grants === null}
+  {#if inventory === null}
     <div role="alert">
-      {inventory === null ? "Integration details unavailable." : ""}
-      {grants === null ? "Agent access unavailable." : ""}
+      Integration details unavailable.
       <Button variant="outline" disabled={pending}
-        onclick={() => inventory === null && (params.has("review") || params.has("install")) ? load(retrySource, true) : refresh()}>
+        onclick={() => (params.has("review") || params.has("install")) ? load(retrySource, true) : refresh()}>
         Retry loading access
       </Button>
     </div>
@@ -240,31 +229,23 @@
     </p>
   {/if}
   <div hidden={!!selected} id="accounts">
-    {#if !home || session.user?.catalog}
-      <div class="mb-4 flex items-center gap-1 sm:gap-2">
-        <div class="catalog-search relative flex min-w-0 flex-1 items-center">
-          <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
-          <Input type="search" class="pl-9 sm:pr-28" aria-label="Search catalog" placeholder="Find an integration or task" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
-          <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{status}</small>
-        </div>
-        {#if home}
-          <Button variant="outline" href="/catalog" aria-label="Add integration" class="max-sm:size-11"><Plus/><span class="max-sm:sr-only">Add integration</span></Button>
-        {:else}
-          {#if feed || sources.includes("local")}
-            {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
-            <Button variant="ghost" title={alternate} class="px-2 text-muted-foreground max-sm:size-11"
-              aria-disabled={pending} onclick={() => { if (!pending) void load(feed ? undefined : "local"); }}>
-              {#if feed}<PackageOpen class="sm:hidden"/>{:else}<Logo src={mark} class="size-4 sm:hidden"/>{/if}
-              <span class="max-sm:sr-only">{alternate}</span>
-            </Button>
-          {/if}
-          <Button variant="outline" size="icon" aria-label="Catalog sources" title="Catalog sources" aria-expanded={showSources}
-            aria-controls="catalog-sources" onclick={() => showSources = !showSources}><SlidersHorizontal/></Button>
-        {/if}
+    <div class="mb-4 flex items-center gap-1 sm:gap-2">
+      <div class="catalog-search relative flex min-w-0 flex-1 items-center">
+        <Search aria-hidden="true" size={16} class="absolute left-3 text-muted-foreground"/>
+        <Input type="search" class="pl-9 sm:pr-28" aria-label="Search catalog" placeholder="Find an integration or task" bind:ref={finder} bind:value={search} oninput={() => visible=pageSize}/>
+        <small role="status" class="sr-only pointer-events-none tabular-nums sm:not-sr-only sm:absolute sm:right-3">{status}</small>
       </div>
-    {:else}
-      <Button variant="outline" class="mb-4" href="/catalog"><Plus/>Browse catalog</Button>
-    {/if}
+      {#if feed || sources.includes("local")}
+        {@const alternate = feed ? "Sample apps" : "Runtap catalog"}
+        <Button variant="ghost" title={alternate} class="px-2 text-muted-foreground max-sm:size-11"
+          aria-disabled={pending} onclick={() => { if (!pending) void load(feed ? undefined : "local"); }}>
+          {#if feed}<PackageOpen class="sm:hidden"/>{:else}<Logo src={mark} class="size-4 sm:hidden"/>{/if}
+          <span class="max-sm:sr-only">{alternate}</span>
+        </Button>
+      {/if}
+      <Button variant="outline" size="icon" aria-label="Catalog sources" title="Catalog sources" aria-expanded={showSources}
+        aria-controls="catalog-sources" onclick={() => showSources = !showSources}><SlidersHorizontal/></Button>
+    </div>
     <div id="catalog-sources" hidden={!showSources} class="mb-4">
       <Card class="stack">
         <h2 class="text-base">Catalog sources</h2>
@@ -282,24 +263,20 @@
     {#if failure}
       <Card role="alert" class="mb-4"><p>{failure}</p>
         <Button variant="outline" onclick={() => load(retrySource, true)}>Try again</Button>
-        {#if home}
-          <Button variant="outline" href="/catalog?samples">Show sample apps</Button>
-        {:else}
-          <Button variant="outline" onclick={() => load()}>Show sample apps</Button>
-        {/if}
+        <Button variant="outline" onclick={() => load()}>Show sample apps</Button>
       </Card>
     {/if}
     <div class="stack">
       {#if inventory === undefined || (inventory && pending && !rows.length && !entries.length)}
         <LoadingRows label="Loading integrations…"/>
       {:else}
-        <Inventory {rows} overview={overview ? installed : undefined} {pending} {grants} {choose}/>
+        <Inventory {rows} {pending} {choose}/>
       {/if}
-      {#if inventory && showCatalog && (!failure || entries.length)}
-        {#if overview}<h2>Explore integrations</h2>{:else if rows.length && filtered.length}<h2>Available integrations</h2>{/if}
+      {#if inventory && (!failure || entries.length)}
+        {#if rows.length && filtered.length}<h2>Available integrations</h2>{/if}
         {#if feed && feed !== "local"}<small class="block mb-3">{feed}</small>{/if}
         <ul id="catalog-list" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3" aria-label="Catalog entries" aria-busy={pending}>
-          {#each filtered.slice(0,overview ? 6 : visible) as {entry, tool} (entry.id)}
+          {#each filtered.slice(0, visible) as {entry, tool} (entry.id)}
             {@const action = (warning ? "Review new installation of " : "Install ") + entry.title}
             <li class="catalog-item min-w-0">
               <Card class="relative flex h-full flex-col gap-2 p-3.5 shadow-none transition-colors hover:border-ring">
@@ -367,18 +344,13 @@
             {/if}
           {/each}
         </ul>
-        {#if !overview && filtered.length > visible}<Button variant="outline" class="mt-4" onclick={() => visible+=pageSize}>Show more apps</Button>{/if}
-      {/if}
-      {#if home}
-        <div hidden={!overview}>
-          <Accounts {refresh} empty={!!inventory && !installed.length && !warning && !session.user?.catalog}/>
-        </div>
+        {#if filtered.length > visible}<Button variant="outline" class="mt-4" onclick={() => visible+=pageSize}>Show more apps</Button>{/if}
       {/if}
     </div>
   </div>
   {#if selected}
     <div class="flex max-w-4xl items-center justify-between gap-3">
-      <Button variant="ghost" class="-ml-2 shrink-0" disabled={pending} onclick={back}><ArrowLeft size={16}/> {home ? "Integrations" : "Catalog"}</Button>
+      <Button variant="ghost" class="-ml-2 shrink-0" disabled={pending} onclick={back}><ArrowLeft size={16}/> Catalog</Button>
       <small class="flex items-center gap-1.5 wrap-anywhere">
         {#if feed === "local"}<Logo src={mark} class="size-4"/>{:else}<PackageOpen size={16}/>{/if}
         {feed === "local" || !feed ? titleOf(feed) : feed}

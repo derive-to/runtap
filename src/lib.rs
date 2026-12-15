@@ -7,7 +7,6 @@ mod elicitation;
 pub mod jobs;
 pub mod mcp;
 pub mod net;
-pub mod remote;
 pub mod runner;
 pub mod service;
 mod sqlite;

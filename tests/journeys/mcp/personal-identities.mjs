@@ -136,7 +136,7 @@ export async function personalIdentities(page, origin) {
     const overview = await inspect(phone);
     assert.equal(overview.account,"choose");
     assert.deepEqual(overview.accounts.map(x=>x.id).sort(),[home,work].sort());
-    const query = (call,account,tool="info") => call("runtap_query",{tool:app+"."+tool,account});
+    const query = (call,account,tool="info") => call("runtap_call",{tool:app+"."+tool,account});
     await assert.rejects(query(phone),/choose.*account/i);
     await assert.rejects(query(phone,work,"public"),/account/i);
     await assert.rejects(query(laptop,home),/account/i);

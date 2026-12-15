@@ -92,7 +92,7 @@ async fn register(
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Use the Slack app that issued these permissions. To use a different app, switch connections.",
+            "Use the OAuth app that issued these permissions. To use a different app, switch connections.",
         ));
     }
     normalize_access(&mut input.client.access)?;
@@ -242,9 +242,9 @@ impl From<Error> for ApiError {
                 StatusCode::BAD_REQUEST,
                 "The provider returned additional permissions. No account was saved. Ask your administrator to check the integration’s requested permissions.",
             ),
-            Error::UnexpectedSlackPermissions => Self(
+            Error::UnexpectedBotPermissions => Self(
                 StatusCode::BAD_REQUEST,
-                "Slack returned additional permissions. Your connections haven’t changed. Choose the saved connection and include its existing permissions, or use a dedicated Slack app.",
+                "The provider returned additional permissions. Your connections haven’t changed. Choose the saved connection and include its existing permissions, or use a dedicated OAuth app.",
             ),
             Error::Rejected => Self(
                 StatusCode::BAD_REQUEST,

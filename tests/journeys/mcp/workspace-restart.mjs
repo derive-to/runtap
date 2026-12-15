@@ -96,7 +96,7 @@ try {
   assert.equal(inbox.requests[0].id, proposal.request_id);
   assert.equal(inbox.requests[0].decision_due_at, decision_due_at);
   const deadline = new Date(decision_due_at).toISOString();
-  await page.goto(origin + "/connection?view=approvals");
+  await page.goto(origin + "/approvals");
   const entry = page.getByRole("link", { name: /Deploy weekly.*Decide by/ });
   assert.equal(await entry.locator("time").getAttribute("datetime"), deadline);
   await entry.press("Enter");
@@ -121,7 +121,7 @@ try {
   const reply = await page.request.post(origin + "/api/mcp/requests/" + proposal.request_id,
     { headers: { origin }, data: { approve: true } });
   assert.equal(reply.status(), 409);
-  const { notes } = await call("runtap_query", { tool: app + ".list" });
+  const { notes } = await call("runtap_call", { tool: app + ".list" });
   assert.deepEqual(notes.map(note => note.message), [input.message]);
   console.log("PASS MCP deployment survived restart before review, approved in a mobile browser, then recovered its receipt and one stored record after another restart. Replay returned 409.");
   await checkPartialAccess();
@@ -219,7 +219,7 @@ async function checkPartialAccess() {
   await page.goto(retry.approval_url);
   await decide("briefing.list", "Approve");
   await page.getByText("Request approved", { exact: true }).waitFor();
-  assert.deepEqual(await call("runtap_query", {tool:"briefing.list"}), {notes:[]});
+  assert.deepEqual(await call("runtap_call", {tool:"briefing.list"}), {notes:[]});
   const extend = () => call("runtap_request", {action:"access",tools:["archive.list","archive.record"]});
   const extra = await extend();
   const details = await page.request.get(origin + "/api/mcp/requests/" + extra.request_id);
@@ -503,7 +503,7 @@ async function checkDeadlines(app) {
   } });
   const first = await request("Monday report");
   const second = await request("Weekly planning");
-  await page.goto(origin + "/connection?view=approvals");
+  await page.goto(origin + "/approvals");
   const row = name => page.getByRole("link", { name });
   await row(/Weekly planning/).waitFor();
   assert.match(await row(/Monday report/).innerText(), new RegExp(first.request_id.slice(0, 8)));
@@ -521,7 +521,7 @@ async function checkDeadlines(app) {
     { headers: { origin }, data: { approve: true } });
   assert.equal(refused.status(), 404);
   setExpiry(first, Date.now() + 15_000);
-  await page.goto(origin + "/connection?view=approvals");
+  await page.goto(origin + "/approvals");
   await row(/Monday report/).waitFor();
   assert.equal(await row(/Weekly planning/).count(), 0);
   setExpiry(first, 0);

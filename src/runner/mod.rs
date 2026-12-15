@@ -21,11 +21,14 @@ use std::{
     future::Future,
     io,
     os::unix::net::UnixListener,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tokio::{
     io::AsyncReadExt,
@@ -51,14 +54,20 @@ pub const SDK_SOURCES: &[(&str, &[u8])] = &[
     ),
     ("openapi.ts", include_bytes!("../../sdk/src/openapi.ts")),
     ("graphql.ts", include_bytes!("../../sdk/src/graphql.ts")),
+    ("mcp.ts", include_bytes!("../../sdk/src/mcp.ts")),
 ];
 const BUNDLE_LIMIT: usize = 16 * 1024 * 1024;
-const MAX_SANDBOXES: usize = 2;
-const MAX_CALLERS: usize = 8;
-const REPLY_LIMIT: usize = 2 * 1024 * 1024;
-const INVOCATION_LIMIT: Duration = Duration::from_secs(8);
-const WEBHOOK_LIMIT: Duration = Duration::from_secs(45);
+const MAX_WARM_WORKERS: usize = 8;
+const IDLE_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_SANDBOXES: usize = 16;
+const MAX_CALLERS: usize = 32;
+const REPLY_LIMIT: usize = 48 * 1024 * 1024;
+const INVOCATION_INPUT_LIMIT: usize = 4 * 1024 * 1024;
+const INVOCATION_LIMIT: Duration = Duration::from_secs(60);
+const WEBHOOK_LIMIT: Duration = Duration::from_secs(60);
 const COMPILE_LIMIT: Duration = Duration::from_secs(20);
+const LEASE_HEADER: &str = "x-runtap-lease";
+const COMPLETE_HEADER: &str = "x-runtap-complete";
 
 pub type Result<T> = std::result::Result<T, RunnerError>;
 
@@ -126,12 +135,84 @@ pub enum Destination {
     },
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FetchBody {
+    Text(String),
+    Base64(String),
+}
+
+impl FetchBody {
+    pub fn into_bytes(self) -> std::result::Result<Vec<u8>, base64::DecodeError> {
+        match self {
+            Self::Text(text) => Ok(text.into_bytes()),
+            Self::Base64(encoded) => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                STANDARD.decode(encoded.as_bytes())
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for FetchBody {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Text(value) | Self::Base64(value) => value.as_str(),
+        }
+    }
+}
+
+impl From<&str> for FetchBody {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<String> for FetchBody {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+#[derive(Debug)]
 pub struct FetchOptions {
     pub method: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
-    pub body: Option<String>,
+    pub body: Option<FetchBody>,
+}
+
+impl<'de> Deserialize<'de> for FetchOptions {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawFetchOptions {
+            method: Option<String>,
+            headers: Option<BTreeMap<String, String>>,
+            body: Option<String>,
+            #[serde(alias = "bodyBase64")]
+            body_base64: Option<String>,
+        }
+        let raw = RawFetchOptions::deserialize(deserializer)?;
+        let body = match (raw.body, raw.body_base64) {
+            (Some(_), Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    "specify either body or body_base64, not both",
+                ));
+            }
+            (Some(text), None) => Some(FetchBody::Text(text)),
+            (None, Some(encoded)) => Some(FetchBody::Base64(encoded)),
+            (None, None) => None,
+        };
+        Ok(Self {
+            method: raw.method,
+            headers: raw.headers,
+            body,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +225,42 @@ pub enum CapabilityRequest {
     SqlQuery {
         statement: String,
         params: Vec<Value>,
+    },
+    SqlTransaction {
+        operations: Vec<crate::apps::query::SqlOp>,
+    },
+    FilePut {
+        path: String,
+        base64: String,
+        #[serde(default, alias = "contentType")]
+        content_type: Option<String>,
+    },
+    FileGet {
+        path: String,
+    },
+    FileDelete {
+        path: String,
+    },
+    FileList {
+        #[serde(default)]
+        prefix: Option<String>,
+    },
+    CacheGet {
+        scope: String,
+        key: String,
+    },
+    CacheSet {
+        scope: String,
+        key: String,
+        value: Value,
+        #[serde(alias = "freshMs")]
+        fresh_ms: u64,
+        #[serde(default, alias = "staleMs")]
+        stale_ms: u64,
+    },
+    CacheDelete {
+        scope: String,
+        key: String,
     },
     Emit {
         name: String,
@@ -204,6 +321,17 @@ pub trait Capabilities: Send + Sync {
     fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_>;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllowedRequest {
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSlot {
@@ -213,12 +341,30 @@ pub struct AccountSlot {
     pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) authorization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fields: Option<BTreeMap<String, crate::access::auth_placement::AccountField>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) placement: Option<crate::access::auth_placement::AuthPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guide: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub many: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub health: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) oauth: Option<crate::access::OAuthAccount>,
+    #[serde(
+        default,
+        rename = "allowedRequests",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) allowed_requests: Vec<AllowedRequest>,
+    #[serde(
+        default,
+        rename = "healthPath",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) health_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
 }
@@ -238,6 +384,11 @@ impl AccountSlot {
     pub(crate) fn provider(&self) -> &str {
         self.provider.as_deref().unwrap_or(&self.origin)
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_provider_for_test(&mut self, provider: String) {
+        self.provider = Some(provider);
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -247,6 +398,8 @@ pub struct ToolDefinition {
     pub network: Option<ToolNetwork>,
     pub name: String,
     pub input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<bool>,
@@ -373,6 +526,12 @@ impl ToolDefinition {
             .is_none_or(|net| net.accounts.iter().any(|slot| slot == name))
     }
 
+    pub(crate) fn required_accounts(&self) -> &[String] {
+        self.network
+            .as_ref()
+            .map_or(&[], |net| net.accounts.as_slice())
+    }
+
     pub(crate) fn origins<'a>(&'a self, manifest: &'a Manifest) -> &'a [String] {
         self.network
             .as_ref()
@@ -436,14 +595,238 @@ impl WorkerdBuild {
         })
     }
 
+    pub(crate) fn from_built(artifact: Vec<u8>, manifest: Manifest) -> Self {
+        Self {
+            artifact: Cow::Owned(artifact),
+            manifest: Arc::new(manifest),
+        }
+    }
+
     pub(crate) fn manifest(&self) -> &Arc<Manifest> {
         &self.manifest
+    }
+}
+
+struct WarmWorker {
+    digest: [u8; 32],
+    child: tokio::sync::Mutex<tokio::process::Child>,
+    broker: broker::BrokerHub,
+    app_socket: PathBuf,
+    _stage: Scratch,
+    last_used: std::sync::Mutex<Instant>,
+}
+
+impl WarmWorker {
+    fn spawn(programs: &Programs, digest: [u8; 32], artifact: &[u8]) -> Result<Arc<Self>> {
+        let stage = Scratch::new()?;
+        let source = stage.dir("source")?;
+        let ipc = stage.dir("ipc")?;
+        fs::write(source.join("worker.mjs"), artifact)?;
+        fs::write(
+            source.join("runtime.capnp"),
+            include_bytes!("runtime.capnp").as_slice(),
+        )?;
+        let broker_socket = ipc.join("broker.sock");
+        let broker = broker::BrokerHub::start(&broker_socket)?;
+        let app_socket = ipc.join("app.sock");
+        let listener = UnixListener::bind(&app_socket)?;
+
+        let mut command = process::command(&programs.workerd, &source, Some(&ipc))?;
+        let listener_fd = process::pass_listener(&mut command, listener);
+        command
+            .args(["serve", "runtime.capnp", "--socket-fd"])
+            .arg(format!("app={listener_fd}"))
+            .arg("-e")
+            .arg(format!("broker=unix:{}", broker_socket.display()));
+        let child = process::spawn(command)?;
+        Ok(Arc::new(Self {
+            digest,
+            child: tokio::sync::Mutex::new(child),
+            broker,
+            app_socket,
+            _stage: stage,
+            last_used: std::sync::Mutex::new(Instant::now()),
+        }))
+    }
+
+    fn is_alive(&self) -> bool {
+        match self.child.try_lock() {
+            Ok(mut child) => matches!(child.try_wait(), Ok(None)),
+            Err(_) => true,
+        }
+    }
+
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_used.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        self.last_used
+            .lock()
+            .map(|last| last.elapsed())
+            .unwrap_or(Duration::ZERO)
+    }
+
+    async fn shutdown(&self) {
+        self.broker.cancel_all();
+        let mut child = self.child.lock().await;
+        process::stop(&mut child).await;
+    }
+}
+
+struct WorkerCheckout(Option<Arc<WarmWorker>>);
+
+impl WorkerCheckout {
+    fn worker(&self) -> &Arc<WarmWorker> {
+        self.0.as_ref().expect("worker checked out")
+    }
+
+    fn into_worker(mut self) -> Arc<WarmWorker> {
+        self.0.take().expect("worker checked out")
+    }
+}
+
+impl Drop for WorkerCheckout {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            worker.broker.cancel_all();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    worker.shutdown().await;
+                });
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct PoolState {
+    idle: Vec<Arc<WarmWorker>>,
+}
+
+struct WorkerPool {
+    state: tokio::sync::Mutex<PoolState>,
+    reaper_running: AtomicBool,
+}
+
+impl WorkerPool {
+    fn new() -> Self {
+        Self {
+            state: tokio::sync::Mutex::new(PoolState::default()),
+            reaper_running: AtomicBool::new(false),
+        }
+    }
+
+    async fn checkout(
+        self: &Arc<Self>,
+        programs: &Programs,
+        digest: [u8; 32],
+        artifact: &[u8],
+    ) -> Result<(WorkerCheckout, bool)> {
+        let mut evicted = Vec::new();
+        let (worker, reused) = {
+            let mut state = self.state.lock().await;
+            let mut kept = Vec::with_capacity(state.idle.len());
+            for worker in state.idle.drain(..) {
+                if !worker.is_alive() || worker.idle_elapsed() >= IDLE_TTL {
+                    evicted.push(worker);
+                } else {
+                    kept.push(worker);
+                }
+            }
+            state.idle = kept;
+
+            if let Some(pos) = state.idle.iter().rposition(|w| w.digest == digest) {
+                let worker = state.idle.remove(pos);
+                worker.touch();
+                (worker, true)
+            } else {
+                let worker = WarmWorker::spawn(programs, digest, artifact)?;
+                (worker, false)
+            }
+        };
+
+        let checkout = WorkerCheckout(Some(worker));
+        for stale in evicted {
+            stale.shutdown().await;
+        }
+        self.ensure_reaper();
+        Ok((checkout, reused))
+    }
+
+    async fn checkin(self: &Arc<Self>, worker: Arc<WarmWorker>) {
+        worker.touch();
+        let (evicted, parked) = {
+            let mut state = self.state.lock().await;
+            let mut evicted = Vec::new();
+            let mut parked = false;
+            if !worker.is_alive() {
+                evicted.push(worker);
+            } else {
+                state.idle.push(worker);
+                parked = true;
+                while state.idle.len() > MAX_WARM_WORKERS {
+                    evicted.push(state.idle.remove(0));
+                }
+            }
+            (evicted, parked)
+        };
+        for old in evicted {
+            old.shutdown().await;
+        }
+        if parked {
+            self.ensure_reaper();
+        }
+    }
+
+    fn ensure_reaper(self: &Arc<Self>) {
+        if self.reaper_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(pool) = weak.upgrade() else {
+                    return;
+                };
+                let (evicted, empty) = {
+                    let mut state = pool.state.lock().await;
+                    let mut evicted = Vec::new();
+                    let mut kept = Vec::with_capacity(state.idle.len());
+                    for worker in state.idle.drain(..) {
+                        if !worker.is_alive() || worker.idle_elapsed() >= IDLE_TTL {
+                            evicted.push(worker);
+                        } else {
+                            kept.push(worker);
+                        }
+                    }
+                    state.idle = kept;
+                    let empty = state.idle.is_empty();
+                    if empty {
+                        pool.reaper_running.store(false, Ordering::Release);
+                    }
+                    (evicted, empty)
+                };
+                for worker in evicted {
+                    worker.shutdown().await;
+                }
+                if empty {
+                    return;
+                }
+            }
+        });
     }
 }
 
 #[derive(Clone)]
 pub struct Runner {
     programs: Arc<Programs>,
+    pool: Arc<WorkerPool>,
     slots: Arc<Semaphore>,
     callers: Arc<Semaphore>,
 }
@@ -458,6 +841,7 @@ impl Runner {
     pub fn open(asset_directory: &Path, profile_directory: &Path) -> Result<Self> {
         Ok(Self {
             programs: Arc::new(Programs::open(asset_directory, profile_directory)?),
+            pool: Arc::new(WorkerPool::new()),
             slots: Arc::new(Semaphore::new(MAX_SANDBOXES)),
             callers: Arc::new(Semaphore::new(MAX_CALLERS)),
         })
@@ -688,7 +1072,6 @@ impl Admission {
         let authority = if let Some((caller, capabilities)) = authority {
             let lease = process::random_id()?;
             command["caller"] = json!(caller);
-            command["lease"] = json!(lease);
             Some(broker::Authority::new(
                 lease,
                 caller,
@@ -725,7 +1108,7 @@ impl Admission {
             }
         };
         self.runner
-            .run_worker(artifact, None, command, authority, deadline)
+            .run_pooled(artifact, command, authority, deadline)
             .await
     }
 }
@@ -739,70 +1122,36 @@ impl Runner {
         deadline: impl Future<Output = ()> + Send,
     ) -> Result<Value> {
         let lease = process::random_id()?;
-        let command = json!({"lease":lease, "tools":tools});
-        self.run_worker(
-            include_bytes!("program.mjs"),
-            Some(script),
-            command,
-            Some(broker::Authority::program(lease, capabilities)),
-            deadline,
-        )
-        .await
-    }
-
-    async fn run_worker(
-        &self,
-        artifact: &[u8],
-        program: Option<&str>,
-        command: Value,
-        authority: Option<broker::Authority>,
-        deadline: impl Future<Output = ()> + Send,
-    ) -> Result<Value> {
-        if artifact.is_empty() || artifact.len() > BUNDLE_LIMIT {
-            return Err(RunnerError::Invalid("bundled app size"));
-        }
+        let command = json!({"tools": tools});
         let body = serde_json::to_vec(&command).map_err(|_| RunnerError::Protocol)?;
-        let tool_call = command["operation"] == "call";
-        let webhook = command["operation"] == "webhook";
-        let limit = if command["operation"] == "workflow" || webhook {
-            REPLY_LIMIT
-        } else {
-            broker::REQUEST_LIMIT
-        };
-        if body.len() > limit {
+        if body.len() > broker::REQUEST_LIMIT {
             return Err(RunnerError::Invalid("invocation size"));
         }
 
         let stage = Scratch::new()?;
         let source = stage.dir("source")?;
         let ipc = stage.dir("ipc")?;
-        fs::write(source.join("worker.mjs"), artifact)?;
-        let config = match program {
-            Some(script) => {
-                fs::write(
-                    source.join("source.mjs"),
-                    format!("export default async function (tools) {{\n{script}\n}}"),
-                )?;
-                include_bytes!("program.capnp").as_slice()
-            }
-            None => include_bytes!("runtime.capnp").as_slice(),
-        };
-        fs::write(source.join("runtime.capnp"), config)?;
+        fs::write(source.join("worker.mjs"), include_bytes!("program.mjs"))?;
+        fs::write(
+            source.join("source.mjs"),
+            format!("export default async function (tools) {{\n{script}\n}}"),
+        )?;
+        fs::write(
+            source.join("runtime.capnp"),
+            include_bytes!("program.capnp").as_slice(),
+        )?;
         let broker_socket = ipc.join("broker.sock");
-        let _broker = if let Some(authority) = authority {
-            Some(broker::Server::start(&broker_socket, authority)?)
-        } else {
-            None
-        };
+        let broker = broker::BrokerHub::start(&broker_socket)?;
+        let lease_token = lease.clone();
+        let _lease_guard = broker.register(broker::Authority::program(lease, capabilities));
         let app_socket = ipc.join("app.sock");
         let listener = UnixListener::bind(&app_socket)?;
         let channel = UnixStream::connect(&app_socket).await?;
         fs::remove_file(&app_socket)?;
+
         let mut command = process::command(&self.programs.workerd, &source, Some(&ipc))?;
         #[cfg(target_os = "linux")]
-        if program.is_some() {
-            process::limit_program_memory(&mut command);
-        }
+        process::limit_program_memory(&mut command);
         let listener_fd = process::pass_listener(&mut command, listener);
         command
             .args(["serve", "runtime.capnp", "--socket-fd"])
@@ -811,50 +1160,13 @@ impl Runner {
             .arg(format!("broker=unix:{}", broker_socket.display()));
         let mut child = process::spawn(command)?;
         let process_id = child.id();
-        let exchange = async {
-            let (mut client, connection) = http1::handshake(TokioIo::new(channel))
-                .await
-                .map_err(|_| RunnerError::Protocol)?;
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
-            let invocation = Request::post("/run")
-                .header(header::HOST, "runtap.worker.internal")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(body)))
-                .map_err(|_| RunnerError::Protocol)?;
-            let response = client
-                .send_request(invocation)
-                .await
-                .map_err(|_| RunnerError::Protocol)?;
-            let retry = response.headers().get("runtap-retry");
-            match response.status().as_u16() {
-                200 => {}
-                status @ (400 | 403 | 404 | 429) => return Err(RunnerError::Provider(status)),
-                502 if tool_call && retry.is_some_and(|value| value == "never") => {
-                    return Err(RunnerError::NonRetryable);
-                }
-                _ => return Err(RunnerError::InvocationFailed),
-            }
-            let bytes = Limited::new(response.into_body(), REPLY_LIMIT)
-                .collect()
-                .await
-                .map_err(|_| RunnerError::Protocol)?
-                .to_bytes();
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Reply {
-                value: Value,
-            }
-            serde_json::from_slice::<Reply>(&bytes)
-                .map(|reply| reply.value)
-                .map_err(|_| RunnerError::Protocol)
-        };
+
         let result = tokio::select! {
             _ = deadline => Err(RunnerError::Deadline),
-            _ = process::program_memory_budget(process_id), if program.is_some() => Err(RunnerError::ProgramMemory),
-            result = exchange => result,
+            _ = process::program_memory_budget(process_id) => Err(RunnerError::ProgramMemory),
+            result = send_invocation(channel, body, Some(&lease_token), false) => result,
         };
+        drop(_lease_guard);
         let stopped = if matches!(result, Err(RunnerError::Protocol)) {
             timeout(Duration::from_millis(100), child.wait())
                 .await
@@ -869,6 +1181,143 @@ impl Runner {
             None => result,
         }
     }
+
+    async fn run_pooled(
+        &self,
+        artifact: &[u8],
+        command: Value,
+        authority: Option<broker::Authority>,
+        deadline: impl Future<Output = ()> + Send,
+    ) -> Result<Value> {
+        if artifact.is_empty() || artifact.len() > BUNDLE_LIMIT {
+            return Err(RunnerError::Invalid("bundled app size"));
+        }
+        let body = serde_json::to_vec(&command).map_err(|_| RunnerError::Protocol)?;
+        let tool_call = command["operation"] == "call";
+        let webhook = command["operation"] == "webhook";
+        let limit = if command["operation"] == "workflow" || webhook {
+            REPLY_LIMIT
+        } else {
+            INVOCATION_INPUT_LIMIT
+        };
+        if body.len() > limit {
+            return Err(RunnerError::Invalid("invocation size"));
+        }
+
+        let digest: [u8; 32] = Sha256::digest(artifact).into();
+        let (mut checkout, reused) = self.pool.checkout(&self.programs, digest, artifact).await?;
+        let channel = match UnixStream::connect(&checkout.worker().app_socket).await {
+            Ok(stream) => stream,
+            Err(_) if reused => {
+                let stale = checkout.into_worker();
+                stale.shutdown().await;
+                let (fresh, _) = self.pool.checkout(&self.programs, digest, artifact).await?;
+                checkout = fresh;
+                UnixStream::connect(&checkout.worker().app_socket).await?
+            }
+            Err(error) => {
+                let dead = checkout.into_worker();
+                dead.shutdown().await;
+                return Err(error.into());
+            }
+        };
+
+        let lease_token = authority.as_ref().map(|a| a.lease().to_owned());
+        let lease_guard = authority.map(|auth| checkout.worker().broker.register(auth));
+
+        let result = tokio::select! {
+            _ = deadline => Err(RunnerError::Deadline),
+            result = send_invocation(channel, body, lease_token.as_deref(), tool_call) => result,
+        };
+        drop(lease_guard);
+
+        let poison = matches!(
+            result,
+            Err(RunnerError::Deadline
+                | RunnerError::Protocol
+                | RunnerError::Io(_)
+                | RunnerError::WorkerStopped(_))
+        );
+        if poison {
+            let bad = checkout.into_worker();
+            let stopped = if matches!(result, Err(RunnerError::Protocol)) {
+                let mut child = bad.child.lock().await;
+                timeout(Duration::from_millis(100), child.wait())
+                    .await
+                    .ok()
+                    .and_then(std::result::Result::ok)
+            } else {
+                None
+            };
+            bad.shutdown().await;
+            if let Some(status) = stopped {
+                return Err(RunnerError::WorkerStopped(process::exit_detail(status)));
+            }
+        } else {
+            self.pool.checkin(checkout.into_worker()).await;
+        }
+        result
+    }
+}
+
+async fn send_invocation(
+    channel: UnixStream,
+    body: Vec<u8>,
+    lease: Option<&str>,
+    tool_call: bool,
+) -> Result<Value> {
+    let (mut client, connection) = http1::handshake(TokioIo::new(channel))
+        .await
+        .map_err(|_| RunnerError::Protocol)?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let mut request = Request::post("/run")
+        .header(header::HOST, "runtap.worker.internal")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(lease) = lease {
+        request = request.header(LEASE_HEADER, lease);
+    }
+    let invocation = request
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|_| RunnerError::Protocol)?;
+    let response = client
+        .send_request(invocation)
+        .await
+        .map_err(|_| RunnerError::Protocol)?;
+    if response
+        .headers()
+        .get(COMPLETE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        != Some("1")
+    {
+        return Err(RunnerError::Protocol);
+    }
+    let retry = response.headers().get("runtap-retry");
+    match response.status().as_u16() {
+        200 => {}
+        status @ (400 | 403 | 404 | 429) => return Err(RunnerError::Provider(status)),
+        502 if tool_call && retry.is_some_and(|value| value == "never") => {
+            return Err(RunnerError::NonRetryable);
+        }
+        _ => return Err(RunnerError::InvocationFailed),
+    }
+    let bytes = Limited::new(response.into_body(), REPLY_LIMIT)
+        .collect()
+        .await
+        .map_err(|_| RunnerError::Protocol)?
+        .to_bytes();
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        complete: bool,
+        value: Value,
+    }
+    let reply = serde_json::from_slice::<Reply>(&bytes).map_err(|_| RunnerError::Protocol)?;
+    if !reply.complete {
+        return Err(RunnerError::Protocol);
+    }
+    Ok(reply.value)
 }
 
 fn write_files(files: &[SourceFile], dir: &Path) -> Result<()> {
@@ -975,14 +1424,37 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
                         && purpose.chars().count() <= 96
                         && !purpose.chars().any(char::is_control)
                 })
-                && match account.authorization.as_deref() {
-                    None | Some("Bearer") => true,
-                    Some("Bot") => account.oauth.is_none(),
-                    Some(scheme) => {
-                        account.oauth.is_none()
-                            && scheme.strip_prefix("path:").is_some_and(valid_path_prefix)
-                    }
-                }
+                && !(account.authorization.is_some() && account.placement.is_some())
+                && account.authorization.as_deref().is_none_or(|scheme| {
+                    crate::apps::manifest::validate_authorization(scheme, account.oauth.is_some())
+                        .is_ok()
+                })
+                && account.fields.as_ref().is_none_or(|fields| {
+                    crate::apps::manifest::validate_account_fields(fields).is_ok()
+                })
+                && account.placement.as_ref().is_none_or(|placement| {
+                    crate::apps::manifest::validate_placement(
+                        placement,
+                        account.fields.as_ref(),
+                        account.oauth.is_some(),
+                    )
+                    .is_ok()
+                })
+                && account
+                    .guide
+                    .as_deref()
+                    .is_none_or(|guide| crate::apps::manifest::validate_guide(guide).is_ok())
+                && account.allowed_requests.len() <= 64
+                && account.allowed_requests.iter().all(valid_allowed_request)
+                && account
+                    .health_path
+                    .as_deref()
+                    .is_none_or(valid_request_path_exact)
+        })
+        || !manifest.tools.iter().all(|tool| {
+            tool.output
+                .as_ref()
+                .is_none_or(|schema| crate::apps::manifest::validate_tool_output(schema).is_ok())
         })
         || !manifest
             .public_origins
@@ -1000,6 +1472,34 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_request_path_base(path: &str, allow_wildcard: bool) -> bool {
+    if !path.starts_with('/')
+        || path.len() > 256
+        || path.contains(['?', '#'])
+        || path.chars().any(char::is_control)
+    {
+        return false;
+    }
+    path.split('/').all(|seg| {
+        seg != "." && seg != ".." && (!seg.contains('*') || (allow_wildcard && seg == "*"))
+    })
+}
+
+fn valid_request_path_exact(path: &str) -> bool {
+    valid_request_path_base(path, false)
+}
+
+fn valid_allowed_request(rule: &AllowedRequest) -> bool {
+    matches!(
+        rule.method.as_str(),
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+    ) && valid_request_path_base(&rule.path, true)
+        && rule
+            .content_type
+            .as_deref()
+            .is_none_or(|ct| !ct.is_empty() && ct.len() <= 128 && !ct.chars().any(char::is_control))
 }
 
 #[cfg(test)]
@@ -1113,5 +1613,58 @@ mod tool_network_tests {
         let scoped = invalid.tools[0].network.as_mut().unwrap();
         scoped.public_origins.push("https://private.example".into());
         assert!(validate_manifest(&invalid).is_err());
+    }
+
+    #[tokio::test]
+    async fn completion_framing_rejects_missing_header_or_truncated_reply() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn respond_raw(raw: &'static [u8]) -> Result<Value> {
+            let (mut server, client) = tokio::net::UnixStream::pair().unwrap();
+            let server_task = tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = server.read(&mut buf).await;
+                let _ = server.write_all(raw).await;
+                let _ = server.shutdown().await;
+            });
+            let outcome = send_invocation(client, b"{}".to_vec(), Some("lease-1"), true).await;
+            let _ = server_task.await;
+            outcome
+        }
+
+        // Valid framed reply passes
+        let ok = respond_raw(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Runtap-Complete: 1\r\nContent-Length: 29\r\n\r\n{\"complete\":true,\"value\":123}",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok, json!(123));
+
+        // Missing X-Runtap-Complete header rejected as Protocol
+        assert!(matches!(
+            respond_raw(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 29\r\n\r\n{\"complete\":true,\"value\":123}"
+            )
+            .await,
+            Err(RunnerError::Protocol)
+        ));
+
+        // Truncated JSON body rejected as Protocol
+        assert!(matches!(
+            respond_raw(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Runtap-Complete: 1\r\nContent-Length: 29\r\n\r\n{\"complete\":true,\"val"
+            )
+            .await,
+            Err(RunnerError::Protocol)
+        ));
+
+        // complete: false rejected as Protocol
+        assert!(matches!(
+            respond_raw(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Runtap-Complete: 1\r\nContent-Length: 30\r\n\r\n{\"complete\":false,\"value\":123}"
+            )
+            .await,
+            Err(RunnerError::Protocol)
+        ));
     }
 }

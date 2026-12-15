@@ -92,12 +92,12 @@ try {
   assert.equal(sessionCookie.sameSite, "Strict");
   const isPending = cookie => cookie.name.startsWith("__Host-runtap-sso");
   assert.ok(!cookies.some(isPending));
-  await call("Page.navigate", { url: `${origin}/connection` });
+  await call("Page.navigate", { url: `${origin}/agents` });
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await signOut();
 
   const approval = "a".repeat(64);
-  await signIn(`/connection?approval=${approval}`);
+  await signIn(`/approvals?approval=${approval}`);
   await until(() => evaluate(`document.activeElement.id === "approval-${approval}" && document.activeElement.innerText.includes("company-ledger.record")`), "Sign-in did not focus the requested approval");
   await signOut();
 

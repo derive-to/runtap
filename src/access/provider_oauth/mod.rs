@@ -1,7 +1,7 @@
+mod bot;
 mod custom;
 mod request;
 pub(super) mod server;
-mod slack;
 mod token;
 pub(super) mod web;
 
@@ -39,7 +39,7 @@ enum Error {
     ConfigurationChanged,
     EndpointsChanged,
     UnexpectedPermissions,
-    UnexpectedSlackPermissions,
+    UnexpectedBotPermissions,
     Rejected,
     Unavailable,
     Busy,

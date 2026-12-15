@@ -39,7 +39,7 @@
     ...(overview ? [["access", "Overview"]] as const : []),
     ...(app.active ? [["tools", "Tools"], ["runs", "Runs"]] as const : []),
     ...(access && !overview ? [["access", "Access"]] as const : []),
-    ...(app.editable ? [["deployments", "Deployments"], ["settings", "Settings"]] as const : []),
+    ...(app.editable ? [["source", "Source"], ["deployments", "Deployments"], ["settings", "Settings"]] as const : []),
   ]);
   const pane = $derived(resolving && app.integration && !app.owned && !requestedPane ? undefined :
     sections.some(([id]) => id === requestedPane) ? requestedPane :
@@ -123,10 +123,10 @@
         </NativeSelect>
       {/if}
     </div>
-    {#if !app.integration || !app.active}<Badge variant="secondary"><span class={["size-1.5 rounded-full", app.active ? "bg-emerald-600" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
+    {#if !app.integration || !app.active}<Badge variant={app.active ? "success" : "secondary"}><span class={["size-1.5 rounded-full", app.active ? "bg-success" : "bg-muted-foreground"]}></span>{app.active ? "Active" : "Draft"}</Badge>{/if}
     {#if app.active && !session.user?.restoring && (!handoff || app.page)}
       <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:has-[#open-app-page]:w-full max-sm:has-[#open-app-page]:[&>a]:flex-1 max-sm:[&>a]:px-2">
-        {#if !handoff}<Button variant="outline" href={"/connection?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
+        {#if !handoff}<Button variant="outline" href={"/agents?app=" + encodeURIComponent(app.id)}><Cable size={16}/>Connect agent</Button>{/if}
         {#if app.page}
           <Button id="open-app-page" href={appPageUrl(app.id)}>Open app page <ArrowUpRight size={15}/></Button>
         {/if}
@@ -200,6 +200,12 @@
       {:else if !loadError}
         <LoadingRows label="Loading accounts…"/>
       {/if}
+    {/await}
+  {:else if pane === "source"}
+    {#await import("./Source.svelte")}
+      <LoadingRows label="Loading source…"/>
+    {:then { default: Source }}
+      <Source {app} onError={failure} />
     {/await}
   {:else if pane === "deployments"}
     {#await import("./Deployments.svelte")}

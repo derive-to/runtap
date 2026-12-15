@@ -18,6 +18,7 @@ use crate::{
 use super::{
     Account, AccountError, AppRole, Principal, Slot, SlotScope,
     accounts::{LinkChange, bot::BotEdit},
+    auth_placement::{AccountField, AccountSecret, AuthPlacement},
 };
 
 pub(crate) fn routes() -> Router<HostState> {
@@ -66,7 +67,8 @@ async fn list(
 struct Add {
     origin: String,
     label: String,
-    token: String,
+    token: Option<String>,
+    fields: Option<BTreeMap<String, String>>,
     path_prefix: Option<String>,
 }
 
@@ -75,22 +77,13 @@ async fn add(
     actor: Principal,
     Json(input): Json<Add>,
 ) -> Reply<(StatusCode, Json<Account>)> {
-    let token = Zeroizing::new(input.token);
-    check_bearer(&token)?;
     let url = Url::parse(&input.origin).map_err(|_| bad_origin())?;
     if url.scheme() != "https" || url.origin().ascii_serialization() != input.origin {
         return Err(bad_origin());
     }
+    let path_token = input.path_prefix.is_some();
     let provider = match input.path_prefix {
-        Some(prefix) if valid_path_prefix(&prefix) => {
-            if !valid_path_token(&token) {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "Enter a valid URL path token.",
-                ));
-            }
-            format!("{}#path:{prefix}", input.origin)
-        }
+        Some(prefix) if valid_path_prefix(&prefix) => format!("{}#path:{prefix}", input.origin),
         Some(_) => {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
@@ -99,17 +92,19 @@ async fn add(
         }
         None => input.origin,
     };
-    let account =
-        state
-            .accounts
-            .create_account(&actor, &provider, &input.label, token.as_bytes())?;
+    let secret = encode_secret(input.token, input.fields, None, path_token, None)?;
+    let account = state
+        .accounts
+        .create_account(&actor, &provider, &input.label, &secret)?;
     Ok((StatusCode::CREATED, Json(account)))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Update {
     label: Option<String>,
     token: Option<String>,
+    fields: Option<BTreeMap<String, String>>,
 }
 
 async fn update(
@@ -118,12 +113,15 @@ async fn update(
     Path(id): Path<String>,
     Json(input): Json<Update>,
 ) -> Reply<StatusCode> {
-    let token = input.token.map(Zeroizing::new);
-    match (input.label, token) {
-        (Some(label), None) => state.accounts.rename(&actor, &id, &label)?,
-        (None, Some(token)) => {
-            check_bearer(&token)?;
-            state.accounts.reconnect(&actor, &id, token.as_bytes())?;
+    match (input.label, input.token, input.fields) {
+        (Some(label), None, None) => state.accounts.rename(&actor, &id, &label)?,
+        (None, Some(token), None) => {
+            let secret = encode_secret(Some(token), None, None, false, None)?;
+            state.accounts.reconnect(&actor, &id, &secret)?;
+        }
+        (None, None, Some(fields)) => {
+            let secret = encode_secret(None, Some(fields), None, false, None)?;
+            state.accounts.reconnect(&actor, &id, &secret)?;
         }
         _ => {
             return Err(ApiError(
@@ -184,7 +182,8 @@ async fn remove(
 #[serde(deny_unknown_fields)]
 struct Connect {
     label: String,
-    token: String,
+    token: Option<String>,
+    fields: Option<BTreeMap<String, String>>,
     version: String,
 }
 
@@ -194,27 +193,33 @@ async fn connect(
     Path((id, slot)): Path<(String, String)>,
     Json(input): Json<Connect>,
 ) -> Reply<(StatusCode, Json<Account>)> {
-    let token = Zeroizing::new(input.token);
-    check_bearer(&token)?;
     let _change = state.lock_app_lifecycle(&id).await;
     let (version, declaration) = account_slot(&state, &actor, &id, &slot)?;
     if version != input.version {
         return Err(crate::apps::StoreError::StaleVersion.into());
     }
-    if declaration.oauth.is_some()
-        || declaration.provider() != declaration.origin
-        || !matches!(declaration.authorization.as_deref(), None | Some("Bearer"))
-    {
+    if declaration.oauth.is_some() || declaration.provider() != declaration.origin {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Open account setup to choose a sign-in method.",
         ));
     }
+    let path_field = match &declaration.placement {
+        Some(AuthPlacement::Path { field, .. }) => Some(field.as_str()),
+        _ => None,
+    };
+    let secret = encode_secret(
+        input.token,
+        input.fields,
+        declaration.fields.as_ref(),
+        false,
+        path_field,
+    )?;
     let target = slot_for(&slot, &declaration);
     let account = state.apps.pin_versions([(id.clone(), version)], || {
         state
             .accounts
-            .connect_token(&id, &actor, &target, &input.label, token.as_bytes())
+            .connect_token(&id, &actor, &target, &input.label, &secret)
             .map_err(link_error)
     })??;
     tokio::spawn(crate::jobs::managed_hooks::web::after_link(
@@ -512,6 +517,114 @@ async fn share(
         .ok_or_else(ApiError::not_found)?;
     state.accounts.set_role(&id, &actor, &member, input.role)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn encode_secret(
+    token: Option<String>,
+    fields: Option<BTreeMap<String, String>>,
+    declared: Option<&BTreeMap<String, AccountField>>,
+    path_token: bool,
+    path_field: Option<&str>,
+) -> Reply<Zeroizing<Vec<u8>>> {
+    match (token, fields) {
+        (Some(token), None) => {
+            if declared.is_some() {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Enter the credential fields required by this account slot.",
+                ));
+            }
+            let token = Zeroizing::new(token);
+            check_bearer(&token)?;
+            if path_token && !valid_path_token(&token) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Enter a valid URL path token.",
+                ));
+            }
+            Ok(Zeroizing::new(token.as_bytes().to_vec()))
+        }
+        (None, Some(fields)) => {
+            if fields.is_empty() || fields.len() > 16 {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Enter between 1 and 16 credential fields.",
+                ));
+            }
+            for (name, value) in &fields {
+                if name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "Enter valid credential field names.",
+                    ));
+                }
+                if value.len() > 8192 || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "Enter valid credential field values.",
+                    ));
+                }
+            }
+            if let Some(schema) = declared {
+                for key in fields.keys() {
+                    if !schema.contains_key(key) {
+                        return Err(ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "Credential includes an undeclared field.",
+                        ));
+                    }
+                }
+                for (name, spec) in schema {
+                    if spec.required
+                        && fields
+                            .get(name)
+                            .map(|v| v.as_str())
+                            .unwrap_or("")
+                            .is_empty()
+                    {
+                        return Err(ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "Fill in all required credential fields.",
+                        ));
+                    }
+                }
+            } else if fields.values().all(String::is_empty) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Enter at least one non-empty credential field.",
+                ));
+            }
+            if let Some(field) = path_field {
+                let value = fields.get(field).map(|v| v.as_str()).unwrap_or("");
+                if !valid_path_token(value) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "Enter a valid URL path token.",
+                    ));
+                }
+            } else if path_token {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "URL path token accounts require a single path token.",
+                ));
+            }
+            AccountSecret::encode_fields(&fields).map_err(|_| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Enter valid credential field values.",
+                )
+            })
+        }
+        _ => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Provide either an access token or credential fields.",
+        )),
+    }
 }
 
 fn check_bearer(token: &str) -> Reply<()> {

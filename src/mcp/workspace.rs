@@ -24,13 +24,27 @@ use crate::{
 
 pub(super) const REQUEST: &str = "runtap_request";
 pub(super) const STATUS: &str = "runtap_status";
-pub(super) const QUERY: &str = "runtap_query";
 pub(super) const CALL: &str = "runtap_call";
 pub(super) const READ: &str = "runtap_read";
 pub(super) const SEARCH: &str = "runtap_search";
 
 pub(super) fn definitions() -> Vec<Tool> {
-    let call = json!({"tool":{"type":"string"},"input":{"type":"object"},"account":{"type":"string","description":"Personal account ID from the tool's accounts. If several are allowed, use the requested identity or ask. Never guess."}});
+    let call_item = json!({
+        "type":"object",
+        "required":["tool"],
+        "additionalProperties":false,
+        "properties":{
+            "tool":{"type":"string"},
+            "input":{"type":"object"},
+            "account":{"type":"string","description":"Personal account ID from the tool's accounts. If several are allowed, use the requested identity or ask. Never guess."}
+        }
+    });
+    let call = json!({
+        "tool":{"type":"string"},
+        "input":{"type":"object"},
+        "account":{"type":"string","description":"Personal account ID from the tool's accounts. If several are allowed, use the requested identity or ask. Never guess."},
+        "calls":{"type":"array","minItems":1,"maxItems":MAX_BATCH_CALLS,"items":call_item,"description":"Run up to 16 calls concurrently in one round-trip. Omit tool/input/account when using calls."}
+    });
     let describe = |name: &'static str,
                     text: &'static str,
                     properties: Value,
@@ -52,6 +66,7 @@ pub(super) fn definitions() -> Vec<Tool> {
                 "origin":{"type":"string","description":"For app with configuration, supply the service origin."},
                 "section":{"type":"string","description":"SDK title. Omit to list."},
                 "app":{"type":"string"},"tool":{"type":"string","description":"For topic app, omit for a capability and approval overview. Specify one tool only when you need its input schema."},
+                "tools":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"string"},"description":"For topic app, inspect up to 20 tool schemas in one call (bare name or app.tool)."},
                 "files":{"type":"object","additionalProperties":{"type":"string"},"description":"Complete text files for check."},
                 "tests":{"type":"array","maxItems":8,"items":{"type":"object","required":["tool","input"],"properties":{"tool":{"type":"string"},"input":{}}},"description":"Check in order on one disposable database. No accounts or network."}
             }),
@@ -85,21 +100,16 @@ pub(super) fn definitions() -> Vec<Tool> {
             true,
         ),
         describe(
-            QUERY,
-            "Look up data with a granted read-only app.tool.",
-            call.clone(),
-            vec!["tool"],
-            true,
-        ),
-        describe(
             CALL,
-            "Run a granted app.tool write. For reads use runtap_query.",
+            "Run a granted app.tool (read or write) or up to 16 concurrent calls.",
             call,
-            vec!["tool"],
+            vec![],
             false,
         ),
     ]
 }
+
+pub(super) const MAX_BATCH_CALLS: usize = 16;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +118,19 @@ pub(super) struct Call {
     pub account: Option<String>,
     #[serde(default)]
     pub input: JsonObject,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchCall {
+    pub calls: Vec<Call>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum CallRequest {
+    Single(Call),
+    Batch(BatchCall),
 }
 
 const INLINE_TOOL_BYTES: usize = 2048;
@@ -204,7 +227,7 @@ impl Mcp {
     ) -> Result<Value, ErrorData> {
         let workspace = self.workspace(actor)?;
         let hint = match args.get("topic").and_then(Value::as_str) {
-            Some("app") => "Provide app, optionally tool and origin.",
+            Some("app") => "Provide app, optionally tool or tools (up to 20) and origin.",
             Some("check") => {
                 "Provide files as a path-to-text object and optional tests with tool and input."
             }
@@ -665,9 +688,8 @@ fn inline_tools(
                     "Use {REQUEST} with action access, app {app} and tools [\"{name}\"]."
                 ))
             } else {
-                let method = if tool.read_only() { QUERY } else { CALL };
                 json!(format!(
-                    "Use {method} with tool {app}.{name} and input matching tool.input."
+                    "Use {CALL} with tool {app}.{name} and input matching tool.input."
                 ))
             };
         }
@@ -679,8 +701,45 @@ fn inline_tools(
         if fits(&definitions) {
             response["granted_tools"] = json!(definitions);
             response["next"] = json!(format!(
-                "Use granted_tools directly. Call {QUERY} for readOnly tools or {CALL} for writes with tool {app}.<name> and input matching its schema."
+                "Use granted_tools directly. Call {CALL} with tool {app}.<name> and input matching its schema."
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_request_parses_single_and_batch_and_rejects_mixed() {
+        let single: CallRequest =
+            serde_json::from_value(json!({"tool": "mail.list", "input": {"limit": 5}})).unwrap();
+        assert!(matches!(single, CallRequest::Single(c) if c.tool == "mail.list"));
+
+        let batch: CallRequest = serde_json::from_value(json!({
+            "calls": [
+                {"tool": "mail.list", "input": {}},
+                {"tool": "mail.get", "input": {"id": "1"}, "account": "acct-1"}
+            ]
+        }))
+        .unwrap();
+        match batch {
+            CallRequest::Batch(b) => {
+                assert_eq!(b.calls.len(), 2);
+                assert_eq!(b.calls[0].tool, "mail.list");
+                assert_eq!(b.calls[1].account.as_deref(), Some("acct-1"));
+            }
+            _ => panic!("expected batch"),
+        }
+
+        // Mixed tool + calls must be rejected
+        assert!(
+            serde_json::from_value::<CallRequest>(json!({
+                "tool": "mail.list",
+                "calls": [{"tool": "mail.get"}]
+            }))
+            .is_err()
+        );
     }
 }

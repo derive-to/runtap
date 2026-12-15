@@ -1,5 +1,7 @@
+pub mod cache;
 mod copy;
 mod deployment;
+pub mod files;
 pub(crate) mod manifest;
 pub(crate) mod page;
 pub mod query;
@@ -233,6 +235,24 @@ const SCHEMA: &str = "
     ) STRICT;
     CREATE INDEX IF NOT EXISTS __runtap_events_delivery
         ON __runtap_app_events(name,seq);
+    CREATE TABLE IF NOT EXISTS __runtap_app_files (
+        path TEXT PRIMARY KEY NOT NULL,
+        sha256 TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS __runtap_cache (
+        namespace TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value_json TEXT NOT NULL CHECK(json_valid(value_json)),
+        fresh_until INTEGER NOT NULL,
+        stale_until INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        PRIMARY KEY (namespace, key)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS __runtap_cache_expiry
+        ON __runtap_cache(stale_until, fresh_until);
 ";
 
 impl AppStore {
@@ -252,7 +272,19 @@ impl AppStore {
                 Err(error) => return Err(error.into()),
             }
         }
+        match fs::remove_dir_all(self.root.join(format!("{id}.files"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         Ok(())
+    }
+
+    pub(crate) fn files_dir(&self, id: &str) -> Result<PathBuf> {
+        if !valid_app_id(id) {
+            return Err(StoreError::Invalid("app ID"));
+        }
+        Ok(self.root.join(format!("{id}.files")))
     }
 
     pub fn open(profile: impl AsRef<Path>) -> Result<Self> {
@@ -620,7 +652,9 @@ impl AppStore {
         let gate = sql::Gate::install(&mut db)?;
         let tx = db.transaction_with_behavior(behavior)?;
         require_active(&tx, active)?;
-        let result = gate.restricted(&tx, sql::Access::Data, |db| operation(AppData(db)))?;
+        let result = gate.restricted(&tx, sql::Access::Data, |db| {
+            operation(AppData::new(db, Some(&gate)))
+        })?;
         tx.commit()?;
         Ok(result)
     }
@@ -994,7 +1028,7 @@ fn build_digest(
 }
 
 pub fn valid_app_id(name: &str) -> bool {
-    valid_app_id_syntax(name) && !crate::remote::connector_id(name)
+    valid_app_id_syntax(name)
 }
 
 pub(crate) fn valid_app_id_syntax(name: &str) -> bool {

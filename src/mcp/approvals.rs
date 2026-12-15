@@ -7,10 +7,10 @@ use std::{
 
 use axum::{
     Extension, Json, Router,
-    extract::Path,
+    extract::{DefaultBodyLimit, Path},
     http::{HeaderMap, StatusCode, header},
     response::{ErrorResponse, IntoResponse, Response, Result as HttpResult},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use rmcp::{
     ErrorData,
@@ -36,10 +36,13 @@ use crate::{
 };
 
 pub(super) const STATUS_TOOL: &str = "__runtap.approval";
-const MAX_PAYLOAD: usize = 64 * 1024;
+const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
 const INPUT_TOO_LARGE: &str = "approval_input_too_large";
 const INPUT_LIMIT_MESSAGE: &str =
-    "The request exceeds the 64 KiB JSON limit. Shorten the text or include fewer items.";
+    "The request exceeds the 4 MiB JSON limit. Shorten the text or include fewer items.";
+const DEFAULT_RULE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+const MAX_RULE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+const MAX_RULE_FIELDS: usize = 32;
 type Reply<T> = Result<T, StatusCode>;
 
 pub struct Approvals {
@@ -48,6 +51,7 @@ pub struct Approvals {
     accounts: Arc<Accounts>,
     runtime: Option<AppRuntime>,
     forms: BrowserForms,
+    events: crate::service::events::EventBus,
 }
 
 pub(super) struct ApprovalRequest {
@@ -56,7 +60,7 @@ pub(super) struct ApprovalRequest {
 
 impl ApprovalRequest {
     pub(super) fn url(&self, origin: &str) -> String {
-        format!("{origin}/connection?approval={}", self.id)
+        format!("{origin}/approvals?approval={}", self.id)
     }
 
     pub(super) fn receipt(&self, url: Option<&str>) -> Value {
@@ -137,7 +141,7 @@ impl Entry {
         } else if self.state == "succeeded" {
             receipt["result_omitted"] = json!(true);
             receipt["message"] = json!(
-                "The tool ran successfully. The result exceeded 64 KiB, so Runtap did not save it. Check the destination instead of running the tool again."
+                "The tool ran successfully. The result exceeded 4 MiB, so Runtap did not save it. Check the destination instead of running the tool again."
             );
         }
         Ok(())
@@ -178,6 +182,18 @@ impl Approvals {
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS mcp_approvals_by_owner ON mcp_approvals(owner,created_at);
              CREATE INDEX IF NOT EXISTS mcp_approvals_by_grant ON mcp_approvals(grant_id,owner);
+             CREATE TABLE IF NOT EXISTS approval_rules (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 subject TEXT NOT NULL,
+                 grant TEXT NOT NULL,
+                 app TEXT NOT NULL,
+                 tool TEXT NOT NULL,
+                 scope TEXT NOT NULL CHECK(scope IN ('tool','exact_input','fields')),
+                 match_json TEXT,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS approval_rules_lookup ON approval_rules(subject,grant,app,tool,expires_at);
              UPDATE mcp_approvals SET state='uncertain' WHERE state='running';
              UPDATE mcp_approvals SET state='denied' WHERE program IS NOT NULL AND state='waiting';",
         )?;
@@ -188,7 +204,13 @@ impl Approvals {
             accounts,
             runtime,
             forms: BrowserForms::default(),
+            events: crate::service::events::EventBus::new(),
         })
+    }
+
+    pub(super) fn with_events(mut self, events: crate::service::events::EventBus) -> Self {
+        self.events = events;
+        self
     }
 
     pub(super) fn prune_requests(db: &Connection, now: i64) -> rusqlite::Result<()> {
@@ -205,6 +227,7 @@ impl Approvals {
                 AND (expires_at<=?1-86400000 OR receipt->>'status'!='expired')",
             [now],
         )?;
+        db.execute("DELETE FROM approval_rules WHERE expires_at<=?1", [now])?;
         Ok(())
     }
 
@@ -231,9 +254,300 @@ impl Approvals {
         let destinations = pending
             .review_destinations(&self.accounts)
             .map_err(SubmitError::Invocation)?;
-        self.request_for(pending.proposal(), program, destinations)
+        let proposal = pending.proposal();
+        let (owner, grant_id) = self
+            .authorize_proposal(&proposal, program)
+            .map_err(SubmitError::Approval)?;
+        if self
+            .matches_rule(
+                owner.subject(),
+                &grant_id,
+                proposal.app,
+                proposal.tool,
+                proposal.input,
+                crate::jobs::now_millis(),
+            )
+            .map_err(SubmitError::Approval)?
+        {
+            let audit_id = self
+                .record_auto_approved(&proposal, owner, &grant_id, program, destinations)
+                .map_err(SubmitError::Approval)?;
+            let reviewed = InvocationReview::Pending(pending).approved();
+            let result = runtime.invoke_prepared(reviewed).await;
+            if self
+                .finish_outcome(&audit_id, result.as_ref().ok())
+                .is_err()
+            {
+                eprintln!("Could not record a rule-approved call's outcome.");
+            }
+            return result
+                .map(ToolOutcome::Completed)
+                .map_err(SubmitError::Invocation);
+        }
+        self.request_for(proposal, program, destinations)
             .map(ToolOutcome::ApprovalRequired)
             .map_err(SubmitError::Approval)
+    }
+
+    fn authorize_proposal<'a>(
+        &self,
+        proposal: &Proposal<'a>,
+        program: Option<&str>,
+    ) -> Result<(&'a Principal, String), ErrorData> {
+        let forbidden = || ErrorData::invalid_params("Tool unavailable", None);
+        match proposal.caller {
+            InvokeAs::Agent(actor) => {
+                self.accounts
+                    .check_agent_tool(actor, proposal.app, proposal.tool, Some(proposal.read_only))
+                    .map_err(|_| forbidden())?;
+                Ok((actor.principal(), actor.grant_id().to_owned()))
+            }
+            InvokeAs::User(owner) if program.is_none() => Ok((
+                owner,
+                owner
+                    .cli
+                    .as_ref()
+                    .map(|cli| cli.grant())
+                    .unwrap_or_default(),
+            )),
+            _ => Err(forbidden()),
+        }
+    }
+
+    fn record_auto_approved(
+        &self,
+        proposal: &Proposal<'_>,
+        owner: &Principal,
+        grant_id: &str,
+        program: Option<&str>,
+        destinations: Option<String>,
+    ) -> Result<String, ErrorData> {
+        let unavailable = |_| ErrorData::internal_error("Approval request unavailable", None);
+        let input = serde_json::to_string(proposal.input)
+            .map_err(|_| ErrorData::invalid_params("Invalid approval input", None))?;
+        if input.len() > MAX_PAYLOAD {
+            return Err(ErrorData::invalid_params(
+                INPUT_LIMIT_MESSAGE,
+                Some(json!({"reason": INPUT_TOO_LARGE})),
+            ));
+        }
+        let id = random_secret()
+            .map_err(|_| ErrorData::internal_error("Approval request unavailable", None))?;
+        let mut conn = self
+            .db
+            .lock()
+            .map_err(|_| ErrorData::internal_error("Approval request unavailable", None))?;
+        let db = conn.transaction().map_err(unavailable)?;
+        db.execute(
+            "INSERT INTO mcp_approvals(id,owner,grant_id,app,tool,version,input,state,created_at,program)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'running',?8,?9)",
+            params![
+                id,
+                owner.subject(),
+                grant_id,
+                proposal.app,
+                proposal.tool,
+                proposal.version,
+                input,
+                UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as i64,
+                program,
+            ],
+        )
+        .map_err(unavailable)?;
+        if let Some(snapshot) = destinations {
+            db.execute(
+                "INSERT INTO approval_destinations(id,snapshot) VALUES(?1,?2)",
+                params![id, snapshot],
+            )
+            .map_err(unavailable)?;
+        }
+        db.commit().map_err(unavailable)?;
+        self.events.publish("approvals");
+        self.events.publish("activity");
+        Ok(id)
+    }
+
+    fn matches_rule(
+        &self,
+        subject: &str,
+        grant: &str,
+        app: &str,
+        tool: &str,
+        input: &Value,
+        now: i64,
+    ) -> Result<bool, ErrorData> {
+        let unavailable = |_| ErrorData::internal_error("Approval rules unavailable", None);
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| ErrorData::internal_error("Approval rules unavailable", None))?;
+        let mut stmt = db
+            .prepare(
+                "SELECT scope, match_json FROM approval_rules
+                 WHERE subject=?1 AND grant=?2 AND app=?3 AND tool=?4 AND expires_at>?5",
+            )
+            .map_err(unavailable)?;
+        let rows = stmt
+            .query_map(params![subject, grant, app, tool, now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(unavailable)?;
+        let mut canonical_input: Option<String> = None;
+        for row in rows {
+            let (scope, match_json) = row.map_err(unavailable)?;
+            match scope.as_str() {
+                "tool" => return Ok(true),
+                "exact_input" => {
+                    let Some(expected) = match_json else {
+                        continue;
+                    };
+                    let got = match &canonical_input {
+                        Some(cached) => cached.as_str(),
+                        None => {
+                            let encoded = canonical_json(input).map_err(|_| {
+                                ErrorData::internal_error("Approval rules unavailable", None)
+                            })?;
+                            canonical_input.insert(encoded).as_str()
+                        }
+                    };
+                    if got == expected {
+                        return Ok(true);
+                    }
+                }
+                "fields" => {
+                    let Some(expected_raw) = match_json else {
+                        continue;
+                    };
+                    let Ok(Value::Object(expected)) = serde_json::from_str::<Value>(&expected_raw)
+                    else {
+                        continue;
+                    };
+                    if expected.is_empty() {
+                        continue;
+                    }
+                    let Some(actual) = input.as_object() else {
+                        continue;
+                    };
+                    if expected
+                        .iter()
+                        .all(|(k, v)| actual.get(k).is_some_and(|got| canonicalize(got) == *v))
+                    {
+                        return Ok(true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(test)]
+    fn create_rule(
+        &self,
+        subject: &str,
+        grant: &str,
+        app: &str,
+        tool: &str,
+        rule: &PreparedRule,
+    ) -> Reply<String> {
+        let now = crate::jobs::now_millis();
+        let expires_at = now.saturating_add(rule.ttl_ms);
+        let id = random_secret().map_err(internal)?;
+        let mut conn = self.db.lock().map_err(internal)?;
+        let db = conn.transaction().map_err(internal)?;
+        db.execute("DELETE FROM approval_rules WHERE expires_at<=?1", [now])
+            .map_err(internal)?;
+        db.execute(
+            "DELETE FROM approval_rules
+             WHERE subject=?1 AND grant=?2 AND app=?3 AND tool=?4 AND scope=?5 AND match_json IS ?6",
+            params![subject, grant, app, tool, rule.scope, rule.match_json],
+        )
+        .map_err(internal)?;
+        db.execute(
+            "INSERT INTO approval_rules(id,subject,grant,app,tool,scope,match_json,created_at,expires_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                id,
+                subject,
+                grant,
+                app,
+                tool,
+                rule.scope,
+                rule.match_json,
+                now,
+                expires_at
+            ],
+        )
+        .map_err(internal)?;
+        db.commit().map_err(internal)?;
+        self.events.publish("approvals");
+        Ok(id)
+    }
+
+    fn list_rules(&self, owner: &Principal) -> Reply<Vec<Value>> {
+        let now = crate::jobs::now_millis();
+        let db = self.db.lock().map_err(internal)?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id,subject,grant,app,tool,scope,match_json,created_at,expires_at
+                 FROM approval_rules WHERE subject=?1 AND expires_at>?2
+                 ORDER BY created_at DESC, id",
+            )
+            .map_err(internal)?;
+        let mut rules = Vec::new();
+        for row in stmt
+            .query_map(params![owner.subject(), now], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })
+            .map_err(internal)?
+        {
+            let (id, subject, grant, app, tool, scope, match_json, created_at, expires_at) =
+                row.map_err(internal)?;
+            let matched = match_json
+                .as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()
+                .map_err(internal)?;
+            rules.push(json!({
+                "id": id,
+                "subject": subject,
+                "grant": grant,
+                "app": app,
+                "tool": tool,
+                "scope": scope,
+                "match": matched,
+                "created_at": created_at,
+                "expires_at": expires_at,
+            }));
+        }
+        Ok(rules)
+    }
+
+    fn delete_rule(&self, owner: &Principal, id: &str) -> Reply<()> {
+        let deleted = self
+            .db
+            .lock()
+            .map_err(internal)?
+            .execute(
+                "DELETE FROM approval_rules WHERE id=?1 AND subject=?2",
+                params![id, owner.subject()],
+            )
+            .map_err(internal)?;
+        if deleted == 0 {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        self.events.publish("approvals");
+        Ok(())
     }
 
     fn request_for(
@@ -242,32 +556,14 @@ impl Approvals {
         program: Option<&str>,
         destinations: Option<String>,
     ) -> Result<ApprovalRequest, ErrorData> {
+        let (owner, grant_id) = self.authorize_proposal(&proposal, program)?;
         let Proposal {
-            caller,
             app,
             tool,
             version,
             input,
-            read_only,
+            ..
         } = proposal;
-        let forbidden = || ErrorData::invalid_params("Tool unavailable", None);
-        let (owner, grant_id) = match caller {
-            InvokeAs::Agent(actor) => {
-                self.accounts
-                    .check_agent_tool(actor, app, tool, Some(read_only))
-                    .map_err(|_| forbidden())?;
-                (actor.principal(), actor.grant_id().to_owned())
-            }
-            InvokeAs::User(owner) if program.is_none() => (
-                owner,
-                owner
-                    .cli
-                    .as_ref()
-                    .map(|cli| cli.grant())
-                    .unwrap_or_default(),
-            ),
-            _ => return Err(forbidden()),
-        };
         let unavailable = |_| ErrorData::internal_error("Approval request unavailable", None);
         let input = serde_json::to_string(input)
             .map_err(|_| ErrorData::invalid_params("Invalid approval input", None))?;
@@ -328,6 +624,8 @@ impl Approvals {
             .map_err(unavailable)?;
         }
         db.commit().map_err(unavailable)?;
+        self.events.publish("approvals");
+        self.events.publish("activity");
         Ok(ApprovalRequest { id })
     }
 
@@ -341,7 +639,8 @@ impl Approvals {
 
     pub(super) fn close_program(&self, actor: &AuthorizedAgent, program: &str) -> Reply<()> {
         self.live_programs.lock().map_err(internal)?.remove(program);
-        self.db
+        let changed = self
+            .db
             .lock()
             .map_err(internal)?
             .execute(
@@ -350,6 +649,9 @@ impl Approvals {
                 params![actor.principal().subject(), actor.grant_id(), program],
             )
             .map_err(internal)?;
+        if changed > 0 {
+            self.events.publish("approvals");
+        }
         Ok(())
     }
 
@@ -417,7 +719,14 @@ impl Approvals {
         Ok(entry)
     }
 
-    fn change(&self, owner: &Principal, id: &str, state: &str, input: Option<&Value>) -> Reply<()> {
+    fn change(
+        &self,
+        owner: &Principal,
+        id: &str,
+        state: &str,
+        input: Option<&Value>,
+        remember: Option<(&str, &str, &str, &PreparedRule)>,
+    ) -> Reply<()> {
         let input = input
             .map(serde_json::to_string)
             .transpose()
@@ -428,26 +737,63 @@ impl Approvals {
         {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
-        let db = self.db.lock().map_err(internal)?;
-        let changed = db
+        let mut conn = self.db.lock().map_err(internal)?;
+        let tx = conn.transaction().map_err(internal)?;
+        let changed = tx
             .execute(
                 "UPDATE mcp_approvals SET state=?3,input=coalesce(?4,input)
              WHERE id=?1 AND owner=?2 AND state='waiting'",
                 params![id, owner.subject(), state, input],
             )
             .map_err(internal)?;
-        (changed == 1).then_some(()).ok_or(StatusCode::CONFLICT)
+        if changed != 1 {
+            return Err(StatusCode::CONFLICT);
+        }
+        if let Some((grant, app, tool, rule)) = remember {
+            let now = crate::jobs::now_millis();
+            let expires_at = now.saturating_add(rule.ttl_ms);
+            let rule_id = random_secret().map_err(internal)?;
+            tx.execute("DELETE FROM approval_rules WHERE expires_at<=?1", [now])
+                .map_err(internal)?;
+            tx.execute(
+                "DELETE FROM approval_rules
+                 WHERE subject=?1 AND grant=?2 AND app=?3 AND tool=?4 AND scope=?5 AND match_json IS ?6",
+                params![owner.subject(), grant, app, tool, rule.scope, rule.match_json],
+            )
+            .map_err(internal)?;
+            tx.execute(
+                "INSERT INTO approval_rules(id,subject,grant,app,tool,scope,match_json,created_at,expires_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    rule_id,
+                    owner.subject(),
+                    grant,
+                    app,
+                    tool,
+                    rule.scope,
+                    rule.match_json,
+                    now,
+                    expires_at
+                ],
+            )
+            .map_err(internal)?;
+        }
+        tx.commit().map_err(internal)?;
+        Ok(())
     }
 
     fn finish(&self, id: &str, result: Result<Value, InvocationError>) -> Reply<()> {
-        let state = if result.is_ok() {
+        self.finish_outcome(id, result.as_ref().ok())
+    }
+
+    fn finish_outcome(&self, id: &str, ok_value: Option<&Value>) -> Reply<()> {
+        let state = if ok_value.is_some() {
             "succeeded"
         } else {
             "uncertain"
         };
-        let result = result
-            .ok()
-            .and_then(|value| serde_json::to_string(&value).ok())
+        let result = ok_value
+            .and_then(|value| serde_json::to_string(value).ok())
             .filter(|value| value.len() <= MAX_PAYLOAD);
         self.db
             .lock()
@@ -457,6 +803,8 @@ impl Approvals {
                 params![id, state, result],
             )
             .map_err(internal)?;
+        self.events.publish("approvals");
+        self.events.publish("activity");
         Ok(())
     }
 }
@@ -497,13 +845,19 @@ pub(super) fn routes(approvals: Arc<Approvals>) -> Router<HostState> {
         .route("/api/mcp/approvals/{id}", get(browser_receipt))
         .route(
             "/api/mcp/approvals/{id}/approve",
-            post(approve).layer(report_limit.clone()),
+            post(approve)
+                .layer(DefaultBodyLimit::max(MAX_PAYLOAD))
+                .layer(report_limit.clone()),
         )
         .route("/api/mcp/approvals/{id}/deny", post(deny))
+        .route("/api/mcp/approval-rules", get(list_rules))
+        .route("/api/mcp/approval-rules/{id}", delete(delete_rule))
         .route("/api/mcp/forms/{id}", get(form_prompt).post(form_answer))
         .route(
             "/api/apps/{id}/tools/{tool}/dashboard-run",
-            post(dashboard_run).layer(report_limit),
+            post(dashboard_run)
+                .layer(DefaultBodyLimit::max(MAX_PAYLOAD))
+                .layer(report_limit),
         )
         .layer(Extension(approvals))
 }
@@ -550,6 +904,7 @@ async fn dashboard_run(
         .with_forms(delivery);
     match store.submit(runtime, prepared, None).await {
         Ok(ToolOutcome::Completed(result)) => {
+            store.events.publish("activity");
             Ok(Json(json!({"status":"completed","result":result})).into_response())
         }
         Ok(ToolOutcome::ApprovalRequired(request)) => {
@@ -644,8 +999,87 @@ async fn list(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RememberRule {
+    scope: String,
+    #[serde(default)]
+    fields: Vec<String>,
+    ttl_seconds: Option<u64>,
+}
+
+struct PreparedRule {
+    scope: String,
+    match_json: Option<String>,
+    ttl_ms: i64,
+}
+
+fn canonicalize(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: std::collections::BTreeMap<&String, Value> =
+                map.iter().map(|(k, v)| (k, canonicalize(v))).collect();
+            Value::Object(sorted.into_iter().map(|(k, v)| (k.clone(), v)).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
+        other => other.clone(),
+    }
+}
+
+fn canonical_json(value: &Value) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&canonicalize(value))
+}
+
+fn prepare_rule(remember: &RememberRule, input: &Value) -> Reply<PreparedRule> {
+    let ttl_secs = remember.ttl_seconds.unwrap_or(DEFAULT_RULE_TTL_SECS);
+    if ttl_secs == 0 || ttl_secs > MAX_RULE_TTL_SECS {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let ttl_ms = i64::try_from(ttl_secs)
+        .ok()
+        .and_then(|secs| secs.checked_mul(1000))
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let match_json = match remember.scope.as_str() {
+        "tool" => {
+            if !remember.fields.is_empty() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            None
+        }
+        "exact_input" => {
+            if !remember.fields.is_empty() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Some(canonical_json(input).map_err(internal)?)
+        }
+        "fields" => {
+            if remember.fields.is_empty() || remember.fields.len() > MAX_RULE_FIELDS {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let obj = input.as_object().ok_or(StatusCode::BAD_REQUEST)?;
+            let mut picked = std::collections::BTreeMap::new();
+            for field in &remember.fields {
+                if field.is_empty() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                let value = obj.get(field).ok_or(StatusCode::BAD_REQUEST)?;
+                picked.insert(field.as_str(), canonicalize(value));
+            }
+            Some(serde_json::to_string(&picked).map_err(internal)?)
+        }
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    Ok(PreparedRule {
+        scope: remember.scope.clone(),
+        match_json,
+        ttl_ms,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Decision {
     input: Option<JsonObject>,
+    remember: Option<RememberRule>,
 }
 
 async fn approve(
@@ -692,6 +1126,11 @@ async fn approve(
         Some(input) => Value::Object(input),
         None => serde_json::from_str(&entry.input).map_err(internal)?,
     };
+    let prepared_rule = decision
+        .remember
+        .as_ref()
+        .map(|remember| prepare_rule(remember, &input))
+        .transpose()?;
     let mut prepared = runtime
         .prepare_invocation(
             &entry.app,
@@ -723,6 +1162,9 @@ async fn approve(
         .await
         .map_err(invocation_status)?
         .approved();
+    let app_name = entry.app.clone();
+    let tool_name = entry.tool.clone();
+    let grant_name = entry.grant.clone();
     let delivery = runtime
         .pin_job_target(entry.app, entry.version, || {
             let live = store.live_programs.lock().map_err(internal)?;
@@ -738,11 +1180,21 @@ async fn approve(
                 .is_none()
                 .then(|| store.forms.start(&id, &owner))
                 .transpose()?;
-            store.change(&owner, &id, "running", Some(&input))?;
+            let remember = prepared_rule.as_ref().map(|rule| {
+                (
+                    grant_name.as_str(),
+                    app_name.as_str(),
+                    tool_name.as_str(),
+                    rule,
+                )
+            });
+            store.change(&owner, &id, "running", Some(&input), remember)?;
             Ok(delivery)
         })
         .map_err(target_rejection)?
         .map_err(decision_rejection)?;
+    store.events.publish("approvals");
+    store.events.publish("activity");
     let reviewed = reviewed.with_forms(delivery);
     tokio::spawn(async move {
         let result = runtime.invoke_prepared(reviewed).await;
@@ -765,8 +1217,27 @@ async fn deny(
             .resume_cli(&owner, &entry.grant, &entry.app)?;
     }
     store
-        .change(&owner, &id, "denied", None)
+        .change(&owner, &id, "denied", None, None)
         .map_err(decision_rejection)?;
+    store.events.publish("approvals");
+    store.events.publish("activity");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_rules(
+    Extension(store): Extension<Arc<Approvals>>,
+    owner: Principal,
+) -> Reply<Response> {
+    let rules = store.list_rules(&owner)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rules)).into_response())
+}
+
+async fn delete_rule(
+    Extension(store): Extension<Arc<Approvals>>,
+    owner: Principal,
+    Path(id): Path<String>,
+) -> Reply<StatusCode> {
+    store.delete_rule(&owner, &id)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -925,7 +1396,7 @@ mod tests {
         let waiting = waiting["approval_id"].as_str().unwrap();
         assert_eq!(store.entry(&other, id).err(), Some(StatusCode::NOT_FOUND));
         std::thread::scope(|scope| {
-            let claim = || store.change(&owner, id, "running", None);
+            let claim = || store.change(&owner, id, "running", None, None);
             let one = scope.spawn(claim);
             let two = scope.spawn(claim);
             assert_eq!(
@@ -941,12 +1412,14 @@ mod tests {
         assert_eq!(reopened.entry(&owner, id).unwrap().state, "uncertain");
         assert_eq!(reopened.entry(&owner, waiting).unwrap().state, "waiting");
         assert_eq!(
-            reopened.change(&owner, id, "running", None),
+            reopened.change(&owner, id, "running", None, None),
             Err(StatusCode::CONFLICT)
         );
-        reopened.change(&owner, waiting, "denied", None).unwrap();
+        reopened
+            .change(&owner, waiting, "denied", None, None)
+            .unwrap();
         assert_eq!(
-            reopened.change(&owner, waiting, "running", None),
+            reopened.change(&owner, waiting, "running", None, None),
             Err(StatusCode::CONFLICT)
         );
         db.revoke_agent(&owner, &grant.id).unwrap();
@@ -962,5 +1435,308 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn approval_rules_match_tool_exact_input_and_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Arc::new(Accounts::open(root.path()).unwrap());
+        let owner = crate::access::users::fixture_principal(root.path(), "operator");
+        let store = Approvals::open(root.path(), db, None).unwrap();
+        let now = crate::jobs::now_millis();
+
+        // 1. exact_input rule matches canonicalized input regardless of key order
+        let exact = prepare_rule(
+            &RememberRule {
+                scope: "exact_input".into(),
+                fields: vec![],
+                ttl_seconds: Some(3600),
+            },
+            &json!({"b": 2, "a": {"y": 1, "x": 0}}),
+        )
+        .unwrap();
+        store
+            .create_rule(owner.subject(), "g1", "mail", "send", &exact)
+            .unwrap();
+        assert!(
+            store
+                .matches_rule(
+                    owner.subject(),
+                    "g1",
+                    "mail",
+                    "send",
+                    &json!({"a": {"x": 0, "y": 1}, "b": 2}),
+                    now,
+                )
+                .unwrap()
+        );
+        assert!(
+            !store
+                .matches_rule(
+                    owner.subject(),
+                    "g1",
+                    "mail",
+                    "send",
+                    &json!({"a": {"x": 0, "y": 2}, "b": 2}),
+                    now,
+                )
+                .unwrap()
+        );
+
+        // 2. fields rule matches specified top-level key-value pairs only
+        let fields = prepare_rule(
+            &RememberRule {
+                scope: "fields".into(),
+                fields: vec!["channel".into(), "team".into()],
+                ttl_seconds: None,
+            },
+            &json!({"channel": "#ops", "team": "core", "text": "deploy 1"}),
+        )
+        .unwrap();
+        store
+            .create_rule(owner.subject(), "g1", "slack", "post", &fields)
+            .unwrap();
+        assert!(
+            store
+                .matches_rule(
+                    owner.subject(),
+                    "g1",
+                    "slack",
+                    "post",
+                    &json!({"channel": "#ops", "team": "core", "text": "deploy 2"}),
+                    now,
+                )
+                .unwrap()
+        );
+        assert!(
+            !store
+                .matches_rule(
+                    owner.subject(),
+                    "g1",
+                    "slack",
+                    "post",
+                    &json!({"channel": "#general", "team": "core", "text": "deploy 2"}),
+                    now,
+                )
+                .unwrap()
+        );
+
+        // 3. tool rule matches any input for that tool
+        let tool = prepare_rule(
+            &RememberRule {
+                scope: "tool".into(),
+                fields: vec![],
+                ttl_seconds: Some(MAX_RULE_TTL_SECS),
+            },
+            &json!({"any": true}),
+        )
+        .unwrap();
+        store
+            .create_rule(owner.subject(), "g1", "notes", "append", &tool)
+            .unwrap();
+        assert!(
+            store
+                .matches_rule(
+                    owner.subject(),
+                    "g1",
+                    "notes",
+                    "append",
+                    &json!({"different": [1, 2, 3]}),
+                    now,
+                )
+                .unwrap()
+        );
+
+        // Invalid rules are rejected
+        assert_eq!(
+            prepare_rule(
+                &RememberRule {
+                    scope: "invalid".into(),
+                    fields: vec![],
+                    ttl_seconds: None,
+                },
+                &json!({}),
+            )
+            .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            prepare_rule(
+                &RememberRule {
+                    scope: "tool".into(),
+                    fields: vec![],
+                    ttl_seconds: Some(MAX_RULE_TTL_SECS + 1),
+                },
+                &json!({}),
+            )
+            .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            prepare_rule(
+                &RememberRule {
+                    scope: "fields".into(),
+                    fields: vec!["missing_key".into()],
+                    ttl_seconds: None,
+                },
+                &json!({"present": 1}),
+            )
+            .err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+    }
+
+    #[test]
+    fn approval_rules_enforce_expiry_revocation_and_isolation() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Arc::new(Accounts::open(root.path()).unwrap());
+        let owner = crate::access::users::fixture_principal(root.path(), "operator");
+        let other = crate::access::users::fixture_principal(root.path(), "colleague");
+        let store = Approvals::open(root.path(), db, None).unwrap();
+        let now = crate::jobs::now_millis();
+
+        let rule = prepare_rule(
+            &RememberRule {
+                scope: "tool".into(),
+                fields: vec![],
+                ttl_seconds: Some(60),
+            },
+            &json!({}),
+        )
+        .unwrap();
+        let id = store
+            .create_rule(owner.subject(), "grant-a", "mail", "send", &rule)
+            .unwrap();
+
+        // Isolated by subject, grant, app, and tool
+        assert!(
+            store
+                .matches_rule(owner.subject(), "grant-a", "mail", "send", &json!({}), now)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .matches_rule(other.subject(), "grant-a", "mail", "send", &json!({}), now)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .matches_rule(owner.subject(), "grant-b", "mail", "send", &json!({}), now)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .matches_rule(owner.subject(), "grant-a", "other", "send", &json!({}), now)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .matches_rule(
+                    owner.subject(),
+                    "grant-a",
+                    "mail",
+                    "delete",
+                    &json!({}),
+                    now
+                )
+                .unwrap()
+        );
+
+        // Expired timestamp does not match
+        let future = now + 120_000;
+        assert!(
+            !store
+                .matches_rule(
+                    owner.subject(),
+                    "grant-a",
+                    "mail",
+                    "send",
+                    &json!({}),
+                    future
+                )
+                .unwrap()
+        );
+
+        // List shows only owner's rules
+        assert_eq!(store.list_rules(&owner).unwrap().len(), 1);
+        assert!(store.list_rules(&other).unwrap().is_empty());
+
+        // Other user cannot revoke owner's rule
+        assert_eq!(store.delete_rule(&other, &id), Err(StatusCode::NOT_FOUND));
+
+        // Owner revokes rule -> stops matching and disappears from list
+        store.delete_rule(&owner, &id).unwrap();
+        assert!(store.list_rules(&owner).unwrap().is_empty());
+        assert!(
+            !store
+                .matches_rule(owner.subject(), "grant-a", "mail", "send", &json!({}), now)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn auto_approved_audit_entry_and_revoked_grant_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Arc::new(Accounts::open(root.path()).unwrap());
+        let owner = crate::access::users::fixture_principal(root.path(), "operator");
+        let access = ToolAccess {
+            app: "ledger".into(),
+            tool: "record".into(),
+        };
+        db.register_app(&access.app, &owner).unwrap();
+        let grant = db
+            .issue_agent_grant(
+                &owner,
+                "runtap:stdio:local",
+                Transport::Stdio,
+                GrantScope {
+                    tools: std::slice::from_ref(&access),
+                    ..GrantScope::default()
+                },
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let actor = db
+            .resume_agent(&owner, &grant.id, &access.app, &access.tool)
+            .unwrap();
+        let store = Approvals::open(root.path(), db.clone(), None).unwrap();
+        let rule = prepare_rule(
+            &RememberRule {
+                scope: "tool".into(),
+                fields: vec![],
+                ttl_seconds: Some(300),
+            },
+            &json!({}),
+        )
+        .unwrap();
+        store
+            .create_rule(owner.subject(), &grant.id, &access.app, &access.tool, &rule)
+            .unwrap();
+
+        let caller = InvokeAs::Agent(actor.clone());
+        let input = json!({"amount": 42});
+        let proposal = Proposal {
+            caller: &caller,
+            app: &access.app,
+            tool: &access.tool,
+            version: "v1",
+            input: &input,
+            read_only: false,
+        };
+        let (resolved_owner, resolved_grant) = store.authorize_proposal(&proposal, None).unwrap();
+        let audit_id = store
+            .record_auto_approved(&proposal, resolved_owner, &resolved_grant, None, None)
+            .unwrap();
+        assert_eq!(store.entry(&owner, &audit_id).unwrap().state, "running");
+        store
+            .finish_outcome(&audit_id, Some(&json!({"recorded": true})))
+            .unwrap();
+        let finished = store.entry(&owner, &audit_id).unwrap();
+        assert_eq!(finished.state, "succeeded");
+        assert_eq!(finished.result.as_deref(), Some(r#"{"recorded":true}"#));
+
+        // Revoking the agent grant blocks authorize_proposal even while rule is still active
+        db.revoke_agent(&owner, &grant.id).unwrap();
+        assert!(store.authorize_proposal(&proposal, None).is_err());
     }
 }

@@ -455,7 +455,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
       assert.equal(jobs.find(job => job.id === id).version_unavailable, true);
     }
     assert.ok(jobs.some(job => job.id === healthy.id && !job.version_unavailable));
-    await page.goto(origin + "/connection?view=approvals");
+    await page.goto(origin + "/approvals");
     await page.locator("li").filter({hasText: "Archive digest"}).getByText("App unavailable", {exact: true}).waitFor();
     assert.equal(await page.locator('a[href$="run=' + reviewed.last_job + '"]').count(), 0);
     assert.equal(await page.getByRole("link", {name: /inbox[.]/}).count(), 0);
@@ -469,7 +469,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     storage.close();
   }
   console.log("PASS a damaged integration left the other app's approval actionable.");
-  await page.goto(origin + "/connection?view=approvals");
+  await page.goto(origin + "/approvals");
   const waitingJob = page.locator('a[href$="run=' + reviewed.last_job + '"]');
   await waitingJob.waitFor();
   assert.match(await waitingJob.innerText(), /Archive digest.*Step 1 of 2/s);
@@ -557,7 +557,7 @@ export async function selectedWorkflows({ page, origin, restart, call, profileDa
     assert.equal(await staleActions.count(), 2);
     assert.equal(await staleActions.getByText("Blocked", { exact: true }).count(), 2);
     assert.equal(await staleActions.getByRole("button", { name: /^Review/ }).count(), 0);
-    await page.goto(origin + "/connection?view=approvals");
+    await page.goto(origin + "/approvals");
     const entry = page.locator(`a[href$="run=${delayed}"]`);
     await entry.getByText("Blocked", { exact: true }).waitFor();
     await entry.click();

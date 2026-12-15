@@ -293,3 +293,18 @@ When an API returns an error envelope with HTTP 200, throw
 invalid input, 403 for denied access, 404 for a missing resource or 429 for a
 rate limit. Runtap shows guidance for the status category. Keep provider diagnostics
 and secrets out of exception messages.
+
+## Transactions, BLOBs, files, cache, and binary HTTP
+
+- **SQL transactions & BLOBs**: Pass `Uint8Array` values directly in `ctx.sql.execute`, `ctx.sql.query`, and `ctx.sql.transaction`. `ctx.sql.transaction((tx) => ...)` collects statements synchronously and executes them atomically on the host, resolving returned `tx.execute` / `tx.query` references with full TypeScript types.
+- **Files**: Use `ctx.files.put(path, data, { contentType })`, `ctx.files.get(path)`, `ctx.files.delete(path)`, and `ctx.files.list(prefix)` for per-app binary or text artifacts.
+- **Cache**: Use `ctx.cache.get(key)`, `ctx.cache.set(key, value, { freshMs, staleMs })`, `ctx.cache.delete(key)`, and `ctx.cache.forAccount(accountId)` for stale-while-revalidate caching.
+- **Binary HTTP**: Pass `Uint8Array` in `FetchOptions.body` and read binary responses with `await response.bytes()` or `await response.arrayBuffer()`.
+
+## Multi-field accounts, auth placement, and setup guides
+
+Account slots support extended `authorization` shorthands (`"Bearer"`, `"Bot"`, `"Basic"`, `` `header:${string}` ``, `` `query:${string}` ``, `` `path:${string}` ``), or structured multi-field credentials via `fields` (mark non-secret config with `secret: false`), `placement` (`bearer`, `bot`, `basic`, `header` with `{{field}}` templates, `query`, `path`), and a Markdown `guide` (up to 4,000 bytes).
+
+## Tool output schemas and composable routers
+
+Declare an optional `output` JSON Schema object on any tool to advertise its structured return shape. Use `openApiRouter(spec, options)` and `graphqlRouter(introspection, options)` to generate filtered tool maps with sensible `readOnly` and `approval` defaults, and mount them with `composeTools(...groups)`.
