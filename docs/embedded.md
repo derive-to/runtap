@@ -14,7 +14,7 @@ It has **zero databases and zero persistent volumes**:
 
 - `RUNTAP_MODE=embedded`
 - `RUNTAP_RUNNER_ASSETS`: pinned `esbuild` and `workerd` binaries
-- `RUNTAP_VAULT_KEY` or `RUNTAP_VAULT_KEY_FILE`: 32-byte (64-hex) vault master key (only Runtap sees this)
+- `RUNTAP_VAULT_KEY` or `RUNTAP_VAULT_KEY_FILE`: 32-byte (64-hex) vault master key or comma-separated keyring (`k2:<64hex>,k1:<64hex>`, primary first for zero-downtime rotation; only Runtap sees this)
 - `RUNTAP_EMBEDDED_SECRET` or `RUNTAP_EMBEDDED_SECRET_FILE`: shared loopback control secret (min 32 chars)
 - `RUNTAP_CATALOG_DIR` (optional): local catalog directory for building catalog integrations
 
@@ -30,5 +30,8 @@ runtap host --bind 127.0.0.1:9080
 - `GET /internal/catalog` (`X-Runtap-Internal`, rejects `Origin`) — list available catalog apps
 - `POST /internal/apps/{id}/prepare` (`{ origin?: string }`) — build/cache catalog app in RAM and return slots + tools
 - `POST /internal/apps/{id}/source` (`{ files: [{ path, bytes }] }`) — build/cache custom app source in RAM
-- `POST /internal/seal` (`{ owner, app, origin?, slot?, generation, token?, fields?, verify? }`) — optionally verify slot health, seal credentials with `vault.key`, and return `{ app, slot, generation, sealed, tools }`
-- `POST /mcp` (`Authorization: Bearer <internal_secret>`, `X-Derive-Owner`, `X-Derive-Request-Id`, `X-Runtap-App`, `X-Runtap-Generation`, optional `X-Runtap-Slot`, `X-Runtap-Origin`, `X-Runtap-Credential`) — verifies AEAD credential in RAM and executes `tools/list` / `tools/call` inside `workerd` (`WorkerPool`) with `auth_placement` injection and secret-leak scanning.
+- `POST /internal/seal` (`{ owner, app, origin?, slot?, generation, token?, fields?, verify? }`) — optionally verify slot health, seal credentials with the primary `vault.key` (`rtv1:<kid>:...`), and return `{ app, slot, generation, sealed, tools }`
+- `POST /internal/rewrap` (`{ owner, app, slot, generation, credential }`) — re-seal an existing `rtv1:...` blob under the primary key in the keyring; returns `{ sealed, rotated }` for zero-downtime key rotation
+- `POST /internal/oauth/start` (`{ app, origin?, slot, redirect_uri, client_id, client_secret?, state }`) — start a stateless PKCE OAuth flow; returns `{ authorize_url, verifier_sealed }`
+- `POST /internal/oauth/exchange` (`{ owner, app, origin?, slot, generation, code, state, verifier_sealed }`) — exchange the authorization code and seal the OAuth token bundle (`rtv1:<kid>:...`)
+- `POST /mcp` (`Authorization: Bearer <internal_secret>`, `X-Derive-Owner`, `X-Derive-Request-Id`, `X-Runtap-App`, `X-Runtap-Generation`, optional `X-Runtap-Slot`, `X-Runtap-Origin`, `X-Runtap-Credential`) — verifies AEAD credential in RAM and executes `tools/list` / `tools/call` inside `workerd` (`WorkerPool`) with `auth_placement` injection, secret-leak scanning, and automatic OAuth refresh (returns `x-runtap-refreshed-credential: rtv1:...` when a token rotates mid-call).

@@ -9,6 +9,7 @@
 //!   inside the Rust HTTP broker, runs the `workerd` isolate, scans responses for leaked secrets,
 //!   and drops the plaintext secret from memory.
 
+mod oauth;
 mod vault;
 
 use std::{
@@ -111,6 +112,7 @@ struct McpContext {
     slot: Option<String>,
     generation: u32,
     credential: Option<String>,
+    refreshed_credential: Arc<Mutex<Option<String>>>,
 }
 
 fn load_internal_secret() -> Result<Zeroizing<String>> {
@@ -202,6 +204,9 @@ fn embedded_router(state: Embedded) -> Router {
         .route("/internal/apps/{id}/prepare", post(prepare_catalog_app))
         .route("/internal/apps/{id}/source", post(prepare_source_app))
         .route("/internal/seal", post(seal_credential))
+        .route("/internal/rewrap", post(rewrap_credential))
+        .route("/internal/oauth/start", post(oauth_start))
+        .route("/internal/oauth/exchange", post(oauth_exchange))
         .layer(DefaultBodyLimit::max(MAX_MCP_BODY));
 
     Router::new()
@@ -600,6 +605,176 @@ async fn seal_credential(
     .into_response()
 }
 
+#[derive(Deserialize)]
+struct RewrapRequest {
+    owner: String,
+    app: String,
+    slot: String,
+    generation: u32,
+    credential: String,
+}
+
+async fn rewrap_credential(
+    Extension(state): Extension<Embedded>,
+    headers: HeaderMap,
+    Json(input): Json<RewrapRequest>,
+) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    if !valid_owner(&input.owner)
+        || !valid_app_id(&input.app)
+        || input.slot.is_empty()
+        || input.generation == 0
+    {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid rewrap parameters.");
+    }
+    match state.0.vault.rewrap(
+        &input.credential,
+        &input.owner,
+        &input.app,
+        &input.slot,
+        input.generation,
+    ) {
+        Ok((sealed, rotated)) => {
+            Json(json!({ "sealed": sealed, "rotated": rotated })).into_response()
+        }
+        Err(status) => json_error(status, "Could not open sealed credential for rewrap."),
+    }
+}
+
+#[derive(Deserialize)]
+struct OAuthStartRequest {
+    app: String,
+    origin: Option<String>,
+    slot: String,
+    redirect_uri: String,
+    client_id: String,
+    client_secret: Option<String>,
+    state: String,
+}
+
+async fn oauth_start(
+    Extension(state): Extension<Embedded>,
+    headers: HeaderMap,
+    Json(input): Json<OAuthStartRequest>,
+) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    if input.state.len() < 16 || input.client_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid OAuth state or client_id.");
+    }
+    let compiled = match ensure_app(&state.0, &input.app, input.origin.as_deref()).await {
+        Ok(app) => app,
+        Err((status, msg)) => return json_error(status, &msg),
+    };
+    let Some(decl) = compiled.executable.manifest().accounts.get(&input.slot) else {
+        return json_error(StatusCode::BAD_REQUEST, "Unknown account slot for app.");
+    };
+    let Some(oauth_cfg) = decl.oauth.as_ref() else {
+        return json_error(StatusCode::BAD_REQUEST, "Account slot does not use OAuth.");
+    };
+    match oauth::start_flow(
+        &state.0.vault,
+        &state.0.http,
+        oauth::StartParams {
+            app: &input.app,
+            slot: &input.slot,
+            oauth: oauth_cfg,
+            redirect_uri: &input.redirect_uri,
+            client_id: &input.client_id,
+            client_secret: input.client_secret,
+            state: &input.state,
+        },
+    )
+    .await
+    {
+        Ok((authorize_url, verifier_sealed)) => Json(json!({
+            "authorize_url": authorize_url,
+            "verifier_sealed": verifier_sealed,
+        }))
+        .into_response(),
+        Err((status, msg)) => json_error(status, &msg),
+    }
+}
+
+#[derive(Deserialize)]
+struct OAuthExchangeRequest {
+    owner: String,
+    app: String,
+    origin: Option<String>,
+    slot: String,
+    generation: u32,
+    code: String,
+    state: String,
+    verifier_sealed: String,
+}
+
+async fn oauth_exchange(
+    Extension(state): Extension<Embedded>,
+    headers: HeaderMap,
+    Json(input): Json<OAuthExchangeRequest>,
+) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    if !valid_owner(&input.owner)
+        || input.generation == 0
+        || input.code.trim().is_empty()
+        || input.state.len() < 16
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid OAuth exchange parameters.",
+        );
+    }
+    let compiled = match ensure_app(&state.0, &input.app, input.origin.as_deref()).await {
+        Ok(app) => app,
+        Err((status, msg)) => return json_error(status, &msg),
+    };
+    let manifest = compiled.executable.manifest();
+    let Some(decl) = manifest.accounts.get(&input.slot) else {
+        return json_error(StatusCode::BAD_REQUEST, "Unknown account slot for app.");
+    };
+    let Some(oauth_cfg) = decl.oauth.as_ref() else {
+        return json_error(StatusCode::BAD_REQUEST, "Account slot does not use OAuth.");
+    };
+    let sealed = match oauth::exchange_code(
+        &state.0.vault,
+        &state.0.http,
+        oauth::ExchangeParams {
+            owner: &input.owner,
+            app: &input.app,
+            slot: &input.slot,
+            generation: input.generation,
+            oauth: oauth_cfg,
+            code: &input.code,
+            state: &input.state,
+            verifier_sealed: &input.verifier_sealed,
+        },
+    )
+    .await
+    {
+        Ok(blob) => blob,
+        Err((status, msg)) => return json_error(status, &msg),
+    };
+    let tools: Vec<String> = manifest
+        .tools
+        .iter()
+        .filter(|tool| tool_permitted_by_slot(tool, Some(input.slot.as_str())))
+        .map(|tool| format!("{}.{}", input.app, tool.name))
+        .collect();
+    Json(json!({
+        "app": input.app,
+        "slot": input.slot,
+        "generation": input.generation,
+        "sealed": sealed,
+        "tools": tools,
+    }))
+    .into_response()
+}
+
 fn valid_trace_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -688,6 +863,7 @@ async fn authorize_mcp(
         }
     }
 
+    let refreshed_credential = Arc::new(Mutex::new(None));
     request.extensions_mut().insert(McpContext {
         owner,
         trace_id,
@@ -696,8 +872,19 @@ async fn authorize_mcp(
         slot,
         generation,
         credential,
+        refreshed_credential: refreshed_credential.clone(),
     });
-    next.run(request).await
+    let mut response = next.run(request).await;
+    if let Ok(guard) = refreshed_credential.lock()
+        && let Some(refreshed) = guard.as_deref()
+        && let Ok(val) = HeaderValue::from_str(refreshed)
+    {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-runtap-refreshed-credential"),
+            val,
+        );
+    }
+    response
 }
 
 fn refused() -> ErrorData {
@@ -984,10 +1171,15 @@ impl Capabilities for EmbeddedCapabilities {
                             .accounts
                             .get(&slot)
                             .ok_or(RunnerError::CapabilityRefused)?;
-                        let blob = self
+                        let latest_blob = self
                             .ctx
-                            .credential
+                            .refreshed_credential
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+                        let blob = latest_blob
                             .as_deref()
+                            .or(self.ctx.credential.as_deref())
                             .ok_or(RunnerError::CapabilityRefused)?;
                         let raw_secret = self
                             .runtime
@@ -1000,11 +1192,30 @@ impl Capabilities for EmbeddedCapabilities {
                                 self.ctx.generation,
                             )
                             .map_err(|_| RunnerError::CapabilityRefused)?;
+                        let (active_secret, maybe_refreshed) = oauth::resolve_secret(
+                            &self.runtime.vault,
+                            &self.runtime.http,
+                            oauth::ResolveParams {
+                                owner: &self.ctx.owner,
+                                app: &self.ctx.app,
+                                slot: &slot,
+                                generation: self.ctx.generation,
+                                oauth: decl.oauth.as_ref(),
+                            },
+                            raw_secret,
+                        )
+                        .await
+                        .map_err(|_| RunnerError::CapabilityRefused)?;
+                        if let Some(resealed) = maybe_refreshed
+                            && let Ok(mut guard) = self.ctx.refreshed_credential.lock()
+                        {
+                            *guard = Some(resealed);
+                        }
                         execute_fetch(
                             &self.runtime.http,
                             &url,
                             init,
-                            Some((decl, raw_secret.as_slice())),
+                            Some((decl, active_secret.as_slice())),
                             &decl.origin,
                         )
                         .await

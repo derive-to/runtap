@@ -22,11 +22,11 @@ pub(crate) struct OAuthAccount {
     pub(super) grant: GrantKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) client_authentication: Option<Authentication>,
-    pub(super) issuer: Option<String>,
-    pub(super) authorization_endpoint: Option<String>,
-    pub(super) token_endpoint: Option<String>,
+    pub(crate) issuer: Option<String>,
+    pub(crate) authorization_endpoint: Option<String>,
+    pub(crate) token_endpoint: Option<String>,
     #[serde(default)]
-    pub(super) scopes: Vec<String>,
+    pub(crate) scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) optional_scopes: Vec<String>,
     pub(super) profile_endpoint: Option<String>,
@@ -34,17 +34,17 @@ pub(crate) struct OAuthAccount {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) allowed_origins: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) authorization_parameters: BTreeMap<String, String>,
+    pub(crate) authorization_parameters: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "ScopeSeparator::is_space")]
-    pub(super) scope_separator: ScopeSeparator,
+    pub(crate) scope_separator: ScopeSeparator,
     #[serde(default, skip_serializing_if = "TokenRequestFormat::is_form")]
-    pub(super) token_request_format: TokenRequestFormat,
+    pub(crate) token_request_format: TokenRequestFormat,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) token_request_scopes: bool,
     #[serde(default, skip_serializing_if = "TokenType::is_bearer")]
     pub(super) token_type: TokenType,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) token_headers: BTreeMap<String, String>,
+    pub(crate) token_headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) token_identity_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,7 +225,7 @@ impl OAuthAccount {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-pub(super) enum ScopeSeparator {
+pub(crate) enum ScopeSeparator {
     #[default]
     #[serde(rename = " ")]
     Space,
@@ -238,7 +238,7 @@ impl ScopeSeparator {
         matches!(self, Self::Space)
     }
 
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Space => " ",
             Self::Comma => ",",
@@ -248,14 +248,14 @@ impl ScopeSeparator {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum TokenRequestFormat {
+pub(crate) enum TokenRequestFormat {
     #[default]
     Form,
     Json,
 }
 
 impl TokenRequestFormat {
-    fn is_form(&self) -> bool {
+    pub(crate) fn is_form(&self) -> bool {
         matches!(self, Self::Form)
     }
 }
