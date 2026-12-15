@@ -336,6 +336,65 @@ async fn deliver_message(host: &HostFixture, callback: &Url) -> (StatusCode, Val
     .await
 }
 
+fn reject_hook_cleanup(host: &HostFixture) -> rusqlite::Connection {
+    let jobs = rusqlite::Connection::open(host.path.path().join("jobs.sqlite")).unwrap();
+    jobs.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE UPDATE ON managed_webhooks
+         BEGIN SELECT RAISE(FAIL,'fixture');END;",
+    )
+    .unwrap();
+    jobs
+}
+
+#[tokio::test]
+#[ignore = "requires the HTTPS provider fixture and runner assets"]
+async fn switching_back_to_a_bot_requires_retiring_its_dormant_subscription() {
+    let host = slack_host(slack_provider(), "").await;
+    let owner = &host.owner;
+    let api = async |path: &str| {
+        let (status, body) = host
+            .request(Method::GET, path, Some(owner), ORIGIN, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let mut setup = consent(&api(AUTHORIZE).await, None);
+    setup["client"]["client_id"] = json!("slack-browser-0000000000000008");
+    let (status, original) = connect(&host, AUTHORIZE, setup, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{original}");
+    let manifest = api(MANIFEST).await;
+    let (control, callback) = active_messages(&host).await;
+    let mut replace = consent(&api(AUTHORIZE).await, None);
+    replace["expected_link"] = original["account"]["id"].clone();
+    replace["label"] = json!("Other bot");
+    replace["client"]["client_id"] = json!("slack-browser-0000000000000009");
+    let jobs = reject_hook_cleanup(&host);
+    let (status, other) = connect(&host, AUTHORIZE, replace, "ok").await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(api(&control).await["status"], "active");
+    assert!(!deliver_message(&host, &callback).await.0.is_success());
+    let restore = json!({
+        "version": manifest["digest"], "account_id": original["account"]["id"],
+        "bot":{"before":{"slack":installation(&api(MANIFEST).await,"slack")},
+             "enabled":["slack"],"installation":installation(&manifest,"slack")}
+    });
+    let status = edit_bot(&host, owner, &restore).await;
+    assert!(!deliver_message(&host, &callback).await.0.is_success());
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        api("/api/apps/chat/accounts/slack").await["id"],
+        other["account"]["id"]
+    );
+    jobs.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+    assert_eq!(
+        edit_bot(&host, owner, &restore).await,
+        StatusCode::NO_CONTENT
+    );
+    read_channels(&host, "chat", owner).await;
+    assert_eq!(deliver_message(&host, &callback).await.0, StatusCode::GONE);
+    assert_eq!(api(&control).await["status"], "removal_required");
+}
+
 #[tokio::test]
 #[ignore = "requires the HTTPS provider fixture and runner assets"]
 async fn restoring_access_to_a_saved_bot_does_not_restore_an_old_webhook() {
@@ -380,12 +439,7 @@ async fn restoring_access_to_a_saved_bot_does_not_restore_an_old_webhook() {
     assert!(!deliver_message(&host, &callback).await.0.is_success());
     role(AppRole::Editor);
     assert_eq!(api("/api/apps/chat/accounts/slack").await, Value::Null);
-    let jobs = rusqlite::Connection::open(host.path.path().join("jobs.sqlite")).unwrap();
-    jobs.execute_batch(
-        "CREATE TRIGGER reject_cleanup BEFORE UPDATE ON managed_webhooks
-         BEGIN SELECT RAISE(FAIL,'fixture');END;",
-    )
-    .unwrap();
+    let jobs = reject_hook_cleanup(&host);
     assert_eq!(
         edit_bot(&host, member, &restore).await,
         StatusCode::INTERNAL_SERVER_ERROR

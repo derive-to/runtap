@@ -124,8 +124,9 @@ impl BotPlan {
         db: &Connection,
         app: &str,
         actor: &Principal,
-    ) -> Result<()> {
+    ) -> Result<BTreeMap<&str, String>> {
         require_app_access(db, app, actor, true)?;
+        let mut removed = BTreeMap::new();
         let source = self.edit.before.values().next();
         let entire_bot = self.edit.enabled.is_empty() || source == self.edit.installation.as_ref();
         for (name, declaration) in &self.slots {
@@ -140,8 +141,14 @@ impl BotPlan {
             if (touched && current != expected) || (!touched && current == source) {
                 return Err(AccountError::StaleApproval);
             }
+            if touched
+                && !self.retained(name)
+                && let Some(bot) = link
+            {
+                removed.insert(name.as_str(), bot.account.id);
+            }
         }
-        Ok(())
+        Ok(removed)
     }
 
     fn retained(&self, name: &str) -> bool {
@@ -151,15 +158,6 @@ impl BotPlan {
                 .before
                 .get(name)
                 .is_some_and(|key| Some(key) == self.edit.installation.as_ref())
-    }
-
-    pub(in crate::access) fn removed(&self) -> Vec<&str> {
-        self.edit
-            .before
-            .keys()
-            .filter(|name| !self.retained(name))
-            .map(String::as_str)
-            .collect()
     }
 
     pub(in crate::access) fn added(&self) -> impl Iterator<Item = &str> {

@@ -777,11 +777,14 @@ impl ProviderOAuth {
                 return Err(Error::ConfigurationChanged);
             }
             let (removed, added) = if let Some(plan) = &context.edit {
-                plan.check_links(accounts, &*accounts.db()?, &pending.app, actor)?;
-                (plan.removed(), plan.added().collect())
+                let removed = plan.check_links(accounts, &*accounts.db()?, &pending.app, actor)?;
+                (removed, plan.added().collect())
             } else {
                 let slot = pending.slot.as_str();
-                (pending.linked.iter().map(|_| slot).collect(), vec![slot])
+                (
+                    pending.linked.into_iter().map(|id| (slot, id)).collect(),
+                    vec![slot],
+                )
             };
             change_bot(state, actor, &pending.app, removed, added, async {
                 let _operation = self.lock_consent(&flow.target).await?;

@@ -232,11 +232,17 @@ impl JobStore {
         Ok(())
     }
 
-    pub(crate) fn retire_unlinked_hooks(&self, app: &str, slot: &str) -> Result<()> {
+    pub(crate) fn retire_unlinked_hooks(
+        &self,
+        app: &str,
+        slot: &str,
+        linked: Option<&str>,
+    ) -> Result<()> {
         self.connect(false)?.execute(
             "UPDATE managed_webhooks SET status='removal_required'
-             WHERE app=?1 AND slot=?2 AND subject='' AND status NOT IN ('stopped','removal_required')",
-            params![app, slot],
+             WHERE app=?1 AND slot=?2 AND subject='' AND account IS NOT ?3
+             AND status NOT IN ('stopped','removal_required')",
+            params![app, slot, linked],
         )?;
         Ok(())
     }

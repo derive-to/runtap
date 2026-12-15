@@ -5,6 +5,7 @@ use axum::{
     routing::{get, put},
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -280,7 +281,10 @@ async fn link(
             })
     });
     if changing && eligible && declaration.shared_bot() {
-        let removed = linked.map(|_| slot.as_str()).into_iter().collect();
+        let removed = linked
+            .map(|id| (slot.as_str(), id.to_owned()))
+            .into_iter()
+            .collect();
         let added = next.map(|_| slot.as_str()).into_iter().collect();
         return change_bot(&state, &actor, &id, removed, added, async { save() })
             .await
@@ -328,14 +332,15 @@ async fn edit_bot(
     let plan = input.bot.prepare(&manifest)?;
     let accounts = &state.accounts;
     let id = input.account_id.as_deref();
-    plan.check_links(accounts, &*accounts.db()?, &app, &actor)
+    let removed = plan
+        .check_links(accounts, &*accounts.db()?, &app, &actor)
         .map_err(link_error)?;
     plan.check_saved(accounts, &actor, id)?;
     change_bot(
         &state,
         &actor,
         &app,
-        plan.removed(),
+        removed,
         plan.added().collect(),
         async {
             state.apps.pin_versions([(app.clone(), version)], || {
@@ -356,7 +361,7 @@ pub(super) async fn change_bot<T, E: From<AccountError>>(
     state: &HostState,
     actor: &Principal,
     app: &str,
-    removed: Vec<&str>,
+    removed: BTreeMap<&str, String>,
     added: Vec<&str>,
     save: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
@@ -364,14 +369,15 @@ pub(super) async fn change_bot<T, E: From<AccountError>>(
     if !state.accounts.can_edit(app, actor)? {
         return Err(AccountError::Forbidden.into());
     }
-    for slot in added.iter().filter(|name| !removed.contains(name)) {
+    for slot in &added {
         state
             .jobs
             .as_ref()
             .ok_or(AccountError::Store)?
-            .retire_unlinked_hooks(app, slot)
+            .retire_unlinked_hooks(app, slot, removed.get(slot).map(String::as_str))
             .map_err(|_| AccountError::Store)?;
     }
+    let removed = removed.into_keys().collect::<Vec<_>>();
     let result = change_links(state, actor, app, &removed, save).await;
     for name in if result.is_ok() { added } else { removed } {
         tokio::spawn(after_link(
