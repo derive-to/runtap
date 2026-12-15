@@ -457,7 +457,7 @@ workspace("Configure a desktop agent", async ({ page, url, button, capture, inst
   await button("Connect account").click();
   await checkPermissions(false, true, false);
   assert.equal(new URL(page.url()).searchParams.get("purpose"), "publishing");
-  await page.getByRole("heading", { name: "Shared account", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Shared Slack connection", exact: true }).waitFor();
   const scopes = page.locator("#custom-oauth-details");
   await scopes.filter({hasText: /requests chat:write from slack.com/}).waitFor();
   await permissions[0].check();
