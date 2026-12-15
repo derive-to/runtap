@@ -101,6 +101,10 @@
     const url = dashboardLink(event);
     if (!url) return;
     event.preventDefault();
+    if (!navigating && url.href === location.href && event.target instanceof Element && event.target.closest("#navigation")) {
+      menu = false;
+      return;
+    }
     void navigate(url, "push");
   }
 
