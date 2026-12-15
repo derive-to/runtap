@@ -30,7 +30,7 @@
   import { api, appPageUrl, appPath, appUrl, errorMessage, RequestError } from "./api";
   import { session, pageSignal } from "./session.svelte";
   import { commitAddress, getNavigation } from "./navigation";
-  import { displayName, type App, type Manifest, type Version } from "./apps/model";
+  import { displayName, type App, type Manifest, type Slot, type Version } from "./apps/model";
   import type { Review } from "./apps/activation";
   import ActivationReview from "./apps/ActivationReview.svelte";
 
@@ -43,8 +43,9 @@
     reviewed?: string; install_id: string; publicOrigins?: string[];
     events?: Record<string,unknown>; skills?: Record<string,unknown>; migrations: string[];
     tools: {name:string;description?:string;approval?:boolean;readOnly?:boolean;approvalPolicy?:unknown}[];
-    accounts: Record<string,{scope:string;origin:string;authorization?:string;oauth?:{
-      scopes?:string[];optionalScopes?:string[];authorizationEndpoint?:string;tokenEndpoint:string;allowedOrigins?:string[]
+    accounts: Record<string,Slot & {oauth?:{
+      grant?:string;issuer?:string;authorizationEndpoint?:string;tokenEndpoint?:string;
+      scopes?:string[];optionalScopes?:string[];allowedOrigins?:string[]
     }}>;
   };
   const signal = pageSignal();
@@ -67,6 +68,19 @@
   let selected = $state<CatalogEntry>();
   let current = $state<App>();
   let preview = $state<Preview>();
+  const signIns = $derived.by(() => {
+    const groups = new Map<string, Preview["accounts"][string][]>();
+    for (const [name, account] of Object.entries(preview?.accounts ?? {})) {
+      const {scope, origin, authorization, many, oauth, purpose} = account;
+      const key = oauth && purpose
+        ? JSON.stringify([scope, origin, authorization, many, {...oauth, scopes: undefined, optionalScopes: undefined}])
+        : name;
+      const group = groups.get(key);
+      if (group) group.push(account);
+      else groups.set(key, [account]);
+    }
+    return [...groups.values()];
+  });
   let review = $state<Review>();
   let requestedTool = $state<string>();
   const reviewedTool = $derived(preview?.tools.find(tool => tool.name === requestedTool));
@@ -408,14 +422,24 @@
           {#if preview}
             {@const conditional = preview.tools.filter(t => t.approvalPolicy === "input").length}
             <h3 class="border-t pt-4">Access</h3>
-            {#each Object.values(preview.accounts ?? {}) as slot}
-              <div><strong>{slot.scope === "app" ? "Shared" : "Personal"} account</strong> · {slot.origin}
-                {#if slot.authorization}<small> · {slot.authorization}</small>{/if}
-                {#if slot.oauth}
-                  <p class="text-sm text-muted-foreground">Sign in through {slot.oauth.authorizationEndpoint ?? slot.oauth.tokenEndpoint}</p>
-                  {#if slot.oauth.scopes?.length}<p class="text-sm">Requests {slot.oauth.scopes.join(", ")}</p>{/if}
-                  {#if slot.oauth.optionalScopes?.length}<p class="text-sm">Optional access · {slot.oauth.optionalScopes.join(", ")}</p>{/if}
-                  {#if slot.oauth.allowedOrigins?.length}<p class="text-sm">Related domains · {slot.oauth.allowedOrigins.join(", ")}</p>{/if}
+            {#each signIns as accounts}
+              {@const provider = accounts[0]}
+              <div class="wrap-anywhere">
+                <strong>{provider.scope === "app" ? "Shared" : "Personal"} {accounts.length > 1 ? "access" : "account"}</strong> · <bdi>{provider.origin}</bdi>
+                {#if provider.authorization}<small> · {provider.authorization}</small>{/if}
+                {#if provider.oauth}
+                  {@const oauth = provider.oauth}
+                  <p class="text-sm text-muted-foreground">{oauth.grant === "client_credentials" ? "App credentials" : "Sign in"} through <bdi>{oauth.issuer ?? oauth.authorizationEndpoint ?? oauth.tokenEndpoint}</bdi></p>
+                  <ul class="mt-2 divide-y text-sm">
+                    {#each accounts as {purpose, oauth}}
+                      <li class="py-2 last:pb-0">
+                        {#if purpose}<p class="font-medium"><bdi>{purpose}</bdi></p>{/if}
+                        {#if oauth?.scopes?.length}<p>Requests {oauth.scopes.join(", ")}</p>{/if}
+                        {#if oauth?.optionalScopes?.length}<p>Optional access · {oauth.optionalScopes.join(", ")}</p>{/if}
+                        {#if oauth?.allowedOrigins?.length}<p>Related domains · {oauth.allowedOrigins.join(", ")}</p>{/if}
+                      </li>
+                    {/each}
+                  </ul>
                 {/if}
               </div>
             {/each}

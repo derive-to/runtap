@@ -77,6 +77,41 @@ workspace("Find a service", async ({ page, url, button, capture }) => {
   await button("Install GitHub").waitFor();
   const github = page.locator(".catalog-item").filter({ has: button("Install GitHub") });
   assert.equal(await github.locator("svg path").first().getAttribute("d"), logo, "Keep the provider logo after returning to the catalog");
+  await button("Install Slack").click();
+  await page.getByText("Full app declaration", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Sign in through https://slack.com/oauth/v2/authorize", { exact: true }).count(), 1);
+  for (const [action, scopes] of [
+    ["Read conversations", "channels:history, channels:read, groups:history, groups:read, im:history, im:read, users:read"],
+    ["Post and edit messages", "chat:write"],
+    ["Add reactions", "reactions:write"],
+  ]) {
+    const row = page.getByRole("listitem").filter({ has: page.getByText(action, { exact: true }) });
+    assert.equal(await row.getByText("Requests " + scopes, { exact: true }).count(), 1, action);
+  }
+  await capture("slack-review", { fullPage: true });
+  await button("Catalog").click();
+  await page.route("**/api/catalog/inspect", async route => {
+    const response = await route.fetch();
+    const account = (purpose, issuer, grant, clientAuthentication = "client_secret_basic") => ({
+      scope: "app", origin: "https://api.example.com", purpose,
+      oauth: { issuer, grant, clientAuthentication, scopes: ["read"] },
+    });
+    const accounts = {
+      user: account("Main", "https://one.example.com", "authorization_code"),
+      other: account("Partner", "https://two.example.com", "authorization_code"),
+      public: account("Public client", "https://one.example.com", "authorization_code", "none"),
+      automated: account("Service", "https://one.example.com", "client_credentials"),
+    };
+    await route.fulfill({ response, json: { ...await response.json(), accounts } });
+  }, { times: 1 });
+  await button("Install Slack").click();
+  await page.getByText("Full app declaration", { exact: true }).waitFor();
+  for (const [label, count] of [
+    ["Sign in through https://one.example.com", 2],
+    ["Sign in through https://two.example.com", 1],
+    ["App credentials through https://one.example.com", 1],
+  ]) assert.equal(await page.getByText(label, { exact: true }).count(), count, label);
+  assert.equal(requests.filter(([m, path]) => m === "POST" && path === "/api/catalog/install").length, 0);
   await page.goto(url.origin + "/apps");
   const find = page.getByRole("searchbox", { name: "Find an integration" });
   await find.fill("pull requests");
