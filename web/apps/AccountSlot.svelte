@@ -137,8 +137,9 @@
       if (signal.aborted) return;
       await changed(check);
       if (!signal.aborted && !failed) {
-        session.message = "unlink" in data || ("account" in data && data.account === null)
-          ? "Account unlinked. It’s still saved in Runtap." : "Account link updated.";
+        const unlinked = "unlink" in data || ("account" in data && data.account === null);
+        const purpose = definition.purpose ? ` for “${definition.purpose}”` : "";
+        session.message = unlinked ? `Account unlinked${purpose}. It’s still saved in Runtap.` : "Account link updated.";
       }
     } catch (error) {
       linkError(error);
@@ -264,7 +265,10 @@
   {#if !loading && !stale && addSaved}
     <p role="status" class="text-sm">{#if primary}<bdi>{display(primary)}</bdi> stays your default. {/if}Approve the added account on each agent connection.</p>
   {:else if !loading && !stale && selected !== current && primary}
-    <p role="status">Saving {selected ? "replaces" : "unlinks"} <bdi>{display(primary)}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.</p>
+    <p role="status">
+      This {selected ? "replaces" : "unlinks"} <bdi>{display(primary)}</bdi> {definition.scope === "app" ? "for everyone using this app" : "for your calls in this app"}.
+      {#if !selected}Other account links stay in place.{/if}
+    </p>
   {/if}
   <Button variant="outline" type="submit" disabled={loading || stale || locked || current === selected}>
     {#if current && !selected}Unlink account

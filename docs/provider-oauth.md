@@ -102,10 +102,13 @@ If setup changed during sign-in, reopen the integration and review the
 current permissions. If the provider returned extra permissions, ask your
 administrator to check what the integration requested.
 
-- **Unlink account** stops an app or integration from using the account.
-  On Slack, open **More actions → Unlink account**. If an app shows an account
-  picker, choose **No account** first. The account stays saved in Runtap and
-  other apps keep their access.
+- **Unlink account** removes the link for the selected purpose. The account
+  stays saved. Choose **Unlink account** beside the account in a list, or
+  select **No account** first if there’s a single link. Repeat for each
+  purpose you want to stop. For example, unlinking **Read mail** leaves
+  **Draft and send mail** linked if you connected both.
+- In Slack, choose **More actions → Unlink account** to unlink the listed
+  permissions together. Other apps keep their access.
 - **Remove account** deletes the saved account from Runtap. Open
   **Connections → Integrations → Connected accounts**, choose **Remove account**
   and review the affected apps and schedules before confirming.
