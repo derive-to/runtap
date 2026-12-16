@@ -35,3 +35,30 @@ runtap host --bind 127.0.0.1:9080
 - `POST /internal/oauth/start` (`{ app, origin?, slot, redirect_uri, client_id, client_secret?, state }`) — start a stateless PKCE OAuth flow; returns `{ authorize_url, verifier_sealed }`
 - `POST /internal/oauth/exchange` (`{ owner, app, origin?, slot, generation, code, state, verifier_sealed }`) — exchange the authorization code and seal the OAuth token bundle (`rtv1:<kid>:...`)
 - `POST /mcp` (`Authorization: Bearer <internal_secret>`, `X-Derive-Owner`, `X-Derive-Request-Id`, `X-Runtap-App`, `X-Runtap-Generation`, optional `X-Runtap-Slot`, `X-Runtap-Origin`, `X-Runtap-Credential`) — verifies AEAD credential in RAM and executes `tools/list` / `tools/call` inside `workerd` (`WorkerPool`) with `auth_placement` injection, secret-leak scanning, and automatic OAuth refresh (returns `x-runtap-refreshed-credential: rtv1:...` when a token rotates mid-call).
+
+## Host protocol v2
+
+Prepare a catalog app before accepting it. A v2 response includes `protocol_version: 2`,
+the source digest, normalized origin, account scope, OAuth scopes, and each tool's
+network, approval, input and output declarations. A host must review changes before use.
+
+Send the accepted digest in `X-Runtap-Digest` and a stable product and workspace
+namespace in `X-Runtap-Tenant`. Include the binding, digest and normalized origin
+in the opaque owner used to seal, exchange, refresh and call. Keep that owner stable
+for a binding generation. Runtap checks the digest and isolates temporary data by
+tenant, owner, slot, generation, origin, app and digest.
+
+Digest-bound reads accept GET and HEAD. POST requires a reviewed query protocol.
+The broker accepts query operations at the Linear GraphQL endpoint and the Notion
+search and data source query endpoints. Other POST reads require broker support.
+
+OAuth exchange returns `expires_at` in Unix seconds or null, plus `refreshable`.
+Before expiry, claim an exclusive refresh lease in the host database. Send
+`owner, app, origin, slot, generation, digest, credential` to
+`POST /internal/oauth/refresh`. Save the returned `sealed`, `expires_at` and
+`refreshable` only if the binding generation, credential revision and lease still match.
+If the response is lost, require reconnection. Digest-bound MCP calls never rotate tokens.
+The implicit rotation header remains available for older hosts.
+
+Control errors and MCP error data include a phase and code where available.
+If the provider might have received a write, record the unknown outcome and stop.

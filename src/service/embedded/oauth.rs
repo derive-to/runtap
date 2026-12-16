@@ -334,7 +334,7 @@ pub(super) async fn exchange_code(
     vault: &Vault,
     http: &PublicHttp,
     params: ExchangeParams<'_>,
-) -> std::result::Result<String, (StatusCode, String)> {
+) -> std::result::Result<(String, Option<u64>, bool), (StatusCode, String)> {
     let raw_pending = vault
         .open(
             params.verifier_sealed,
@@ -393,7 +393,29 @@ pub(super) async fn exchange_code(
             params.generation,
             &encoded,
         )
+        .map(|blob| (blob, bundle.expires_at, bundle.refresh_token.is_some()))
         .map_err(|s| (s, "Could not seal OAuth bundle.".to_owned()))
+}
+
+pub(super) fn lifetime(raw: &[u8]) -> Option<(Option<u64>, bool)> {
+    let bundle = serde_json::from_slice::<OAuthBundle>(raw).ok()?;
+    bundle
+        .marker
+        .then_some((bundle.expires_at, bundle.refresh_token.is_some()))
+}
+
+pub(super) fn current(
+    raw: Zeroizing<Vec<u8>>,
+) -> std::result::Result<Zeroizing<Vec<u8>>, StatusCode> {
+    match serde_json::from_slice::<OAuthBundle>(&raw) {
+        Ok(bundle) if bundle.marker => {
+            if bundle.expires_at.is_some_and(|t| t <= now_secs()) {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(Zeroizing::new(bundle.access_token.into_bytes()))
+        }
+        _ => Ok(raw),
+    }
 }
 
 /// If `raw_secret` is an embedded OAuth bundle, returns the active `access_token` (refreshing
@@ -405,6 +427,16 @@ pub(super) async fn resolve_secret(
     params: ResolveParams<'_>,
     raw_secret: Zeroizing<Vec<u8>>,
 ) -> std::result::Result<(Zeroizing<Vec<u8>>, Option<String>), StatusCode> {
+    resolve(vault, http, params, raw_secret, false).await
+}
+
+pub(super) async fn resolve(
+    vault: &Vault,
+    http: &PublicHttp,
+    params: ResolveParams<'_>,
+    raw_secret: Zeroizing<Vec<u8>>,
+    force_refresh: bool,
+) -> std::result::Result<(Zeroizing<Vec<u8>>, Option<String>), StatusCode> {
     if !raw_secret.starts_with(b"{") {
         return Ok((raw_secret, None));
     }
@@ -414,9 +446,10 @@ pub(super) async fn resolve_secret(
     if !bundle.marker {
         return Ok((raw_secret, None));
     }
-    let needs_refresh = bundle
-        .expires_at
-        .is_some_and(|exp| now_secs().saturating_add(REFRESH_MARGIN_SECS) >= exp);
+    let needs_refresh = force_refresh
+        || bundle
+            .expires_at
+            .is_some_and(|exp| now_secs().saturating_add(REFRESH_MARGIN_SECS) >= exp);
     if !needs_refresh {
         return Ok((Zeroizing::new(bundle.access_token.into_bytes()), None));
     }

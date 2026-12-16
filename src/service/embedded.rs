@@ -107,6 +107,8 @@ struct Embedded(Arc<EmbeddedRuntime>);
 struct McpContext {
     owner: String,
     trace_id: String,
+    pinned_digest: Option<String>,
+    cache_partition: String,
     app: String,
     origin: Option<String>,
     slot: Option<String>,
@@ -189,6 +191,7 @@ fn embedded_router(state: Embedded) -> Router {
     let mcp_state = state.clone();
     let mut config = StreamableHttpServerConfig::default();
     config.json_response = true;
+    config.legacy_session_mode = false;
     let mcp_service = StreamableHttpService::new(
         move || Ok(mcp_state.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -206,6 +209,7 @@ fn embedded_router(state: Embedded) -> Router {
         .route("/internal/seal", post(seal_credential))
         .route("/internal/rewrap", post(rewrap_credential))
         .route("/internal/oauth/start", post(oauth_start))
+        .route("/internal/oauth/refresh", post(oauth_refresh))
         .route("/internal/oauth/exchange", post(oauth_exchange))
         .layer(DefaultBodyLimit::max(MAX_MCP_BODY));
 
@@ -218,6 +222,8 @@ fn embedded_router(state: Embedded) -> Router {
 
 #[derive(Serialize)]
 struct SlotSummary {
+    scope: crate::runner::AccountScope,
+    scopes: Vec<String>,
     name: String,
     origin: String,
     guide: Option<String>,
@@ -229,6 +235,10 @@ struct SlotSummary {
 
 #[derive(Serialize)]
 struct ToolSummary {
+    explicit_network: bool,
+    public_origins: Vec<String>,
+    approval: Option<bool>,
+    approval_policy: Option<crate::runner::ApprovalPolicy>,
     name: String,
     description: Option<String>,
     read_only: bool,
@@ -240,6 +250,8 @@ struct ToolSummary {
 
 #[derive(Serialize)]
 struct AppSummary {
+    protocol_version: u8,
+    normalized_origin: Option<String>,
     id: String,
     name: String,
     digest: String,
@@ -247,13 +259,19 @@ struct AppSummary {
     tools: Vec<ToolSummary>,
 }
 
-fn summarize_app(app: &CompiledApp) -> AppSummary {
+fn summarize_app(app: &CompiledApp, origin: Option<&str>) -> AppSummary {
     let manifest = app.executable.manifest();
     let slots = manifest
         .accounts
         .iter()
         .map(|(slot_name, decl)| SlotSummary {
             name: slot_name.clone(),
+            scope: decl.scope,
+            scopes: decl
+                .oauth
+                .as_ref()
+                .map(|o| o.scopes.clone())
+                .unwrap_or_default(),
             origin: decl.origin.clone(),
             guide: decl.guide.clone(),
             has_oauth: decl.oauth.is_some(),
@@ -266,6 +284,10 @@ fn summarize_app(app: &CompiledApp) -> AppSummary {
         .tools
         .iter()
         .map(|tool| ToolSummary {
+            explicit_network: tool.network.is_some(),
+            public_origins: tool.origins(manifest).to_vec(),
+            approval: tool.approval,
+            approval_policy: tool.approval_policy,
             name: tool.name.clone(),
             description: tool.description.clone(),
             read_only: tool.read_only,
@@ -276,6 +298,8 @@ fn summarize_app(app: &CompiledApp) -> AppSummary {
         })
         .collect();
     AppSummary {
+        protocol_version: 2,
+        normalized_origin: normalize_origin(origin).ok().flatten(),
         id: app.id.clone(),
         name: app.name.clone(),
         digest: app.digest.clone(),
@@ -285,7 +309,16 @@ fn summarize_app(app: &CompiledApp) -> AppSummary {
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
+    (
+        status,
+        Json(
+            json!({ "error": message, "phase": "control", "code": match status.as_u16() {
+            401 => "auth_expired", 403 => "capability_refused", 429 => "throttled",
+            409 => "changed", 400 | 422 => "bad_input", _ => "upstream_failed"
+        } }),
+        ),
+    )
+        .into_response()
 }
 
 fn valid_owner(owner: &str) -> bool {
@@ -424,7 +457,7 @@ async fn prepare_catalog_app(
     }
     let origin = body.and_then(|Json(req)| req.origin);
     match ensure_app(&state.0, &id, origin.as_deref()).await {
-        Ok(compiled) => Json(summarize_app(&compiled)).into_response(),
+        Ok(compiled) => Json(summarize_app(&compiled, origin.as_deref())).into_response(),
         Err((status, msg)) => json_error(status, &msg),
     }
 }
@@ -454,7 +487,7 @@ async fn prepare_source_app(
                 .write()
                 .await
                 .insert(id, compiled.clone());
-            Json(summarize_app(&compiled)).into_response()
+            Json(summarize_app(&compiled, None)).into_response()
         }
         Err(msg) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &msg),
     }
@@ -740,7 +773,7 @@ async fn oauth_exchange(
     let Some(oauth_cfg) = decl.oauth.as_ref() else {
         return json_error(StatusCode::BAD_REQUEST, "Account slot does not use OAuth.");
     };
-    let sealed = match oauth::exchange_code(
+    let (sealed, expires_at, refreshable) = match oauth::exchange_code(
         &state.0.vault,
         &state.0.http,
         oauth::ExchangeParams {
@@ -769,10 +802,78 @@ async fn oauth_exchange(
         "app": input.app,
         "slot": input.slot,
         "generation": input.generation,
-        "sealed": sealed,
+        "sealed": sealed, "expires_at": expires_at, "refreshable": refreshable,
         "tools": tools,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct RefreshRequest {
+    owner: String,
+    app: String,
+    slot: String,
+    origin: Option<String>,
+    digest: String,
+    generation: u32,
+    credential: String,
+}
+
+// Only the host holding the binding lease may rotate an OAuth grant.
+async fn oauth_refresh(
+    Extension(state): Extension<Embedded>,
+    headers: HeaderMap,
+    Json(i): Json<RefreshRequest>,
+) -> Response {
+    if let Err(reply) = require_internal(&headers, &state.0) {
+        return reply;
+    }
+    if !valid_owner(&i.owner) || i.generation == 0 || i.credential.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid OAuth refresh parameters.");
+    }
+    let compiled = match ensure_app(&state.0, &i.app, i.origin.as_deref()).await {
+        Ok(a) if a.digest == i.digest => a,
+        _ => return json_error(StatusCode::CONFLICT, "Review this installation."),
+    };
+    let manifest = compiled.executable.manifest();
+    let Some(config) = manifest
+        .accounts
+        .get(&i.slot)
+        .and_then(|slot| slot.oauth.as_ref())
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "Choose an OAuth account.");
+    };
+    let open = |blob: &str| {
+        state
+            .0
+            .vault
+            .open(blob, &i.owner, &i.app, &i.slot, i.generation)
+    };
+    let Ok(raw) = open(&i.credential) else {
+        return json_error(StatusCode::UNAUTHORIZED, "Reconnect this account.");
+    };
+    let params = oauth::ResolveParams {
+        owner: &i.owner,
+        app: &i.app,
+        slot: &i.slot,
+        generation: i.generation,
+        oauth: Some(config),
+    };
+    let sealed = match oauth::resolve(&state.0.vault, &state.0.http, params, raw, true).await {
+        Ok((_, Some(blob))) => blob,
+        Ok((_, None)) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "Expected a refreshable OAuth account.",
+            );
+        }
+        Err(status) => return json_error(status, "Could not refresh this account."),
+    };
+    let Some((expires_at, refreshable)) = open(&sealed).ok().and_then(|r| oauth::lifetime(&r))
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "Expected an OAuth account.");
+    };
+    Json(json!({"sealed":sealed,"expires_at":expires_at,"refreshable":refreshable})).into_response()
 }
 
 fn valid_trace_id(value: &str) -> bool {
@@ -848,6 +949,36 @@ async fn authorize_mcp(
     .filter(|v| !v.is_empty())
     .map(str::to_owned);
 
+    let pinned_digest = one_header(
+        request.headers(),
+        HeaderName::from_static("x-runtap-digest"),
+    )
+    .map(str::to_owned);
+    let tenant = one_header(
+        request.headers(),
+        HeaderName::from_static("x-runtap-tenant"),
+    )
+    .filter(|t| valid_owner(t));
+    if pinned_digest.is_some() && tenant.is_none() {
+        return json_error(StatusCode::BAD_REQUEST, "Missing tenant.");
+    }
+    let digest = if let Some(expected) = pinned_digest.as_deref() {
+        match ensure_app(&state.0, &app, origin.as_deref()).await {
+            Ok(a) if a.digest == expected => a.digest.clone(),
+            _ => return json_error(StatusCode::CONFLICT, "Review this installation."),
+        }
+    } else {
+        String::new()
+    };
+    let cache_partition = json!([
+        tenant.unwrap_or(&owner),
+        owner,
+        slot,
+        generation,
+        origin,
+        digest
+    ])
+    .to_string();
     // Fail closed immediately if a credentialed slot has a missing or tampered sealed blob.
     if let Some(slot_name) = slot.as_deref() {
         let Some(blob) = credential.as_deref() else {
@@ -865,6 +996,8 @@ async fn authorize_mcp(
 
     let refreshed_credential = Arc::new(Mutex::new(None));
     request.extensions_mut().insert(McpContext {
+        pinned_digest,
+        cache_partition,
         owner,
         trace_id,
         app,
@@ -888,7 +1021,10 @@ async fn authorize_mcp(
 }
 
 fn refused() -> ErrorData {
-    ErrorData::internal_error("The embedded tool call could not be completed.", None)
+    ErrorData::internal_error(
+        "The embedded tool call could not be completed.",
+        Some(json!({"code":"capability_refused","phase":"execution"})),
+    )
 }
 
 fn extract_mcp_context(
@@ -918,6 +1054,13 @@ impl ServerHandler for Embedded {
         let compiled = ensure_app(&self.0, &ext.app, ext.origin.as_deref())
             .await
             .map_err(|_| refused())?;
+        if ext
+            .pinned_digest
+            .as_ref()
+            .is_some_and(|d| d != &compiled.digest)
+        {
+            return Err(refused());
+        }
         let manifest = compiled.executable.manifest();
         let tools: Vec<Tool> = manifest
             .tools
@@ -964,6 +1107,13 @@ impl ServerHandler for Embedded {
             .await
             .map_err(|_| refused())?;
         let manifest = compiled.executable.manifest();
+        if ext
+            .pinned_digest
+            .as_ref()
+            .is_some_and(|d| d != &compiled.digest)
+        {
+            return Err(refused());
+        }
         let Some(tool_index) = manifest.tools.iter().position(|t| t.name == tool_name) else {
             return Err(refused());
         };
@@ -988,6 +1138,7 @@ impl ServerHandler for Embedded {
             ctx: ext.clone(),
             manifest: manifest.clone(),
             tool: tool_def.clone(),
+            provider_status: Mutex::new(None),
         });
         let caller = Caller::User {
             id: ext.owner.clone(),
@@ -998,7 +1149,7 @@ impl ServerHandler for Embedded {
                 .execute(
                     &compiled.executable,
                     Invocation::Tool(tool_index, args),
-                    Some((caller, caps)),
+                    Some((caller, caps.clone())),
                     None,
                 )
                 .await
@@ -1012,18 +1163,50 @@ impl ServerHandler for Embedded {
             started.elapsed().as_millis(),
             reply.is_ok()
         );
-        let value = reply.map_err(|err| match err {
-            RunnerError::Provider(status) => {
-                ErrorData::internal_error(format!("Provider returned HTTP {status}."), None)
+        // The isolate can turn a failed fetch into a generic tool error. Preserve
+        // the provider's retry or reconnect signal without returning its body.
+        let value = reply.map_err(|err| {
+            let provider = caps.provider_status.lock().ok().and_then(|guard| *guard);
+            match err {
+                RunnerError::Deadline => {
+                    let code = if tool_def.read_only {
+                        "upstream_failed"
+                    } else {
+                        "outcome_unknown"
+                    };
+                    ErrorData::internal_error(
+                        "Tool execution exceeded its time limit.",
+                        Some(json!({"code":code,"phase":"execution"})),
+                    )
+                }
+                RunnerError::Busy => ErrorData::internal_error(
+                    "Runner is busy. Retry shortly.",
+                    Some(json!({"phase":"before_send","code":"throttled","retry_after_secs":1})),
+                ),
+                RunnerError::Provider(status) if provider.is_none() => provider_error(status, None),
+                _ => match provider {
+                    Some((status, retry)) => provider_error(status, retry),
+                    None => refused(),
+                },
             }
-            RunnerError::Deadline => {
-                ErrorData::internal_error("Tool execution exceeded its time limit.", None)
-            }
-            RunnerError::Busy => ErrorData::internal_error("Runner is busy. Retry shortly.", None),
-            _ => refused(),
         })?;
         Ok(tool_result_with_schema(value, has_output_schema).into())
     }
+}
+
+type ProviderFailure = Mutex<Option<(u16, Option<u64>)>>;
+
+fn provider_error(status: u16, retry: Option<u64>) -> ErrorData {
+    let code = match status {
+        401 => "auth_expired",
+        429 => "throttled",
+        _ => "upstream_failed",
+    };
+    let mut detail = json!({"phase":"provider","code":code});
+    if let Some(seconds) = retry.filter(|s| *s > 0 && status == 429) {
+        detail["retry_after_secs"] = json!(seconds);
+    }
+    ErrorData::internal_error(format!("Provider returned HTTP {status}."), Some(detail))
 }
 
 async fn execute_fetch(
@@ -1032,6 +1215,7 @@ async fn execute_fetch(
     init: Option<FetchOptions>,
     slot_auth: Option<(&AccountSlot, &[u8])>,
     allowed_origin: &str,
+    provider_status: Option<&ProviderFailure>,
 ) -> std::result::Result<Value, RunnerError> {
     let mut parsed_url = Url::parse(url).map_err(|_| RunnerError::CapabilityRefused)?;
     let approved = Url::parse(allowed_origin).map_err(|_| RunnerError::CapabilityRefused)?;
@@ -1100,7 +1284,28 @@ async fn execute_fetch(
         )
         .await
         .map_err(|_| RunnerError::Provider(502))?;
-    provider_reply(reply, &secrets).map_err(|_| RunnerError::CapabilityRefused)
+    if let Some(state) = provider_status
+        && let Ok(mut failure) = state.lock()
+    {
+        let number = |key: &str| reply.headers.get(key)?.to_str().ok()?.parse::<u64>().ok();
+        let throttled = reply.status == StatusCode::TOO_MANY_REQUESTS
+            || (reply.status == StatusCode::FORBIDDEN
+                && number("x-ratelimit-remaining") == Some(0));
+        *failure = if throttled {
+            let retry = number("retry-after").or_else(|| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?;
+                number("x-ratelimit-reset")?.checked_sub(now.as_secs())
+            });
+            Some((429, retry))
+        } else if !reply.status.is_success() {
+            Some((reply.status.as_u16(), None))
+        } else {
+            None
+        };
+    }
+    provider_reply(reply, &secrets).map_err(|_| RunnerError::Provider(502))
 }
 
 struct HealthCapabilities {
@@ -1128,6 +1333,7 @@ impl Capabilities for HealthCapabilities {
                 init,
                 Some((&self.slot, self.raw_secret.as_slice())),
                 &self.slot.origin,
+                None,
             )
             .await
         })
@@ -1139,11 +1345,68 @@ struct EmbeddedCapabilities {
     ctx: McpContext,
     manifest: Arc<Manifest>,
     tool: ToolDefinition,
+    provider_status: ProviderFailure,
+}
+
+// Reads may only perform safe HTTP operations. A POST requires a reviewed query
+// protocol, even if the manifest describes the tool as read-only.
+fn read_request(url: &str, init: Option<&FetchOptions>) -> bool {
+    match init.and_then(|o| o.method.as_deref()).unwrap_or("GET") {
+        "GET" | "HEAD" => return init.is_none_or(|o| o.body.is_none()),
+        "POST" => {}
+        _ => return false,
+    }
+    let Some(FetchBody::Text(body)) = init.and_then(|o| o.body.as_ref()) else {
+        return false;
+    };
+    let Ok(endpoint) = Url::parse(url) else {
+        return false;
+    };
+    if endpoint.query().is_some() || endpoint.fragment().is_some() {
+        return false;
+    }
+    if endpoint.origin().ascii_serialization() == "https://api.notion.com" {
+        let path = endpoint.path().split('/').collect::<Vec<_>>();
+        return matches!(path.as_slice(), ["", "v1", "search"])
+            || matches!(path.as_slice(), ["","v1","data_sources", id,"query"] if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    }
+    if endpoint.as_str() != "https://api.linear.app/graphql" {
+        return false;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        query: String,
+        #[serde(rename = "variables")]
+        _variables: Option<serde_json::Map<String, Value>>,
+    }
+    use graphql_parser::query::{Definition, OperationDefinition, parse_query};
+    let Ok(input) = serde_json::from_str::<Query>(body) else {
+        return false;
+    };
+    parse_query::<String>(&input.query).is_ok_and(|doc| {
+        doc.definitions.iter().all(|d| {
+            matches!(
+                d,
+                Definition::Fragment(_)
+                    | Definition::Operation(
+                        OperationDefinition::Query(_) | OperationDefinition::SelectionSet(_)
+                    )
+            )
+        })
+    })
 }
 
 impl Capabilities for EmbeddedCapabilities {
     fn call(&self, request: CapabilityRequest) -> CapabilityResult<'_> {
         Box::pin(async move {
+            if self.ctx.pinned_digest.is_some()
+                && self.tool.read_only
+                && let CapabilityRequest::Fetch { url, init, .. } = &request
+                && !read_request(url, init.as_ref())
+            {
+                return Err(RunnerError::CapabilityRefused);
+            }
             match request {
                 CapabilityRequest::Fetch { via, url, init } => match via {
                     Destination::Public => {
@@ -1158,7 +1421,15 @@ impl Capabilities for EmbeddedCapabilities {
                         if !allowed {
                             return Err(RunnerError::CapabilityRefused);
                         }
-                        execute_fetch(&self.runtime.http, &url, init, None, &origin).await
+                        execute_fetch(
+                            &self.runtime.http,
+                            &url,
+                            init,
+                            None,
+                            &origin,
+                            Some(&self.provider_status),
+                        )
+                        .await
                     }
                     Destination::Account { slot, .. } => {
                         if self.ctx.slot.as_deref() != Some(slot.as_str())
@@ -1192,20 +1463,28 @@ impl Capabilities for EmbeddedCapabilities {
                                 self.ctx.generation,
                             )
                             .map_err(|_| RunnerError::CapabilityRefused)?;
-                        let (active_secret, maybe_refreshed) = oauth::resolve_secret(
-                            &self.runtime.vault,
-                            &self.runtime.http,
-                            oauth::ResolveParams {
-                                owner: &self.ctx.owner,
-                                app: &self.ctx.app,
-                                slot: &slot,
-                                generation: self.ctx.generation,
-                                oauth: decl.oauth.as_ref(),
-                            },
-                            raw_secret,
-                        )
-                        .await
-                        .map_err(|_| RunnerError::CapabilityRefused)?;
+                        let (active_secret, maybe_refreshed) = if self.ctx.pinned_digest.is_some() {
+                            (
+                                oauth::current(raw_secret)
+                                    .map_err(|_| RunnerError::Provider(401))?,
+                                None,
+                            )
+                        } else {
+                            oauth::resolve_secret(
+                                &self.runtime.vault,
+                                &self.runtime.http,
+                                oauth::ResolveParams {
+                                    owner: &self.ctx.owner,
+                                    app: &self.ctx.app,
+                                    slot: &slot,
+                                    generation: self.ctx.generation,
+                                    oauth: decl.oauth.as_ref(),
+                                },
+                                raw_secret,
+                            )
+                            .await
+                            .map_err(|_| RunnerError::CapabilityRefused)?
+                        };
                         if let Some(resealed) = maybe_refreshed
                             && let Ok(mut guard) = self.ctx.refreshed_credential.lock()
                         {
@@ -1217,12 +1496,17 @@ impl Capabilities for EmbeddedCapabilities {
                             init,
                             Some((decl, active_secret.as_slice())),
                             &decl.origin,
+                            Some(&self.provider_status),
                         )
                         .await
                     }
                 },
                 CapabilityRequest::CacheGet { scope, key } => {
-                    let ns = ephemeral_scope(&scope, &self.ctx.owner)?;
+                    let ns = format!(
+                        "{}:{}",
+                        self.ctx.cache_partition,
+                        ephemeral_scope(&scope, &self.ctx.owner)?
+                    );
                     let mut cache = self
                         .runtime
                         .ephemeral_cache
@@ -1250,7 +1534,11 @@ impl Capabilities for EmbeddedCapabilities {
                     fresh_ms,
                     stale_ms,
                 } => {
-                    let ns = ephemeral_scope(&scope, &self.ctx.owner)?;
+                    let ns = format!(
+                        "{}:{}",
+                        self.ctx.cache_partition,
+                        ephemeral_scope(&scope, &self.ctx.owner)?
+                    );
                     let mut cache = self
                         .runtime
                         .ephemeral_cache
@@ -1276,7 +1564,11 @@ impl Capabilities for EmbeddedCapabilities {
                     Ok(Value::Null)
                 }
                 CapabilityRequest::CacheDelete { scope, key } => {
-                    let ns = ephemeral_scope(&scope, &self.ctx.owner)?;
+                    let ns = format!(
+                        "{}:{}",
+                        self.ctx.cache_partition,
+                        ephemeral_scope(&scope, &self.ctx.owner)?
+                    );
                     let mut cache = self
                         .runtime
                         .ephemeral_cache
