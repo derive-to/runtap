@@ -189,9 +189,9 @@ pub(super) async fn serve(bind: SocketAddrV4, http: PublicHttp) -> Result<()> {
 
 fn embedded_router(state: Embedded) -> Router {
     let mcp_state = state.clone();
-    let mut config = StreamableHttpServerConfig::default();
-    config.json_response = true;
-    config.legacy_session_mode = false;
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true);
     let mcp_service = StreamableHttpService::new(
         move || Ok(mcp_state.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -222,6 +222,7 @@ fn embedded_router(state: Embedded) -> Router {
 
 #[derive(Serialize)]
 struct SlotSummary {
+    purpose: Option<String>,
     scope: crate::runner::AccountScope,
     scopes: Vec<String>,
     name: String,
@@ -265,6 +266,7 @@ fn summarize_app(app: &CompiledApp, origin: Option<&str>) -> AppSummary {
         .accounts
         .iter()
         .map(|(slot_name, decl)| SlotSummary {
+            purpose: decl.purpose.clone(),
             name: slot_name.clone(),
             scope: decl.scope,
             scopes: decl
@@ -340,23 +342,6 @@ fn normalize_origin(origin: Option<&str>) -> std::result::Result<Option<String>,
     Ok(Some(parsed.origin().ascii_serialization()))
 }
 
-fn rewrite_origin(files: Vec<SourceFile>, origin: &str) -> Vec<SourceFile> {
-    files
-        .into_iter()
-        .map(|mut file| {
-            if (file.path.ends_with(".ts")
-                || file.path.ends_with(".js")
-                || file.path.ends_with(".mjs"))
-                && let Ok(text) = String::from_utf8(file.bytes.clone())
-                && text.contains("__RUNTAP_ORIGIN__")
-            {
-                file.bytes = text.replace("__RUNTAP_ORIGIN__", origin).into_bytes();
-            }
-            file
-        })
-        .collect()
-}
-
 async fn compile_files(
     state: &EmbeddedRuntime,
     id: &str,
@@ -404,9 +389,15 @@ async fn ensure_app(
     })?;
     let mut files = catalog::load_source(&catalog_dir, id)
         .map_err(|e| (StatusCode::NOT_FOUND, format!("Catalog app not found: {e}")))?;
-    if let Some(custom_origin) = normalized.as_deref() {
-        files = rewrite_origin(files, custom_origin);
-    }
+    catalog_dir
+        .get(id)
+        .and_then(|entry| entry.configure(&mut files, normalized.as_deref()))
+        .map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                "Invalid installation origin.".to_owned(),
+            )
+        })?;
     let compiled = compile_files(state, id, &files)
         .await
         .map_err(|m| (StatusCode::UNPROCESSABLE_ENTITY, m))?;
@@ -435,6 +426,7 @@ async fn list_catalog(Extension(state): Extension<Embedded>, headers: HeaderMap)
                 "summary": entry.description,
                 "category": entry.category.as_deref().unwrap_or("general"),
                 "configurable_origin": entry.configuration.is_some(),
+                "configuration": entry.configuration,
             })
         })
         .collect();
