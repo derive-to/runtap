@@ -828,6 +828,9 @@ async fn oauth_refresh(
     if let Err(reply) = require_internal(&headers, &state.0) {
         return reply;
     }
+    if !valid_owner(&i.owner) || i.generation == 0 || i.credential.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid OAuth refresh parameters.");
+    }
     let compiled = match ensure_app(&state.0, &i.app, i.origin.as_deref()).await {
         Ok(a) if a.digest == i.digest => a,
         _ => return json_error(StatusCode::CONFLICT, "Review this installation."),
