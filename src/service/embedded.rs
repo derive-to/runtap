@@ -285,7 +285,7 @@ fn summarize_app(app: &CompiledApp, origin: Option<&str>) -> AppSummary {
         .iter()
         .map(|tool| ToolSummary {
             explicit_network: tool.network.is_some(),
-            public_origins: tool.origins(&manifest).to_vec(),
+            public_origins: tool.origins(manifest).to_vec(),
             approval: tool.approval,
             approval_policy: tool.approval_policy,
             name: tool.name.clone(),
@@ -1138,6 +1138,7 @@ impl ServerHandler for Embedded {
             ctx: ext.clone(),
             manifest: manifest.clone(),
             tool: tool_def.clone(),
+            provider_status: Mutex::new(None),
         });
         let caller = Caller::User {
             id: ext.owner.clone(),
@@ -1148,7 +1149,7 @@ impl ServerHandler for Embedded {
                 .execute(
                     &compiled.executable,
                     Invocation::Tool(tool_index, args),
-                    Some((caller, caps)),
+                    Some((caller, caps.clone())),
                     None,
                 )
                 .await
@@ -1162,18 +1163,50 @@ impl ServerHandler for Embedded {
             started.elapsed().as_millis(),
             reply.is_ok()
         );
-        let value = reply.map_err(|err| match err {
-            RunnerError::Provider(status) => {
-                ErrorData::internal_error(format!("Provider returned HTTP {status}."), Some(json!({"phase":"provider","code":match status { 401 => "auth_expired", 429 => "throttled", _ => "upstream_failed" }})))
+        // The isolate can turn a failed fetch into a generic tool error. Preserve
+        // the provider's retry or reconnect signal without returning its body.
+        let value = reply.map_err(|err| {
+            let provider = caps.provider_status.lock().ok().and_then(|guard| *guard);
+            match err {
+                RunnerError::Deadline => {
+                    let code = if tool_def.read_only {
+                        "upstream_failed"
+                    } else {
+                        "outcome_unknown"
+                    };
+                    ErrorData::internal_error(
+                        "Tool execution exceeded its time limit.",
+                        Some(json!({"code":code,"phase":"execution"})),
+                    )
+                }
+                RunnerError::Busy => ErrorData::internal_error(
+                    "Runner is busy. Retry shortly.",
+                    Some(json!({"phase":"before_send","code":"throttled","retry_after_secs":1})),
+                ),
+                RunnerError::Provider(status) if provider.is_none() => provider_error(status, None),
+                _ => match provider {
+                    Some((status, retry)) => provider_error(status, retry),
+                    None => refused(),
+                },
             }
-            RunnerError::Deadline => {
-                ErrorData::internal_error("Tool execution exceeded its time limit.", Some(json!({"code": if tool_def.read_only {"upstream_failed"} else {"outcome_unknown"},"phase":"execution"})))
-            }
-            RunnerError::Busy => ErrorData::internal_error("Runner is busy. Retry shortly.", Some(json!({"phase":"before_send","code":"throttled","retry_after_secs":1}))),
-            _ => refused(),
         })?;
         Ok(tool_result_with_schema(value, has_output_schema).into())
     }
+}
+
+type ProviderFailure = Mutex<Option<(u16, Option<u64>)>>;
+
+fn provider_error(status: u16, retry: Option<u64>) -> ErrorData {
+    let code = match status {
+        401 => "auth_expired",
+        429 => "throttled",
+        _ => "upstream_failed",
+    };
+    let mut detail = json!({"phase":"provider","code":code});
+    if let Some(seconds) = retry.filter(|s| *s > 0 && status == 429) {
+        detail["retry_after_secs"] = json!(seconds);
+    }
+    ErrorData::internal_error(format!("Provider returned HTTP {status}."), Some(detail))
 }
 
 async fn execute_fetch(
@@ -1182,6 +1215,7 @@ async fn execute_fetch(
     init: Option<FetchOptions>,
     slot_auth: Option<(&AccountSlot, &[u8])>,
     allowed_origin: &str,
+    provider_status: Option<&ProviderFailure>,
 ) -> std::result::Result<Value, RunnerError> {
     let mut parsed_url = Url::parse(url).map_err(|_| RunnerError::CapabilityRefused)?;
     let approved = Url::parse(allowed_origin).map_err(|_| RunnerError::CapabilityRefused)?;
@@ -1250,7 +1284,28 @@ async fn execute_fetch(
         )
         .await
         .map_err(|_| RunnerError::Provider(502))?;
-    provider_reply(reply, &secrets).map_err(|_| RunnerError::CapabilityRefused)
+    if let Some(state) = provider_status
+        && let Ok(mut failure) = state.lock()
+    {
+        let number = |key: &str| reply.headers.get(key)?.to_str().ok()?.parse::<u64>().ok();
+        let throttled = reply.status == StatusCode::TOO_MANY_REQUESTS
+            || (reply.status == StatusCode::FORBIDDEN
+                && number("x-ratelimit-remaining") == Some(0));
+        *failure = if throttled {
+            let retry = number("retry-after").or_else(|| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?;
+                number("x-ratelimit-reset")?.checked_sub(now.as_secs())
+            });
+            Some((429, retry))
+        } else if !reply.status.is_success() {
+            Some((reply.status.as_u16(), None))
+        } else {
+            None
+        };
+    }
+    provider_reply(reply, &secrets).map_err(|_| RunnerError::Provider(502))
 }
 
 struct HealthCapabilities {
@@ -1278,6 +1333,7 @@ impl Capabilities for HealthCapabilities {
                 init,
                 Some((&self.slot, self.raw_secret.as_slice())),
                 &self.slot.origin,
+                None,
             )
             .await
         })
@@ -1289,6 +1345,7 @@ struct EmbeddedCapabilities {
     ctx: McpContext,
     manifest: Arc<Manifest>,
     tool: ToolDefinition,
+    provider_status: ProviderFailure,
 }
 
 // Reads may only perform safe HTTP operations. A POST requires a reviewed query
@@ -1364,7 +1421,15 @@ impl Capabilities for EmbeddedCapabilities {
                         if !allowed {
                             return Err(RunnerError::CapabilityRefused);
                         }
-                        execute_fetch(&self.runtime.http, &url, init, None, &origin).await
+                        execute_fetch(
+                            &self.runtime.http,
+                            &url,
+                            init,
+                            None,
+                            &origin,
+                            Some(&self.provider_status),
+                        )
+                        .await
                     }
                     Destination::Account { slot, .. } => {
                         if self.ctx.slot.as_deref() != Some(slot.as_str())
@@ -1431,6 +1496,7 @@ impl Capabilities for EmbeddedCapabilities {
                             init,
                             Some((decl, active_secret.as_slice())),
                             &decl.origin,
+                            Some(&self.provider_status),
                         )
                         .await
                     }
